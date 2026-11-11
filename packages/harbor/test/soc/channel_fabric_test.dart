@@ -464,7 +464,7 @@ void main() {
     );
     soc.addPeripheral(
       HarborDdr3(
-        config: const HarborDdrConfig.orangeCrab(speedBin: Ddr3SpeedBin.s1600k),
+        config: const HarborDdrConfig.orangeCrab(),
         baseAddress: 0x80000000,
         clockHz: 48000000,
         busAddressWidth: 32,

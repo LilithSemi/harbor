@@ -12,7 +12,7 @@ int _capacity(HarborDdrConfig c) => _geometryBytes(c) * c.ranks;
 void main() {
   group('HarborDdrConfig board presets match their DRAM part', () {
     test('OrangeCrab is a 1 Gb MT41K64M16 (13 row, 10 col, 8 banks)', () {
-      const c = HarborDdrConfig.orangeCrab(speedBin: Ddr3SpeedBin.s1600k);
+      const c = HarborDdrConfig.orangeCrab();
       expect(c.rowWidth, 13);
       expect(c.colWidth, 10);
       expect(c.banks, 8);
@@ -24,7 +24,7 @@ void main() {
     });
 
     test('Arty S7 is a 2 Gb MT41K128M16 (14 row, 10 col, 8 banks)', () {
-      const c = HarborDdrConfig.artyS7(speedBin: Ddr3SpeedBin.s1600k);
+      const c = HarborDdrConfig.artyS7();
       expect(c.rowWidth, 14);
       expect(c.colWidth, 10);
       expect(c.density, DdrDensity.gb2);
@@ -128,10 +128,7 @@ void main() {
         extendedTemp: true,
       );
       expect(hot.timings.tRefi, 3900000);
-      expect(
-        const HarborDdrConfig.artyS7(speedBin: Ddr3SpeedBin.s1600k).timings.cl,
-        5,
-      );
+      expect(const HarborDdrConfig.artyS7().timings.cl, 5);
     });
   });
 }

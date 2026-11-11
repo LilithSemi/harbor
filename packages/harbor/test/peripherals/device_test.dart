@@ -132,7 +132,7 @@ void main() {
 
   group('HarborDdrConfig', () {
     test('OrangeCrab preset', () {
-      const config = HarborDdrConfig.orangeCrab(speedBin: Ddr3SpeedBin.s1600k);
+      const config = HarborDdrConfig.orangeCrab();
       expect(config.type, equals(HarborDdrType.ddr3));
       expect(config.size, equals(128 * 1024 * 1024));
       expect(config.dataWidth, equals(16));
@@ -140,7 +140,7 @@ void main() {
     });
 
     test('Arty S7 preset', () {
-      const config = HarborDdrConfig.artyS7(speedBin: Ddr3SpeedBin.s1600k);
+      const config = HarborDdrConfig.artyS7();
       expect(config.type, equals(HarborDdrType.ddr3l));
       expect(config.size, equals(256 * 1024 * 1024));
       expect(config.dataRate, equals(666666666));
@@ -159,7 +159,7 @@ void main() {
     });
 
     test('toPrettyString', () {
-      const config = HarborDdrConfig.orangeCrab(speedBin: Ddr3SpeedBin.s1600k);
+      const config = HarborDdrConfig.orangeCrab();
       final pretty = config.toPrettyString();
       expect(pretty, contains('ddr3'));
       expect(pretty, contains('128 MB'));
@@ -170,7 +170,7 @@ void main() {
   group('HarborDdr3', () {
     test('creates with correct config', () {
       final ddr = HarborDdr3(
-        config: const HarborDdrConfig.orangeCrab(speedBin: Ddr3SpeedBin.s1600k),
+        config: const HarborDdrConfig.orangeCrab(),
         baseAddress: 0x40000000,
         clockHz: 48000000,
       );

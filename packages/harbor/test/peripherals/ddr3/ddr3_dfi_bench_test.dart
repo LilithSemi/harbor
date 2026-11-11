@@ -7,7 +7,7 @@ import 'package:test/test.dart';
 import 'ddr3_device_core.dart';
 import 'ddr3_dfi_bench.dart';
 
-const _cfgDdr = HarborDdrConfig.artyS7(speedBin: Ddr3SpeedBin.s1600k);
+const _cfgDdr = HarborDdrConfig.artyS7();
 final _t = _cfgDdr.timings;
 final _c = _t.clocks();
 

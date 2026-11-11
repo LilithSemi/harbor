@@ -126,12 +126,9 @@ class _Preset {
 }
 
 const _presets = [
-  _Preset('artyS7', HarborDdrConfig.artyS7(speedBin: Ddr3SpeedBin.s1600k)),
+  _Preset('artyS7', HarborDdrConfig.artyS7()),
   _Preset('ax7203', HarborDdrConfig.ax7203()),
-  _Preset(
-    'orangeCrab',
-    HarborDdrConfig.orangeCrab(speedBin: Ddr3SpeedBin.s1600k),
-  ),
+  _Preset('orangeCrab', HarborDdrConfig.orangeCrab()),
   _Preset('kc705', HarborDdrConfig.kc705()),
 ];
 

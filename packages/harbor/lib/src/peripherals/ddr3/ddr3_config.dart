@@ -122,34 +122,38 @@ class HarborDdrConfig with HarborPrettyString {
          'size exceeds the addressable geometry',
        );
 
-  /// OrangeCrab r0.2 DDR3 config: Micron MT41K64M16, 1 Gb (128MB, 16-bit,
-  /// 400 MHz). 8K rows, 1K columns, 8 banks (litedram `MT41K64M16`). The DM
-  /// pads are crossed: litex-boards `gsd_orangecrab.py` (commit 8215d8d, line
-  /// 181) sets `dm_remapping = {0:1, 1:0}`. The sources at hand do not
-  /// give the part speed grade, so the caller gives [speedBin].
-  const HarborDdrConfig.orangeCrab({required Ddr3SpeedBin speedBin})
-    : this(
-        speedBin: speedBin,
-        type: HarborDdrType.ddr3,
-        size: 128 * 1024 * 1024,
-        dataWidth: 16,
-        frequency: 400000000,
-        ranks: 1,
-        banks: 8,
-        rowWidth: 13,
-        colWidth: 10,
-        casLatency: 6,
-        density: DdrDensity.gb1,
-        dmRemapping: const [1, 0],
-        spd: null,
-      );
+  /// OrangeCrab r0.2 DDR3 config: Micron MT41K64M16TW-107, 1 Gb (128MB,
+  /// 16-bit, 400 MHz). 8K rows, 1K columns, 8 banks (litedram `MT41K64M16`).
+  /// The DM pads are crossed: litex-boards `gsd_orangecrab.py` (commit
+  /// 8215d8d, line 181) sets `dm_remapping = {0:1, 1:0}`. The -107 marking
+  /// is DDR3-1866. It also meets the 1600K bin, and the board runs at 400 MHz,
+  /// so [speedBin] is [Ddr3SpeedBin.s1600k].
+  const HarborDdrConfig.orangeCrab({
+    Ddr3SpeedBin speedBin = Ddr3SpeedBin.s1600k,
+  }) : this(
+         speedBin: speedBin,
+         deviceWidth: 16,
+         type: HarborDdrType.ddr3,
+         size: 128 * 1024 * 1024,
+         dataWidth: 16,
+         frequency: 400000000,
+         ranks: 1,
+         banks: 8,
+         rowWidth: 13,
+         colWidth: 10,
+         casLatency: 6,
+         density: DdrDensity.gb1,
+         dmRemapping: const [1, 0],
+         spd: null,
+       );
 
-  /// Arty S7 DDR3L config: Micron MT41K128M16, 2 Gb (256MB, 16-bit, 333 MHz).
-  /// 16K rows, 1K columns, 8 banks. The sources at hand do not give the
-  /// part speed grade, so the caller gives [speedBin].
-  const HarborDdrConfig.artyS7({required Ddr3SpeedBin speedBin})
+  /// Arty S7 DDR3L config: Micron MT41K128M16JT-125, 2 Gb (256MB, 16-bit,
+  /// 333 MHz). 16K rows, 1K columns, 8 banks. The -125 marking is
+  /// DDR3-1600K.
+  const HarborDdrConfig.artyS7({Ddr3SpeedBin speedBin = Ddr3SpeedBin.s1600k})
     : this(
         speedBin: speedBin,
+        deviceWidth: 16,
         type: HarborDdrType.ddr3l,
         size: 256 * 1024 * 1024,
         dataWidth: 16,
