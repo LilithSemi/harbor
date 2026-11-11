@@ -9,6 +9,14 @@ import 'package:rohd/rohd.dart';
 
 import 'ddr3_device_core.dart';
 
+/// One DQ word as a Dart int. A 64-bit word with bit 63 set is negative,
+/// as the device model keeps it.
+int _word(BigInt v) => v.toSigned(64).toInt();
+
+/// The DQ bits of word [v].
+BigInt _bits64(int v, Ddr3DfiConfig c) =>
+    BigInt.from(v).toUnsigned(c.dataWidth);
+
 /// Pin levels of one command slot.
 class Ddr3Pins {
   final bool rasN;
@@ -123,6 +131,7 @@ class _Read {
 /// - CKE of all ranks rising together at power up,
 /// - `dfi_rddata_en` and `dfi_rddata_cs` against each read,
 /// - write data runs of 2 or 4 slots,
+/// - no ACT, RD, WR, PRE or MRS to both ranks when odd ranks are mirrored,
 /// - an idle bus while `dfi_ctrlupd_req` or `dfi_phyupd_ack` is high, and the
 ///   `dfi_phyupd_ack` deadline,
 /// - the delay port handshake.
@@ -328,6 +337,22 @@ class Ddr3DfiDeviceBench {
     );
     final all = (1 << c.ranks) - 1;
     if (idle && cs != all && _ckeStarted) _err(s, 'command in an update');
+    // Mirrored ranks decode the address pins apart, so a broadcast works
+    // only for commands that do not use them.
+    if (cs == 0 && c.ranks > 1 && device.mirrorOddRanks) {
+      final op = pins.decode(0).op;
+      if (const [
+        Ddr3Op.act,
+        Ddr3Op.rd,
+        Ddr3Op.rda,
+        Ddr3Op.wr,
+        Ddr3Op.wra,
+        Ddr3Op.pre,
+        Ddr3Op.mrs,
+      ].contains(op)) {
+        _err(s, '${op.name.toUpperCase()} to both mirrored ranks');
+      }
+    }
     // Data first: a burst that ends in this slot comes before a command.
     _writeSlot(s, p, idle);
     for (var r = 0; r < c.ranks; r++) {
@@ -403,8 +428,8 @@ class Ddr3DfiDeviceBench {
       final m = _bits(dfi.wrdataMask, p, 2 * c.lanes);
       final mask = (BigInt.one << c.dataWidth) - BigInt.one;
       _wrBeats
-        ..add((d & mask).toInt())
-        ..add((d >> c.dataWidth & mask).toInt());
+        ..add(_word(d & mask))
+        ..add(_word(d >> c.dataWidth & mask));
       _wrMasks
         ..add(m & ((1 << c.lanes) - 1))
         ..add(m >> c.lanes);
@@ -565,7 +590,7 @@ class Ddr3DfiDeviceBench {
       final beat = _rdData.remove(n * c.ratio + p);
       if (beat == null) continue;
       valid |= 1 << p;
-      final pair = BigInt.from(beat.$1) | BigInt.from(beat.$2) << c.dataWidth;
+      final pair = _bits64(beat.$1, c) | _bits64(beat.$2, c) << c.dataWidth;
       data |= pair << (2 * c.dataWidth * p);
     }
     dfi.rddata.put(LogicValue.ofBigInt(data, dfi.rddata.width));
@@ -722,8 +747,8 @@ class Ddr3DfiScript {
       final d = dfi.rddata.value.getRange(p * w, (p + 1) * w).toBigInt();
       final mask = (BigInt.one << c.dataWidth) - BigInt.one;
       readBeats
-        ..add((d & mask).toInt())
-        ..add((d >> c.dataWidth & mask).toInt());
+        ..add(_word(d & mask))
+        ..add(_word(d >> c.dataWidth & mask));
     }
   }
 
@@ -754,7 +779,7 @@ class Ddr3DfiScript {
       final w = _wr[s];
       if (w != null) {
         wen |= 1 << p;
-        final pair = BigInt.from(w.$1) | BigInt.from(w.$2) << c.dataWidth;
+        final pair = _bits64(w.$1, c) | _bits64(w.$2, c) << c.dataWidth;
         wd |= pair << (2 * c.dataWidth * p);
         wm |= BigInt.from(w.$3 | w.$4 << c.lanes) << (2 * c.lanes * p);
       }

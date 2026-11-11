@@ -611,8 +611,11 @@ class Ddr3DeviceCore {
     _settleOdt(end);
   }
 
+  // A bench may give the data at the end of its burst, so the data is late
+  // only once the burst has passed.
   void _checkWrites(int cycle) {
-    if (_writes.isNotEmpty && _writes.first.due < cycle) {
+    final w = _writes.isEmpty ? null : _writes.first;
+    if (w != null && w.due + (w.bc4 ? 2 : 4) <= cycle) {
       _fail(
         'write data',
         cycle,

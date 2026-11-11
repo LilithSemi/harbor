@@ -225,6 +225,32 @@ void main() {
       expect(bench.violation?.detail, contains('dfi_rddata_en'));
     });
 
+    test('an MRS to both ranks when rank 1 is mirrored', () async {
+      const kc = HarborDdrConfig.kc705();
+      final clk = SimpleClockGenerator(10).clk;
+      final dfi = Ddr3Dfi(Ddr3DfiConfig.fromConfig(kc));
+      final device = Ddr3DeviceCore(
+        Ddr3DeviceGeometry.fromConfig(kc),
+        kc.timings,
+        ranks: 2,
+        powerUpResetCycles: 8,
+        resetToCkeCycles: 8,
+      )..mirrorOddRanks = true;
+      final c = kc.timings.clocks();
+      final s = Ddr3DfiScript(clk, dfi)
+        ..resetHighAt = 8
+        ..ckeHighAt = 16;
+      final cy = 16 + c.tXpr;
+      s.command(cy, Ddr3Cmd.mrs(2, encodeMr2(cwl: c.cwl)), rankMask: 3);
+      final bench = Ddr3DfiDeviceBench(clk, dfi, device);
+      await runUntil(
+        clk,
+        () => bench.violation != null || bench.slot > cy + 8,
+        maxCycles: cy ~/ 4 + 10,
+      );
+      expect(bench.violation?.detail, 'MRS to both mirrored ranks');
+    });
+
     test('a command while dfi_ctrlupd_req is high', () async {
       final b = _Setup();
       final n = b.ready ~/ 4 + 2;

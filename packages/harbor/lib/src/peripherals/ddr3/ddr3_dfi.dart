@@ -28,16 +28,20 @@ class Ddr3DfiConfig {
   /// The PHY has a write delay per lane (sel 0 and 1).
   final bool hasOdelay;
 
-  /// The PHY has a read delay per DQ bit, not only per lane.
+  /// The PHY has a read delay per DQ bit, not only per lane. Read training
+  /// steps each bit on its own only when this is set.
   final bool perBitRead;
 
-  /// The PHY has a write delay per DQ bit, not only per lane.
+  /// The PHY has a write delay per DQ bit, not only per lane. Write
+  /// training steps each bit on its own only when this is set.
   final bool perBitWrite;
 
   /// Steps of the read gate delay, 0 when the PHY has no gate delay.
   final int gateTaps;
 
   /// Phases from a WR command to its first `dfi_wrdata_en` phase, minus WL.
+  /// The PHY puts write data on the pins as it gets it, so a positive value
+  /// means the PHY delays the command group by this many slots.
   final int tphyWrlat;
 
   /// Most phases from the first `dfi_rddata_en` phase of a read to its first
@@ -202,11 +206,18 @@ const int ddr3DlyBitDqs = 9;
 /// `dfi_init_complete` when its clocks and delays are ready. The controller
 /// sends no command before that.
 ///
-/// Updates: the controller asks with `dfi_ctrlupd_req` when the bus is idle.
-/// The PHY may answer with `dfi_ctrlupd_ack`. The PHY asks with
-/// `dfi_phyupd_req`, and the controller answers with `dfi_phyupd_ack` in at
-/// most `tPhyupdResp` cycles. While either ack is high the controller sends
-/// no command and no data, and an ack stays high at most `tUpdMax` cycles.
+/// Updates: the controller raises `dfi_ctrlupd_req` only when no command,
+/// no write data and no read data is in flight: every read has its
+/// `dfi_rddata_valid` back. The bus stays idle for as long as the request is
+/// high. The controller holds the request at least 2 cycles. When the PHY
+/// answers with `dfi_ctrlupd_ack`, the request stays high until the ack
+/// falls, and the ack stays high at most `tUpdMax` cycles. With no ack the
+/// controller drops the request after its minimum hold. The PHY asks with
+/// `dfi_phyupd_req`. The controller drains the bus in the same way and then
+/// answers with `dfi_phyupd_ack` in at most `tPhyupdResp` cycles, and holds
+/// the ack until the request falls, at most `tUpdMax` cycles. While
+/// `dfi_ctrlupd_req` or `dfi_phyupd_ack` is high the controller sends no
+/// command and no data.
 ///
 /// Write leveling: `dfi_wrlvl_en` makes the PHY drive DQS for leveling. A
 /// one cycle `dfi_wrlvl_strobe` sends one DQS pulse. Later the PHY pulses
