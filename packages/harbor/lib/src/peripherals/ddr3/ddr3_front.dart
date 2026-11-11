@@ -276,12 +276,40 @@ class Ddr3Front extends Module {
       for (var k = 0; k < waists; k++) mux<Logic>(anyUp, ohUp[k], ohAll[k]),
     ];
     final anyV = valids.reduce((a, b) => a | b);
-    final picked = ddr3AndOr(oh, [for (final o in outs) o.popData]);
-    final selIdx = ddr3AndOr(oh, [
+    // The pick lands in a register, and the decode runs from it into the
+    // stage.
+    final preV = Logic(name: 'pre_v');
+    final preData = Logic(name: 'pre_data', width: entryW + pw);
+    final stageReady = Logic(name: 'stage_ready');
+    final take = (~preV | stageReady).named('arb_take');
+    final pickedNow = ddr3AndOr(oh, [for (final o in outs) o.popData]);
+    final selNow = ddr3AndOr(oh, [
       for (var k = 0; k < waists; k++) Const(k, width: pw),
     ]);
-    // Decode with the run time geometry before the stage register. Each
-    // column and row width the build allows is one mux leg.
+    Sequential(clk, [
+      If(
+        reset,
+        then: [preV < 0],
+        orElse: [
+          If(
+            take,
+            then: [
+              preV < anyV,
+              If(
+                anyV,
+                then: [
+                  preData < [pickedNow, selNow].rconcat(),
+                ],
+              ),
+            ],
+          ),
+        ],
+      ),
+    ]);
+    final picked = preData.getRange(0, entryW);
+    final selIdx = preData.getRange(entryW, entryW + pw);
+    // Decode with the run time geometry. Each column and row width the build
+    // allows is one mux leg.
     final pAddr = picked.getRange(3, 3 + ba);
     final bw = m.bankBits;
     final cMax = dfi.colWidth - 3;
@@ -327,12 +355,12 @@ class Ddr3Front extends Module {
       clk: clk,
       reset: reset,
       depth: 2,
-      pushValid: anyV,
+      pushValid: preV,
       pushData: [picked, selIdx, dRank.zeroExtend(rkw), dRow, dCol].rconcat(),
       popReady: stagePop,
     );
     for (var k = 0; k < waists; k++) {
-      outPop[k] <= anyV & stage.pushReady & oh[k];
+      outPop[k] <= anyV & take & oh[k];
     }
     Sequential(clk, [
       If(
@@ -357,24 +385,50 @@ class Ddr3Front extends Module {
     final hAddr = e.getRange(3, 3 + ba);
     final hIdx = e.getRange(3 + ba, 3 + ba + iw);
     var lo = entryW;
-    Logic take(int w) {
+    Logic field(int w) {
       final v = e.getRange(lo, lo + w);
       lo += w;
       return v;
     }
 
-    final hWaist = take(pw);
-    final hRank = take(rkw);
-    final hRow = take(rMax);
-    final hCol = take(cMax);
+    final hWaist = field(pw);
+    final hRank = field(rkw);
+    final hRow = field(rMax);
+    final hCol = field(cMax);
     stagePop <= stage.popValid & enqReady;
+    stageReady <= stage.pushReady;
+    // Events of a burst entering its bank land one cycle later from flops:
+    // WRESP release, the null slot free and the hold invalidation. They
+    // keep their order with each other, so the coherence proof holds with
+    // E_W one cycle after the stage pop.
+    final accQ = [for (var k = 0; k < waists; k++) Logic(name: 'acc_last_q$k')];
+    final nullFreeQ = Logic(name: 'null_free_q');
+    final nullSlotQ = Logic(name: 'null_slot_q', width: iw);
+    final invEnqQ = Logic(name: 'inv_enq_q');
+    final invEnqAddrQ = Logic(name: 'inv_enq_addr_q', width: ax);
+    Sequential(clk, [
+      If(
+        reset,
+        then: [for (final a in accQ) a < 0, nullFreeQ < 0, invEnqQ < 0],
+        orElse: [
+          for (var k = 0; k < waists; k++)
+            accQ[k] <
+                stagePop & hWrite & hLast & hWaist.eq(Const(k, width: pw)),
+          nullFreeQ <
+              stagePop & hWrite & hNull & hWaist.eq(Const(0, width: pw)),
+          nullSlotQ < hIdx,
+          invEnqQ < stagePop & hWrite & ~hNull,
+          invEnqAddrQ < hAddr.zeroExtend(ax),
+        ],
+      ),
+    ]);
     for (var k = 0; k < waists; k++) {
-      accLast[k] <= stagePop & hWrite & hLast & hWaist.eq(Const(k, width: pw));
+      accLast[k] <= accQ[k];
     }
-    nullFree <= stagePop & hWrite & hNull & hWaist.eq(Const(0, width: pw));
-    nullSlot <= hIdx;
-    invEnq <= stagePop & hWrite & ~hNull;
-    invEnqAddr <= hAddr.zeroExtend(ax);
+    nullFree <= nullFreeQ;
+    nullSlot <= nullSlotQ;
+    invEnq <= invEnqQ;
+    invEnqAddr <= invEnqAddrQ;
 
     addOutput('enq_valid') <= stage.popValid;
     addOutput('enq_null') <= hNull;
@@ -506,18 +560,53 @@ class Ddr3Front extends Module {
     // Beats this burst may take: to the burst end, and to the wrap bound for
     // WRAP. The request ends here when fewer beats are left.
     final xw = max(10, aw + 1);
-    final roomX = room.zeroExtend(xw);
-    var span = mux<Logic>(wrap, minOf(roomX, toWrap.zeroExtend(xw)), roomX);
-    span = mux<Logic>(
-      fixed | ~full,
-      Const(1, width: xw),
-      span,
-    ).named('${p}_rd_span');
-    final lastRd = left.zeroExtend(xw).lt(span).named('${p}_rd_last');
+    // The span of the current burst is a flop. A request sets it from its
+    // fields, and a step that leaves the request open recomputes it from the
+    // new cur in the next cycle, before the next step.
+    const spw = 6;
+    final spanQ = n('span_q', spw);
+    final spanV = n('span_v');
+    Logic spanOf(Logic a, Logic wm, Logic fx, Logic fl, Logic wr) {
+      final aw2 = min(a.width, 12);
+      final al = a.getRange(0, aw2);
+      final wml = wm.getRange(0, aw2);
+      final wiA = words == 1 ? Const(0, width: mw) : al.getRange(lw, lw + mw);
+      final roomA = Const(words, width: spw) - wiA.zeroExtend(spw);
+      final twA =
+          ((((~al & wml) >>> lw)
+                      .getRange(0, min(5, aw2 - lw))
+                      .zeroExtend(spw)) +
+                  1)
+              .named('${p}_span_wrap');
+      return mux<Logic>(
+        fx | ~fl,
+        Const(1, width: spw),
+        mux<Logic>(wr, minOf(roomA, twA), roomA),
+      );
+    }
+
+    final spanReq = spanOf(
+      w.reqAddr,
+      reqWrapEarly,
+      w.reqBurst.eq(0),
+      w.reqSize.gte(lw),
+      w.reqBurst.eq(2),
+    ).named('${p}_span_req');
+    final spanCur = spanOf(
+      cur,
+      wmask,
+      fixed,
+      full,
+      wrap,
+    ).named('${p}_span_cur');
+    final lastRd = left
+        .zeroExtend(xw)
+        .lt(spanQ.zeroExtend(xw))
+        .named('${p}_rd_last');
     final nrSmall = mux<Logic>(
       lastRd,
       (left.zeroExtend(xw) + 1).getRange(0, mw + 1),
-      span.getRange(0, mw + 1),
+      spanQ.getRange(0, mw + 1),
     ).named('${p}_rd_beats');
     // The address after a read step, without the beat count: the next burst
     // for INCR, the wrap bound or the next burst inside it for WRAP.
@@ -547,7 +636,9 @@ class Ddr3Front extends Module {
     // whether it is past the size, takes the kept burst, follows the read
     // out, or goes to DRAM, and pushes it then. So a step needs room for two
     // entries in the out FIFO.
-    final rdStep = (busy & ~isWr & robFree & outReady).named('${p}_rd_step');
+    final rdStep = (busy & ~isWr & robFree & outReady & spanV).named(
+      '${p}_rd_step',
+    );
     final aV = n('alloc_v');
     final aIdx = n('alloc_idx', rw);
     final aAddr = n('alloc_addr', ax);
@@ -842,12 +933,16 @@ class Ddr3Front extends Module {
 
     // Burst entries to the stage: write, null, last of a write, burst
     // address, slot.
-    outFifoPush <= (readOnly ? Const(0) : wrStep & wrClose) | toDram;
+    // Every read step pushes an entry, marked null when the burst needs no
+    // DRAM read, so the push does not wait on the hold and lead compares.
+    outFifoPush <= (readOnly ? Const(0) : wrStep & wrClose) | aV;
     outData <=
         mux<Logic>(
           aV,
           [
-            Const(0, width: 3),
+            Const(0),
+            ~toDram,
+            Const(0),
             aAddr.getRange(0, ba),
             aIdx.zeroExtend(iw),
           ].rconcat(),
@@ -890,10 +985,7 @@ class Ddr3Front extends Module {
     // A reorder entry is written one cycle after its step, from these
     // registers, so the step does not fan out to every entry.
     final aOh = ddr3Decode(aIdx, robN);
-    final aBad = aAddr
-        .zeroExtend(max(ax, limit.width))
-        .gte(limit.zeroExtend(max(ax, limit.width)))
-        .named('${p}_alloc_bad');
+    final aBad = n('alloc_bad');
     final hit = (aV & hValid & hAddr.eq(aAddr) & ~aBad).named('${p}_hold_hit');
     final follow = (aV & lValid & lAddr.eq(aAddr) & ~aBad & ~hit & ~leadFill)
         .named('${p}_follow');
@@ -905,6 +997,7 @@ class Ddr3Front extends Module {
         then: [
           aIdx < allocIdx,
           aAddr < bAddr,
+          aBad < bad,
           aStale < invHits(bAddr),
           aFirst < wi,
           aLast < (nrSmall - 1).getRange(0, mw),
@@ -1038,7 +1131,7 @@ class Ddr3Front extends Module {
                     advance(Const(1, width: 1)),
                     fullNext,
                   ),
-              left < (left - span.getRange(0, 9)),
+              left < (left - spanQ.zeroExtend(9)),
               If(lastRd, then: [busy < 0]),
             ]),
             ElseIf(wrStep, [
@@ -1047,6 +1140,20 @@ class Ddr3Front extends Module {
               errAcc < errAcc | bad,
               If(wrLast, then: [busy < 0]),
             ]),
+          ]),
+        ],
+      ),
+    ]);
+
+    Sequential(clk, [
+      If(
+        reset,
+        then: [spanV < 0, spanQ < 1],
+        orElse: [
+          If.block([
+            Iff(reqFire, [spanQ < spanReq, spanV < 1]),
+            ElseIf(rdStep & ~lastRd, [spanV < 0]),
+            ElseIf(~spanV, [spanQ < spanCur, spanV < 1]),
           ]),
         ],
       ),
