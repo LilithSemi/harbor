@@ -4,6 +4,7 @@
 library;
 
 import 'dart:collection';
+import 'dart:math';
 
 import 'package:harbor/src/peripherals/ddr3/ddr3_config.dart';
 import 'package:harbor/src/peripherals/ddr3/ddr3_jedec.dart';
@@ -169,6 +170,14 @@ class Ddr3ReadBurst {
   const Ddr3ReadBurst(this.cycle, this.rank, this.beats);
 }
 
+/// Write leveling feedback. [bit] is valid on DQ from [cycle], after tWLO.
+class Ddr3WlSample {
+  final int cycle;
+  final int bit;
+
+  const Ddr3WlSample(this.cycle, this.bit);
+}
+
 const int _never = -(1 << 50);
 
 int _max(int a, int b) => a > b ? a : b;
@@ -222,6 +231,9 @@ class _Rank {
   int refEpoch = 0;
   int refCredit = 0;
   bool refActive = false;
+  int srAt = _never;
+  final List<int> refTimes = [];
+  int initZqEnd = _never;
 
   int wlAt = _never;
 
@@ -229,6 +241,9 @@ class _Rank {
   int odtRiseAt = _never;
   int odtWrAt = _never;
   bool odtWrBl8 = false;
+
+  /// ODT pin changes in cycle order.
+  final List<(int, bool)> odtHist = [(_never, false)];
 
   final Map<int, int> laneSkew = {};
 
@@ -249,6 +264,16 @@ class _Rank {
   bool get writeLeveling => (mr[1] & 0x80) != 0;
   bool get qoff => (mr[1] & 0x1000) != 0;
   bool get mpr => (mr[3] & 4) != 0;
+  bool get rttNom => (mr[1] & 0x244) != 0;
+  bool get rttWr => (mr[2] & 0x600) != 0;
+
+  bool odtAt(int x) {
+    for (var i = odtHist.length - 1; i >= 0; i--) {
+      if (odtHist[i].$1 <= x) return odtHist[i].$2;
+    }
+    return false;
+  }
+
   bool get allIdle => banks.every((b) => b.openRow == null);
 }
 
@@ -269,6 +294,16 @@ class _Burst {
   final bool write;
 
   const _Burst(this.start, this.end, this.rank, this.write);
+}
+
+class _OdtNeed {
+  final int rank;
+  final int from;
+  final int to;
+  final bool high;
+  final String what;
+
+  const _OdtNeed(this.rank, this.from, this.to, this.high, this.what);
 }
 
 class _PendingWrite {
@@ -305,6 +340,20 @@ class Ddr3DeviceCore {
   /// RESET# high to CKE high, 500 us by default.
   final int resetToCkeCycles;
 
+  /// Speed bin of the part. It sets tXP and tWLO. Null uses the bin of the
+  /// operating clock.
+  final Ddr3SpeedBin? speedBin;
+
+  /// Idle clocks on the data bus between bursts of different ranks.
+  final int rankSwitchGap;
+
+  /// Checks the ODT pin. A bench without ODT pins turns this off.
+  final bool checkOdt;
+
+  /// Width of the band around a CK edge where write leveling feedback is
+  /// random.
+  final int wlJitterPs;
+
   /// Read bursts in the order they appear on the bus.
   final Queue<Ddr3ReadBurst> readData = Queue();
 
@@ -312,6 +361,10 @@ class Ddr3DeviceCore {
   final Map<int, int> _mem = {};
   final Queue<_PendingWrite> _writes = Queue();
   final List<_Burst> _bursts = [];
+  final List<_OdtNeed> _odtNeeds = [];
+  final Random _rand;
+  int _busCycle = _never;
+  Ddr3Cmd? _busCmd;
 
   bool _resetLow = true;
   bool _powerUp = true;
@@ -326,7 +379,13 @@ class Ddr3DeviceCore {
     this.ranks = 1,
     int? powerUpResetCycles,
     int? resetToCkeCycles,
+    this.speedBin,
+    this.rankSwitchGap = 2,
+    this.checkOdt = true,
+    this.wlJitterPs = 0,
+    int wlSeed = 1,
   }) : c = timings.clocks(),
+       _rand = Random(wlSeed),
        powerUpResetCycles =
            powerUpResetCycles ?? _ceilDiv(200000000, timings.tCk),
        resetToCkeCycles = resetToCkeCycles ?? _ceilDiv(500000000, timings.tCk) {
@@ -338,8 +397,15 @@ class Ddr3DeviceCore {
 
   static int _ceilDiv(int a, int b) => (a + b - 1) ~/ b;
 
+  int get _rate =>
+      speedBin?.dataRate ??
+      (timings.tCk < 1500 ? 1600 : (timings.tCk < 1875 ? 1333 : 1066));
+
   /// Power-down exit to any command (JESD79-3F Table 68).
-  int get tXp => _max(3, _ceilDiv(timings.tCk >= 1875 ? 7500 : 6000, c.tCk));
+  int get tXp => _max(3, _ceilDiv(_rate >= 1333 ? 6000 : 7500, c.tCk));
+
+  /// Write leveling output delay, maximum (JESD79-3F Table 68).
+  int get tWlo => _ceilDiv(_rate >= 1600 ? 7500 : 9000, c.tCk);
 
   /// Slow-exit precharge power-down to a command that needs the DLL.
   int get tXpdll => _max(10, _ceilDiv(24000, c.tCk));
@@ -389,6 +455,7 @@ class Ddr3DeviceCore {
     _ranks = List.generate(ranks, (_) => _Rank(geo.banks));
     _writes.clear();
     _bursts.clear();
+    _odtNeeds.clear();
   }
 
   /// RESET# high. Power up needs 200 us low, a later reset 100 ns
@@ -414,10 +481,26 @@ class Ddr3DeviceCore {
     _ckeAt = cycle;
   }
 
-  /// ODT pin of [rank]. Checks ODTH4 and ODTH8 when ODT goes low.
+  bool _inInit(_Rank r, int cycle) =>
+      _ckeAt != null && (r.initStep < 5 || cycle < r.initZqEnd);
+
+  /// ODT pin of [rank]. ODT stays static during init, low in self refresh,
+  /// and meets ODTH4 and ODTH8 (JESD79-3F 3.3.1, Table 68).
   void odt(int cycle, bool high, {int rank = 0}) {
+    _settleOdt(cycle);
     final r = _ranks[rank];
     if (high == r.odtHigh) return;
+    if (!checkOdt) {
+      _setOdt(r, cycle, high);
+      return;
+    }
+    _need(!_inInit(r, cycle), 'ODT', cycle, 'ODT changes during init');
+    _need(
+      !high || r.power != _Power.selfRefresh,
+      'ODT',
+      cycle,
+      'ODT high in self refresh',
+    );
     if (high) {
       r.odtRiseAt = cycle;
       r.odtWrAt = _never;
@@ -432,24 +515,68 @@ class Ddr3DeviceCore {
         'ODT low ${cycle - r.odtWrAt} after WR, need $need',
       );
     }
+    _setOdt(r, cycle, high);
+  }
+
+  void _setOdt(_Rank r, int cycle, bool high) {
+    if (high) r.odtRiseAt = cycle;
+    if (r.odtHist.last.$1 == cycle) r.odtHist.removeLast();
+    r.odtHist.add((cycle, high));
+    if (r.odtHist.length > 64) r.odtHist.removeAt(0);
     r.odtHigh = high;
   }
 
+  /// Checks ODT windows that end at or before [cycle].
+  void _settleOdt(int cycle) {
+    for (final n in _odtNeeds.where((n) => n.to <= cycle).toList()) {
+      _odtNeeds.remove(n);
+      final r = _ranks[n.rank];
+      for (var x = n.from; x < n.to; x++) {
+        _need(
+          r.odtAt(x) == n.high,
+          'ODT',
+          x,
+          'ODT ${n.high ? 'low' : 'high'} at $x for ${n.what}',
+        );
+      }
+    }
+  }
+
   /// DQ feedback in write leveling mode: CK as sampled by the DQS rising edge
-  /// of [lane] launched [dqsDelayPs] after a CK rising edge.
-  int writeLevelSample(int cycle, int lane, int dqsDelayPs, {int rank = 0}) {
+  /// of [lane] launched [dqsDelayPs] after a CK rising edge. Inside
+  /// [wlJitterPs] around a CK edge the bit is random.
+  Ddr3WlSample writeLevelSample(
+    int cycle,
+    int lane,
+    int dqsDelayPs, {
+    int rank = 0,
+  }) {
+    _settleOdt(cycle);
     final r = _ranks[rank];
     _need(r.writeLeveling, 'write leveling', cycle, 'MR1 A7 is 0');
     _need(!r.qoff, 'write leveling', cycle, 'outputs off (MR1 A12)');
     _need(lane < geo.lanes, 'address', cycle, 'lane $lane');
     // tWLMRD is 40 nCK (JESD79-3F Table 68).
     _need(cycle >= r.wlAt + 40, 'tWLMRD', cycle, 'DQS < 40 after MRS');
+    // DQS termination needs ODT high when Rtt_Nom is set (JESD79-3F 4.8.1).
+    _need(
+      !checkOdt || !r.rttNom || r.odtAt(cycle),
+      'ODT',
+      cycle,
+      'ODT low in write leveling',
+    );
     final phase = (dqsDelayPs - (r.laneSkew[lane] ?? 0)) % c.tCk;
-    return phase < c.tCk / 2 ? 1 : 0;
+    final half = c.tCk ~/ 2;
+    final edge = [phase, (phase - half).abs(), c.tCk - phase].reduce(min);
+    final bit = edge * 2 < wlJitterPs
+        ? _rand.nextInt(2)
+        : (phase < half ? 1 : 0);
+    return Ddr3WlSample(cycle + tWlo, bit);
   }
 
   /// Checks refresh debt and missing write data at [cycle].
   void checkAt(int cycle) {
+    _settleOdt(cycle);
     _checkWrites(cycle);
     for (var i = 0; i < ranks; i++) {
       _checkRefreshDebt(_ranks[i], cycle);
@@ -469,16 +596,32 @@ class Ddr3DeviceCore {
   int _refDue(_Rank r, int cycle) =>
       cycle < r.refEpoch ? 0 : (cycle - r.refEpoch) ~/ c.tRefi;
 
-  // At most 8 REF postponed and 8 pulled in (JESD79-3F 4.15).
+  // At most 8 REF postponed, so the next REF is due 9 x tREFI after the
+  // regular slot of the last one (JESD79-3F 4.15).
   void _checkRefreshDebt(_Rank r, int cycle) {
     if (!r.refActive || r.power == _Power.selfRefresh) return;
-    final late = _refDue(r, cycle) - r.refCredit;
-    _need(late <= 8, 'tREFI', cycle, '$late refreshes postponed');
+    final limit = r.refEpoch + (r.refCredit + 9) * c.tRefi;
+    _need(cycle <= limit, 'tREFI', cycle, 'REF was due by $limit');
+  }
+
+  void _needBusIdle(int cycle, Ddr3Cmd cmd) {
+    for (final b in _bursts) {
+      _need(
+        b.rank != cmd.rank || b.end <= cycle,
+        'burst in flight',
+        cycle,
+        '$cmd before the burst ending ${b.end}',
+      );
+    }
+    for (final w in _writes) {
+      _need(w.rank != cmd.rank, 'burst in flight', cycle, '$cmd, WR pending');
+    }
   }
 
   /// Write data for the oldest pending WR. [beats] has 8 or 4 (BC4) words,
   /// [masks] one DM value per beat, bit l set keeps byte lane l unchanged.
   void writeData(int cycle, List<int> beats, List<int> masks) {
+    _settleOdt(cycle);
     _need(_writes.isNotEmpty, 'write data', cycle, 'no WR pending');
     final w = _writes.first;
     _need(
@@ -523,6 +666,15 @@ class Ddr3DeviceCore {
       cycle,
       '$cmd after cycle $_lastCycle',
     );
+    // Ranks share CA, so one cycle carries one command, maybe to many ranks.
+    final prev = _busCmd;
+    _need(
+      cycle != _busCycle || prev == null || _sameCa(prev, cmd),
+      'command bus',
+      cycle,
+      '$cmd and $prev in one cycle',
+    );
+    _settleOdt(cycle);
     _checkAddress(cycle, cmd);
     final cke = _ckeAt;
     _need(!_resetLow && cke != null, 'reset', cycle, '$cmd in reset');
@@ -554,9 +706,18 @@ class Ddr3DeviceCore {
         r.pdenAt = _max(r.pdenAt, cycle + 1);
       case Ddr3Op.ref:
         _needIdle(cycle, cmd, r);
-        final pulled = r.refCredit + 1 - _refDue(r, cycle);
-        _need(pulled <= 8, 'tREFI', cycle, '$pulled refreshes pulled in');
-        r.refCredit++;
+        _needBusIdle(cycle, cmd);
+        final t = r.refTimes;
+        _need(
+          t.length < 16 || cycle - t[t.length - 16] >= 2 * c.tRefi,
+          'tREFI',
+          cycle,
+          'more than 16 REF in 2 x tREFI',
+        );
+        // A 9th pulled-in REF is legal but earns no credit (JESD79-3F 4.15).
+        if (r.refCredit + 1 - _refDue(r, cycle) <= 8) r.refCredit++;
+        t.add(cycle);
+        if (t.length > 16) t.removeAt(0);
         r.refUntil = cycle + c.tRfc;
         r.pdenAt = _max(r.pdenAt, cycle + 1);
       case Ddr3Op.mrs:
@@ -571,6 +732,7 @@ class Ddr3DeviceCore {
           r.zqRule = 'tZQinit';
           r.zqInitDone = true;
           r.initStep = 5;
+          r.initZqEnd = r.zqUntil;
           r.refActive = true;
           r.refEpoch = r.zqUntil;
           r.refCredit = 0;
@@ -597,21 +759,28 @@ class Ddr3DeviceCore {
         if (r.slowExit) _dll(r, cycle + tXpdll, 'tXPDLL');
       case Ddr3Op.sre:
         _needIdle(cycle, cmd, r);
+        _needBusIdle(cycle, cmd);
+        _need(
+          !checkOdt || !r.odtAt(cycle),
+          'ODT',
+          cycle,
+          'ODT high at self refresh entry',
+        );
         _need(
           cycle >= r.powerExitAt + c.tCke,
           'tCKE',
           cycle,
           'CKE high < tCKE',
         );
-        // The REF balance holds during self refresh (JESD79-3F 4.15).
-        r.refCredit -= _refDue(r, cycle);
+        r.srAt = cycle;
         r.power = _Power.selfRefresh;
         r.powerAt = cycle;
       case Ddr3Op.srx:
         _need(cycle >= r.powerAt + tCkesr, 'tCKESR', cycle, 'CKE low < tCKESR');
         r.power = _Power.active;
         r.powerExitAt = cycle;
-        r.refEpoch = cycle;
+        // The REF balance holds during self refresh (JESD79-3F 4.15).
+        r.refEpoch += cycle - r.srAt;
         r.xsUntil = cycle + c.tXs;
         _dll(r, cycle + c.tDllk, 'tDLLK');
       case Ddr3Op.nop || Ddr3Op.des:
@@ -619,7 +788,16 @@ class Ddr3DeviceCore {
     }
     r.lastCmdAt = cycle;
     _lastCycle = cycle;
+    _busCycle = cycle;
+    _busCmd = cmd;
   }
+
+  static bool _sameCa(Ddr3Cmd a, Ddr3Cmd b) =>
+      a.op == b.op &&
+      a.bank == b.bank &&
+      a.row == b.row &&
+      a.col == b.col &&
+      a.bc4 == b.bc4;
 
   void _dll(_Rank r, int at, String rule) {
     if (at > r.dllReadyAt) {
@@ -747,21 +925,18 @@ class Ddr3DeviceCore {
   void _checkBus(int cycle, Ddr3Cmd cmd, int start, int end) {
     _bursts.removeWhere((b) => b.end < cycle - 64);
     for (final b in _bursts) {
+      final same = b.rank == cmd.rank;
+      var gap = same ? 0 : rankSwitchGap;
       // JESD79-3F 4.13: RD to WR is RL + tCCD + 2 - WL for BL8 and
       // RL + tCCD/2 + 2 - WL for BC4, so write data starts 2 after the read.
-      if (cmd.isWrite && !b.write) {
-        _need(
-          start >= b.end + 2,
-          'RD to WR',
-          cycle,
-          '$cmd data at $start, read ends ${b.end}',
-        );
-      }
+      final rdToWr = cmd.isWrite && !b.write;
+      if (rdToWr) gap = _max(gap, 2);
+      final rule = same ? (rdToWr ? 'RD to WR' : 'data bus') : 'rank switch';
       _need(
-        start >= b.end || end <= b.start,
-        'data bus',
+        start >= b.end + gap || (!rdToWr && end + gap <= b.start),
+        rule,
         cycle,
-        '$cmd data $start..$end overlaps ${b.start}..${b.end}',
+        '$cmd data $start..$end, other burst ${b.start}..${b.end}',
       );
     }
     _bursts.add(_Burst(start, end, cmd.rank, cmd.isWrite));
@@ -818,6 +993,13 @@ class Ddr3DeviceCore {
         );
       }
     }
+    // Rtt_Nom off from the preamble to the postamble. ODTLoff is WL - 2.
+    if (checkOdt && r.rttNom) {
+      final end = start + n ~/ 2;
+      _odtNeeds.add(
+        _OdtNeed(cmd.rank, start + 1 - r.wl, end + 3 - r.wl, false, '$cmd'),
+      );
+    }
     readData.add(Ddr3ReadBurst(start, cmd.rank, beats));
   }
 
@@ -838,6 +1020,13 @@ class Ddr3DeviceCore {
     if (r.odtHigh) {
       r.odtWrAt = cycle;
       r.odtWrBl8 = !bc4;
+    }
+    // Rtt on from the preamble through the burst. ODTLon is WL - 2, so the
+    // pin is high from WR + 1 (JESD79-3F 5.2).
+    if (checkOdt && (r.rttNom || r.rttWr)) {
+      _odtNeeds.add(
+        _OdtNeed(cmd.rank, cycle + 1, cycle + (bc4 ? 2 : 4) + 2, true, '$cmd'),
+      );
     }
     if (cmd.op == Ddr3Op.wra) {
       r.pdenAt = _max(r.pdenAt, end + r.wrClocks + 1);
@@ -897,7 +1086,15 @@ class Ddr3DeviceCore {
         _need(((v >> 3) & 3) != 3, 'mode register', cycle, 'MR1 AL code 3');
         if (r.initStep < 5) {
           _need((v & 1) == 0, 'init order', cycle, 'MR1 with DLL off');
+          // ODT is held low in init when Rtt_Nom is used (JESD79-3F 3.3.1).
+          _need(
+            !checkOdt || (v & 0x244) == 0 || !r.odtAt(cycle),
+            'ODT',
+            cycle,
+            'Rtt_Nom set with ODT high in init',
+          );
         }
+        _need((v & 1) == 0, 'unsupported mode', cycle, 'DLL-off mode');
         if ((v & 0x80) != 0 && !r.writeLeveling) r.wlAt = cycle;
       case 2:
         final cwl = ((v >> 3) & 7) + 5;

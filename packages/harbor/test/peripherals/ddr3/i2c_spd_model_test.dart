@@ -23,18 +23,27 @@ List<int> _image() {
 /// Bit-banged open-drain master. A 1 on a `low` line pulls the bus low.
 class _Master {
   final Logic clk;
+
+  /// Clocks per bus phase.
+  final int steps;
   final Logic sclLow = Logic(name: 'm_scl_low');
   final Logic sdaLow = Logic(name: 'm_sda_low');
   final Logic scl = Logic(name: 'scl');
   final Logic sda = Logic(name: 'sda');
 
-  _Master(this.clk) {
+  _Master(this.clk, this.steps) {
     scl <= ~sclLow;
+  }
+
+  Future<void> _wait() async {
+    for (var i = 0; i < steps; i++) {
+      await clk.nextPosedge;
+    }
   }
 
   Future<void> _step(Logic line, int low) async {
     line.inject(low);
-    await clk.nextPosedge;
+    await _wait();
   }
 
   Future<void> start() async {
@@ -42,6 +51,13 @@ class _Master {
     await _step(sclLow, 0);
     await _step(sdaLow, 1);
     await _step(sclLow, 1);
+  }
+
+  /// One SCL pulse with a one-phase low period.
+  Future<void> sclPulseShortLow() async {
+    await _step(sclLow, 0);
+    await _step(sclLow, 1);
+    await _step(sclLow, 0);
   }
 
   Future<void> stop() async {
@@ -68,6 +84,7 @@ class _Master {
     await _step(sdaLow, 0);
     var v = 0;
     for (var i = 0; i < 8; i++) {
+      if (i > 0) await _wait();
       await _step(sclLow, 0);
       v = (v << 1) | sda.value.toInt();
       await _step(sclLow, 1);
@@ -119,13 +136,21 @@ class _Master {
   }
 }
 
+/// One clock is 10 time units. With the default 100 ns per unit a clock is
+/// 1 us.
 class _Bench {
   final clk = SimpleClockGenerator(10).clk;
   final muxResetN = Logic(name: 'mux_reset_n');
-  late final _Master m = _Master(clk);
+  late final _Master m;
   late final I2cSpdModel model;
 
-  _Bench(I2cSpdMode mode) {
+  _Bench(
+    I2cSpdMode mode, {
+    I2cSpeed speed = I2cSpeed.fast,
+    int steps = 1,
+    int nsPerUnit = 100,
+  }) {
+    m = _Master(clk, steps);
     model = I2cSpdModel(
       scl: m.scl,
       sda: m.sda,
@@ -135,6 +160,8 @@ class _Bench {
       spdAddr: _spd.spd!.i2cAddr,
       muxChannel: _spd.spd!.muxChannel!,
       mode: mode,
+      speed: speed,
+      nsPerUnit: nsPerUnit,
     );
     m.sda <= ~(m.sdaLow | model.sdaLow);
     m.sclLow.put(0);
@@ -143,11 +170,14 @@ class _Bench {
   }
 
   Future<void> run(Future<void> Function() body) async {
-    Simulator.setMaxSimTime(2000000);
-    unawaited(Simulator.run());
-    await clk.nextPosedge;
-    await body();
-    await Simulator.endSimulation();
+    Simulator.setMaxSimTime(20000000);
+    final sim = Simulator.run();
+    unawaited(() async {
+      await clk.nextPosedge;
+      await body();
+      await Simulator.endSimulation();
+    }());
+    await sim;
   }
 }
 
@@ -220,6 +250,57 @@ void main() {
     final info = Ddr3SpdInfo.decode(got!);
     expect(info.isDdr3, isTrue);
     expect(info.crcOk, isFalse);
+  });
+
+  test('standard mode master at 5 us per phase reads the image', () async {
+    final b = _Bench(I2cSpdMode.good, speed: I2cSpeed.standard, steps: 5);
+    List<int>? got;
+    await b.run(() async {
+      await b.m.setMux(channelBit());
+      got = await b.m.readSpd(0, 4);
+    });
+    expect(got, _image().sublist(0, 4));
+  });
+
+  Matcher timing(String rule) =>
+      throwsA(isA<I2cTimingViolation>().having((v) => v.rule, 'rule', rule));
+
+  test('a 1 us master is too fast for standard mode', () async {
+    final b = _Bench(I2cSpdMode.good, speed: I2cSpeed.standard);
+    await expectLater(b.run(() => b.m.setMux(channelBit())), timing('tHD;STA'));
+  });
+
+  test('a 0.5 us master is too fast for fast mode', () async {
+    final b = _Bench(I2cSpdMode.good, nsPerUnit: 50);
+    await expectLater(b.run(() => b.m.setMux(channelBit())), timing('tHD;STA'));
+  });
+
+  test('tLOW in fast mode', () async {
+    // 0.7 us phases: every high and setup time holds, the 1.4 us low
+    // period passes, a 0.7 us low period fails.
+    final b = _Bench(I2cSpdMode.good, nsPerUnit: 70);
+    await b.run(() => b.m.setMux(channelBit()));
+    await Simulator.reset();
+    final f = _Bench(I2cSpdMode.good, nsPerUnit: 70);
+    await expectLater(
+      f.run(() async {
+        await f.m.start();
+        await f.m.sclPulseShortLow();
+      }),
+      timing('tLOW'),
+    );
+  });
+
+  test('X on SDA from the master fails', () async {
+    final b = _Bench(I2cSpdMode.good);
+    await expectLater(
+      b.run(() async {
+        await b.m.start();
+        b.m.sdaLow.inject(LogicValue.x);
+        await b.clk.nextPosedge;
+      }),
+      timing('X on SDA'),
+    );
   });
 
   test('mux reset closes the channel and hides the mux', () async {

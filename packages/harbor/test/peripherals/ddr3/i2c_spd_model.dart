@@ -1,6 +1,6 @@
-/// I2C bus model for tests: a PCA9548 style 8-channel mux and a DDR3 SPD
-/// EEPROM on one of its channels. It listens to the bus lines in simulation
-/// and pulls SDA low through [I2cSpdModel.sdaLow].
+/// I2C bus model for tests: a PCA9548A style 8-channel mux and a DDR3 SPD
+/// EEPROM on one of its channels. It listens to the bus lines in simulation,
+/// pulls SDA low through [I2cSpdModel.sdaLow] and checks the master timing.
 library;
 
 import 'package:rohd/rohd.dart';
@@ -16,13 +16,57 @@ enum I2cSpdMode {
   badCrc,
 }
 
+/// Minimum bus times in ns (UM10204 Table 10, PCA9548A data sheet).
+enum I2cSpeed {
+  /// 100 kHz.
+  standard(4700, 4000, 4700, 4000, 4000, 4700, 250, 0),
+
+  /// 400 kHz.
+  fast(1300, 600, 600, 600, 600, 1300, 100, 0);
+
+  const I2cSpeed(
+    this.tLow,
+    this.tHigh,
+    this.tSuSta,
+    this.tHdSta,
+    this.tSuSto,
+    this.tBuf,
+    this.tSuDat,
+    this.tHdDat,
+  );
+
+  final int tLow;
+  final int tHigh;
+  final int tSuSta;
+  final int tHdSta;
+  final int tSuSto;
+  final int tBuf;
+  final int tSuDat;
+  final int tHdDat;
+}
+
+/// The master broke a bus timing rule or drove X or Z.
+class I2cTimingViolation implements Exception {
+  final String rule;
+
+  /// Simulation time in ns.
+  final int timeNs;
+  final String detail;
+
+  const I2cTimingViolation(this.rule, this.timeNs, this.detail);
+
+  @override
+  String toString() => 'I2cTimingViolation($rule at $timeNs ns: $detail)';
+}
+
 enum _State { idle, addr, addrAck, rx, rxAck, tx, txAck }
 
 enum _Target { none, mux, spd }
 
 /// Open drain: the bench resolves `sda` as the wired-AND of the master and
 /// [sdaLow], for example `sda <= ~(masterSdaLow | model.sdaLow)`. The model
-/// does not stretch SCL.
+/// does not stretch SCL. A violation goes to [Simulator.throwException], so
+/// [Simulator.run] throws it when the tick ends.
 class I2cSpdModel {
   final Logic scl;
   final Logic sda;
@@ -37,6 +81,13 @@ class I2cSpdModel {
   /// Mux channel that carries the EEPROM.
   final int muxChannel;
   final I2cSpdMode mode;
+  final I2cSpeed speed;
+
+  /// Length of one simulation time unit in ns.
+  final int nsPerUnit;
+
+  /// Every violation seen.
+  final List<I2cTimingViolation> violations = [];
 
   /// High pulls SDA low.
   final Logic sdaLow = Logic(name: 'spd_model_sda_low');
@@ -55,6 +106,16 @@ class I2cSpdModel {
   int _shift = 0;
   int _tx = 0;
 
+  bool _sclSeen = false;
+  bool _sdaSeen = false;
+  bool _selfDrive = false;
+  bool _startInHigh = false;
+  int? _sclRise;
+  int? _sclFall;
+  int? _sdaChange;
+  int? _start;
+  int? _stop;
+
   I2cSpdModel({
     required this.scl,
     required this.sda,
@@ -64,6 +125,8 @@ class I2cSpdModel {
     this.spdAddr = 0x50,
     required this.muxChannel,
     this.mode = I2cSpdMode.good,
+    this.speed = I2cSpeed.standard,
+    this.nsPerUnit = 1,
   }) : _image = List<int>.generate(
          256,
          (i) => i < image.length ? image[i] & 0xFF : 0xFF,
@@ -90,7 +153,25 @@ class I2cSpdModel {
 
   static int? _bit(LogicValue v) => v.isValid ? v.toInt() : null;
 
-  void _drive(bool low) => sdaLow.put(low ? 1 : 0);
+  int get _now => Simulator.time * nsPerUnit;
+
+  void _violate(String rule, String detail) {
+    final v = I2cTimingViolation(rule, _now, detail);
+    violations.add(v);
+    Simulator.throwException(v, StackTrace.current);
+  }
+
+  void _min(String rule, int? since, int need) {
+    if (since == null) return;
+    final got = _now - since;
+    if (got < need) _violate(rule, '$got ns, need $need ns');
+  }
+
+  void _drive(bool low) {
+    _selfDrive = true;
+    sdaLow.put(low ? 1 : 0);
+    _selfDrive = false;
+  }
 
   void _idle() {
     _state = _State.idle;
@@ -99,16 +180,32 @@ class I2cSpdModel {
   }
 
   void _onSda(LogicValueChanged a) {
-    if (_bit(scl.value) != 1) return;
     final was = _bit(a.previousValue);
     final now = _bit(a.newValue);
+    if (now == null) {
+      if (_sdaSeen) _violate('X on SDA', 'SDA is ${a.newValue}');
+      return;
+    }
+    _sdaSeen = true;
+    if (_selfDrive || was == null) return;
+    if (_bit(scl.value) != 1) {
+      _min('tHD;DAT', _sclFall, speed.tHdDat);
+      _sdaChange = _now;
+      return;
+    }
     if (was == 1 && now == 0) {
+      _min('tBUF', _stop, speed.tBuf);
+      _min('tSU;STA', _sclRise, speed.tSuSta);
+      _start = _now;
+      _startInHigh = true;
       _state = _State.addr;
       _target = _Target.none;
       _bits = 0;
       _shift = 0;
       _drive(false);
     } else if (was == 0 && now == 1) {
+      _min('tSU;STO', _sclRise, speed.tSuSto);
+      _stop = _now;
       // A new mux setting connects after STOP.
       final p = _pendingControl;
       if (p != null && !_inReset) _control = p;
@@ -120,9 +217,25 @@ class I2cSpdModel {
   void _onScl(LogicValueChanged a) {
     final was = _bit(a.previousValue);
     final now = _bit(a.newValue);
+    if (now == null) {
+      if (_sclSeen) _violate('X on SCL', 'SCL is ${a.newValue}');
+      return;
+    }
+    _sclSeen = true;
     if (was == 0 && now == 1) {
+      _min('tLOW', _sclFall, speed.tLow);
+      final d = _sdaChange;
+      final f = _sclFall;
+      if (d != null && f != null && d >= f) {
+        _min('tSU;DAT', d, speed.tSuDat);
+      }
+      _sclRise = _now;
       _rise();
     } else if (was == 1 && now == 0) {
+      _min('tHIGH', _sclRise, speed.tHigh);
+      if (_startInHigh) _min('tHD;STA', _start, speed.tHdSta);
+      _startInHigh = false;
+      _sclFall = _now;
       _fall();
     }
   }
