@@ -20,11 +20,13 @@ class _Bench {
   final value = Logic(width: Ddr3Timers.valueWidth);
   late final Ddr3Timers t;
 
-  Future<void> boot() async {
+  Future<void> boot({Ddr3Geometry? geometry, Ddr3Geometry? max}) async {
     t = Ddr3Timers(
       clk,
       reset,
       preset: _preset,
+      geometry: geometry,
+      maxGeometry: max,
       start: start,
       load: load,
       loadIndex: index,
@@ -65,6 +67,36 @@ class _Bench {
 void main() {
   tearDown(() async {
     await Simulator.reset();
+  });
+
+  test('geometry presets at reset and loads in range before start', () async {
+    final b = _Bench();
+    await b.boot(
+      geometry: const Ddr3Geometry(
+        colWidth: 11,
+        rowWidth: 16,
+        ranks: 2,
+        sizeMb: 16384,
+      ),
+    );
+    int geo(Ddr3GeomField g) => b.t.geo(g).value.toInt();
+    Future<void> load(Ddr3GeomField g, int v) =>
+        b.write(Ddr3TimerField.cl, v, rawIndex: g.loadIndex);
+    expect(geo(Ddr3GeomField.colWidth), 11);
+    expect(geo(Ddr3GeomField.sizeMb), 16384);
+    await load(Ddr3GeomField.colWidth, 10);
+    await load(Ddr3GeomField.rowWidth, 14);
+    await load(Ddr3GeomField.ranks, 1);
+    await load(Ddr3GeomField.sizeMb, 1024);
+    expect(b.err, isFalse);
+    expect(geo(Ddr3GeomField.colWidth), 10);
+    expect(geo(Ddr3GeomField.rowWidth), 14);
+    expect(geo(Ddr3GeomField.ranks), 1);
+    expect(geo(Ddr3GeomField.sizeMb), 1024);
+    await load(Ddr3GeomField.colWidth, 12);
+    expect(b.err, isTrue);
+    expect(geo(Ddr3GeomField.colWidth), 10);
+    await b.end();
   });
 
   test('widths hold the largest SPD or JEDEC value at 938 ps', () {

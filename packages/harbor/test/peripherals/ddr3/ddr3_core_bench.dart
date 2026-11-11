@@ -20,6 +20,7 @@ import 'package:harbor/src/peripherals/ddr3/ddr3_controller.dart';
 import 'package:harbor/src/peripherals/ddr3/ddr3_dfi.dart';
 import 'package:harbor/src/peripherals/ddr3/ddr3_front.dart';
 import 'package:harbor/src/peripherals/ddr3/ddr3_scheduler.dart';
+import 'package:harbor/src/peripherals/ddr3/ddr3_timers.dart';
 import 'package:rohd/rohd.dart';
 import 'package:rohd_bridge/rohd_bridge.dart';
 
@@ -48,6 +49,13 @@ class Ddr3CoreSetup {
   final Ddr3SchedConfig sched;
   final Ddr3FrontConfig front;
   final Set<int> phyupdAt;
+  final bool phyupdStuck;
+
+  /// Run time geometry at reset. Null uses [config] and [size].
+  final Ddr3Geometry? geometry;
+
+  /// Device geometry of the model. Null uses [config].
+  final Ddr3DeviceGeometry? device;
 
   const Ddr3CoreSetup(
     this.name, {
@@ -67,9 +75,22 @@ class Ddr3CoreSetup {
     this.sched = const Ddr3SchedConfig(),
     this.front = const Ddr3FrontConfig(),
     this.phyupdAt = const {},
+    this.phyupdStuck = false,
+    this.geometry,
+    this.device,
   });
 
-  int get size => sizeBytes ?? config.size;
+  int get size =>
+      geometry != null ? geometry!.sizeMb << 20 : sizeBytes ?? config.size;
+
+  Ddr3Geometry get geo =>
+      geometry ??
+      Ddr3Geometry(
+        colWidth: config.colWidth,
+        rowWidth: config.rowWidth,
+        ranks: config.ranks,
+        sizeMb: size >> 20,
+      );
 
   Ddr3Timings get timings => config.timings.copyWith(tRefi: tRefiPs);
 
@@ -169,7 +190,7 @@ class Ddr3CoreTop extends BridgeModule {
       waists: downs,
       preset: t.timings.clocks(),
       tCkPs: t.config.tCkPs,
-      sizeBytes: t.size,
+      geometry: t.geo,
       fastInit: true,
       rttNom: t.rttNom,
       rttWr: t.rttWr,
@@ -183,6 +204,8 @@ class Ddr3CoreTop extends BridgeModule {
       'queue_count',
       'sched_err',
       'sched_err_cause',
+      'mode_write',
+      'urgent',
     ]) {
       addOutput(n, width: ctrl.output(n).width) <= ctrl.output(n);
     }
@@ -220,24 +243,39 @@ class Ddr3CoreRun {
     Ddr3CoreSetup t, {
     int seed = 1,
     int ageCap = 255,
+    double idle = 0.1,
+    double stall = 0.3,
   }) async {
     final dfi = Ddr3Dfi(t.dfi);
     final top = Ddr3CoreTop(t, dfi);
     final clk = SimpleClockGenerator(10).clk;
     final s = Sim(top, clk: clk);
     final device = Ddr3DeviceCore(
-      Ddr3DeviceGeometry.fromConfig(t.config),
+      t.device ?? Ddr3DeviceGeometry.fromConfig(t.config),
       t.timings,
       ranks: t.config.ranks,
       powerUpResetCycles: 64,
       resetToCkeCycles: 64,
       sharedZq: true,
     )..mirrorOddRanks = t.mirror;
-    final bench = Ddr3DfiDeviceBench(clk, dfi, device, phyupdAt: t.phyupdAt);
+    final bench = Ddr3DfiDeviceBench(
+      clk,
+      dfi,
+      device,
+      phyupdAt: t.phyupdAt,
+      phyupdStuck: t.phyupdStuck,
+    );
     final run = Ddr3CoreRun._(t, s, bench, device, Random(seed));
     run.req = [
       for (var k = 0; k < t.readChannels; k++)
-        WaistRequester(s, 'up$k', run.rng, errors: run.errors, idle: 0.1),
+        WaistRequester(
+          s,
+          'up$k',
+          run.rng,
+          errors: run.errors,
+          idle: idle,
+          stall: stall,
+        ),
     ];
     s.onFall(() {
       s.set('start', 1);
@@ -293,6 +331,9 @@ class Ddr3CoreRun {
     int limit = 30000,
   }) async {
     final pending = Queue.of(items);
+    // Only waists with items here are tracked, so a test may drive other
+    // waists by hand at the same time.
+    final mine = {for (final (k, _) in pending) k};
     final wrWords = <int, int>{};
     final rdWords = <int, int>{};
     final live = <(int, Burst, bool, int)>[];
@@ -329,7 +370,7 @@ class Ddr3CoreRun {
       }
       await s.cycles(1);
       if (bench.violation != null) return;
-      for (var k = 0; k < req.length; k++) {
+      for (final k in mine) {
         while (seenB[k] < req[k].writeResp.length) {
           final id = req[k].writeResp[seenB[k]].$1;
           seenB[k]++;
@@ -386,7 +427,7 @@ class Ddr3CoreRun {
       add(b.write ? wrWords : rdWords, ws, 1);
       req[k].send(b);
     }
-    for (var k = 0; k < req.length; k++) {
+    for (final k in mine) {
       final r = req[k];
       for (var i = 0; i < r.reads.length; i++) {
         final w = want[k][i];
@@ -420,8 +461,12 @@ class Ddr3CoreRun {
   ].join(' ');
 
   /// Byte address of burst [rank], [bank], [row], [col].
-  int at(int rank, int bank, int row, int col) =>
-      Ddr3AddressMap(t.dfi).encode(rank, bank, row, col);
+  int at(int rank, int bank, int row, int col) => Ddr3AddressMap(
+    t.dfi,
+    colWidth: t.geo.colWidth,
+    rowWidth: t.geo.rowWidth,
+    ranks: t.geo.ranks,
+  ).encode(rank, bank, row, col);
 
   /// Commands after init, by op.
   Map<Ddr3Op, int> opCounts() {

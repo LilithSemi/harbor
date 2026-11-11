@@ -17,14 +17,18 @@ import 'ddr3_timers.dart';
 /// [Ddr3AddrMirror] sits at the command output, with `mirror` from the SPD
 /// or the board. The DFI training signals stay low.
 ///
+/// [geometry] is the address map at reset. With no SPD load it stays.
+///
 /// Status outputs: `init_done`, `init_failed`, `refresh_debt` (4 bits per
-/// rank), `queue_count` (requests in the bank queues), and the sticky
-/// `sched_err` with its causes in `sched_err_cause`: the [Ddr3SchedErr]
-/// bits, then a burst address past the size in the top bit. `age_cap` sets
-/// the request age, in cycles, at which a request wins over row hits.
+/// rank), `queue_count` (requests in the bank queues), `mode_write` (the
+/// scheduler drains writes), `urgent` (a request is past `age_cap`), and the
+/// sticky `sched_err` with its causes in `sched_err_cause`: the
+/// [Ddr3SchedErr] bits, then a burst address past the size in the top bit.
+/// `age_cap` sets the request age, in cycles, at which a request wins over
+/// row hits.
 class Ddr3Controller extends Module {
   final Ddr3DfiConfig dfiConfig;
-  final int sizeBytes;
+  final Ddr3Geometry geometry;
 
   late final Ddr3Timers timers;
   late final Ddr3Init init;
@@ -44,7 +48,7 @@ class Ddr3Controller extends Module {
     required List<HarborMemoryWaist> waists,
     required Ddr3Clocks preset,
     required int tCkPs,
-    required this.sizeBytes,
+    required this.geometry,
     bool fastInit = false,
     Ddr3Rtt rttNom = Ddr3Rtt.off,
     Ddr3RttWr rttWr = Ddr3RttWr.off,
@@ -56,7 +60,7 @@ class Ddr3Controller extends Module {
        super(
          definitionName:
              'Ddr3Controller_${dfi.config.tag}_w${waists.length}'
-             '_${waists.first.config}_s${sizeBytes.toRadixString(16)}'
+             '_${waists.first.config}_${geometry.tag}'
              '_t${tCkPs}_f${fastInit ? 1 : 0}_n${rttNom.bits}'
              '_r${rttWr.bits}_d${drive.bits}_${sched.tag}_${frontConfig.tag}'
              '_p${Ddr3Timers.presetTag(preset)}',
@@ -85,7 +89,18 @@ class Ddr3Controller extends Module {
         ),
     ];
 
-    timers = Ddr3Timers(clk, reset, preset: preset);
+    timers = Ddr3Timers(
+      clk,
+      reset,
+      preset: preset,
+      geometry: geometry,
+      maxGeometry: Ddr3Geometry(
+        colWidth: c.colWidth,
+        rowWidth: c.rowWidth,
+        ranks: c.ranks,
+        sizeMb: (c.dataWidth << Ddr3AddressMap(c).burstAddrBits) >> 20,
+      ),
+    );
     init = Ddr3Init(
       clk,
       reset,
@@ -119,8 +134,11 @@ class Ddr3Controller extends Module {
       rdRetValid: retValid,
       rdRetTag: retTag,
       rdRetData: retData,
+      geoColWidth: timers.geo(Ddr3GeomField.colWidth),
+      geoRowWidth: timers.geo(Ddr3GeomField.rowWidth),
+      geoRanks: timers.geo(Ddr3GeomField.ranks),
+      geoSizeMb: timers.geo(Ddr3GeomField.sizeMb),
       dfi: c,
-      sizeBytes: sizeBytes,
       front: frontConfig,
     );
     final odt = rttNom != Ddr3Rtt.off || rttWr != Ddr3RttWr.off;
@@ -146,7 +164,10 @@ class Ddr3Controller extends Module {
       phyupdReq: d.phyupdReq,
       dfi: c,
       tagWidth: tagW,
-      sched: sched.withOdt(odt),
+      sched: sched.resolved(
+        odt: odt,
+        zqPeriod: 128000000000 ~/ (tCkPs * c.ratio),
+      ),
     );
     final s = scheduler;
     enqReady <= s.enqReady;
@@ -232,5 +253,7 @@ class Ddr3Controller extends Module {
     addOutput('queue_count', width: s.queueCount.width) <= s.queueCount;
     addOutput('sched_err_cause', width: errWidth) <= cause;
     addOutput('sched_err') <= cause.or();
+    addOutput('mode_write') <= s.output('mode_write');
+    addOutput('urgent') <= s.output('urgent');
   }
 }

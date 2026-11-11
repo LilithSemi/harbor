@@ -9,6 +9,7 @@ import '../../bus/port/memory_waist.dart';
 import '../../bus/port/reg_fifo.dart';
 import 'ddr3_bank_machine.dart';
 import 'ddr3_dfi.dart';
+import 'ddr3_timers.dart';
 
 int _w(int n) => n <= 2 ? 1 : (n - 1).bitLength;
 
@@ -27,14 +28,21 @@ class Ddr3FrontConfig {
   String get tag => 'o${robDepth}_s$writeSlots';
 }
 
-/// Field widths of the address map. From the low bits of a byte address:
-/// the byte in the burst, bank, column above the burst, row, then rank.
-/// Bursts at sequential addresses go to the banks in turn, and the rank bit
-/// is the top bit, so a size of one rank never uses rank 1.
+/// The address map. From the low bits of a byte address: the byte in the
+/// burst, bank, column above the burst, row, then rank. Bursts at
+/// sequential addresses go to the banks in turn, and the rank bit is the top
+/// bit, so a size of one rank never uses rank 1. The column, row and rank
+/// widths are the run time geometry, the build sets their largest values.
 class Ddr3AddressMap {
   final Ddr3DfiConfig dfi;
+  final int colWidth;
+  final int rowWidth;
+  final int ranks;
 
-  const Ddr3AddressMap(this.dfi);
+  Ddr3AddressMap(this.dfi, {int? colWidth, int? rowWidth, int? ranks})
+    : colWidth = colWidth ?? dfi.colWidth,
+      rowWidth = rowWidth ?? dfi.rowWidth,
+      ranks = ranks ?? dfi.ranks;
 
   /// Bytes in one BL8 burst.
   int get burstBytes => dfi.dataWidth;
@@ -43,14 +51,15 @@ class Ddr3AddressMap {
 
   int get bankBits => dfi.bankWidth;
 
-  int get colBits => dfi.colWidth - 3;
+  int get colBits => colWidth - 3;
 
-  int get rowBits => dfi.rowWidth;
+  int get rowBits => rowWidth;
 
-  int get rankBits => dfi.ranks > 1 ? 1 : 0;
+  int get rankBits => ranks > 1 ? 1 : 0;
 
-  /// Bits of a burst number.
-  int get burstAddrBits => bankBits + colBits + rowBits + rankBits;
+  /// Bits of a burst number at the largest geometry of the build.
+  int get burstAddrBits =>
+      bankBits + dfi.colWidth - 3 + dfi.rowWidth + (dfi.ranks > 1 ? 1 : 0);
 
   /// (rank, bank, row, column burst) of byte address [addr].
   (int, int, int, int) decode(int addr) {
@@ -73,25 +82,30 @@ class Ddr3AddressMap {
 /// Turns memory slave waists into burst requests for [Ddr3Scheduler] and
 /// returns their responses.
 ///
-/// Waist 0 reads and writes. Waists 1 and up only read. Each waist splits a
-/// request into BL8 bursts. A full width INCR or WRAP request fills a burst
-/// with as many beats as fit. A narrow or FIXED beat is a burst of its own.
-/// A write burst goes out when its beats are in, with DM set on the bytes no
+/// Waist 0 reads and writes. Waists 1 and up only read, and answer a write
+/// with WRESP_ERR after they take its beats. Each waist splits a request into
+/// BL8 bursts. Beats of one request share a burst while they stay in it and
+/// do not write a byte twice, so a narrow INCR store fills one burst. A
+/// write burst goes out when its beats are in, with DM set on the bytes no
 /// beat wrote. A read burst takes a reorder slot first, so read data returns
 /// in request order whatever order the bursts run in.
 ///
-/// Each waist keeps the last burst it read from DRAM. A read of that burst
-/// takes the kept data and sends no command. A read of a burst whose DRAM
-/// read is still out waits for that data. A write burst from any waist to
-/// the kept address drops it, and a read that was out when such a write came
-/// in is not kept, so a read after a write never sees old data.
+/// The bursts of all waists meet in one register stage. The burst address
+/// turns into rank, bank, row and column there with the run time geometry
+/// (`geo_*` from [Ddr3Timers]). A burst at or above `geo_size_mb` does not
+/// reach the scheduler. It gives RDATA_ERR or WRESP_ERR and an `addr_err`
+/// pulse.
 ///
-/// A burst at or above [sizeBytes] does not reach the scheduler. It gives
-/// RDATA_ERR or WRESP_ERR and an `addr_err` pulse.
+/// WRESP goes out when every burst of the write is in a bank queue. A bank
+/// queue never holds a read and a write to one address together, so a read
+/// the scheduler takes later sees the write.
 ///
-/// WRESP goes out when every burst of the write is in a bank queue, after
-/// the scheduler took it. A bank queue never holds a read and a write to one
-/// address together, so a read the scheduler takes later sees the write.
+/// Each read waist keeps the last burst it read from DRAM, and a read of it
+/// sends no command. A read of a burst whose DRAM read is still out waits
+/// for that data. A write burst drops the kept burst and marks every read of
+/// that burst still out as too old to keep, both when the write leaves its
+/// waist and when it enters a bank queue. So kept data is never older than a
+/// write that has its WRESP.
 ///
 /// Responses keep acceptance order per direction on each waist, which is the
 /// slave waist rule. That also keeps AXI4 ID order.
@@ -99,7 +113,6 @@ class Ddr3Front extends Module {
   final Ddr3DfiConfig dfi;
   final HarborMemoryWaistConfig waistConfig;
   final int waists;
-  final int sizeBytes;
   final Ddr3FrontConfig front;
 
   late final int tagWidth;
@@ -133,8 +146,11 @@ class Ddr3Front extends Module {
     required Logic rdRetValid,
     required Logic rdRetTag,
     required Logic rdRetData,
+    required Logic geoColWidth,
+    required Logic geoRowWidth,
+    required Logic geoRanks,
+    required Logic geoSizeMb,
     required this.dfi,
-    required this.sizeBytes,
     this.front = const Ddr3FrontConfig(),
     super.name = 'ddr3_front',
   }) : waistConfig = waist.first.config,
@@ -143,26 +159,22 @@ class Ddr3Front extends Module {
          definitionName:
              'Ddr3Front_${dfi.tag}_a${waist.first.config.addressWidth}'
              '_d${waist.first.config.dataWidth}'
-             '_i${waist.first.config.idWidth}_w${waist.length}'
-             '_s${sizeBytes.toRadixString(16)}_${front.tag}',
+             '_i${waist.first.config.idWidth}_w${waist.length}_${front.tag}',
        ) {
     final m = map;
     final wc = waistConfig;
-    final wBits = wc.dataWidth;
-    final wBytes = wBits ~/ 8;
-    final bBytes = m.burstBytes;
-    if (wBytes > bBytes) {
+    final wBytes = wc.dataWidth ~/ 8;
+    if (wBytes > m.burstBytes) {
       throw ArgumentError('waist data is wider than one burst');
     }
     if (front.robDepth < 1 || front.writeSlots < 1) {
       throw ArgumentError('robDepth and writeSlots must be at least 1');
     }
-    if (sizeBytes % bBytes != 0 || sizeBytes > (bBytes << m.burstAddrBits)) {
-      throw ArgumentError.value(sizeBytes, 'sizeBytes');
-    }
     final iw = _w(max(front.robDepth, front.writeSlots));
     final ww = waists > 1 ? _w(waists) : 0;
     tagWidth = iw + ww;
+    final ba = m.burstAddrBits;
+    final lb = m.byteBits;
 
     clk = addInput('clk', clk);
     reset = addInput('reset', reset);
@@ -173,6 +185,12 @@ class Ddr3Front extends Module {
     rdRetValid = addInput('rd_ret_valid', rdRetValid);
     rdRetTag = addInput('rd_ret_tag', rdRetTag, width: tagWidth);
     rdRetData = addInput('rd_ret_data', rdRetData, width: 8 * dfi.dataWidth);
+    Logic g(Ddr3GeomField f, Logic v) =>
+        addInput(f.portName, v, width: f.width);
+    final gCol = g(Ddr3GeomField.colWidth, geoColWidth);
+    final gRow = g(Ddr3GeomField.rowWidth, geoRowWidth);
+    final gRanks = g(Ddr3GeomField.ranks, geoRanks);
+    final gSize = g(Ddr3GeomField.sizeMb, geoSizeMb);
 
     final ws = [
       for (var k = 0; k < waists; k++)
@@ -185,13 +203,28 @@ class Ddr3Front extends Module {
         ),
     ];
 
-    final entryW = 3 + m.rankBits + m.bankBits + m.rowBits + m.colBits + iw;
+    // Size in bursts, registered.
+    final ax = max(wc.addressWidth, lb + ba + 1);
+    final lw = max(ax - lb, 16 + 20 - lb) + 1;
+    final limit = Logic(name: 'size_bursts', width: lw);
+    Sequential(clk, [limit < (gSize.zeroExtend(lw) << (20 - lb))]);
+
+    // Entries: write, null, last of a write, burst address, slot.
+    final entryW = 3 + ba + iw;
     final outs = <HarborRegFifo>[];
     final outPop = [for (var k = 0; k < waists; k++) Logic(name: 'out_pop$k')];
+    final accLast = [
+      for (var k = 0; k < waists; k++) Logic(name: 'acc_last$k'),
+    ];
+    final nullFree = Logic(name: 'null_free');
+    final nullSlot = Logic(name: 'null_slot', width: iw);
+    final inv = <(Logic, Logic)>[];
+    final invPush = Logic(name: 'inv_push');
+    final invPushAddr = Logic(name: 'inv_push_addr', width: ax);
+    final invEnq = Logic(name: 'inv_enq');
+    final invEnqAddr = Logic(name: 'inv_enq_addr', width: ax);
+    inv.addAll([(invPush, invPushAddr), (invEnq, invEnqAddr)]);
     final errs = <Logic>[];
-    final ax = max(wc.addressWidth, m.byteBits + m.burstAddrBits + 1);
-    final inv = Logic(name: 'hold_inv');
-    final invAddr = Logic(name: 'hold_inv_addr', width: ax);
     late Logic wrDataOut;
     late Logic wrMaskOut;
     for (var k = 0; k < waists; k++) {
@@ -202,9 +235,14 @@ class Ddr3Front extends Module {
         reset,
         readOnly: k > 0,
         outPop: outPop[k],
+        accLast: accLast[k],
+        nullFree: k == 0 ? nullFree : Const(0),
+        nullSlot: nullSlot,
         entryW: entryW,
         iw: iw,
         ww: ww,
+        ax: ax,
+        limit: limit,
         wrFetchTag: wrFetchTag,
         wrFree: wrFree,
         wrFreeTag: wrFreeTag,
@@ -212,46 +250,48 @@ class Ddr3Front extends Module {
         rdRetTag: rdRetTag,
         rdRetData: rdRetData,
         inv: inv,
-        invAddr: invAddr,
       );
       outs.add(r.out);
       errs.add(r.err);
       if (k == 0) {
         wrDataOut = r.wrData!;
         wrMaskOut = r.wrMask!;
-        inv <= r.inv;
-        invAddr <= r.invAddr;
+        invPush <= r.inv;
+        invPushAddr <= r.invAddr;
       }
     }
 
-    // Round robin over the waists, moving on every cycle.
+    // Round robin over the waists into one register stage. The pointer
+    // moves on every cycle.
     final pw = _w(waists);
     final ptr = Logic(name: 'arb_ptr', width: pw);
     final valids = [for (final o in outs) o.popValid];
     final upper = [
       for (var k = 0; k < waists; k++) valids[k] & Const(k, width: pw).gte(ptr),
     ];
-    final (anyUp, upIdx) = ddr3First(upper);
-    final (anyV, allIdx) = ddr3First(valids);
-    final sel = waists == 1 ? Const(0) : mux<Logic>(anyUp, upIdx, allIdx);
-    final head = ddr3Pick([for (final o in outs) o.popData], sel);
-    var lo = 0;
-    Logic f(int w) {
-      final v = w == 0 ? Const(0) : head.getRange(lo, lo + w);
-      lo += w;
-      return v;
-    }
-
-    final hWrite = f(1);
-    final hNull = f(1);
-    f(1);
-    final hRank = f(m.rankBits);
-    final hBank = f(m.bankBits);
-    final hRow = f(m.rowBits);
-    final hCol = f(m.colBits);
-    final hIdx = f(iw);
+    final anyUp = upper.reduce((a, b) => a | b);
+    final ohUp = ddr3Lowest(upper);
+    final ohAll = ddr3Lowest(valids);
+    final oh = [
+      for (var k = 0; k < waists; k++) mux<Logic>(anyUp, ohUp[k], ohAll[k]),
+    ];
+    final anyV = valids.reduce((a, b) => a | b);
+    final picked = ddr3AndOr(oh, [for (final o in outs) o.popData]);
+    final selIdx = ddr3AndOr(oh, [
+      for (var k = 0; k < waists; k++) Const(k, width: pw),
+    ]);
+    final stagePop = Logic(name: 'stage_pop');
+    final stage = HarborRegFifo(
+      name: 'stage',
+      clk: clk,
+      reset: reset,
+      depth: 2,
+      pushValid: anyV,
+      pushData: [picked, selIdx].rconcat(),
+      popReady: stagePop,
+    );
     for (var k = 0; k < waists; k++) {
-      outPop[k] <= anyV & enqReady & sel.eq(Const(k, width: sel.width));
+      outPop[k] <= anyV & stage.pushReady & oh[k];
     }
     Sequential(clk, [
       If(
@@ -269,16 +309,74 @@ class Ddr3Front extends Module {
       ),
     ]);
 
-    addOutput('enq_valid') <= anyV;
+    final e = stage.popData;
+    final hWrite = e[0];
+    final hNull = e[1];
+    final hLast = e[2];
+    final hAddr = e.getRange(3, 3 + ba);
+    final hIdx = e.getRange(3 + ba, 3 + ba + iw);
+    final hWaist = e.getRange(entryW, entryW + pw);
+    stagePop <= stage.popValid & enqReady;
+    for (var k = 0; k < waists; k++) {
+      accLast[k] <= stagePop & hWrite & hLast & hWaist.eq(Const(k, width: pw));
+    }
+    nullFree <= stagePop & hWrite & hNull & hWaist.eq(Const(0, width: pw));
+    nullSlot <= hIdx;
+    invEnq <= stagePop & hWrite & ~hNull;
+    invEnqAddr <= hAddr.zeroExtend(ax);
+
+    // Decode with the run time geometry. Each column and row width the
+    // build allows is one mux leg.
+    final bw = m.bankBits;
+    final cMax = dfi.colWidth - 3;
+    final rMax = dfi.rowWidth;
+    final (cLo, _) = Ddr3GeomField.colWidth.range(
+      Ddr3Geometry.fromConfigDfi(dfi),
+    );
+    final (rLo, _) = Ddr3GeomField.rowWidth.range(
+      Ddr3Geometry.fromConfigDfi(dfi),
+    );
+    final padded = hAddr.zeroExtend(ba + cMax + rMax + 2);
+    final colLegs = <Logic>[];
+    final colSel = <Logic>[];
+    final rowLegs = <Logic>[];
+    for (var cw = cLo; cw <= dfi.colWidth; cw++) {
+      final cb = cw - 3;
+      colSel.add(gCol.eq(Const(cw, width: gCol.width)));
+      colLegs.add(padded.getRange(bw, bw + cb).zeroExtend(cMax));
+      rowLegs.add(padded.getRange(bw + cb, bw + cb + rMax));
+    }
+    final rowSel = <Logic>[];
+    final rowMasks = <Logic>[];
+    for (var rw = rLo; rw <= rMax; rw++) {
+      rowSel.add(gRow.eq(Const(rw, width: gRow.width)));
+      rowMasks.add(Const((1 << rw) - 1, width: rMax));
+    }
+    final dCol = ddr3AndOr(colSel, colLegs).named('dec_col');
+    final dRow = (ddr3AndOr(colSel, rowLegs) & ddr3AndOr(rowSel, rowMasks))
+        .named('dec_row');
+    Logic dRank = Const(0);
+    if (dfi.ranks > 1) {
+      final legs = <Logic>[];
+      for (var ci = 0; ci < colSel.length; ci++) {
+        for (var ri = 0; ri < rowSel.length; ri++) {
+          final bit = bw + (cLo + ci - 3) + (rLo + ri);
+          legs.add(colSel[ci] & rowSel[ri] & padded[bit]);
+        }
+      }
+      dRank = (legs.reduce((a, b) => a | b) & gRanks.gt(1)).named('dec_rank');
+    }
+
+    addOutput('enq_valid') <= stage.popValid;
     addOutput('enq_null') <= hNull;
     addOutput('enq_write') <= hWrite;
-    addOutput('enq_rank', width: max(1, m.rankBits)) <=
-        (m.rankBits == 0 ? Const(0) : hRank);
-    addOutput('enq_bank', width: m.bankBits) <= hBank;
-    addOutput('enq_row', width: m.rowBits) <= hRow;
-    addOutput('enq_col', width: m.colBits) <= hCol;
+    addOutput('enq_rank', width: dfi.rankWidth) <=
+        dRank.zeroExtend(dfi.rankWidth);
+    addOutput('enq_bank', width: bw) <= hAddr.getRange(0, bw);
+    addOutput('enq_row', width: rMax) <= dRow;
+    addOutput('enq_col', width: cMax) <= dCol;
     addOutput('enq_tag', width: tagWidth) <=
-        (ww == 0 ? hIdx : [hIdx, sel.zeroExtend(ww)].rconcat());
+        (ww == 0 ? hIdx : [hIdx, hWaist.getRange(0, ww)].rconcat());
     addOutput('wr_data', width: 8 * dfi.dataWidth) <= wrDataOut;
     addOutput('wr_mask', width: dfi.dataWidth) <= wrMaskOut;
     addOutput('addr_err') <= errs.reduce((a, b) => a | b);
@@ -299,17 +397,21 @@ class Ddr3Front extends Module {
     Logic reset, {
     required bool readOnly,
     required Logic outPop,
+    required Logic accLast,
+    required Logic nullFree,
+    required Logic nullSlot,
     required int entryW,
     required int iw,
     required int ww,
+    required int ax,
+    required Logic limit,
     required Logic wrFetchTag,
     required Logic wrFree,
     required Logic wrFreeTag,
     required Logic rdRetValid,
     required Logic rdRetTag,
     required Logic rdRetData,
-    required Logic inv,
-    required Logic invAddr,
+    required List<(Logic, Logic)> inv,
   }) {
     final m = map;
     final wc = waistConfig;
@@ -318,6 +420,7 @@ class Ddr3Front extends Module {
     final wBytes = wBits ~/ 8;
     final lw = _log2(wBytes);
     final lb = m.byteBits;
+    final ba = m.burstAddrBits;
     final words = m.burstBytes ~/ wBytes;
     final mw = _w(words);
     final burstBits = 8 * dfi.dataWidth;
@@ -336,23 +439,15 @@ class Ddr3Front extends Module {
     final errAcc = n('err_acc');
 
     // Beat geometry at cur.
-    final ax = max(aw, lb + m.burstAddrBits + 1);
     final curX = cur.zeroExtend(ax);
     final bAddr = (curX >>> lb).named('${p}_baddr');
     final wi = words == 1
         ? Const(0)
         : (cur >>> lw).getRange(0, mw).named('${p}_wi');
     final bad = bAddr
-        .gte(Const(sizeBytes ~/ m.burstBytes, width: ax))
+        .zeroExtend(max(ax, limit.width))
+        .gte(limit.zeroExtend(max(ax, limit.width)))
         .named('${p}_bad');
-    final fields = <Logic>[];
-    {
-      var lo = 0;
-      for (final fw in [m.bankBits, m.colBits, m.rowBits, m.rankBits]) {
-        fields.add(fw == 0 ? Const(0) : bAddr.getRange(lo, lo + fw));
-        lo += fw;
-      }
-    }
     final bytes = (Const(1, width: 8) << size).zeroExtend(aw);
     final fixed = burst.eq(0);
     final wrap = burst.eq(2);
@@ -411,20 +506,21 @@ class Ddr3Front extends Module {
     // follows it and takes its data.
     final lValid = n('lead_valid');
     final lAddr = n('lead_addr', ax);
-    final lIdx = n('lead_idx', _w(front.robDepth));
+    final lIdx = n('lead_idx', rw);
     final follow = n('follow');
     final rdStep = (busy & ~isWr & robFree & (bad | hit | follow | outReady))
         .named('${p}_rd_step');
 
     // Response side.
-    final hDone = ddr3Pick(done, head);
+    final headOh = ddr3Decode(head, robN);
+    final hDone = ddr3AndOr(headOh, done);
     final bk = n('beat', mw);
-    final hFirst = ddr3Pick(mFirst, head);
-    final hLastN = ddr3Pick(mLast, head);
-    final hEnd = ddr3Pick(mEnd, head);
-    final hErr = ddr3Pick(mErr, head);
-    final hId = ddr3Pick(mId, head);
-    final headData = ddr3Pick(rData, head);
+    final hFirst = ddr3AndOr(headOh, mFirst);
+    final hLastN = ddr3AndOr(headOh, mLast);
+    final hEnd = ddr3AndOr(headOh, mEnd);
+    final hErr = ddr3AndOr(headOh, mErr);
+    final hId = ddr3AndOr(headOh, mId);
+    final headData = ddr3AndOr(headOh, rData);
     final word = words == 1
         ? Const(0)
         : (hFirst + bk).getRange(0, mw).named('${p}_word');
@@ -436,8 +532,7 @@ class Ddr3Front extends Module {
     final finalBeat = bk.eq(hLastN);
     w.rdataValid <= hDone;
     w.rdataId <= hId;
-    w.rdataData <=
-        harborBitMux(hDone & ~hErr, beatData, Const(0, width: wBits));
+    w.rdataData <= beatData & (hDone & ~hErr).replicate(wBits);
     w.rdataErr <= hErr;
     w.rdataLast <= hEnd & finalBeat;
     w.rdataExOkay <= Const(0);
@@ -450,14 +545,14 @@ class Ddr3Front extends Module {
     final retIdx = rdRetTag.getRange(0, rw);
     final allocIdx = tail;
 
-    // Write side, waist 0 only.
+    // Write side.
     Logic? wrDataOut;
     Logic? wrMaskOut;
     final wrConds = <Conditional>[];
     final wrResets = <Conditional>[];
     Logic wrStep = Const(0);
     Logic wrClose = Const(0);
-    Logic wrLast = Const(0);
+    final wrLast = left.eq(0);
     Logic wrSlot = Const(0, width: iw);
     final wrespPush = n('wresp_push');
     final wrespFifo = HarborRegFifo(
@@ -466,17 +561,17 @@ class Ddr3Front extends Module {
       reset: reset,
       depth: 4,
       pushValid: wrespPush,
-      pushData: [id, errAcc | bad].rconcat(),
+      pushData: [id, readOnly ? Const(1) : errAcc | bad].rconcat(),
       popReady: w.wrespValid & w.wrespReady,
     );
     final acc = n('wresp_ok', 4);
-    final outPopEntry = n('out_pop_entry', entryW);
     if (!readOnly) {
       final sN = front.writeSlots;
       final sw = _w(sN);
       final free = [for (var i = 0; i < sN; i++) n('slot_free$i')];
       final open = n('wr_open');
       final slot = n('wr_slot', sw);
+      final used = n('wr_used', m.burstBytes);
       final (anyFree, freeIdx) = ddr3First(free);
       final sData = [
         for (var i = 0; i < sN; i++)
@@ -486,12 +581,27 @@ class Ddr3Front extends Module {
         for (var i = 0; i < sN; i++)
           [for (var j = 0; j < words; j++) n('slot${i}_m$j', wBytes)],
       ];
+      // Bytes of the burst a beat at [a] covers.
+      Logic burstBytesOf(Logic a, Logic wIdx) {
+        final lanes = harborLaneMask(a, size, wBytes);
+        return [
+          for (var j = 0; j < words; j++)
+            lanes &
+                (words == 1 ? Const(1) : wIdx.eq(Const(j, width: mw)))
+                    .replicate(wBytes),
+        ].rconcat();
+      }
+
       final next1 = advance(Const(1, width: 1));
       final nextX = next1.zeroExtend(ax);
       final nextWi = words == 1 ? Const(0) : (next1 >>> lw).getRange(0, mw);
+      final bytesNow = burstBytesOf(cur, wi).named('${p}_bytes_now');
+      final usedNow =
+          (mux<Logic>(open, used, Const(0, width: m.burstBytes)) | bytesNow)
+              .named('${p}_used_now');
       final newBurst =
-          ~(nextX >>> lb).eq(bAddr) | (words == 1 ? Const(1) : nextWi.lte(wi));
-      wrLast = left.eq(0);
+          ~(nextX >>> lb).eq(bAddr) |
+          (burstBytesOf(next1, nextWi) & usedNow).or();
       wrClose = (wrLast | newBurst).named('${p}_wr_close');
       final useSlot = mux<Logic>(open, slot, freeIdx).named('${p}_use_slot');
       final wready =
@@ -504,12 +614,12 @@ class Ddr3Front extends Module {
       w.wdataReady <= wready;
       wrStep = (wready & w.wdataValid).named('${p}_wr_step');
       wrSlot = useSlot.zeroExtend(iw);
-      final keep = ~w.wdataStrb;
+      final strbBits = [
+        for (var b = 0; b < wBytes; b++) w.wdataStrb[b].replicate(8),
+      ].rconcat();
       final fetchIdx = wrFetchTag.getRange(0, sw);
       final freeIdx2 = wrFreeTag.getRange(0, sw);
-      final popEntrySlot = outPopEntry.getRange(entryW - iw, entryW - iw + sw);
-      final popNull = outPopEntry[1];
-      final popWrite = outPopEntry[0];
+      final nullIdx = nullSlot.getRange(0, sw);
       for (var i = 0; i < sN; i++) {
         final ic = Const(i, width: sw);
         final here = wrStep & useSlot.eq(ic);
@@ -517,26 +627,30 @@ class Ddr3Front extends Module {
           final jc = Const(j, width: mw);
           final hitWord = words == 1 ? Const(1) : wi.eq(jc);
           wrConds.add(
-            If(
-              here & hitWord,
-              then: [sData[i][j] < w.wdataData, sMask[i][j] < keep],
-              orElse: [
-                If(
-                  here & ~open,
-                  then: [sMask[i][j] < Const(1, width: wBytes, fill: true)],
-                ),
-              ],
-            ),
+            If.block([
+              Iff(here & hitWord, [
+                sData[i][j] <
+                    (sData[i][j] & ~strbBits) | (w.wdataData & strbBits),
+                sMask[i][j] <
+                    mux<Logic>(
+                          open,
+                          sMask[i][j],
+                          Const(1, width: wBytes, fill: true),
+                        ) &
+                        ~w.wdataStrb,
+              ]),
+              ElseIf(here & ~open, [
+                sMask[i][j] < Const(1, width: wBytes, fill: true),
+              ]),
+            ]),
           );
         }
         wrConds.add(
           If.block([
             Iff(wrStep & ~open & freeIdx.eq(ic), [free[i] < 0]),
-            ElseIf(
-              (wrFree & freeIdx2.eq(ic)) |
-                  (outPop & popWrite & popNull & popEntrySlot.eq(ic)),
-              [free[i] < 1],
-            ),
+            ElseIf((wrFree & freeIdx2.eq(ic)) | (nullFree & nullIdx.eq(ic)), [
+              free[i] < 1,
+            ]),
           ]),
         );
         wrResets.add(free[i] < 1);
@@ -546,38 +660,44 @@ class Ddr3Front extends Module {
           wrStep,
           then: [
             open < ~wrClose,
+            used < usedNow,
             If(~open, then: [slot < freeIdx]),
           ],
         ),
       ]);
-      wrResets.addAll([open < 0, slot < 0]);
+      wrResets.addAll([open < 0, slot < 0, used < 0]);
       final slotData = [for (var i = 0; i < sN; i++) sData[i].rconcat()];
       final slotMask = [for (var i = 0; i < sN; i++) sMask[i].rconcat()];
-      final md = ddr3Pick(slotMask, fetchIdx);
-      final dd = ddr3Pick(slotData, fetchIdx);
+      final fetchOh = ddr3Decode(fetchIdx, sN);
+      final md = ddr3AndOr(fetchOh, slotMask);
+      final dd = ddr3AndOr(fetchOh, slotData);
       final keepBits = [
         for (var b = 0; b < m.burstBytes; b++) (~md[b]).replicate(8),
       ].rconcat();
       wrDataOut = (dd & keepBits).named('${p}_wr_data');
       wrMaskOut = md;
     } else {
-      w.wdataReady <= Const(0);
+      // A write here gets WRESP_ERR once its beats are in.
+      final wready = (busy & isWr & (~wrLast | wrespFifo.pushReady)).named(
+        '${p}_wdata_ready',
+      );
+      w.wdataReady <= wready;
+      wrStep = (wready & w.wdataValid).named('${p}_wr_step');
     }
 
-    // Burst entries to the arbiter: write, null, end of request, rank, bank,
-    // row, column, index.
+    // Burst entries to the stage: write, null, last of a write, burst
+    // address, slot.
     final step = (rdStep | (wrStep & wrClose)).named('${p}_step');
     final isNull = bad;
-    outFifoPush <= step & (isWr | (~bad & ~hit & ~follow));
+    outFifoPush <=
+        (readOnly ? Const(0) : step & (isWr | (~bad & ~hit & ~follow))) |
+            (readOnly ? rdStep & ~bad & ~hit & ~follow : Const(0));
     outData <=
         [
           isWr,
           isNull,
           isWr & wrLast,
-          if (m.rankBits > 0) fields[3],
-          fields[0],
-          fields[2],
-          fields[1],
+          bAddr.getRange(0, ba),
           mux<Logic>(isWr, wrSlot, allocIdx.zeroExtend(iw)),
         ].rconcat();
     final out = HarborRegFifo(
@@ -590,11 +710,10 @@ class Ddr3Front extends Module {
       popReady: outPop,
     );
     outReady <= out.pushReady;
-    outPopEntry <= out.popData;
     wrespPush <= wrStep & wrLast;
-    final accInc = outPop & outPopEntry[0] & outPopEntry[2];
     final accDec = w.wrespValid & w.wrespReady;
-    w.wrespValid <= wrespFifo.popValid & acc.gt(0);
+    w.wrespValid <=
+        (readOnly ? wrespFifo.popValid : wrespFifo.popValid & acc.gt(0));
     w.wrespId <= wrespFifo.popData.getRange(0, wc.idWidth);
     w.wrespErr <= wrespFifo.popData[wc.idWidth];
     w.wrespExOkay <= Const(0);
@@ -603,7 +722,6 @@ class Ddr3Front extends Module {
     final rdFinish = rdStep & lastRd;
     final reqReady = (~busy | (~isWr & rdFinish)).named('${p}_req_ready');
     w.reqReady <= reqReady;
-    final reqWrite = readOnly ? Const(0) : w.reqWrite;
     final reqBytes = (Const(1, width: 8) << w.reqSize).zeroExtend(aw);
     final reqWrap = ((w.reqLen.zeroExtend(aw) << w.reqSize) | (reqBytes - 1))
         .named('${p}_req_wrap');
@@ -613,19 +731,19 @@ class Ddr3Front extends Module {
     final mStale = [for (var i = 0; i < robN; i++) n('rob_stale$i')];
     final mFol = [for (var i = 0; i < robN; i++) n('rob_follow$i')];
     final mLead = [for (var i = 0; i < robN; i++) n('rob_lead$i', rw)];
-    Logic invHits(Logic a) => inv & invAddr.eq(a);
+    Logic invHits(Logic a) =>
+        inv.map((e) => e.$1 & e.$2.eq(a)).reduce((x, y) => x | y);
     final leadFill = (retMine & retIdx.eq(lIdx)).named('${p}_lead_fill');
     follow <= lValid & lAddr.eq(bAddr) & ~bad & ~hit & ~leadFill;
     final toDram = (rdStep & ~bad & ~hit & ~follow).named('${p}_to_dram');
+    final retOh = ddr3Decode(retIdx, robN);
     Logic fills(int i) =>
-        retMine &
-        (retIdx.eq(Const(i, width: rw)) |
-            (mFol[i] & ~done[i] & mLead[i].eq(retIdx)));
+        retMine & (retOh[i] | (mFol[i] & ~done[i] & mLead[i].eq(retIdx)));
     final rdNext = <Conditional>[];
     for (var i = 0; i < robN; i++) {
       final ic = Const(i, width: rw);
       // A write to the burst while its read is out makes the read data
-      // too old to hold. Allocation below wins.
+      // too old to keep. Allocation below wins.
       rdNext.add(If(invHits(mAddr[i]), then: [mStale[i] < 1]));
       rdNext.add(
         If.block([
@@ -646,8 +764,8 @@ class Ddr3Front extends Module {
         ]),
       );
     }
-    final retAddr = ddr3Pick(mAddr, retIdx);
-    final retStale = ddr3Pick(mStale, retIdx);
+    final retAddr = ddr3AndOr(retOh, mAddr);
+    final retStale = ddr3AndOr(retOh, mStale);
     rdNext.add(
       If.block([
         Iff(retMine, [
@@ -709,11 +827,11 @@ class Ddr3Front extends Module {
             rdFire,
             then: [bk < mux<Logic>(finalBeat, Const(0, width: mw), bk + 1)],
           ),
-          acc < acc + accInc.zeroExtend(4) - accDec.zeroExtend(4),
+          acc < acc + accLast.zeroExtend(4) - accDec.zeroExtend(4),
           If.block([
             Iff(reqFire, [
               busy < 1,
-              isWr < reqWrite,
+              isWr < w.reqWrite,
               id < w.reqId,
               cur < w.reqAddr,
               left < w.reqLen.zeroExtend(9),
@@ -738,7 +856,9 @@ class Ddr3Front extends Module {
       ),
     ]);
 
-    final err = ((rdStep | wrStep) & bad).named('${p}_addr_err');
+    final err = ((rdStep | (wrStep & ~Const(readOnly ? 1 : 0))) & bad).named(
+      '${p}_addr_err',
+    );
     final pushW = (wrStep & wrClose & ~bad).named('${p}_wr_push');
     return (
       out: out,

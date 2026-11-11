@@ -42,9 +42,24 @@ Future<int> _waitRead(Ddr3CoreRun r, int k, int i, {int limit = 20000}) async {
   throw StateError('read $i of waist $k did not finish');
 }
 
-void _report(Ddr3CoreRun r) {
+void _report(Ddr3CoreRun r, {int cause = 0}) {
   expect(r.errors, isEmpty);
   expect(r.maxDebt, lessThanOrEqualTo(8));
+  expect(r.out('sched_err_cause'), cause);
+}
+
+const _addrCause = 1 << 4;
+
+/// Cycle of the first WR to the burst of [addr] at or after [from].
+int? _wrAt(Ddr3CoreRun r, int addr, int from) {
+  final (rank, bank, row, col) = Ddr3AddressMap(r.t.dfi).decode(addr);
+  for (final (slot, c) in r.bench.commands) {
+    if (slot ~/ r.t.ratio < from) continue;
+    if (c.isWrite && c.rank == rank && c.bank == bank && c.col == col << 3) {
+      return slot ~/ r.t.ratio;
+    }
+  }
+  return null;
 }
 
 void main() {
@@ -146,23 +161,25 @@ void main() {
           'starve',
           config: _arty,
           waistBits: 64,
-          readChannels: 3,
-          outstanding: 8,
+          readChannels: 4,
+          outstanding: 16,
           sched: const Ddr3SchedConfig(queueDepth: 8),
           front: const Ddr3FrontConfig(robDepth: 16),
         ),
         ageCap: cap,
+        idle: 0,
+        stall: 0,
       );
-      // Two waists keep bank 0 row 0 full of row hits, faster than one
-      // burst per cycle. Waist 2 asks for row 9 of the same bank.
+      // Three waists keep bank 0 row 0 full of row hits, more than the
+      // bank can serve. Waist 3 asks for row 9 of the same bank.
       final hits = [
-        for (var i = 0; i < 600; i++)
-          (i % 2, _rd(r.at(0, 0, 0, i % 64), len: 1, size: 3)),
+        for (var i = 0; i < 900; i++)
+          (i % 3, _rd(r.at(0, 0, 0, i % 120), len: 1, size: 3)),
       ];
-      final stream = r.drive(hits, inFlight: 8);
-      await r.s.cycles(60);
-      r.req[2].send(_rd(r.at(0, 0, 9, 0), len: 1, size: 3));
-      lat[cap] = await _waitRead(r, 2, 0);
+      final stream = r.drive(hits, inFlight: 16, limit: 60000);
+      await r.s.cycles(120);
+      r.req[3].send(_rd(r.at(0, 0, 9, 0), len: 1, size: 3));
+      lat[cap] = await _waitRead(r, 3, 0, limit: 60000);
       await stream;
       await r.finish();
       _report(r);
@@ -172,7 +189,133 @@ void main() {
       'starve: row miss done in ${lat[32]} cycles with age cap 32, '
       '${lat[1023]} cycles with age cap 1023',
     );
-    expect(lat[32], lessThan(32 + 60));
+    // From the send: entry into the full bank queue, the cap, then PRE,
+    // ACT, RD and the read data.
+    expect(lat[32], lessThan(32 + 120));
+    expect(lat[1023]!, greaterThan(4 * lat[32]!));
+  });
+
+  test('a few writes under a read stream finish within the age cap', () async {
+    const cap = 32;
+    final r = await Ddr3CoreRun.start(
+      const Ddr3CoreSetup(
+        'wr_starve',
+        config: _arty,
+        waistBits: 64,
+        readChannels: 3,
+        outstanding: 16,
+        front: Ddr3FrontConfig(robDepth: 16),
+      ),
+      ageCap: cap,
+      idle: 0,
+      stall: 0,
+    );
+    final reads = [
+      for (var i = 0; i < 900; i++)
+        (1 + i % 2, _rd(r.at(0, i % 8, 0, i ~/ 8 % 64), len: 1, size: 3)),
+    ];
+    final stream = r.drive(reads, inFlight: 16, limit: 60000);
+    await r.s.cycles(150);
+    final addrs = [r.at(0, 3, 40, 1), r.at(0, 5, 41, 2), r.at(0, 6, 42, 3)];
+    final sent = r.bench.cycle;
+    for (final a in addrs) {
+      r.req[0].send(_wr(a, [a, a + 1], size: 3));
+    }
+    while (r.req[0].writeResp.length < addrs.length) {
+      await r.s.cycles(1);
+    }
+    await stream;
+    await r.finish();
+    _report(r);
+    final waits = [
+      for (final a in addrs) (_wrAt(r, a, sent) ?? 1 << 30) - sent,
+    ];
+    print('writes under reads: WR after ${waits.join(', ')} cycles');
+    for (final w in waits) {
+      expect(w, lessThan(cap + 60));
+    }
+  });
+
+  test('a read under a write stream finishes within the age cap', () async {
+    const cap = 32;
+    final r = await Ddr3CoreRun.start(
+      const Ddr3CoreSetup(
+        'rd_starve',
+        config: _arty,
+        waistBits: 64,
+        readChannels: 2,
+        outstanding: 16,
+        front: Ddr3FrontConfig(writeSlots: 8),
+      ),
+      ageCap: cap,
+      idle: 0,
+      stall: 0,
+    );
+    final writes = [
+      for (var i = 0; i < 500; i++)
+        (0, _wr(r.at(0, i % 8, 0, i ~/ 8 % 64), [i, i + 1], size: 3)),
+    ];
+    final stream = r.drive(writes, inFlight: 16, limit: 60000);
+    await r.s.cycles(150);
+    r.req[1].send(_rd(r.at(0, 4, 30, 0), len: 1, size: 3));
+    final lat = await _waitRead(r, 1, 0);
+    await stream;
+    await r.finish();
+    _report(r);
+    print('read under writes: done in $lat cycles');
+    expect(lat, lessThan(cap + 60));
+  });
+
+  test('a PHY that holds dfi_phyupd_req does not stop refresh', () async {
+    final r = await Ddr3CoreRun.start(
+      const Ddr3CoreSetup(
+        'phy_stuck',
+        config: _arty,
+        outstanding: 8,
+        phyupdAt: {400},
+        phyupdStuck: true,
+      ),
+    );
+    final c0 = r.bench.cycle;
+    await r.drive([
+      for (var i = 0; i < 500; i++)
+        (0, _rd(r.at(0, i % 8, i % 3, i ~/ 8 % 64), len: 3)),
+    ], inFlight: 8);
+    await r.s.cycles(2000);
+    final cycles = r.bench.cycle - c0;
+    await r.finish();
+    final refs = r.opCounts()[Ddr3Op.ref] ?? 0;
+    print('phy stuck: $cycles cycles, $refs REF, max debt ${r.maxDebt}');
+    expect(
+      (r.s.dut as Ddr3CoreTop).ctrl.scheduler.sched.zqPeriod,
+      128000000000 ~/ (r.t.config.tCkPs * 4),
+    );
+    _report(r, cause: 1 << Ddr3SchedErr.phyupdAck.index);
+    expect(refs, greaterThan(cycles ~/ 133 - 9));
+  });
+
+  test('ZQCS runs by default and on a short period', () async {
+    final r = await Ddr3CoreRun.start(
+      const Ddr3CoreSetup(
+        'zq',
+        config: _arty,
+        sched: Ddr3SchedConfig(zqPeriod: 400),
+      ),
+    );
+    await r.drive([
+      for (var i = 0; i < 300; i++) (0, _rd(r.at(0, i % 8, 0, i % 64), len: 3)),
+    ]);
+    await r.s.cycles(1500);
+    final cycles = r.bench.cycle - r.initCycle;
+    await r.finish();
+    final zq = r.opCounts()[Ddr3Op.zqcs] ?? 0;
+    print('zq: $cycles cycles, $zq ZQCS');
+    _report(r);
+    expect(zq, greaterThanOrEqualTo(cycles ~/ 400 - 1));
+    final period = const Ddr3SchedConfig()
+        .resolved(odt: false, zqPeriod: 128000000000 ~/ (3000 * 4))
+        .zqPeriod;
+    expect(period, 10666666);
   });
 
   test('refresh keeps up under load', () async {
@@ -270,6 +413,6 @@ void main() {
     expect([for (final b in r.req[0].readResp[0]) b.$3], [0, 0]);
     expect(r.req[0].readResp[1].single.$3, 1);
     expect(r.out('sched_err'), 1);
-    _report(r);
+    _report(r, cause: _addrCause);
   });
 }

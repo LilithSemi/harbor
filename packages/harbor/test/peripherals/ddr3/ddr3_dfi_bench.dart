@@ -167,6 +167,10 @@ class Ddr3DfiDeviceBench {
   /// Cycles the PHY holds `dfi_phyupd_req` after the ack.
   final int phyupdCycles;
 
+  /// A broken PHY: `dfi_phyupd_req` stays high for ever once raised, and the
+  /// bench does not fault the controller for dropping its ack.
+  final bool phyupdStuck;
+
   Ddr3RuleViolation? violation;
 
   /// Commands with their slot, in order. NOP and DES are left out.
@@ -223,6 +227,7 @@ class Ddr3DfiDeviceBench {
     this.ctrlupdCycles = 4,
     this.phyupdAt = const {},
     this.phyupdCycles = 4,
+    this.phyupdStuck = false,
   }) : rdDelay = rdDelay ?? dfi.config.tphyRdlat {
     final c = dfi.config;
     if (this.rdDelay < c.ratio || this.rdDelay > c.tphyRdlat) {
@@ -471,7 +476,11 @@ class Ddr3DfiDeviceBench {
     if (_phyupdReq) {
       if (ack) {
         _phyupdAckAt ??= _cycle;
-        if (_cycle - _phyupdAckAt! >= phyupdCycles) _phyupdReq = false;
+        if (_cycle - _phyupdAckAt! >= phyupdCycles && !phyupdStuck) {
+          _phyupdReq = false;
+        }
+      } else if (phyupdStuck) {
+        // A stuck request is never answered on time, and that is fine.
       } else if (_phyupdAckAt != null) {
         _err(s, 'dfi_phyupd_ack low before dfi_phyupd_req');
       } else if (_cycle - _phyupdReqAt > c.tPhyupdResp) {

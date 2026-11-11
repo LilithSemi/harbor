@@ -91,26 +91,35 @@ void main() {
 
     test('row hits go before an older miss until the age cap', () async {
       await build(12);
+      // Offers are registered, and a bank sits out the cycle after a grant,
+      // as the scheduler does.
+      Future<void> settle() async {
+        await cycle();
+        await clk.nextNegedge;
+      }
+
       await enq(5, 0);
-      await clk.nextNegedge;
+      await settle();
       expect(hi(b.actValid), isTrue);
       expect(b.actRow.value.toInt(), 5);
       await cycle({'act_grant': 1});
       await enq(9, 1); // miss, older than the next hits
       await enq(5, 2);
       await enq(5, 3);
-      var issued = <int>[];
+      final issued = <int>[];
       var preAt = -1;
-      for (var n = 0; n < 40 && preAt < 0; n++) {
+      for (var n = 0; n < 60 && preAt < 0; n++) {
         await clk.nextNegedge;
         if (hi(b.casValid)) {
           issued.add(b.casCol.value.toInt());
           await cycle({'cas_grant': 1});
           if (b.count.value.toInt() < 3) await enq(5, 4 + n % 3);
+          await cycle();
         } else if (hi(b.preValid)) {
           preAt = n;
           expect(hi(b.urgent), isTrue);
           await cycle({'pre_grant': 1});
+          await cycle();
         } else {
           await cycle();
         }
@@ -118,13 +127,12 @@ void main() {
       expect(issued.first, 0);
       expect(issued.skip(1).take(2), [2, 3]);
       expect(preAt, greaterThan(0));
-      await clk.nextNegedge;
-      while (!hi(b.actValid)) {
-        await cycle();
+      for (var n = 0; n < 20; n++) {
         await clk.nextNegedge;
+        if (hi(b.actValid)) break;
+        await cycle();
       }
       expect(b.actRow.value.toInt(), 9);
-      issued = [];
       await Simulator.endSimulation();
     });
 

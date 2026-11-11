@@ -3,29 +3,46 @@ library;
 
 import 'package:rohd/rohd.dart';
 
-import '../../bus/port/reg_fifo.dart';
-
 int _w(int n) => n <= 2 ? 1 : (n - 1).bitLength;
 
-/// Index of the first high bit of [bits], and whether one is high.
+/// One-hot of the lowest high bit of [bits]. It is `v & -v` on the packed
+/// vector, so it maps to a carry chain.
+List<Logic> ddr3Lowest(List<Logic> bits) {
+  if (bits.length == 1) return bits;
+  final v = bits.rconcat();
+  final low = v & (~v + 1);
+  return [for (var i = 0; i < bits.length; i++) low[i]];
+}
+
+/// OR of the [vals] whose bit in [oneHot] is high. An X in a value that is
+/// not picked does not reach the output.
+Logic ddr3AndOr(List<Logic> oneHot, List<Logic> vals) {
+  final w = vals.first.width;
+  return [
+    for (var i = 0; i < vals.length; i++) vals[i] & oneHot[i].replicate(w),
+  ].reduce((a, b) => a | b);
+}
+
+/// Index of the lowest high bit of [bits], and whether one is high.
 (Logic, Logic) ddr3First(List<Logic> bits) {
   final w = _w(bits.length);
-  Logic idx = Const(bits.length - 1, width: w);
-  for (var i = bits.length - 2; i >= 0; i--) {
-    idx = mux<Logic>(bits[i], Const(i, width: w), idx);
-  }
+  final oh = ddr3Lowest(bits);
+  final idx = ddr3AndOr(oh, [
+    for (var i = 0; i < bits.length; i++) Const(i, width: w),
+  ]);
   return (bits.reduce((a, b) => a | b), idx);
 }
 
-/// The entry of [vals] at [idx]. Each bit is picked on its own, so an X in
-/// an entry that is not picked does not reach the output.
-Logic ddr3Pick(List<Logic> vals, Logic idx) {
-  var r = vals.last;
-  for (var i = vals.length - 2; i >= 0; i--) {
-    r = harborBitMux(idx.eq(Const(i, width: idx.width)), vals[i], r);
-  }
-  return r;
-}
+/// One-hot decode of [idx] over [n] entries. An index past the last entry
+/// picks none.
+List<Logic> ddr3Decode(Logic idx, int n) => [
+  for (var i = 0; i < n; i++)
+    i < 1 << idx.width ? idx.eq(Const(i, width: idx.width)) : Const(0),
+];
+
+/// The entry of [vals] at [idx], or 0 when [idx] is past the last entry.
+Logic ddr3Pick(List<Logic> vals, Logic idx) =>
+    ddr3AndOr(ddr3Decode(idx, vals.length), vals);
 
 /// [a] - 1, or 0 when [a] is 0.
 Logic ddr3Dec(Logic a) => mux<Logic>(a.eq(0), a, a - 1);
@@ -194,15 +211,47 @@ class Ddr3BankMachine extends Module {
       mux<Logic>(hasMine, ~hitMine, ~hitAny),
     );
 
+    // The command offers are registered, so the scheduler picks from flops.
+    // A grant uses the offer of the cycle before, and the scheduler skips a
+    // bank for one cycle after any grant to it.
+    final casV = Logic(name: 'cas_valid_q');
+    final casC = Logic(name: 'cas_col_q', width: colWidth);
+    final casT = Logic(name: 'cas_tag_q', width: tagWidth);
+    final casI = Logic(name: 'cas_idx_q', width: casIdx.width);
+    final casWq = Logic(name: 'cas_write_q');
+    final actV = Logic(name: 'act_valid_q');
+    final actR = Logic(name: 'act_row_q', width: rowWidth);
+    final preV = Logic(name: 'pre_valid_q');
+    final urgQ = Logic(name: 'urgent_q');
+    final urgWq = Logic(name: 'urgent_write_q');
+    final casOh = ddr3Lowest(cand);
+    Sequential(clk, [
+      If(
+        reset,
+        then: [casV < 0, actV < 0, preV < 0, urgQ < 0, urgWq < 0],
+        orElse: [
+          casV < anyCand & casOk & open,
+          casC < ddr3AndOr(casOh, cols),
+          casT < ddr3AndOr(casOh, tags),
+          casI < casIdx,
+          casWq < ddr3AndOr(casOh, ws),
+          actV < ~open & ~idle & actNow,
+          actR < ddr3Pick(rows, target),
+          preV < open & ~idle & preNow & closeIt,
+          urgQ < urg,
+          urgWq < urg & ws[0],
+        ],
+      ),
+    ]);
     addOutput('enq_ready') <= ~full & ~hazard;
-    addOutput('cas_valid') <= anyCand & casOk & open;
-    addOutput('cas_col', width: colWidth) <= ddr3Pick(cols, casIdx);
-    addOutput('cas_tag', width: tagWidth) <= ddr3Pick(tags, casIdx);
-    addOutput('act_valid') <= ~open & ~idle & actNow;
-    addOutput('act_row', width: rowWidth) <= ddr3Pick(rows, target);
-    addOutput('pre_valid') <= open & ~idle & preNow & closeIt;
-    addOutput('urgent') <= urg;
-    addOutput('urgent_write') <= urg & ws[0];
+    addOutput('cas_valid') <= casV;
+    addOutput('cas_col', width: colWidth) <= casC;
+    addOutput('cas_tag', width: tagWidth) <= casT;
+    addOutput('act_valid') <= actV;
+    addOutput('act_row', width: rowWidth) <= actR;
+    addOutput('pre_valid') <= preV;
+    addOutput('urgent') <= urgQ;
+    addOutput('urgent_write') <= urgWq;
     addOutput('has_read') <=
         [
           for (var i = 0; i < depth; i++) vs[i] & ~ws[i],
@@ -214,7 +263,7 @@ class Ddr3BankMachine extends Module {
     addOutput('idle_ok') <= ~open & actNow;
     addOutput('count', width: cw) <= cnt;
 
-    final casWrite = ddr3Pick(ws, casIdx);
+    final casWrite = casWq;
     final rem = casGrant;
     final enq = enqValid;
     final pos = mux<Logic>(rem, cnt - 1, cnt).named('enq_pos');
@@ -223,7 +272,7 @@ class Ddr3BankMachine extends Module {
 
     final next = <Conditional>[];
     for (var i = 0; i < depth; i++) {
-      final shift = rem & casIdx.lte(Const(i, width: casIdx.width));
+      final shift = rem & casI.lte(Const(i, width: casI.width));
       final last = i == depth - 1;
       final put = enq & pos.eq(Const(i, width: cw));
       next.add(

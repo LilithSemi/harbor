@@ -3,6 +3,8 @@ library;
 
 import 'package:rohd/rohd.dart';
 
+import 'ddr3_config.dart';
+import 'ddr3_dfi.dart';
 import 'ddr3_jedec.dart';
 
 /// Smallest tCK the widths cover, DDR3-2133.
@@ -103,21 +105,116 @@ enum Ddr3TimerField {
   };
 }
 
-/// Timing registers in tCK counts. Reset loads [preset]. Each field is an
-/// output with its [Ddr3TimerField.portName].
+/// Memory geometry the address map uses at run time. [sizeMb] is the size
+/// in MiB.
+class Ddr3Geometry {
+  final int colWidth;
+  final int rowWidth;
+  final int ranks;
+  final int sizeMb;
+
+  const Ddr3Geometry({
+    required this.colWidth,
+    required this.rowWidth,
+    required this.ranks,
+    required this.sizeMb,
+  });
+
+  /// The geometry of [c] as built.
+  factory Ddr3Geometry.fromConfig(HarborDdrConfig c) => Ddr3Geometry(
+    colWidth: c.colWidth,
+    rowWidth: c.rowWidth,
+    ranks: c.ranks,
+    sizeMb: c.size >> 20,
+  );
+
+  /// The largest geometry a [dfi] seam can carry. Size is not used.
+  factory Ddr3Geometry.fromConfigDfi(Ddr3DfiConfig dfi) => Ddr3Geometry(
+    colWidth: dfi.colWidth,
+    rowWidth: dfi.rowWidth,
+    ranks: dfi.ranks,
+    sizeMb: 1,
+  );
+
+  /// Smallest column and row widths a load may set (JESD79-3F, 512 Mb x16).
+  static const int minColWidth = 10;
+  static const int minRowWidth = 12;
+
+  String get tag => 'c${colWidth}_r${rowWidth}_k${ranks}_m$sizeMb';
+}
+
+/// Geometry registers. They load after the timer fields: index
+/// `Ddr3TimerField.values.length + index`.
+enum Ddr3GeomField {
+  colWidth(4),
+  rowWidth(5),
+  ranks(2),
+  sizeMb(16);
+
+  const Ddr3GeomField(this.width);
+
+  final int width;
+
+  String get portName =>
+      'geo_${switch (this) {
+        colWidth => 'col_width',
+        rowWidth => 'row_width',
+        ranks => 'ranks',
+        sizeMb => 'size_mb',
+      }}';
+
+  /// Load index of this field.
+  int get loadIndex => Ddr3TimerField.values.length + index;
+
+  int of(Ddr3Geometry g) => switch (this) {
+    colWidth => g.colWidth,
+    rowWidth => g.rowWidth,
+    ranks => g.ranks,
+    sizeMb => g.sizeMb,
+  };
+
+  /// Smallest and largest load for a build of [max].
+  (int, int) range(Ddr3Geometry max) => switch (this) {
+    colWidth => (
+      max.colWidth < Ddr3Geometry.minColWidth
+          ? max.colWidth
+          : Ddr3Geometry.minColWidth,
+      max.colWidth,
+    ),
+    rowWidth => (
+      max.rowWidth < Ddr3Geometry.minRowWidth
+          ? max.rowWidth
+          : Ddr3Geometry.minRowWidth,
+      max.rowWidth,
+    ),
+    ranks => (1, max.ranks),
+    sizeMb => (1, max.sizeMb),
+  };
+}
+
+/// Timing registers in tCK counts, and with [geometry] the geometry
+/// registers. Reset loads [preset] and [geometry]. Each field is an output
+/// with its [Ddr3TimerField.portName] or [Ddr3GeomField.portName].
 ///
 /// Load port: a cycle with `load` high writes `load_value` into the field
-/// with index `load_index` ([Ddr3TimerField.index]). Loads count only before
-/// `start` first goes high. A load after that, an index past the last field
-/// or a value wider than the field sets the sticky `load_err` and changes
-/// nothing. Reset clears `load_err`.
+/// with index `load_index` ([Ddr3TimerField.index] or
+/// [Ddr3GeomField.loadIndex]). Loads count only before `start` first goes
+/// high. A load after that, an index past the last field, a value wider
+/// than the field or a geometry value outside [Ddr3GeomField.range] of
+/// [maxGeometry] sets the sticky `load_err` and changes nothing. Reset
+/// clears `load_err`.
 class Ddr3Timers extends Module {
-  static int get indexWidth => Ddr3TimerField.values.length.bitLength;
+  static int get indexWidth =>
+      (Ddr3TimerField.values.length + Ddr3GeomField.values.length).bitLength;
 
-  static int get valueWidth =>
-      Ddr3TimerField.values.map((f) => f.width).reduce(_maxOf);
+  static int get valueWidth => [
+    for (final f in Ddr3TimerField.values) f.width,
+    for (final g in Ddr3GeomField.values) g.width,
+  ].reduce(_maxOf);
 
   final Ddr3Clocks preset;
+  final Ddr3Geometry? geometry;
+  final Ddr3Geometry? maxGeometry;
 
   Logic get loadErr => output('load_err');
 
@@ -125,19 +222,34 @@ class Ddr3Timers extends Module {
     Logic clk,
     Logic reset, {
     required this.preset,
+    this.geometry,
+    Ddr3Geometry? maxGeometry,
     Logic? start,
     Logic? load,
     Logic? loadIndex,
     Logic? loadValue,
     super.name = 'ddr3_timers',
-  }) : super(
+  }) : maxGeometry = maxGeometry ?? geometry,
+       super(
          definitionName:
-             'Ddr3Timers_${presetTag(preset)}${load == null ? '' : '_ld'}',
+             'Ddr3Timers_${presetTag(preset)}${load == null ? '' : '_ld'}'
+             '${geometry == null ? '' : '_${geometry.tag}_${(maxGeometry ?? geometry).tag}'}',
        ) {
     for (final f in Ddr3TimerField.values) {
       final v = f.of(preset);
       if (v < 0 || v.bitLength > f.width) {
         throw ArgumentError.value(v, f.name, 'outside ${f.width} bits');
+      }
+    }
+    final geo = geometry;
+    final gMax = this.maxGeometry;
+    if (geo != null) {
+      for (final g in Ddr3GeomField.values) {
+        final (lo, hi) = g.range(gMax!);
+        final v = g.of(geo);
+        if (v < lo || v > hi || v.bitLength > g.width) {
+          throw ArgumentError.value(v, g.name, 'outside $lo to $hi');
+        }
       }
     }
     if ((load == null) != (loadIndex == null) ||
@@ -148,19 +260,38 @@ class Ddr3Timers extends Module {
     clk = addInput('clk', clk);
     reset = addInput('reset', reset);
 
-    final regs = [
+    // Every register as (index, width, preset, lowest, highest).
+    final entries = <(int, int, int, int, int)>[
       for (final f in Ddr3TimerField.values)
-        Logic(name: '${f.portName}_q', width: f.width),
+        (f.index, f.width, f.of(preset), 0, (1 << f.width) - 1),
+      if (geo != null)
+        for (final g in Ddr3GeomField.values)
+          (
+            g.loadIndex,
+            g.width,
+            g.of(geo),
+            g.range(gMax!).$1,
+            g.range(gMax).$2,
+          ),
     ];
-    for (final f in Ddr3TimerField.values) {
-      addOutput(f.portName, width: f.width) <= regs[f.index];
+    final names = [
+      for (final f in Ddr3TimerField.values) f.portName,
+      if (geo != null)
+        for (final g in Ddr3GeomField.values) g.portName,
+    ];
+    final regs = [
+      for (var i = 0; i < entries.length; i++)
+        Logic(name: '${names[i]}_q', width: entries[i].$2),
+    ];
+    for (var i = 0; i < entries.length; i++) {
+      addOutput(names[i], width: entries[i].$2) <= regs[i];
     }
     final err = Logic(name: 'load_err_q');
     addOutput('load_err') <= err;
 
     final presetAll = [
-      for (final f in Ddr3TimerField.values)
-        regs[f.index] < Const(f.of(preset), width: f.width),
+      for (var i = 0; i < entries.length; i++)
+        regs[i] < Const(entries[i].$3, width: entries[i].$2),
     ];
     if (load == null) {
       Sequential(clk, [
@@ -176,21 +307,19 @@ class Ddr3Timers extends Module {
     final locked = Logic(name: 'locked');
     final lockedNow = (locked | st).named('locked_now');
     final fits = Logic(name: 'value_fits');
-    final last = Ddr3TimerField.values.length - 1;
     Combinational([
       fits < 0,
       Case(idx, [
-        for (final f in Ddr3TimerField.values)
-          CaseItem(Const(f.index, width: indexWidth), [
+        for (final (index, width, _, lo, hi) in entries)
+          CaseItem(Const(index, width: indexWidth), [
             fits <
-                (f.width == valueWidth
-                    ? Const(1)
-                    : val.getRange(f.width).eq(0)),
+                (width == valueWidth ? Const(1) : val.getRange(width).eq(0)) &
+                    val.gte(Const(lo, width: valueWidth)) &
+                    val.lte(Const(hi, width: valueWidth)),
           ]),
       ]),
     ]);
-    final bad = (lockedNow | idx.gt(Const(last, width: indexWidth)) | ~fits)
-        .named('load_bad');
+    final bad = (lockedNow | ~fits).named('load_bad');
 
     Sequential(clk, [
       If(
@@ -206,9 +335,9 @@ class Ddr3Timers extends Module {
                 then: [err < 1],
                 orElse: [
                   Case(idx, [
-                    for (final f in Ddr3TimerField.values)
-                      CaseItem(Const(f.index, width: indexWidth), [
-                        regs[f.index] < val.getRange(0, f.width),
+                    for (var i = 0; i < entries.length; i++)
+                      CaseItem(Const(entries[i].$1, width: indexWidth), [
+                        regs[i] < val.getRange(0, entries[i].$2),
                       ]),
                   ]),
                 ],
@@ -227,4 +356,7 @@ class Ddr3Timers extends Module {
 
   /// The register for [f].
   Logic field(Ddr3TimerField f) => output(f.portName);
+
+  /// The geometry register for [g]. Needs [geometry].
+  Logic geo(Ddr3GeomField g) => output(g.portName);
 }
