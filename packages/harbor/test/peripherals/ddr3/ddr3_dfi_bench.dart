@@ -52,6 +52,23 @@ class Ddr3Pins {
     };
   }
 
+  /// The pins as a rank with mirrored address lines sees them: A3/A4,
+  /// A5/A6, A7/A8 and BA0/BA1 swap.
+  Ddr3Pins mirrored() {
+    int swap(int v, int a, int b) {
+      final x = ((v >> a) ^ (v >> b)) & 1;
+      return v ^ (x << a | x << b);
+    }
+
+    return Ddr3Pins(
+      rasN,
+      casN,
+      weN,
+      swap(bank, 0, 1),
+      swap(swap(swap(address, 3, 4), 5, 6), 7, 8),
+    );
+  }
+
   /// The command these pins carry to [rank] (JESD79-3F Table 82).
   Ddr3Cmd decode(int rank) {
     final a10 = (address >> 10) & 1 == 1;
@@ -84,20 +101,62 @@ class Ddr3Pins {
   }
 }
 
-/// Samples the controller side of [dfi] on each falling edge of [clk] and
-/// plays it into [device]. Slot `n * ratio + p` of controller cycle `n` is
-/// tCK cycle `n * ratio + p` of the device. Cycle 0 is the first cycle with a
-/// known `dfi_reset_n`. The PHY side ([Ddr3Dfi.rddata], valid, init complete
-/// and the write leveling response) is driven on the same edge, so the
-/// controller sees it at the next rising edge.
+class _Read {
+  final int start;
+  final int rank;
+  final List<int> beats;
+
+  const _Read(this.start, this.rank, this.beats);
+}
+
+/// Plays the PHY: samples the controller side of [dfi] on each falling edge
+/// of the clock and plays it into [device].
 ///
+/// Slot `n * ratio + p` of controller cycle `n` is tCK cycle `n * ratio + p`
+/// of the device. Cycle 0 is the first cycle with a known `dfi_reset_n`.
+/// Values the bench drives at the falling edge of cycle `n` are the cycle `n`
+/// inputs, which the controller registers at the next rising edge.
+///
+/// The bench checks:
+/// - every JESD79-3F rule of the device, with mirrored decode on odd ranks
+///   when [Ddr3DeviceCore.mirrorOddRanks] is set,
+/// - CKE of all ranks rising together at power up,
+/// - `dfi_rddata_en` and `dfi_rddata_cs` against each read,
+/// - write data runs of 2 or 4 slots,
+/// - an idle bus while `dfi_ctrlupd_req` or `dfi_phyupd_ack` is high, and the
+///   `dfi_phyupd_ack` deadline,
+/// - the delay port handshake.
+///
+/// Read data comes back [rdDelay] slots after the first read enable slot.
 /// The first rule break stops the bench and is kept in [violation].
 class Ddr3DfiDeviceBench {
   final Ddr3Dfi dfi;
   final Ddr3DeviceCore device;
 
-  /// Controller cycles from the first `dfi_init_start` to `dfi_init_complete`.
+  /// Controller cycles from the first `dfi_init_start` to
+  /// `dfi_init_complete`.
   final int phyInitCycles;
+
+  /// Slots from the read enable to the read data, `ratio` to `tphyRdlat`.
+  final int rdDelay;
+
+  /// Cycles from a delay request to its ack.
+  final int dlyAckCycles;
+
+  /// Delay of one tap in ps, for write leveling.
+  final int psPerTap;
+
+  /// Cycles the PHY adds to tWLO before `dfi_wrlvl_resp_valid`.
+  final int wrlvlPhyCycles;
+
+  /// Cycles the PHY holds `dfi_ctrlupd_ack`.
+  final int ctrlupdCycles;
+
+  /// Cycles where the PHY raises `dfi_phyupd_req`.
+  final Set<int> phyupdAt;
+
+  /// Cycles the PHY holds `dfi_phyupd_req` after the ack.
+  final int phyupdCycles;
 
   Ddr3RuleViolation? violation;
 
@@ -106,6 +165,9 @@ class Ddr3DfiDeviceBench {
 
   int? resetReleaseSlot;
   int? ckeSlot;
+
+  /// Cycles where `dfi_ctrlupd_ack` was high.
+  final List<int> ctrlupdAcks = [];
 
   int _cycle = -1;
   bool _resetN = false;
@@ -118,21 +180,50 @@ class Ddr3DfiDeviceBench {
   final List<int> _wrMasks = [];
   int _wrStart = 0;
 
-  /// Slots where `dfi_rddata_en` must be high.
-  final Set<int> _rdEn = {};
+  /// Expected `dfi_rddata_en` slots with their rank.
+  final Map<int, int> _rdEn = {};
 
   /// Read data to return, two beats per slot.
   final Map<int, (int, int)> _rdData = {};
+  int _rdLast = -1;
+
+  final Map<(int, int, int, int), int> _delays = {};
+  int? _dlyAckAt;
+  int? _dlyAckedAt;
+  List<int>? _dlyReq;
+
+  (int, int)? _wrlvlResp;
+
+  bool _ctrlupdServed = false;
+  int _ctrlupdFrom = -1;
+  int _ctrlupdTo = -2;
+
+  bool _phyupdReq = false;
+  int _phyupdReqAt = 0;
+  int? _phyupdAckAt;
 
   Ddr3DfiDeviceBench(
     Logic clk,
     this.dfi,
     this.device, {
     this.phyInitCycles = 4,
-  }) {
-    final r = dfi.config.ranks;
-    _cke = List.filled(r, false);
-    _selfRefresh = List.filled(r, false);
+    int? rdDelay,
+    this.dlyAckCycles = 2,
+    this.psPerTap = 78,
+    this.wrlvlPhyCycles = 2,
+    this.ctrlupdCycles = 4,
+    this.phyupdAt = const {},
+    this.phyupdCycles = 4,
+  }) : rdDelay = rdDelay ?? dfi.config.tphyRdlat {
+    final c = dfi.config;
+    if (this.rdDelay < c.ratio || this.rdDelay > c.tphyRdlat) {
+      throw ArgumentError.value(this.rdDelay, 'rdDelay');
+    }
+    if (ctrlupdCycles > c.tUpdMax || phyupdCycles > c.tUpdMax) {
+      throw ArgumentError('update window above tUpdMax');
+    }
+    _cke = List.filled(c.ranks, false);
+    _selfRefresh = List.filled(c.ranks, false);
     _drive();
     clk.glitch.listen((g) {
       if (g.previousValue == LogicValue.one && g.newValue == LogicValue.zero) {
@@ -149,38 +240,59 @@ class Ddr3DfiDeviceBench {
   /// First slot of the next cycle.
   int get slot => (_cycle + 1) * _cfg.ratio;
 
+  /// Delay of [sel] for one bit of [lane]. Without per bit delays the lane
+  /// delay is kept under bit 0.
+  int delay(int rank, int lane, int bit, Ddr3DlySel sel) =>
+      _delays[(rank, lane, _bitKey(bit, sel), sel.index)] ?? 0;
+
+  int _bitKey(int bit, Ddr3DlySel sel) {
+    final c = _cfg;
+    final perBit = switch (sel) {
+      Ddr3DlySel.writeDq => c.perBitWrite,
+      Ddr3DlySel.readDq => c.perBitRead,
+      _ => false,
+    };
+    return perBit || bit > ddr3DlyBitDm ? bit : 0;
+  }
+
+  bool _hasDelay(Ddr3DlySel sel) => switch (sel) {
+    Ddr3DlySel.writeDqs || Ddr3DlySel.writeDq => _cfg.hasOdelay,
+    Ddr3DlySel.readGate => _cfg.gateTaps > 0,
+    _ => true,
+  };
+
+  Never _err(int s, String what) => throw Ddr3RuleViolation('DFI', s, what);
+
   void _onCycle() {
     if (violation != null) return;
     if (_cycle < 0 && !dfi.resetN.value.isValid) return;
     _cycle++;
     try {
       _sample();
+      _drive();
     } on Ddr3RuleViolation catch (v) {
       violation ??= v;
     }
-    _drive();
   }
 
   int _bits(Logic l, int p, int w) {
     final v = l.value.getRange(p * w, (p + 1) * w);
-    if (!v.isValid) {
-      throw Ddr3RuleViolation('DFI', _cycle * _cfg.ratio + p, '${l.name} X');
-    }
+    if (!v.isValid) _err(_cycle * _cfg.ratio + p, '${l.name} X');
     return v.toInt();
   }
 
   BigInt _wide(Logic l, int p, int w) {
     final v = l.value.getRange(p * w, (p + 1) * w);
-    if (!v.isValid) {
-      throw Ddr3RuleViolation('DFI', _cycle * _cfg.ratio + p, '${l.name} X');
-    }
+    if (!v.isValid) _err(_cycle * _cfg.ratio + p, '${l.name} X');
     return v.toBigInt();
   }
+
+  bool _bit(Logic l) => _bits(l, 0, 1) == 1;
 
   void _sample() {
     final c = _cfg;
     final base = _cycle * c.ratio;
-    final rn = _bits(dfi.resetN, 0, 1) == 1;
+    final rn = _bit(dfi.resetN);
     if (rn != _resetN) {
       if (rn) {
         device.resetRelease(base);
@@ -192,15 +304,17 @@ class Ddr3DfiDeviceBench {
       }
       _resetN = rn;
     }
-    if (_initStartAt == null && _bits(dfi.initStart, 0, 1) == 1) {
-      _initStartAt = _cycle;
-    }
+    if (_initStartAt == null && _bit(dfi.initStart)) _initStartAt = _cycle;
+    final idle = _bit(dfi.ctrlupdReq) || _bit(dfi.phyupdAck);
     for (var p = 0; p < c.ratio; p++) {
-      _slot(base + p, p);
+      _slot(base + p, p, idle);
     }
+    _updates(base);
+    _dly(base);
+    _wrlvl(base);
   }
 
-  void _slot(int s, int p) {
+  void _slot(int s, int p, bool idle) {
     final c = _cfg;
     final cs = _bits(dfi.csN, p, c.ranks);
     final cke = _bits(dfi.cke, p, c.ranks);
@@ -212,22 +326,27 @@ class Ddr3DfiDeviceBench {
       _bits(dfi.bank, p, c.bankWidth),
       _bits(dfi.address, p, c.addressWidth),
     );
+    final all = (1 << c.ranks) - 1;
+    if (idle && cs != all && _ckeStarted) _err(s, 'command in an update');
+    // Data first: a burst that ends in this slot comes before a command.
+    _writeSlot(s, p, idle);
     for (var r = 0; r < c.ranks; r++) {
       device.odt(s, (odt >> r) & 1 == 1, rank: r);
+    }
+    if (!_ckeStarted && cke != 0) {
+      if (cke != all)
+        _err(s, 'CKE ranks rise apart, 0b${cke.toRadixString(2)}');
+      device.ckeHigh(s);
+      ckeSlot = s;
+      _cke.fillRange(0, _cke.length, true);
+      _ckeStarted = true;
     }
     for (var r = 0; r < c.ranks; r++) {
       final high = (cke >> r) & 1 == 1;
       final selected = (cs >> r) & 1 == 0;
-      final cmd = selected ? pins.decode(r) : Ddr3Cmd.nop(rank: r);
+      final mine = r.isOdd && device.mirrorOddRanks ? pins.mirrored() : pins;
+      final cmd = selected ? mine.decode(r) : Ddr3Cmd.nop(rank: r);
       if (!_ckeStarted) {
-        if (high) {
-          if (r == 0) {
-            device.ckeHigh(s);
-            ckeSlot = s;
-          }
-          _cke[r] = true;
-          if (r == c.ranks - 1) _ckeStarted = true;
-        }
         if (selected && _resetN) _command(s, cmd);
         continue;
       }
@@ -246,15 +365,16 @@ class Ddr3DfiDeviceBench {
         _command(s, sr ? Ddr3Cmd.srx(rank: r) : Ddr3Cmd.pdx(rank: r));
       }
     }
-    _writeSlot(s, p);
     final en = _bits(dfi.rddataEn, p, 1) == 1;
-    if (en != _rdEn.remove(s)) {
-      throw Ddr3RuleViolation(
-        'DFI',
-        s,
-        'dfi_rddata_en ${en ? 'high' : 'low'} at $s',
-      );
+    final want = _rdEn.remove(s);
+    if (en != (want != null)) {
+      _err(s, 'dfi_rddata_en ${en ? 'high' : 'low'} at $s');
     }
+    if (en) {
+      final rank = _bits(dfi.rddataCs, p, c.rankWidth);
+      if (rank != want) _err(s, 'dfi_rddata_cs $rank, read from rank $want');
+    }
+    if (idle && (en || _rdData.isNotEmpty)) _err(s, 'read in an update');
   }
 
   void _command(int s, Ddr3Cmd cmd) {
@@ -262,20 +382,22 @@ class Ddr3DfiDeviceBench {
     if (cmd.op != Ddr3Op.nop && cmd.op != Ddr3Op.des) commands.add((s, cmd));
     while (device.readData.isNotEmpty) {
       final b = device.readData.removeFirst();
-      for (var k = 0; k < b.beats.length ~/ 2; k++) {
-        _rdEn.add(b.cycle + k);
-        _rdData[b.cycle + _cfg.tphyRdlat + k] = (
-          b.beats[2 * k],
-          b.beats[2 * k + 1],
-        );
+      final r = _Read(b.cycle, b.rank, b.beats);
+      final at = r.start + rdDelay;
+      if (at <= _rdLast) _err(s, 'read data out of order');
+      for (var k = 0; k < r.beats.length ~/ 2; k++) {
+        _rdEn[r.start + k] = r.rank;
+        _rdData[at + k] = (r.beats[2 * k], r.beats[2 * k + 1]);
+        _rdLast = at + k;
       }
     }
   }
 
-  void _writeSlot(int s, int p) {
+  void _writeSlot(int s, int p, bool idle) {
     final c = _cfg;
     final en = _bits(dfi.wrdataEn, p, 1) == 1;
     if (en) {
+      if (idle) _err(s, 'write data in an update');
       if (_wrBeats.isEmpty) _wrStart = s;
       final d = _wide(dfi.wrdata, p, 2 * c.dataWidth);
       final m = _bits(dfi.wrdataMask, p, 2 * c.lanes);
@@ -294,11 +416,7 @@ class Ddr3DfiDeviceBench {
 
   void _flushWrite(int s) {
     if (_wrBeats.length != 8 && _wrBeats.length != 4) {
-      throw Ddr3RuleViolation(
-        'DFI',
-        s,
-        'dfi_wrdata_en run of ${_wrBeats.length ~/ 2} slots',
-      );
+      _err(s, 'dfi_wrdata_en run of ${_wrBeats.length ~/ 2} slots');
     }
     device.writeData(
       _wrStart - _cfg.tphyWrlat,
@@ -309,17 +427,142 @@ class Ddr3DfiDeviceBench {
     _wrMasks.clear();
   }
 
+  void _updates(int s) {
+    final c = _cfg;
+    final req = _bit(dfi.ctrlupdReq);
+    if (!req) _ctrlupdServed = false;
+    if (req && !_ctrlupdServed) {
+      _ctrlupdServed = true;
+      _ctrlupdFrom = _cycle + 1;
+      _ctrlupdTo = _cycle + ctrlupdCycles;
+    }
+
+    final ack = _bit(dfi.phyupdAck);
+    if (phyupdAt.contains(_cycle) && !_phyupdReq) {
+      _phyupdReq = true;
+      _phyupdReqAt = _cycle;
+      _phyupdAckAt = null;
+    }
+    if (_phyupdReq) {
+      if (ack) {
+        _phyupdAckAt ??= _cycle;
+        if (_cycle - _phyupdAckAt! >= phyupdCycles) _phyupdReq = false;
+      } else if (_phyupdAckAt != null) {
+        _err(s, 'dfi_phyupd_ack low before dfi_phyupd_req');
+      } else if (_cycle - _phyupdReqAt > c.tPhyupdResp) {
+        _err(s, 'no dfi_phyupd_ack in ${c.tPhyupdResp} cycles');
+      }
+    } else if (ack &&
+        _phyupdAckAt != null &&
+        _cycle - _phyupdAckAt! > phyupdCycles + 1) {
+      _err(s, 'dfi_phyupd_ack high after dfi_phyupd_req dropped');
+    }
+  }
+
+  void _dly(int s) {
+    final c = _cfg;
+    final req = _bit(dfi.dlyReq);
+    if (_dlyAckedAt == _cycle - 1) {
+      if (req) _err(s, 'dfi_dly_req held after dfi_dly_ack');
+      return;
+    }
+    if (!req) {
+      if (_dlyAckAt != null) _err(s, 'dfi_dly_req dropped before dfi_dly_ack');
+      return;
+    }
+    final fields = [
+      _bits(dfi.dlyRank, 0, c.rankWidth),
+      _bits(dfi.dlyLane, 0, c.laneWidth),
+      _bits(dfi.dlyBit, 0, 4),
+      _bits(dfi.dlySel, 0, 3),
+      _bits(dfi.dlyOp, 0, 2),
+      _bits(dfi.dlyValue, 0, c.delayWidth),
+    ];
+    final held = _dlyReq;
+    if (held == null) {
+      if (fields[0] >= c.ranks || fields[1] >= c.lanes) {
+        _err(s, 'dfi_dly rank or lane out of range');
+      }
+      if (fields[2] > ddr3DlyBitDqs || fields[3] > 4 || fields[4] > 2) {
+        _err(s, 'dfi_dly bit, sel or op out of range');
+      }
+      _dlyReq = fields;
+      _dlyAckAt = _cycle + dlyAckCycles;
+    } else {
+      for (var i = 0; i < fields.length; i++) {
+        if (fields[i] != held[i])
+          _err(s, 'dfi_dly fields changed in a request');
+      }
+    }
+  }
+
+  void _wrlvl(int s) {
+    if (!_bit(dfi.wrlvlStrobe)) return;
+    final c = _cfg;
+    if (!_bit(dfi.wrlvlEn)) _err(s, 'dfi_wrlvl_strobe without dfi_wrlvl_en');
+    final ranks = [
+      for (var r = 0; r < c.ranks; r++)
+        if (device.modeRegister(1, rank: r) & 0x80 != 0) r,
+    ];
+    if (ranks.length != 1) {
+      throw Ddr3RuleViolation('write leveling', s, 'ranks in leveling $ranks');
+    }
+    final rank = ranks.single;
+    var bits = 0;
+    var at = s;
+    for (var l = 0; l < c.lanes; l++) {
+      final d = delay(rank, l, ddr3DlyBitDqs, Ddr3DlySel.writeDqs) * psPerTap;
+      final w = device.writeLevelSample(s, l, d, rank: rank);
+      bits |= w.bit << l;
+      if (w.cycle > at) at = w.cycle;
+    }
+    final cyc = (at + c.ratio - 1) ~/ c.ratio + wrlvlPhyCycles;
+    _wrlvlResp = (cyc, bits);
+  }
+
   void _drive() {
     final c = _cfg;
-    final ready =
-        _initStartAt != null && _cycle - _initStartAt! >= phyInitCycles;
+    final n = _cycle;
+    final ready = _initStartAt != null && n - _initStartAt! >= phyInitCycles;
     dfi.initComplete.put(ready ? 1 : 0);
-    dfi.wrlvlResp.put(0);
+
+    final ack = n >= _ctrlupdFrom && n <= _ctrlupdTo;
+    if (ack) ctrlupdAcks.add(n);
+    dfi.ctrlupdAck.put(ack ? 1 : 0);
+    dfi.phyupdReq.put(_phyupdReq ? 1 : 0);
+
+    final dly = _dlyAckAt == n;
+    if (dly) {
+      final f = _dlyReq!;
+      final sel = Ddr3DlySel.values[f[3]];
+      if (_hasDelay(sel)) {
+        final key = (f[0], f[1], _bitKey(f[2], sel), sel.index);
+        final max = (1 << c.delayWidth) - 1;
+        final old = _delays[key] ?? 0;
+        final v = switch (Ddr3DlyOp.values[f[4]]) {
+          Ddr3DlyOp.load => f[5],
+          Ddr3DlyOp.stepUp => old < max ? old + 1 : max,
+          Ddr3DlyOp.stepDown => old > 0 ? old - 1 : 0,
+        };
+        _delays[key] = v;
+      }
+      _dlyAckedAt = n;
+      _dlyAckAt = null;
+      _dlyReq = null;
+    }
+    dfi.dlyAck.put(dly ? 1 : 0);
+
+    final wl = _wrlvlResp;
+    final wlNow = wl != null && wl.$1 == n;
+    dfi.wrlvlResp.put(wlNow ? wl.$2 : 0);
+    dfi.wrlvlRespValid.put(wlNow ? 1 : 0);
+    if (wlNow) _wrlvlResp = null;
+    dfi.rdlvlResp.put(0);
+
     var data = BigInt.zero;
     var valid = 0;
-    final next = _cycle + 1;
     for (var p = 0; p < c.ratio; p++) {
-      final beat = _rdData.remove(next * c.ratio + p);
+      final beat = _rdData.remove(n * c.ratio + p);
       if (beat == null) continue;
       valid |= 1 << p;
       final pair = BigInt.from(beat.$1) | BigInt.from(beat.$2) << c.dataWidth;
@@ -335,11 +578,9 @@ class Ddr3DfiDeviceBench {
     if (violation != null) return;
     try {
       device.finish(slot);
-      if (_wrBeats.isNotEmpty) {
-        throw Ddr3RuleViolation('DFI', slot, 'write data run open');
-      }
+      if (_wrBeats.isNotEmpty) _err(slot, 'write data run open');
       if (_rdEn.isNotEmpty || _rdData.isNotEmpty) {
-        throw Ddr3RuleViolation('DFI', slot, 'read data owed at finish');
+        _err(slot, 'read data owed at finish');
       }
     } on Ddr3RuleViolation catch (v) {
       violation ??= v;
@@ -348,8 +589,8 @@ class Ddr3DfiDeviceBench {
 }
 
 /// Plays the controller side of a [Ddr3Dfi] from a script of slots. Values
-/// for cycle `n` go on the DFI right after its rising edge. Read data the
-/// PHY returns is kept in [readBeats] in arrival order.
+/// for cycle `n` go on the DFI right after its rising edge. Inputs are read
+/// at the rising edge that ends their cycle.
 class Ddr3DfiScript {
   final Ddr3Dfi dfi;
 
@@ -361,10 +602,38 @@ class Ddr3DfiScript {
 
   final Map<int, (Ddr3Cmd, int)> _cmds = {};
   final Map<int, (int, int, int, int)> _wr = {};
-  final Set<int> _rdEn = {};
+  final Map<int, int> _rdEn = {};
   final List<(int, bool, int)> _odt = [];
 
+  /// Cycles with `dfi_ctrlupd_req` high.
+  final Set<int> ctrlupdReq = {};
+
+  /// Cycles with `dfi_phyupd_ack` high.
+  final Set<int> phyupdAck = {};
+
+  /// Cycles with `dfi_wrlvl_en` high.
+  final Set<int> wrlvlEn = {};
+
+  /// Cycles with a `dfi_wrlvl_strobe` pulse.
+  final Set<int> wrlvlStrobe = {};
+
+  final List<(int, List<int>)> _dlyQueue = [];
+  List<int>? _dlyNow;
+  int _dlyFrom = 0;
+
+  /// Drops a delay request after this many cycles even with no ack, as a
+  /// broken controller would. Null holds it until the ack.
+  int? dlyHoldCycles;
+
+  /// Read data the PHY returned, in arrival order.
   final List<int> readBeats = [];
+
+  /// `dfi_ctrlupd_ack` and `dfi_dly_ack` cycles seen.
+  final List<int> ctrlupdAcks = [];
+  final List<int> dlyAcks = [];
+
+  /// Write leveling responses with their cycle.
+  final List<(int, int)> wrlvlResps = [];
 
   int _cycle = -1;
 
@@ -388,7 +657,7 @@ class Ddr3DfiScript {
 
   /// WR at slot [s] with [beats] and DM [masks], at write latency [wl].
   void write(int s, Ddr3Cmd cmd, int wl, List<int> beats, List<int> masks) {
-    command(s, cmd);
+    command(s, cmd, rankMask: 1 << cmd.rank);
     final first = s + wl + _cfg.tphyWrlat;
     for (var k = 0; k < beats.length ~/ 2; k++) {
       _wr[first + k] = (
@@ -402,12 +671,23 @@ class Ddr3DfiScript {
 
   /// RD at slot [s], read latency [rl].
   void read(int s, Ddr3Cmd cmd, int rl) {
-    command(s, cmd);
+    command(s, cmd, rankMask: 1 << cmd.rank);
     final n = cmd.bc4 ? 2 : 4;
     for (var k = 0; k < n; k++) {
-      _rdEn.add(s + rl + k);
+      _rdEn[s + rl + k] = cmd.rank;
     }
   }
+
+  /// A delay request from cycle [cycle], held until the ack.
+  void delay(
+    int cycle, {
+    int rank = 0,
+    required int lane,
+    required int bit,
+    required Ddr3DlySel sel,
+    Ddr3DlyOp op = Ddr3DlyOp.load,
+    int value = 0,
+  }) => _dlyQueue.add((cycle, [rank, lane, bit, sel.index, op.index, value]));
 
   bool _odtAt(int s, int rank) {
     var v = false;
@@ -421,9 +701,19 @@ class Ddr3DfiScript {
     return v;
   }
 
+  bool _one(Logic l) => l.value == LogicValue.one;
+
   void _collect() {
     if (_cycle < 0) return;
     final c = _cfg;
+    if (_one(dfi.ctrlupdAck)) ctrlupdAcks.add(_cycle);
+    if (_one(dfi.dlyAck)) {
+      dlyAcks.add(_cycle);
+      _dlyNow = null;
+    }
+    if (_one(dfi.wrlvlRespValid)) {
+      wrlvlResps.add((_cycle, dfi.wrlvlResp.value.toInt()));
+    }
     final valid = dfi.rddataValid.value;
     if (!valid.isValid) return;
     for (var p = 0; p < c.ratio; p++) {
@@ -441,10 +731,10 @@ class Ddr3DfiScript {
     final c = _cfg;
     final n = _cycle < 0 ? 0 : _cycle;
     final base = n * c.ratio;
-    var csN = 0, cke = 0, odt = 0, ras = 0, cas = 0, we = 0;
+    var csN = 0, cke = 0, odt = 0, ras = 0, cas = 0, we = 0, ren = 0, rcs = 0;
     var bank = BigInt.zero, addr = BigInt.zero, wd = BigInt.zero;
     var wm = BigInt.zero;
-    var wen = 0, ren = 0;
+    var wen = 0;
     final allRanks = (1 << c.ranks) - 1;
     for (var p = 0; p < c.ratio; p++) {
       final s = base + p;
@@ -468,8 +758,24 @@ class Ddr3DfiScript {
         wd |= pair << (2 * c.dataWidth * p);
         wm |= BigInt.from(w.$3 | w.$4 << c.lanes) << (2 * c.lanes * p);
       }
-      if (_rdEn.contains(s)) ren |= 1 << p;
+      final rr = _rdEn[s];
+      if (rr != null) {
+        ren |= 1 << p;
+        rcs |= rr << (p * c.rankWidth);
+      }
     }
+    if (_dlyNow == null &&
+        _dlyQueue.isNotEmpty &&
+        _dlyQueue.first.$1 <= n &&
+        !dlyAcks.contains(n - 1)) {
+      _dlyNow = _dlyQueue.removeAt(0).$2;
+      _dlyFrom = n;
+    }
+    final hold = dlyHoldCycles;
+    if (hold != null && _dlyNow != null && n - _dlyFrom >= hold) {
+      _dlyNow = null;
+    }
+    final d = _dlyNow ?? const [0, 0, 0, 0, 0, 0];
     dfi.resetN.inject(base >= resetHighAt ? 1 : 0);
     dfi.csN.inject(csN);
     dfi.cke.inject(cke);
@@ -483,7 +789,20 @@ class Ddr3DfiScript {
     dfi.wrdata.inject(LogicValue.ofBigInt(wd, dfi.wrdata.width));
     dfi.wrdataMask.inject(LogicValue.ofBigInt(wm, dfi.wrdataMask.width));
     dfi.rddataEn.inject(ren);
+    dfi.rddataCs.inject(rcs);
     dfi.initStart.inject(1);
+    dfi.ctrlupdReq.inject(ctrlupdReq.contains(n) ? 1 : 0);
+    dfi.phyupdAck.inject(phyupdAck.contains(n) ? 1 : 0);
+    dfi.wrlvlEn.inject(wrlvlEn.contains(n) ? 1 : 0);
+    dfi.wrlvlStrobe.inject(wrlvlStrobe.contains(n) ? 1 : 0);
+    dfi.rdlvlGateEn.inject(0);
+    dfi.dlyReq.inject(_dlyNow == null ? 0 : 1);
+    dfi.dlyRank.inject(d[0]);
+    dfi.dlyLane.inject(d[1]);
+    dfi.dlyBit.inject(d[2]);
+    dfi.dlySel.inject(d[3]);
+    dfi.dlyOp.inject(d[4]);
+    dfi.dlyValue.inject(d[5]);
   }
 }
 

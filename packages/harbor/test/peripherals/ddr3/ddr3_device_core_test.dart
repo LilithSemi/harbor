@@ -497,6 +497,50 @@ void main() {
     });
   });
 
+  group('shared ZQ', () {
+    Ddr3DeviceCore dev() => Ddr3DeviceCore(
+      _geo,
+      _t,
+      ranks: 2,
+      powerUpResetCycles: 10,
+      resetToCkeCycles: 10,
+      sharedZq: true,
+    );
+
+    int toZq(Ddr3DeviceCore d) {
+      var cy = 10;
+      d.resetRelease(cy);
+      cy += 10;
+      d.ckeHigh(cy);
+      cy += _c.tXpr;
+      for (final (mr, v) in [(2, _mr2), (3, _mr3), (1, _mr1), (0, _mr0)]) {
+        for (var r = 0; r < 2; r++) {
+          d.command(cy, Ddr3Cmd.mrs(mr, v, rank: r));
+        }
+        cy += _c.tMrd;
+      }
+      return cy + _c.tMod - _c.tMrd;
+    }
+
+    test('ZQCL on both ranks at once fails', () {
+      final d = dev();
+      final cy = toZq(d);
+      d.command(cy, const Ddr3Cmd.zqcl());
+      expect(
+        () => d.command(cy, const Ddr3Cmd.zqcl(rank: 1)),
+        _rule('tZQinit'),
+      );
+    });
+
+    test('ZQCL tZQinit apart passes', () {
+      final d = dev();
+      final cy = toZq(d);
+      d.command(cy, const Ddr3Cmd.zqcl());
+      d.command(cy + _c.tZqInit, const Ddr3Cmd.zqcl(rank: 1));
+      expect(d.initDone(rank: 1), isTrue);
+    });
+  });
+
   group('rank switch', () {
     late Ddr3DeviceCore d;
     late int cy;

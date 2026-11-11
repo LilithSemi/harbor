@@ -7,7 +7,9 @@ import 'package:rohd/rohd.dart';
 
 import 'ddr3_config.dart';
 
-/// Shape of one controller to PHY seam.
+int _bits(int n) => n <= 2 ? 1 : (n - 1).bitLength;
+
+/// Shape of one controller to PHY seam, and what the PHY can do.
 class Ddr3DfiConfig {
   /// tCK phases per controller clock, 4 or 8.
   final int ratio;
@@ -23,19 +25,33 @@ class Ddr3DfiConfig {
   /// The PHY can do write leveling (fly-by CK routing).
   final bool writeLeveling;
 
-  /// The PHY has an output delay per lane.
-  final bool odelay;
+  /// The PHY has a write delay per lane (sel 0 and 1).
+  final bool hasOdelay;
+
+  /// The PHY has a read delay per DQ bit, not only per lane.
+  final bool perBitRead;
+
+  /// The PHY has a write delay per DQ bit, not only per lane.
+  final bool perBitWrite;
+
+  /// Steps of the read gate delay, 0 when the PHY has no gate delay.
+  final int gateTaps;
 
   /// Phases from a WR command to its first `dfi_wrdata_en` phase, minus WL.
-  /// A PHY with equal command and write data paths has 0.
   final int tphyWrlat;
 
-  /// Phases from the first `dfi_rddata_en` phase to its first
+  /// Most phases from the first `dfi_rddata_en` phase of a read to its first
   /// `dfi_rddata_valid` phase.
   final int tphyRdlat;
 
-  /// Width of a delay value on the training load port.
+  /// Width of a delay value on the delay port.
   final int delayWidth;
+
+  /// Most controller cycles an update ack stays high.
+  final int tUpdMax;
+
+  /// Most controller cycles from `dfi_phyupd_req` to `dfi_phyupd_ack`.
+  final int tPhyupdResp;
 
   const Ddr3DfiConfig({
     this.ratio = 4,
@@ -45,20 +61,31 @@ class Ddr3DfiConfig {
     required this.colWidth,
     required this.dataWidth,
     this.writeLeveling = false,
-    this.odelay = false,
+    this.hasOdelay = false,
+    this.perBitRead = false,
+    this.perBitWrite = false,
+    this.gateTaps = 0,
     this.tphyWrlat = 0,
     this.tphyRdlat = 8,
     this.delayWidth = 8,
+    this.tUpdMax = 64,
+    this.tPhyupdResp = 256,
   });
 
+  /// Seam for [c]. [tphyWrlat] defaults to the smallest legal value.
   factory Ddr3DfiConfig.fromConfig(
     HarborDdrConfig c, {
     int ratio = 4,
     bool writeLeveling = false,
-    bool odelay = false,
-    int tphyWrlat = 0,
+    bool hasOdelay = false,
+    bool perBitRead = false,
+    bool perBitWrite = false,
+    int gateTaps = 0,
+    int? tphyWrlat,
     int tphyRdlat = 8,
     int delayWidth = 8,
+    int tUpdMax = 64,
+    int tPhyupdResp = 256,
   }) => Ddr3DfiConfig(
     ratio: ratio,
     ranks: c.ranks,
@@ -67,11 +94,19 @@ class Ddr3DfiConfig {
     colWidth: c.colWidth,
     dataWidth: c.dataWidth,
     writeLeveling: writeLeveling,
-    odelay: odelay,
-    tphyWrlat: tphyWrlat,
+    hasOdelay: hasOdelay,
+    perBitRead: perBitRead,
+    perBitWrite: perBitWrite,
+    gateTaps: gateTaps,
+    tphyWrlat: tphyWrlat ?? (ratio > minWl ? ratio - minWl : 0),
     tphyRdlat: tphyRdlat,
     delayWidth: delayWidth,
+    tUpdMax: tUpdMax,
+    tPhyupdResp: tPhyupdResp,
   );
+
+  /// Smallest write latency, CWL 5 with AL 0.
+  static const int minWl = 5;
 
   /// Byte lanes, one DQS each.
   int get lanes => dataWidth ~/ 8;
@@ -81,13 +116,22 @@ class Ddr3DfiConfig {
   /// Address pins: the row, and at least A12 for MRS, A10 and BC4.
   int get addressWidth => rowWidth > 13 ? rowWidth : 13;
 
+  /// Width of a rank number.
+  int get rankWidth => _bits(ranks);
+
+  /// Width of a lane number.
+  int get laneWidth => _bits(lanes);
+
   /// log2 of [ratio].
   int get ratioShift => ratio == 8 ? 3 : 2;
 
-  /// Short tag for definition names.
+  /// Short tag for definition names. It covers every field.
   String get tag =>
-      'x${ratio}_r${ranks}_b${banks}_a${addressWidth}_d$dataWidth'
-      '${writeLeveling ? '_wl' : ''}${odelay ? '_od' : ''}_dl$delayWidth';
+      'x${ratio}_r${ranks}_b${banks}_rw${rowWidth}_cw${colWidth}'
+      '_d${dataWidth}_wl${writeLeveling ? 1 : 0}_od${hasOdelay ? 1 : 0}'
+      '_pr${perBitRead ? 1 : 0}_pw${perBitWrite ? 1 : 0}_g$gateTaps'
+      '_tw${tphyWrlat}_tr${tphyRdlat}_dl${delayWidth}'
+      '_u${tUpdMax}_p$tPhyupdResp';
 
   void validate() {
     if (ratio != 4 && ratio != 8) {
@@ -100,43 +144,85 @@ class Ddr3DfiConfig {
       throw ArgumentError.value(ranks, 'ranks', 'not 1 or 2');
     }
     if (colWidth > 12) throw ArgumentError.value(colWidth, 'colWidth');
-    if (tphyRdlat < 1) throw ArgumentError.value(tphyRdlat, 'tphyRdlat');
+    // Write data starts in a later cycle than its WR.
+    if (minWl + tphyWrlat < ratio) {
+      throw ArgumentError.value(
+        tphyWrlat,
+        'tphyWrlat',
+        'below ${ratio - minWl} at 1:$ratio',
+      );
+    }
+    // Read data comes back in a later cycle than its read enable.
+    if (tphyRdlat < ratio) {
+      throw ArgumentError.value(tphyRdlat, 'tphyRdlat', 'below $ratio');
+    }
+    if (tUpdMax < 1 || tPhyupdResp < 1) {
+      throw ArgumentError('update windows must be at least 1 cycle');
+    }
   }
 }
+
+/// `dfi_dly_sel` values.
+enum Ddr3DlySel { writeDqs, writeDq, readDqs, readDq, readGate }
+
+/// `dfi_dly_op` values.
+enum Ddr3DlyOp { load, stepUp, stepDown }
+
+/// `dfi_dly_bit` value for DM. 0 to 7 are DQ bits of the lane.
+const int ddr3DlyBitDm = 8;
+
+/// `dfi_dly_bit` value for DQS.
+const int ddr3DlyBitDqs = 9;
 
 /// Controller to PHY seam. The consumer is the controller, the provider is
 /// the PHY. All signals are in the controller clock domain.
 ///
-/// Per phase signals pack phase 0 in the low bits. Phase `p` of controller
+/// Per phase signals put phase 0 in the low bits. Phase `p` of controller
 /// cycle `n` is tCK slot `n * ratio + p`. The PHY puts a slot on the pins in
 /// order, with one fixed delay for the command group.
 ///
-/// Command group, per phase: `dfi_cs_n` and `dfi_cke` and `dfi_odt` (one bit
-/// per rank), `dfi_ras_n`, `dfi_cas_n`, `dfi_we_n`, `dfi_bank`, `dfi_address`.
-/// `dfi_reset_n` is per cycle. CKE and ODT hold their value in each slot,
-/// they are levels and not commands.
+/// Command group, per phase: `dfi_cs_n`, `dfi_cke` and `dfi_odt` (one bit
+/// per rank), `dfi_ras_n`, `dfi_cas_n`, `dfi_we_n`, `dfi_bank`,
+/// `dfi_address`. `dfi_reset_n` is per cycle. CKE and ODT are levels in each
+/// slot. Rank 1 address mirroring is done before the seam
+/// (`Ddr3AddrMirror`).
 ///
 /// Write data: each phase carries two beats in `dfi_wrdata` (beat 0 low) and
 /// two DM masks in `dfi_wrdata_mask` (1 masks the byte). For a WR in slot
-/// `s`, `dfi_wrdata_en` is high in slots `s + WL + tphyWrlat` and on, four
-/// slots for BL8 and two for BC4.
+/// `s`, `dfi_wrdata_en` is high from slot `s + WL + tphyWrlat`, four slots
+/// for BL8 and two for BC4.
 ///
-/// Read data: for a RD in slot `s`, the controller sets `dfi_rddata_en` in
-/// slots `s + RL` and on, four for BL8 and two for BC4. The PHY returns the
-/// data with `dfi_rddata_valid` in the same count of slots from
-/// `s + RL + tphyRdlat`. The PHY has no back pressure.
+/// Read data: for a RD in slot `s`, the controller sets `dfi_rddata_en` from
+/// slot `s + RL`, four slots for BL8 and two for BC4, with the rank in
+/// `dfi_rddata_cs`. `dfi_rddata_valid` marks the data. It comes between
+/// `RL + ratio` and `RL + tphyRdlat` slots after the RD, in command order,
+/// with no back pressure.
 ///
-/// Init: the controller holds `dfi_init_start` high from reset. The PHY
-/// sets `dfi_init_complete` when its clocks and delays are ready. The
-/// controller sends no command before that.
+/// Init: the controller holds `dfi_init_start` high from reset. The PHY sets
+/// `dfi_init_complete` when its clocks and delays are ready. The controller
+/// sends no command before that.
 ///
-/// Training: `dfi_wrlvl_en` puts the PHY in write leveling, so it drives DQS
-/// and samples DQ. A one cycle `dfi_wrlvl_strobe` sends one DQS pulse.
-/// `dfi_wrlvl_resp` holds the DQ sample of each lane from the last pulse.
-/// `dfi_rdlvl_gate_en` makes the PHY open the read gate on each read for the
-/// gate search. `dfi_dly_load` loads `dfi_dly_value` into the delay of each
-/// lane with its bit set. `dfi_dly_sel` picks the delay: 0 write DQS, 1 write
-/// DQ, 2 read DQS or DQ, 3 read gate.
+/// Updates: the controller asks with `dfi_ctrlupd_req` when the bus is idle.
+/// The PHY may answer with `dfi_ctrlupd_ack`. The PHY asks with
+/// `dfi_phyupd_req`, and the controller answers with `dfi_phyupd_ack` in at
+/// most `tPhyupdResp` cycles. While either ack is high the controller sends
+/// no command and no data, and an ack stays high at most `tUpdMax` cycles.
+///
+/// Write leveling: `dfi_wrlvl_en` makes the PHY drive DQS for leveling. A
+/// one cycle `dfi_wrlvl_strobe` sends one DQS pulse. Later the PHY pulses
+/// `dfi_wrlvl_resp_valid` for one cycle with the DQ sample of each lane in
+/// `dfi_wrlvl_resp`.
+///
+/// Gate training: with `dfi_rdlvl_gate_en` high the PHY opens the read gate
+/// on each read and sets `dfi_rdlvl_resp` for each lane that saw a full
+/// preamble and burst, valid with `dfi_rddata_valid`.
+///
+/// Delay port: the controller holds `dfi_dly_req` with `dfi_dly_rank`,
+/// `dfi_dly_lane`, `dfi_dly_bit`, `dfi_dly_sel` ([Ddr3DlySel]), `dfi_dly_op`
+/// ([Ddr3DlyOp]) and `dfi_dly_value` until the PHY pulses `dfi_dly_ack`,
+/// then drops the request for at least one cycle. At ack the new delay is in
+/// effect. A PHY without that delay acks at once and changes nothing. Every
+/// wait on an ack in the controller has a timeout.
 class Ddr3Dfi extends PairInterface {
   final Ddr3DfiConfig config;
 
@@ -156,19 +242,31 @@ class Ddr3Dfi extends PairInterface {
           Logic.port('dfi_wrdata', 2 * config.dataWidth * config.ratio),
           Logic.port('dfi_wrdata_mask', 2 * config.lanes * config.ratio),
           Logic.port('dfi_rddata_en', config.ratio),
+          Logic.port('dfi_rddata_cs', config.rankWidth * config.ratio),
           Logic.port('dfi_init_start'),
+          Logic.port('dfi_ctrlupd_req'),
+          Logic.port('dfi_phyupd_ack'),
           Logic.port('dfi_wrlvl_en'),
           Logic.port('dfi_wrlvl_strobe'),
           Logic.port('dfi_rdlvl_gate_en'),
-          Logic.port('dfi_dly_load', config.lanes),
-          Logic.port('dfi_dly_sel', 2),
+          Logic.port('dfi_dly_req'),
+          Logic.port('dfi_dly_rank', config.rankWidth),
+          Logic.port('dfi_dly_lane', config.laneWidth),
+          Logic.port('dfi_dly_bit', 4),
+          Logic.port('dfi_dly_sel', 3),
+          Logic.port('dfi_dly_op', 2),
           Logic.port('dfi_dly_value', config.delayWidth),
         ],
         portsFromProvider: [
           Logic.port('dfi_rddata', 2 * config.dataWidth * config.ratio),
           Logic.port('dfi_rddata_valid', config.ratio),
           Logic.port('dfi_init_complete'),
+          Logic.port('dfi_ctrlupd_ack'),
+          Logic.port('dfi_phyupd_req'),
           Logic.port('dfi_wrlvl_resp', config.lanes),
+          Logic.port('dfi_wrlvl_resp_valid'),
+          Logic.port('dfi_rdlvl_resp', config.lanes),
+          Logic.port('dfi_dly_ack'),
         ],
       ) {
     config.validate();
@@ -187,18 +285,88 @@ class Ddr3Dfi extends PairInterface {
   Logic get wrdata => port('dfi_wrdata');
   Logic get wrdataMask => port('dfi_wrdata_mask');
   Logic get rddataEn => port('dfi_rddata_en');
+  Logic get rddataCs => port('dfi_rddata_cs');
   Logic get initStart => port('dfi_init_start');
+  Logic get ctrlupdReq => port('dfi_ctrlupd_req');
+  Logic get phyupdAck => port('dfi_phyupd_ack');
   Logic get wrlvlEn => port('dfi_wrlvl_en');
   Logic get wrlvlStrobe => port('dfi_wrlvl_strobe');
   Logic get rdlvlGateEn => port('dfi_rdlvl_gate_en');
-  Logic get dlyLoad => port('dfi_dly_load');
+  Logic get dlyReq => port('dfi_dly_req');
+  Logic get dlyRank => port('dfi_dly_rank');
+  Logic get dlyLane => port('dfi_dly_lane');
+  Logic get dlyBit => port('dfi_dly_bit');
   Logic get dlySel => port('dfi_dly_sel');
+  Logic get dlyOp => port('dfi_dly_op');
   Logic get dlyValue => port('dfi_dly_value');
   Logic get rddata => port('dfi_rddata');
   Logic get rddataValid => port('dfi_rddata_valid');
   Logic get initComplete => port('dfi_init_complete');
+  Logic get ctrlupdAck => port('dfi_ctrlupd_ack');
+  Logic get phyupdReq => port('dfi_phyupd_req');
   Logic get wrlvlResp => port('dfi_wrlvl_resp');
+  Logic get wrlvlRespValid => port('dfi_wrlvl_resp_valid');
+  Logic get rdlvlResp => port('dfi_rdlvl_resp');
+  Logic get dlyAck => port('dfi_dly_ack');
 
   @override
   Ddr3Dfi clone() => Ddr3Dfi(config);
+}
+
+/// Rank 1 address mirroring at the DFI command output (JESD21-C Annex K,
+/// SPD byte 63 bit 0). In each phase where rank 1 is selected and rank 0 is
+/// not, A3/A4, A5/A6, A7/A8 and BA0/BA1 swap when `mirror` is high. A
+/// command to both ranks passes unchanged, so only commands that do not use
+/// those bits may go to both ranks.
+class Ddr3AddrMirror extends Module {
+  final Ddr3DfiConfig config;
+
+  Logic get bankOut => output('bank_out');
+  Logic get addressOut => output('address_out');
+
+  Ddr3AddrMirror({
+    required Logic csN,
+    required Logic bank,
+    required Logic address,
+    required Logic mirror,
+    required this.config,
+    super.name = 'ddr3_addr_mirror',
+  }) : super(definitionName: 'Ddr3AddrMirror_${config.tag}') {
+    final c = config;
+    csN = addInput('cs_n', csN, width: c.ranks * c.ratio);
+    bank = addInput('bank', bank, width: c.bankWidth * c.ratio);
+    address = addInput('address', address, width: c.addressWidth * c.ratio);
+    mirror = addInput('mirror', mirror);
+    final bw = c.bankWidth;
+    final aw = c.addressWidth;
+    final banks = <Logic>[];
+    final addrs = <Logic>[];
+    for (var p = 0; p < c.ratio; p++) {
+      final b = bank.getRange(p * bw, (p + 1) * bw);
+      final a = address.getRange(p * aw, (p + 1) * aw);
+      if (c.ranks < 2) {
+        banks.add(b);
+        addrs.add(a);
+        continue;
+      }
+      final swap = (mirror & ~csN[p * c.ranks + 1] & csN[p * c.ranks]).named(
+        'swap_p$p',
+      );
+      final bm = [b[1], b[0], if (bw > 2) b.getRange(2)].rconcat();
+      final am = [
+        a.getRange(0, 3),
+        a[4],
+        a[3],
+        a[6],
+        a[5],
+        a[8],
+        a[7],
+        a.getRange(9),
+      ].rconcat();
+      banks.add(mux(swap, bm, b));
+      addrs.add(mux(swap, am, a));
+    }
+    addOutput('bank_out', width: bw * c.ratio) <= banks.rconcat();
+    addOutput('address_out', width: aw * c.ratio) <= addrs.rconcat();
+  }
 }

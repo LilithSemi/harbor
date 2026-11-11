@@ -352,9 +352,18 @@ class Ddr3DeviceCore {
   /// Checks the ODT pin. A bench without ODT pins turns this off.
   final bool checkOdt;
 
+  /// The ranks share one ZQ resistor, so ZQ calibrations of two ranks must
+  /// not overlap (JESD79-3F 5.5.3).
+  final bool sharedZq;
+
   /// Width of the band around a CK edge where write leveling feedback is
   /// random.
   final int wlJitterPs;
+
+  /// Odd ranks have mirrored address lines (JESD21-C Annex K, SPD byte 63
+  /// bit 0). A bench that decodes pins swaps A3/A4, A5/A6, A7/A8 and
+  /// BA0/BA1 for those ranks before [command].
+  bool mirrorOddRanks = false;
 
   /// Read bursts in the order they appear on the bus.
   final Queue<Ddr3ReadBurst> readData = Queue();
@@ -384,6 +393,7 @@ class Ddr3DeviceCore {
     this.speedBin,
     this.rankSwitchGap = 2,
     this.checkOdt = true,
+    this.sharedZq = false,
     this.wlJitterPs = 0,
     int wlSeed = 1,
   }) : c = timings.clocks(),
@@ -742,6 +752,12 @@ class Ddr3DeviceCore {
         _mrs(cycle, cmd, r);
       case Ddr3Op.zqcl || Ddr3Op.zqcs:
         _needIdle(cycle, cmd, r);
+        if (sharedZq) {
+          for (final o in _ranks) {
+            if (o == r) continue;
+            _need(cycle >= o.zqUntil, o.zqRule, cycle, '$cmd, shared ZQ busy');
+          }
+        }
         if (cmd.op == Ddr3Op.zqcs) {
           r.zqUntil = cycle + c.tZqCs;
           r.zqRule = 'tZQCS';

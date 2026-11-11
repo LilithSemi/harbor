@@ -8,33 +8,28 @@ import 'ddr3_jedec.dart';
 import 'ddr3_timers.dart';
 
 /// States on the `state` output.
-enum Ddr3InitState {
-  powerUp,
-  ready,
-  release,
-  xpr,
-  mr2,
-  mr3,
-  mr1,
-  mr0,
-  zq,
-  done,
-  failed,
-}
+enum Ddr3InitState { powerUp, ready, release, xpr, mrs, zq, done, failed }
 
-/// Runs the JESD79-3F power-up sequence on all ranks at once:
+/// Values on the `fail_code` output.
+enum Ddr3InitFail { none, startTimeout, badCl, badCwl, badWr }
+
+/// Runs the JESD79-3F power-up sequence:
 ///
-/// 1. RESET# low and CKE low for [powerUpCk] tCK.
+/// 1. RESET# and CKE low for [powerUpCk] tCK.
 /// 2. Waits for `start` and `phy_ready`, at most [readyTimeout] cycles.
-///    After the timeout `failed` goes high and the sequence stops.
-/// 3. RESET# high, then CKE high after [resetToCkeCk] tCK.
-/// 4. After tXPR: MR2, MR3, MR1, MR0 with DLL reset, tMRD apart, then ZQCL
-///    tMOD after MR0.
-/// 5. `done` after the longer of tZQinit and tDLLK.
+/// 3. Checks that the timers give a CL (5 to 14), CWL (5 to 10) and WR (at
+///    most 16) that MR0 and MR2 can hold.
+/// 4. RESET# high, then CKE high after [resetToCkeCk] tCK.
+/// 5. After tXPR: MR2, MR3, MR1, MR0 with DLL reset, each to rank 0 and then
+///    rank 1, tMRD apart. ZQCL to each rank in turn, tMOD after the last MR0.
+///    Each ZQCL waits the longer of tZQinit and tDLLK, so the ranks never
+///    calibrate at the same time on a shared ZQ resistor (JESD79-3F 5.5.3).
+/// 6. `done`.
 ///
-/// Commands go out on phase 0 of a controller cycle, so each wait is the
-/// tCK count from the timers rounded up to whole cycles. CL, CWL and WR come
-/// from the timers. AL is 0. The command outputs are registered.
+/// A failed check or the timeout sets `failed` and `fail_code`
+/// ([Ddr3InitFail]) and stops the sequence. Commands go out on phase 0, one
+/// rank at a time, so each wait is the tCK count rounded up to whole cycles.
+/// AL is 0. `odt` stays low. The command outputs are registered.
 class Ddr3Init extends Module {
   final Ddr3DfiConfig dfi;
   final int tCkPs;
@@ -43,6 +38,7 @@ class Ddr3Init extends Module {
   final Ddr3Drive drive;
   final Ddr3Rtt rttNom;
   final Ddr3RttWr rttWr;
+  final bool extendedTemp;
   final int readyTimeout;
 
   /// RESET# low time at power up in tCK, 200 us, or 64 with [fastInit].
@@ -53,6 +49,7 @@ class Ddr3Init extends Module {
 
   Logic get resetN => output('reset_n');
   Logic get cke => output('cke');
+  Logic get odt => output('odt');
   Logic get csN => output('cs_n');
   Logic get rasN => output('ras_n');
   Logic get casN => output('cas_n');
@@ -62,11 +59,18 @@ class Ddr3Init extends Module {
   Logic get initStart => output('init_start');
   Logic get done => output('done');
   Logic get failed => output('failed');
+  Logic get failCode => output('fail_code');
   Logic get state => output('state');
 
   static int _ceilDiv(int a, int b) => (a + b - 1) ~/ b;
 
   static int get stateWidth => (Ddr3InitState.values.length - 1).bitLength;
+
+  static int get failWidth => (Ddr3InitFail.values.length - 1).bitLength;
+
+  static const _mrOrder = [2, 3, 1, 0];
+  static const _cls = [5, 6, 7, 8, 9, 10, 11, 12, 13, 14];
+  static const _wrs = [5, 6, 7, 8, 10, 12, 14, 16];
 
   Ddr3Init(
     Logic clk,
@@ -81,13 +85,14 @@ class Ddr3Init extends Module {
     this.drive = Ddr3Drive.rzq6,
     this.rttNom = Ddr3Rtt.off,
     this.rttWr = Ddr3RttWr.off,
+    this.extendedTemp = false,
     this.readyTimeout = 1 << 24,
     super.name = 'ddr3_init',
   }) : super(
          definitionName:
              'Ddr3Init_${dfi.tag}_t${tCkPs}_f${fastInit ? 1 : 0}'
              '_b${burst.bits}_d${drive.bits}_n${rttNom.bits}'
-             '_w${rttWr.bits}_o$readyTimeout',
+             '_w${rttWr.bits}_e${extendedTemp ? 1 : 0}_o$readyTimeout',
        ) {
     dfi.validate();
     if (readyTimeout < 1) {
@@ -112,6 +117,8 @@ class Ddr3Init extends Module {
     final aw = dfi.addressWidth;
     final bw = dfi.bankWidth;
     final shift = dfi.ratioShift;
+    final mrsTotal = 4 * ranks;
+    final miWidth = mrsTotal.bitLength;
 
     final powerUpCycles = _ceilDiv(powerUpCk, dfi.ratio);
     final resetCycles = _ceilDiv(resetToCkeCk, dfi.ratio);
@@ -126,28 +133,52 @@ class Ddr3Init extends Module {
     Logic wait(Logic ck) {
       final w = ck.zeroExtend(cw);
       final cycles = (w + Const(dfi.ratio - 1, width: cw)) >>> shift;
-      return mux(
+      return mux<Logic>(
         cycles.eq(0),
         Const(0, width: cw),
         cycles - Const(1, width: cw),
       ).named('wait_${ck.name}');
     }
 
-    final zqWait = mux(
+    final zqWait = mux<Logic>(
       tZqInit.zeroExtend(cw).gt(tDllk.zeroExtend(cw)),
       tZqInit.zeroExtend(cw),
       tDllk.zeroExtend(cw),
     ).named('zq_wait_ck');
 
-    final mr0 = _mr0(cl, tWr).zeroExtend(aw).named('mr0_value');
-    final mr1 = Const(
-      encodeMr1(drive: drive, rttNom: rttNom),
-      width: aw,
-    ).named('mr1_value');
-    final mr2 = _mr2(cwl).zeroExtend(aw).named('mr2_value');
+    final waitXpr = wait(tXpr);
+    final waitMrd = wait(tMrd);
+    final waitMod = wait(tMod);
+    final waitZq = wait(zqWait);
+
+    final clOk = cl.gte(_cls.first) & cl.lte(_cls.last);
+    final cwlOk = cwl.gte(5) & cwl.lte(10);
+    final wrOk = tWr.lte(_wrs.last);
+    final code = mux<Logic>(
+      ~clOk,
+      Const(Ddr3InitFail.badCl.index, width: failWidth),
+      mux<Logic>(
+        ~cwlOk,
+        Const(Ddr3InitFail.badCwl.index, width: failWidth),
+        Const(Ddr3InitFail.badWr.index, width: failWidth),
+      ),
+    ).named('check_code');
+    final checksOk = (clOk & cwlOk & wrOk).named('checks_ok');
+
+    final mrValues = [
+      _mr2(cwl).zeroExtend(aw).named('mr2_value'),
+      Const(encodeMr3(), width: aw).named('mr3_value'),
+      Const(
+        encodeMr1(drive: drive, rttNom: rttNom),
+        width: aw,
+      ).named('mr1_value'),
+      _mr0(cl, tWr).zeroExtend(aw).named('mr0_value'),
+    ];
 
     final st = Logic(name: 'state_q', width: stateWidth);
     final cnt = Logic(name: 'count', width: cw);
+    final mi = Logic(name: 'mrs_index', width: miWidth);
+    final zr = Logic(name: 'zq_rank', width: dfi.rankWidth);
     final resetNq = Logic(name: 'reset_n_q');
     final ckeQ = Logic(name: 'cke_q');
     final csQ = Logic(name: 'cs_n_q', width: ranks);
@@ -158,24 +189,53 @@ class Ddr3Init extends Module {
     final addrQ = Logic(name: 'address_q', width: aw);
     final doneQ = Logic(name: 'done_q');
     final failQ = Logic(name: 'failed_q');
+    final codeQ = Logic(name: 'fail_code_q', width: failWidth);
     final startQ = Logic(name: 'init_start_q');
+
+    // Rank and MR of the next MRS.
+    final step = ranks == 2 ? mi.getRange(1) : mi;
+    final mrsRank = ranks == 2 ? mi[0] : Const(0);
+    Logic pick(List<Logic> v) {
+      var r = v.last;
+      for (var i = v.length - 2; i >= 0; i--) {
+        r = mux<Logic>(step.eq(i), v[i], r);
+      }
+      return r;
+    }
+
+    final mrsBank = pick([
+      for (final mr in _mrOrder) Const(mr, width: bw),
+    ]).named('mrs_bank');
+    final mrsValue = pick(mrValues).named('mrs_value');
+
+    Logic rankSel(Logic r) => ranks == 2
+        ? mux<Logic>(r, Const(1, width: 2), Const(2, width: 2))
+        : Const(0, width: 1);
+    final mrsCs = rankSel(mrsRank).named('mrs_cs_n');
+    final lastMrs = mi.eq(mrsTotal - 1).named('last_mrs');
+    final lastZq = (ranks == 2 ? zr.eq(1) : Const(1)).named('last_zq');
 
     Const s(Ddr3InitState x) => Const(x.index, width: stateWidth);
     final zero = cnt.eq(0);
     final cntDec = (cnt - 1).named('count_dec');
     Conditional dec() => cnt < cntDec;
 
-    // MRS or ZQCL to all ranks this cycle.
-    List<Conditional> issue(bool zq, int mr, Logic value) => [
-      csQ < Const(0, width: ranks),
-      rasQ < Const(zq ? 1 : 0),
-      casQ < Const(zq ? 1 : 0),
-      weQ < Const(0),
-      bankQ < Const(zq ? 0 : mr, width: bw),
-      addrQ < (zq ? Const(1 << 10, width: aw) : value),
+    List<Conditional> nop() => [
+      csQ < Const((1 << ranks) - 1, width: ranks),
+      rasQ < 1,
+      casQ < 1,
+      weQ < 1,
     ];
 
-    // Waits for the counter, then runs [then].
+    List<Conditional> zqcl(Logic rank) => [
+      csQ < rankSel(rank),
+      rasQ < 1,
+      casQ < 1,
+      weQ < 0,
+      bankQ < 0,
+      addrQ < Const(1 << 10, width: aw),
+    ];
+
     Conditional after(List<Conditional> then) =>
         If(zero, then: then, orElse: [dec()]);
 
@@ -185,24 +245,21 @@ class Ddr3Init extends Module {
         then: [
           st < s(Ddr3InitState.powerUp),
           cnt < Const(powerUpCycles - 1, width: cw),
+          mi < 0,
+          zr < 0,
           resetNq < 0,
           ckeQ < 0,
-          csQ < Const((1 << ranks) - 1, width: ranks),
-          rasQ < 1,
-          casQ < 1,
-          weQ < 1,
+          ...nop(),
           bankQ < 0,
           addrQ < 0,
           doneQ < 0,
           failQ < 0,
+          codeQ < 0,
           startQ < 0,
         ],
         orElse: [
           startQ < 1,
-          csQ < Const((1 << ranks) - 1, width: ranks),
-          rasQ < 1,
-          casQ < 1,
-          weQ < 1,
+          ...nop(),
           Case(st, [
             CaseItem(s(Ddr3InitState.powerUp), [
               after([
@@ -211,62 +268,58 @@ class Ddr3Init extends Module {
               ]),
             ]),
             CaseItem(s(Ddr3InitState.ready), [
-              If(
-                start & phyReady,
-                then: [
+              If.block([
+                Iff(start & phyReady & checksOk, [
                   resetNq < 1,
                   st < s(Ddr3InitState.release),
                   cnt < Const(resetCycles - 1, width: cw),
-                ],
-                orElse: [
-                  If(
-                    zero,
-                    then: [st < s(Ddr3InitState.failed), failQ < 1],
-                    orElse: [dec()],
-                  ),
-                ],
-              ),
+                ]),
+                ElseIf(start & phyReady, [
+                  st < s(Ddr3InitState.failed),
+                  failQ < 1,
+                  codeQ < code,
+                ]),
+                ElseIf(zero, [
+                  st < s(Ddr3InitState.failed),
+                  failQ < 1,
+                  codeQ <
+                      Const(Ddr3InitFail.startTimeout.index, width: failWidth),
+                ]),
+                Else([dec()]),
+              ]),
             ]),
             CaseItem(s(Ddr3InitState.release), [
-              after([ckeQ < 1, st < s(Ddr3InitState.xpr), cnt < wait(tXpr)]),
+              after([ckeQ < 1, st < s(Ddr3InitState.xpr), cnt < waitXpr]),
             ]),
             CaseItem(s(Ddr3InitState.xpr), [
-              after([
-                ...issue(false, 2, mr2),
-                st < s(Ddr3InitState.mr2),
-                cnt < wait(tMrd),
-              ]),
+              after([st < s(Ddr3InitState.mrs)]),
             ]),
-            CaseItem(s(Ddr3InitState.mr2), [
+            CaseItem(s(Ddr3InitState.mrs), [
               after([
-                ...issue(false, 3, Const(encodeMr3(), width: aw)),
-                st < s(Ddr3InitState.mr3),
-                cnt < wait(tMrd),
-              ]),
-            ]),
-            CaseItem(s(Ddr3InitState.mr3), [
-              after([
-                ...issue(false, 1, mr1),
-                st < s(Ddr3InitState.mr1),
-                cnt < wait(tMrd),
-              ]),
-            ]),
-            CaseItem(s(Ddr3InitState.mr1), [
-              after([
-                ...issue(false, 0, mr0),
-                st < s(Ddr3InitState.mr0),
-                cnt < wait(tMod),
-              ]),
-            ]),
-            CaseItem(s(Ddr3InitState.mr0), [
-              after([
-                ...issue(true, 0, mr0),
-                st < s(Ddr3InitState.zq),
-                cnt < wait(zqWait),
+                If(
+                  mi.lt(mrsTotal),
+                  then: [
+                    csQ < mrsCs,
+                    rasQ < 0,
+                    casQ < 0,
+                    weQ < 0,
+                    bankQ < mrsBank,
+                    addrQ < mrsValue,
+                    mi < mi + 1,
+                    cnt < mux<Logic>(lastMrs, waitMod, waitMrd),
+                  ],
+                  orElse: [...zqcl(zr), st < s(Ddr3InitState.zq), cnt < waitZq],
+                ),
               ]),
             ]),
             CaseItem(s(Ddr3InitState.zq), [
-              after([st < s(Ddr3InitState.done), doneQ < 1]),
+              after([
+                If(
+                  lastZq,
+                  then: [st < s(Ddr3InitState.done), doneQ < 1],
+                  orElse: [zr < zr + 1, ...zqcl(zr + 1), cnt < waitZq],
+                ),
+              ]),
             ]),
           ]),
         ],
@@ -275,6 +328,7 @@ class Ddr3Init extends Module {
 
     addOutput('reset_n') <= resetNq;
     addOutput('cke') <= ckeQ;
+    addOutput('odt', width: ranks) <= Const(0, width: ranks);
     addOutput('cs_n', width: ranks) <= csQ;
     addOutput('ras_n') <= rasQ;
     addOutput('cas_n') <= casQ;
@@ -284,32 +338,33 @@ class Ddr3Init extends Module {
     addOutput('init_start') <= startQ;
     addOutput('done') <= doneQ;
     addOutput('failed') <= failQ;
+    addOutput('fail_code', width: failWidth) <= codeQ;
     addOutput('state', width: stateWidth) <= st;
   }
 
-  /// MR0 with CL from [cl] and the smallest WR at or above [tWr].
+  /// MR0 with CL from [cl] and the smallest WR at or above [tWr]. Values
+  /// outside the tables give the CL 5 and WR 16 bits, but init checks them
+  /// first and fails.
   Logic _mr0(Logic cl, Logic tWr) {
     int base({int cl = 5, int wr = 5}) =>
         encodeMr0(cl: cl, wr: wr, burst: burst, dllReset: true);
     final fixed = base();
-    const cls = [5, 6, 7, 8, 9, 10, 11, 12, 13, 14];
-    const wrs = [5, 6, 7, 8, 10, 12, 14, 16];
-    final clMask = cls.fold(0, (m, c) => m | base(cl: c) ^ fixed);
-    final wrMask = wrs.fold(0, (m, wr) => m | base(wr: wr) ^ fixed);
+    final clMask = _cls.fold(0, (m, c) => m | base(cl: c) ^ fixed);
+    final wrMask = _wrs.fold(0, (m, wr) => m | base(wr: wr) ^ fixed);
     final rest = fixed & ~clMask & ~wrMask;
     const w = 13;
 
     Logic clBits = Const(base(cl: 5) & clMask, width: w);
-    for (var c = 14; c >= 6; c--) {
-      clBits = mux(
+    for (final c in _cls.skip(1)) {
+      clBits = mux<Logic>(
         cl.eq(Const(c, width: cl.width)),
         Const(base(cl: c) & clMask, width: w),
         clBits,
       );
     }
     Logic wrBits = Const(base(wr: 16) & wrMask, width: w);
-    for (final wr in [14, 12, 10, 8, 7, 6, 5]) {
-      wrBits = mux(
+    for (final wr in _wrs.reversed.skip(1)) {
+      wrBits = mux<Logic>(
         tWr.lte(Const(wr, width: tWr.width)),
         Const(base(wr: wr) & wrMask, width: w),
         wrBits,
@@ -320,11 +375,13 @@ class Ddr3Init extends Module {
 
   /// MR2 with CWL from [cwl].
   Logic _mr2(Logic cwl) {
-    Logic v = Const(encodeMr2(cwl: 5, rttWr: rttWr), width: 13);
+    int enc(int c) =>
+        encodeMr2(cwl: c, rttWr: rttWr, srtExtended: extendedTemp);
+    Logic v = Const(enc(5), width: 13);
     for (var c = 6; c <= 10; c++) {
-      v = mux(
+      v = mux<Logic>(
         cwl.eq(Const(c, width: cwl.width)),
-        Const(encodeMr2(cwl: c, rttWr: rttWr), width: 13),
+        Const(enc(c), width: 13),
         v,
       );
     }
