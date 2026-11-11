@@ -132,7 +132,7 @@ class Ddr3Timers extends Module {
     super.name = 'ddr3_timers',
   }) : super(
          definitionName:
-             'Ddr3Timers_${_presetTag(preset)}${load == null ? '' : '_ld'}',
+             'Ddr3Timers_${presetTag(preset)}${load == null ? '' : '_ld'}',
        ) {
     for (final f in Ddr3TimerField.values) {
       final v = f.of(preset);
@@ -220,7 +220,8 @@ class Ddr3Timers extends Module {
     ]);
   }
 
-  static String _presetTag(Ddr3Clocks c) => [
+  /// Short tag of [c] for definition names.
+  static String presetTag(Ddr3Clocks c) => [
     for (final f in Ddr3TimerField.values) f.of(c).toRadixString(36),
   ].join('_');
 

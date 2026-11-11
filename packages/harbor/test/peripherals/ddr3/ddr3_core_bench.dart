@@ -1,0 +1,461 @@
+/// A [Ddr3Controller] behind native fabric ports, on the DFI device bench,
+/// with a traffic driver that checks every read against a reference memory.
+library;
+
+import 'dart:collection';
+import 'dart:math';
+
+import 'package:harbor/src/bus/axi4/axi4_exclusive.dart';
+import 'package:harbor/src/bus/axi4/axi4_interface.dart';
+import 'package:harbor/src/bus/axi4/axi4_memory_port.dart';
+import 'package:harbor/src/bus/port/fabric_kind.dart';
+import 'package:harbor/src/bus/port/memory_waist.dart';
+import 'package:harbor/src/bus/tilelink/tilelink_interface.dart';
+import 'package:harbor/src/bus/tilelink/tilelink_memory_port.dart';
+import 'package:harbor/src/bus/wishbone/wishbone_interface.dart';
+import 'package:harbor/src/bus/wishbone/wishbone_memory_port.dart';
+import 'package:harbor/src/peripherals/ddr3/ddr3_config.dart';
+import 'package:harbor/src/peripherals/ddr3/ddr3_jedec.dart';
+import 'package:harbor/src/peripherals/ddr3/ddr3_controller.dart';
+import 'package:harbor/src/peripherals/ddr3/ddr3_dfi.dart';
+import 'package:harbor/src/peripherals/ddr3/ddr3_front.dart';
+import 'package:harbor/src/peripherals/ddr3/ddr3_scheduler.dart';
+import 'package:rohd/rohd.dart';
+import 'package:rohd_bridge/rohd_bridge.dart';
+
+import 'ddr3_device_core.dart';
+import 'ddr3_dfi_bench.dart';
+import 'ddr3_waist_driver.dart';
+
+/// One bench setup.
+class Ddr3CoreSetup {
+  final String name;
+  final HarborDdrConfig config;
+  final HarborFabricKind kind;
+  final int ratio;
+  final int waistBits;
+  final int idWidth;
+  final int outstanding;
+  final int readChannels;
+  final int? sizeBytes;
+  final bool exclusive;
+  final bool mirror;
+  final Ddr3Rtt rttNom;
+  final Ddr3RttWr rttWr;
+
+  /// tREFI in ps for the run, short so refresh runs often.
+  final int tRefiPs;
+  final Ddr3SchedConfig sched;
+  final Ddr3FrontConfig front;
+  final Set<int> phyupdAt;
+
+  const Ddr3CoreSetup(
+    this.name, {
+    required this.config,
+    this.kind = HarborFabricKind.axi4,
+    this.ratio = 4,
+    this.waistBits = 32,
+    this.idWidth = 1,
+    this.outstanding = 4,
+    this.readChannels = 1,
+    this.sizeBytes,
+    this.exclusive = false,
+    this.mirror = false,
+    this.rttNom = Ddr3Rtt.off,
+    this.rttWr = Ddr3RttWr.off,
+    this.tRefiPs = 1600000,
+    this.sched = const Ddr3SchedConfig(),
+    this.front = const Ddr3FrontConfig(),
+    this.phyupdAt = const {},
+  });
+
+  int get size => sizeBytes ?? config.size;
+
+  Ddr3Timings get timings => config.timings.copyWith(tRefi: tRefiPs);
+
+  Ddr3DfiConfig get dfi => Ddr3DfiConfig.fromConfig(config, ratio: ratio);
+
+  HarborMemoryWaistConfig get waist => HarborMemoryWaistConfig(
+    addressWidth: size.bitLength,
+    dataWidth: waistBits,
+    idWidth: idWidth,
+    outstanding: kind == HarborFabricKind.wishbone ? 1 : outstanding,
+  );
+}
+
+/// Native master and slave ports of the setup kind per waist, the master
+/// waists on ports `up<k>_*`, and the controller on a DFI.
+class Ddr3CoreTop extends BridgeModule {
+  late final Ddr3Controller ctrl;
+
+  Ddr3CoreTop(Ddr3CoreSetup t, Ddr3Dfi dfi)
+    : super('Ddr3CoreTop_${t.name}', name: 'top') {
+    createPort('clk', PortDirection.input);
+    createPort('reset', PortDirection.input);
+    createPort('start', PortDirection.input);
+    createPort('mirror', PortDirection.input);
+    createPort('age_cap', PortDirection.input, width: t.sched.ageWidth);
+    final clk = input('clk');
+    final reset = input('reset');
+    final cfg = t.waist;
+    final excl = t.exclusive
+        ? HarborAxi4Exclusive([(0, 1 << cfg.idWidth)], granuleBytes: 16)
+        : null;
+    final downs = <HarborMemoryWaist>[];
+    for (var k = 0; k < t.readChannels; k++) {
+      final up = HarborMemoryWaist(cfg);
+      final down = HarborMemoryWaist(cfg);
+      switch (t.kind) {
+        case HarborFabricKind.axi4:
+          final link = Axi4Interface(
+            addressWidth: cfg.addressWidth,
+            dataWidth: cfg.dataWidth,
+            idWidth: cfg.idWidth,
+          );
+          HarborAxi4MemoryMaster(clk: clk, reset: reset, waist: up, axi: link);
+          HarborAxi4MemorySlave(
+            clk: clk,
+            reset: reset,
+            axi: link,
+            waist: down,
+            exclusive: k == 0 ? excl : null,
+          );
+        case HarborFabricKind.tilelink:
+          final link = TileLinkInterface(harborTileLinkMemoryConfig(cfg));
+          HarborTileLinkMemoryMaster(
+            clk: clk,
+            reset: reset,
+            waist: up,
+            tl: link,
+          );
+          HarborTileLinkMemorySlave(
+            clk: clk,
+            reset: reset,
+            tl: link,
+            waist: down,
+          );
+        case HarborFabricKind.wishbone:
+          final link = WishboneInterface(harborWishboneMemoryConfig(cfg));
+          HarborWishboneMemoryMaster(
+            clk: clk,
+            reset: reset,
+            waist: up,
+            wb: link,
+          );
+          HarborWishboneMemorySlave(
+            clk: clk,
+            reset: reset,
+            wb: link,
+            waist: down,
+          );
+      }
+      exposeWaist(this, up, 'up$k', PairRole.consumer);
+      downs.add(down);
+    }
+    final d = dfi.clone()
+      ..connectIO(
+        this,
+        dfi,
+        inputTags: {PairDirection.fromProvider},
+        outputTags: {PairDirection.fromConsumer},
+      );
+    ctrl = Ddr3Controller(
+      clk,
+      reset,
+      start: input('start'),
+      mirror: input('mirror'),
+      ageCap: input('age_cap'),
+      dfi: d,
+      waists: downs,
+      preset: t.timings.clocks(),
+      tCkPs: t.config.tCkPs,
+      sizeBytes: t.size,
+      fastInit: true,
+      rttNom: t.rttNom,
+      rttWr: t.rttWr,
+      sched: t.sched,
+      frontConfig: t.front,
+    );
+    for (final n in [
+      'init_done',
+      'init_failed',
+      'refresh_debt',
+      'queue_count',
+      'sched_err',
+      'sched_err_cause',
+    ]) {
+      addOutput(n, width: ctrl.output(n).width) <= ctrl.output(n);
+    }
+  }
+}
+
+/// A running bench.
+class Ddr3CoreRun {
+  final Ddr3CoreSetup t;
+  final Sim s;
+  final Ddr3DfiDeviceBench bench;
+  final Ddr3DeviceCore device;
+  final Random rng;
+  final List<String> errors = [];
+  late final List<WaistRequester> req;
+
+  /// Reference memory by bus word, 0 by default like the device.
+  final Map<int, int> golden = {};
+
+  int maxDebt = 0;
+
+  /// Cycles the bank queues took to drain at [finish].
+  int lastDrain = 0;
+
+  /// Read beats checked, and those with a value other than 0.
+  int checkedBeats = 0;
+  int liveBeats = 0;
+  int initCycle = 0;
+
+  Ddr3CoreRun._(this.t, this.s, this.bench, this.device, this.rng);
+
+  int get busBytes => t.waistBits ~/ 8;
+
+  static Future<Ddr3CoreRun> start(
+    Ddr3CoreSetup t, {
+    int seed = 1,
+    int ageCap = 255,
+  }) async {
+    final dfi = Ddr3Dfi(t.dfi);
+    final top = Ddr3CoreTop(t, dfi);
+    final clk = SimpleClockGenerator(10).clk;
+    final s = Sim(top, clk: clk);
+    final device = Ddr3DeviceCore(
+      Ddr3DeviceGeometry.fromConfig(t.config),
+      t.timings,
+      ranks: t.config.ranks,
+      powerUpResetCycles: 64,
+      resetToCkeCycles: 64,
+      sharedZq: true,
+    )..mirrorOddRanks = t.mirror;
+    final bench = Ddr3DfiDeviceBench(clk, dfi, device, phyupdAt: t.phyupdAt);
+    final run = Ddr3CoreRun._(t, s, bench, device, Random(seed));
+    run.req = [
+      for (var k = 0; k < t.readChannels; k++)
+        WaistRequester(s, 'up$k', run.rng, errors: run.errors, idle: 0.1),
+    ];
+    s.onFall(() {
+      s.set('start', 1);
+      s.set('mirror', t.mirror ? 1 : 0);
+      s.set('age_cap', ageCap);
+      final debt = top.output('refresh_debt').value;
+      if (debt.isValid) {
+        for (var r = 0; r < t.config.ranks; r++) {
+          maxOf(run, debt.getRange(4 * r, 4 * r + 4).toInt());
+        }
+      }
+    });
+    await s.start();
+    Simulator.setMaxSimTime(1 << 40);
+    await waitUntil(s, () => run.high('init_done'), limit: 20000);
+    run.initCycle = bench.cycle;
+    return run;
+  }
+
+  static void maxOf(Ddr3CoreRun r, int v) {
+    if (v > r.maxDebt) r.maxDebt = v;
+  }
+
+  bool high(String port) => s.dut.output(port).value == LogicValue.one;
+
+  int out(String port) => s.dut.output(port).value.toInt();
+
+  /// Words a burst touches.
+  Set<int> words(Burst b) => {
+    for (final a in beatAddrs(b.addr, b.len, b.size, b.burst)) a ~/ busBytes,
+  };
+
+  int _read(int word) => golden[word] ?? 0;
+
+  void _write(int word, int data, int strb) {
+    var v = _read(word);
+    for (var i = 0; i < busBytes; i++) {
+      if (strb >> i & 1 == 1) {
+        final m = 0xff << (8 * i);
+        v = (v & ~m) | (data & m);
+      }
+    }
+    golden[word] = busBytes == 8 ? v : v & ((1 << (8 * busBytes)) - 1);
+  }
+
+  /// Sends [items] as (waist, burst) and checks each read beat. A burst
+  /// waits while it touches a word that an earlier burst in flight writes,
+  /// or a word an earlier read in flight reads when it writes. At most
+  /// [inFlight] bursts are in flight per waist.
+  Future<void> drive(
+    Iterable<(int, Burst)> items, {
+    int inFlight = 8,
+    int limit = 30000,
+  }) async {
+    final pending = Queue.of(items);
+    final wrWords = <int, int>{};
+    final rdWords = <int, int>{};
+    final live = <(int, Burst, bool, int)>[];
+    final wrQ = [for (final _ in req) <int, Queue<int>>{}];
+    final seenB = [for (final q in req) q.writeResp.length];
+    final startB = List.of(seenB);
+    final want = [for (final _ in req) <int, List<(int, int, int, int)>>{}];
+    var cycles = 0;
+
+    void add(Map<int, int> m, Set<int> ws, int d) {
+      for (final w in ws) {
+        final v = (m[w] ?? 0) + d;
+        if (v == 0) {
+          m.remove(w);
+        } else {
+          m[w] = v;
+        }
+      }
+    }
+
+    bool doneOf((int, Burst, bool, int) e) {
+      final (k, b, _, idx) = e;
+      if (!b.write) {
+        final r = req[k].readResp[idx];
+        return r.isNotEmpty && r.last.$4 == 1;
+      }
+      return idx < 0;
+    }
+
+    while (pending.isNotEmpty || live.isNotEmpty) {
+      if (++cycles > limit) {
+        errors.add('traffic did not finish in $limit cycles');
+        return;
+      }
+      await s.cycles(1);
+      if (bench.violation != null) return;
+      for (var k = 0; k < req.length; k++) {
+        while (seenB[k] < req[k].writeResp.length) {
+          final id = req[k].writeResp[seenB[k]].$1;
+          seenB[k]++;
+          final q = wrQ[k][id];
+          if (q == null || q.isEmpty) {
+            errors.add('WRESP for id $id with no write');
+            continue;
+          }
+          final i = q.removeFirst();
+          final j = live.indexWhere((e) => e.$4 == i && e.$2.write);
+          if (j >= 0) live[j] = (live[j].$1, live[j].$2, live[j].$3, -1);
+        }
+      }
+      live.removeWhere((e) {
+        if (!doneOf(e)) return false;
+        final ws = e.$3 ? <int>{} : words(e.$2);
+        add(e.$2.write ? wrWords : rdWords, ws, -1);
+        return true;
+      });
+      if (pending.isEmpty) continue;
+      final (k, b) = pending.first;
+      if (live.where((e) => e.$1 == k).length >= inFlight) continue;
+      final err = b.addr >= t.size;
+      final ws = err ? <int>{} : words(b);
+      if (ws.any(wrWords.containsKey) ||
+          (b.write && ws.any(rdWords.containsKey))) {
+        continue;
+      }
+      pending.removeFirst();
+      final addrs = beatAddrs(b.addr, b.len, b.size, b.burst);
+      if (b.write) {
+        if (!err) {
+          for (var i = 0; i < b.beats; i++) {
+            _write(addrs[i] ~/ busBytes, b.data[i], b.strb[i]);
+          }
+        }
+        final i = req[k].writes.length;
+        wrQ[k].putIfAbsent(b.id, Queue.new).add(i);
+        want[k][-1 - i] = [(b.id, err ? 1 : 0, 0, 0)];
+        live.add((k, b, err, i));
+      } else {
+        final i = req[k].reads.length;
+        want[k][i] = [
+          for (var j = 0; j < b.beats; j++)
+            (
+              b.id,
+              err ? 0 : _read(addrs[j] ~/ busBytes),
+              err ? 1 : 0,
+              j == b.len ? 1 : 0,
+            ),
+        ];
+        live.add((k, b, err, i));
+      }
+      add(b.write ? wrWords : rdWords, ws, 1);
+      req[k].send(b);
+    }
+    for (var k = 0; k < req.length; k++) {
+      final r = req[k];
+      for (var i = 0; i < r.reads.length; i++) {
+        final w = want[k][i];
+        if (w == null) continue;
+        checkedBeats += w.length;
+        liveBeats += w.where((e) => e.$2 != 0).length;
+        if (r.readResp[i].toString() != w.toString()) {
+          errors.add(
+            'waist $k ${r.reads[i]}: got ${_hex(r.readResp[i])} '
+            'want ${_hex(w)}',
+          );
+          if (errors.length > 5) return;
+        }
+      }
+      final wantB = [
+        for (var i = 0; i < r.writes.length; i++)
+          if (want[k][-1 - i] case final w?) (w[0].$1, w[0].$2),
+      ];
+      final gotB = r.writeResp.sublist(startB[k]);
+      // Per ID order: compare each ID's sequence.
+      for (final id in {...wantB.map((e) => e.$1)}) {
+        final a = wantB.where((e) => e.$1 == id).toList().toString();
+        final g = gotB.where((e) => e.$1 == id).toList().toString();
+        if (a != g) errors.add('WRESP id $id: got $g want $a');
+      }
+    }
+  }
+
+  static String _hex(List<(int, int, int, int)> l) => [
+    for (final e in l) '(${e.$1},${e.$2.toRadixString(16)},${e.$3},${e.$4})',
+  ].join(' ');
+
+  /// Byte address of burst [rank], [bank], [row], [col].
+  int at(int rank, int bank, int row, int col) =>
+      Ddr3AddressMap(t.dfi).encode(rank, bank, row, col);
+
+  /// Commands after init, by op.
+  Map<Ddr3Op, int> opCounts() {
+    final m = <Ddr3Op, int>{};
+    for (final (slot, c) in bench.commands) {
+      if (slot < initCycle * t.ratio) continue;
+      m[c.op] = (m[c.op] ?? 0) + 1;
+    }
+    return m;
+  }
+
+  /// Ends the run: checks the model and stops the simulation.
+  Future<void> finish() async {
+    var n = 0;
+    while (out('queue_count') != 0) {
+      if (++n == 4000) {
+        errors.add('bank queues did not drain');
+        break;
+      }
+      await s.cycles(1);
+    }
+    lastDrain = n;
+    await s.cycles(64);
+    bench.finish();
+    await s.stop();
+    final v = bench.violation;
+    if (v != null) {
+      errors.add('$v');
+      errors.add(
+        bench.commands
+            .where((e) => (e.$1 - v.cycle).abs() < 48)
+            .map((e) => '${e.$1}: ${e.$2}')
+            .join('\n'),
+      );
+    }
+  }
+}

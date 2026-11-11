@@ -1,0 +1,1051 @@
+/// DDR3 command scheduler: bank machines, rank timers, refresh, updates and
+/// the DFI command and data timing.
+library;
+
+import 'package:rohd/rohd.dart';
+
+import '../../bus/port/reg_fifo.dart';
+import 'ddr3_bank_machine.dart';
+import 'ddr3_dfi.dart';
+import 'ddr3_refresh.dart';
+import 'ddr3_timers.dart';
+
+/// Build options of [Ddr3Scheduler].
+class Ddr3SchedConfig {
+  /// Entries in each bank queue.
+  final int queueDepth;
+
+  /// Width of the request age and of `age_cap`.
+  final int ageWidth;
+
+  /// Writes waiting before the scheduler leaves reads to drain writes.
+  final int drainHigh;
+
+  /// REF that may wait while the rank is busy, 1 to 8.
+  final int postponeMax;
+
+  /// Controller cycles between ZQCS, 0 for none.
+  final int zqPeriod;
+
+  /// Controller cycles between `dfi_ctrlupd_req`, 0 for none.
+  final int ctrlupdPeriod;
+
+  /// Cycles `dfi_ctrlupd_req` stays high when the PHY does not ack.
+  final int ctrlupdMin;
+
+  /// Drive `dfi_odt` for writes. Set it when MR1 Rtt_Nom or MR2 Rtt_WR is
+  /// on.
+  final bool odt;
+
+  const Ddr3SchedConfig({
+    this.queueDepth = 4,
+    this.ageWidth = 10,
+    this.drainHigh = 4,
+    this.postponeMax = 8,
+    this.zqPeriod = 0,
+    this.ctrlupdPeriod = 0,
+    this.ctrlupdMin = 4,
+    this.odt = false,
+  });
+
+  /// This config with [odt] set to [on].
+  Ddr3SchedConfig withOdt(bool on) => Ddr3SchedConfig(
+    queueDepth: queueDepth,
+    ageWidth: ageWidth,
+    drainHigh: drainHigh,
+    postponeMax: postponeMax,
+    zqPeriod: zqPeriod,
+    ctrlupdPeriod: ctrlupdPeriod,
+    ctrlupdMin: ctrlupdMin,
+    odt: on,
+  );
+
+  String get tag =>
+      'q${queueDepth}_a${ageWidth}_d${drainHigh}_p${postponeMax}'
+      '_z${zqPeriod}_u${ctrlupdPeriod}_m${ctrlupdMin}_o${odt ? 1 : 0}';
+
+  void validate() {
+    if (queueDepth < 1) throw ArgumentError.value(queueDepth, 'queueDepth');
+    if (ageWidth < 2) throw ArgumentError.value(ageWidth, 'ageWidth');
+    if (drainHigh < 1) throw ArgumentError.value(drainHigh, 'drainHigh');
+    if (ctrlupdMin < 2) throw ArgumentError.value(ctrlupdMin, 'ctrlupdMin');
+  }
+}
+
+/// Bits of `err`, the sticky error causes.
+enum Ddr3SchedErr {
+  /// `dfi_ctrlupd_ack` stayed high past tUpdMax.
+  ctrlupdAck,
+
+  /// `dfi_phyupd_ack` went out later than tPhyupdResp.
+  phyupdLate,
+
+  /// `dfi_phyupd_req` stayed high past tUpdMax after the ack.
+  phyupdAck,
+
+  /// Read data came back with no read in flight.
+  readData,
+}
+
+enum _Maint { idle, drain, waitRp, cmd, busy }
+
+enum _Upd { idle, ctrlQuiet, ctrlReq, phyQuiet, phyAck, phyWait }
+
+/// Picks commands for the bank machines and drives the DFI command, write
+/// data, read enable and ODT signals. One row command (ACT, PRE, PREA, REF
+/// or ZQCS) goes out on phase 0 and one RD or WR on phase `ratio / 2` of a
+/// cycle. The command outputs are registered.
+///
+/// Requests come in on `enq_*`: `enq_rank`, `enq_bank`, `enq_row` and
+/// `enq_col` (column bits above the burst), and `enq_tag`. A request with
+/// `enq_null` goes nowhere and is taken at once. The scheduler fetches the
+/// data of a WR with `wr_fetch_tag` one cycle before it needs it, reads
+/// `wr_data` and `wr_mask` in that cycle, and pulses `wr_free` then. A
+/// read burst comes back on `rd_ret_*` with its tag.
+///
+/// Policy, per cycle:
+/// - A bank whose oldest entry is older than `age_cap` cycles is urgent.
+///   Urgent banks win, then a rotating order.
+/// - A bank issues row hits of the current direction before older misses.
+/// - Reads go first. Writes drain when [Ddr3SchedConfig.drainHigh] writes
+///   wait, when no read waits, or when the oldest urgent request is a
+///   write. The drain runs until no write waits or a read is urgent.
+/// - A rank owing [Ddr3SchedConfig.postponeMax] REF, or owing one with no
+///   request queued, stops new ACT and CAS, waits for its bursts, sends
+///   PREA if a bank is open, then every REF it owes. A ZQCS owed goes out
+///   after the REF, one rank at a time.
+/// - `dfi_ctrlupd_req` and `dfi_phyupd_ack` go high only when no command,
+///   no data and no read data is in flight.
+///
+/// AL is 0, bursts are BL8, and there is no auto precharge. CKE stays high
+/// after init: there is no power-down and no self refresh.
+class Ddr3Scheduler extends Module {
+  final Ddr3DfiConfig dfi;
+  final Ddr3SchedConfig sched;
+  final int tagWidth;
+
+  Logic get enqReady => output('enq_ready');
+  Logic get wrFetchTag => output('wr_fetch_tag');
+  Logic get wrFree => output('wr_free');
+  Logic get wrFreeTag => output('wr_free_tag');
+  Logic get rdRetValid => output('rd_ret_valid');
+  Logic get rdRetTag => output('rd_ret_tag');
+  Logic get rdRetData => output('rd_ret_data');
+  Logic get refreshDebt => output('refresh_debt');
+  Logic get err => output('err');
+  Logic get queueCount => output('queue_count');
+
+  /// Phase of the RD and WR commands.
+  int get casPhase => dfi.ratio ~/ 2;
+
+  Ddr3Scheduler(
+    Logic clk,
+    Logic reset, {
+    required Logic enable,
+    required Logic ageCap,
+    required Ddr3Timers timers,
+    required Logic enqValid,
+    required Logic enqNull,
+    required Logic enqWrite,
+    required Logic enqRank,
+    required Logic enqBank,
+    required Logic enqRow,
+    required Logic enqCol,
+    required Logic enqTag,
+    required Logic wrData,
+    required Logic wrMask,
+    required Logic rddata,
+    required Logic rddataValid,
+    required Logic ctrlupdAck,
+    required Logic phyupdReq,
+    required this.dfi,
+    required this.tagWidth,
+    this.sched = const Ddr3SchedConfig(),
+    super.name = 'ddr3_scheduler',
+  }) : super(
+         definitionName: 'Ddr3Scheduler_${dfi.tag}_${sched.tag}_t$tagWidth',
+       ) {
+    dfi.validate();
+    sched.validate();
+    final c = dfi;
+    final ratio = c.ratio;
+    final shift = c.ratioShift;
+    final ranks = c.ranks;
+    final banks = c.banks;
+    final nb = ranks * banks;
+    final rw = c.rankWidth;
+    final bw = c.bankWidth;
+    final aw = c.addressWidth;
+    final colW = c.colWidth - 3;
+    final d = c.dataWidth;
+    final burstBits = 8 * d;
+    final maskBits = d;
+    final pc = casPhase;
+    const kw = Ddr3BankMachine.kWidth;
+
+    clk = addInput('clk', clk);
+    reset = addInput('reset', reset);
+    enable = addInput('enable', enable);
+    ageCap = addInput('age_cap', ageCap, width: sched.ageWidth);
+    Logic t(Ddr3TimerField f) =>
+        addInput(f.portName, timers.field(f), width: f.width);
+    final cl = t(Ddr3TimerField.cl);
+    final cwl = t(Ddr3TimerField.cwl);
+    final tRcd = t(Ddr3TimerField.tRcd);
+    final tRp = t(Ddr3TimerField.tRp);
+    final tRas = t(Ddr3TimerField.tRas);
+    final tRc = t(Ddr3TimerField.tRc);
+    final tRrd = t(Ddr3TimerField.tRrd);
+    final tFaw = t(Ddr3TimerField.tFaw);
+    final tWr = t(Ddr3TimerField.tWr);
+    final tWtr = t(Ddr3TimerField.tWtr);
+    final tRtp = t(Ddr3TimerField.tRtp);
+    final tRfc = t(Ddr3TimerField.tRfc);
+    final tRefi = t(Ddr3TimerField.tRefi);
+    final tZqCs = t(Ddr3TimerField.tZqCs);
+    enqValid = addInput('enq_valid', enqValid);
+    enqNull = addInput('enq_null', enqNull);
+    enqWrite = addInput('enq_write', enqWrite);
+    enqRank = addInput('enq_rank', enqRank, width: rw);
+    enqBank = addInput('enq_bank', enqBank, width: bw);
+    enqRow = addInput('enq_row', enqRow, width: c.rowWidth);
+    enqCol = addInput('enq_col', enqCol, width: colW);
+    enqTag = addInput('enq_tag', enqTag, width: tagWidth);
+    wrData = addInput('wr_data', wrData, width: burstBits);
+    wrMask = addInput('wr_mask', wrMask, width: maskBits);
+    rddata = addInput('rddata', rddata, width: 2 * d * ratio);
+    rddataValid = addInput('rddata_valid', rddataValid, width: ratio);
+    ctrlupdAck = addInput('ctrlupd_ack', ctrlupdAck);
+    phyupdReq = addInput('phyupd_req', phyupdReq);
+
+    // Cycle counts from the tCK timers. Each is a ceiling, at least 1.
+    const xw = 16;
+    Logic x(Logic v) => v.zeroExtend(xw);
+    Logic kc(Logic slots) {
+      final k = (slots + Const(ratio - 1, width: xw)) >>> shift;
+      return mux<Logic>(k.eq(0), Const(1, width: xw), k).getRange(0, kw);
+    }
+
+    Logic reg(String n, Logic v) {
+      final q = Logic(name: n, width: v.width);
+      Sequential(clk, [q < v]);
+      return q;
+    }
+
+    Logic cx(int v) => Const(v, width: xw);
+    final kRcd = reg(
+      'k_rcd',
+      kc(mux<Logic>(x(tRcd).gt(cx(pc)), x(tRcd) - cx(pc), cx(0))),
+    );
+    final kRas = reg('k_ras', kc(x(tRas)));
+    final kRc = reg('k_rc', kc(x(tRc)));
+    final kRp = reg('k_rp', kc(x(tRp)));
+    final kRrd = reg('k_rrd', kc(x(tRrd)));
+    final kFaw = reg('k_faw', kc(x(tFaw)));
+    final kRtp = reg('k_rtp', kc(x(tRtp) + cx(pc)));
+    final kWrPre = reg('k_wr_pre', kc(x(cwl) + cx(4 + pc) + x(tWr)));
+    final kRfc = reg('k_rfc', kc(x(tRfc)));
+    final kZq = reg('k_zqcs', kc(x(tZqCs)));
+    final kRw = reg('k_rw', kc(x(cl) + cx(7) - x(cwl)));
+    final kWrSame = reg('k_wr_same', kc(x(cwl) + cx(4) + x(tWtr)));
+    final kWrOther = reg(
+      'k_wr_other',
+      kc(mux<Logic>((x(cwl) + cx(6)).gt(x(cl)), x(cwl) + cx(6) - x(cl), cx(0))),
+    );
+    final kOther = Const((6 + ratio - 1) >> shift, width: kw);
+    final one = Const(1, width: kw);
+    final rdLat = x(cl);
+    final wrLat = x(cwl) + cx(c.tphyWrlat);
+    final kQuiet = reg(
+      'k_quiet',
+      kc(mux<Logic>(rdLat.gt(wrLat), rdLat, wrLat) + cx(pc + 4)) + one,
+    );
+
+    // Requests into the bank machines.
+    final iw = nb <= 1 ? 1 : (nb - 1).bitLength;
+    final enqIdx = ranks > 1
+        ? [enqBank, enqRank].rconcat().named('enq_idx')
+        : enqBank.zeroExtend(iw).named('enq_idx');
+    final mode = Logic(name: 'mode_write');
+    final casGrant = [for (var i = 0; i < nb; i++) Logic(name: 'cas_g$i')];
+    final actGrant = [for (var i = 0; i < nb; i++) Logic(name: 'act_g$i')];
+    final preGrant = [for (var i = 0; i < nb; i++) Logic(name: 'pre_g$i')];
+    final enqFire = [for (var i = 0; i < nb; i++) Logic(name: 'enq_f$i')];
+    final bm = <Ddr3BankMachine>[];
+    for (var i = 0; i < nb; i++) {
+      bm.add(
+        Ddr3BankMachine(
+          clk,
+          reset,
+          enqValid: enqFire[i],
+          enqWrite: enqWrite,
+          enqRow: enqRow,
+          enqCol: enqCol,
+          enqTag: enqTag,
+          casGrant: casGrant[i],
+          actGrant: actGrant[i],
+          preGrant: preGrant[i],
+          wantWrite: mode,
+          ageCap: ageCap,
+          kRcd: kRcd,
+          kRas: kRas,
+          kRc: kRc,
+          kRp: kRp,
+          kRtp: kRtp,
+          kWrPre: kWrPre,
+          depth: sched.queueDepth,
+          rowWidth: c.rowWidth,
+          colWidth: colW,
+          tagWidth: tagWidth,
+          ageWidth: sched.ageWidth,
+          name: 'bank_r${i ~/ banks}_b${i % banks}',
+        ),
+      );
+    }
+    final bankReady = [for (final b in bm) b.enqReady];
+    final selReady = ddr3Pick(bankReady, enqIdx);
+    addOutput('enq_ready') <= enqNull | selReady;
+    for (var i = 0; i < nb; i++) {
+      enqFire[i] <=
+          enqValid & ~enqNull & enqIdx.eq(Const(i, width: iw)) & bankReady[i];
+    }
+    final enqWr = (enqValid & ~enqNull & selReady & enqWrite).named('enq_wr');
+
+    // Rank state.
+    Logic ctr(String n) => Logic(name: n, width: kw);
+    final rrd = [for (var r = 0; r < ranks; r++) ctr('rrd$r')];
+    final faw = [
+      for (var r = 0; r < ranks; r++)
+        [for (var j = 0; j < 4; j++) ctr('faw${r}_$j')],
+    ];
+    final blkRd = [for (var r = 0; r < ranks; r++) ctr('blk_rd$r')];
+    final blkWr = [for (var r = 0; r < ranks; r++) ctr('blk_wr$r')];
+    final quiet = [for (var r = 0; r < ranks; r++) ctr('quiet$r')];
+    final mState = [
+      for (var r = 0; r < ranks; r++) Logic(name: 'maint$r', width: 3),
+    ];
+    final mCount = [for (var r = 0; r < ranks; r++) ctr('maint_count$r')];
+    final mZqBusy = [for (var r = 0; r < ranks; r++) Logic(name: 'zq_busy$r')];
+    final upd = Logic(name: 'upd_state', width: 3);
+    Logic isM(int r, _Maint s) => mState[r].eq(Const(s.index, width: 3));
+    Logic isU(_Upd s) => upd.eq(Const(s.index, width: 3));
+
+    final refDone = [for (var r = 0; r < ranks; r++) Logic(name: 'ref_done$r')];
+    final zqDone = [for (var r = 0; r < ranks; r++) Logic(name: 'zq_done$r')];
+    final refresh = Ddr3Refresh(
+      clk,
+      reset,
+      enable: enable,
+      tRefi: tRefi,
+      refDone: refDone.rconcat(),
+      zqDone: zqDone.rconcat(),
+      ranks: ranks,
+      ratio: ratio,
+      postponeMax: sched.postponeMax,
+      zqPeriod: sched.zqPeriod,
+    );
+
+    List<Ddr3BankMachine> ofRank(int r) =>
+        bm.sublist(r * banks, (r + 1) * banks);
+    Logic all(Iterable<Logic> l) => l.reduce((a, b) => a & b);
+    Logic any(Iterable<Logic> l) => l.reduce((a, b) => a | b);
+
+    final go = (enable & isU(_Upd.idle)).named('go');
+    final rankEmpty = [
+      for (var r = 0; r < ranks; r++)
+        all(ofRank(r).map((b) => b.count.eq(0))).named('rank_empty$r'),
+    ];
+    final mBlock = [
+      for (var r = 0; r < ranks; r++) (~isM(r, _Maint.idle)).named('mblock$r'),
+    ];
+
+    // Maintenance commands, lowest rank first.
+    final mPrea = <Logic>[];
+    final mRef = <Logic>[];
+    final mZq = <Logic>[];
+    for (var r = 0; r < ranks; r++) {
+      final q = quiet[r].eq(0);
+      final others = [
+        for (var o = 0; o < ranks; o++)
+          if (o != r) mZqBusy[o],
+      ];
+      final zqFree = others.isEmpty ? Const(1) : ~any(others);
+      mPrea.add(
+        (isM(r, _Maint.drain) &
+                q &
+                all(ofRank(r).map((b) => b.preOk)) &
+                any(ofRank(r).map((b) => b.isOpen)))
+            .named('m_prea$r'),
+      );
+      mRef.add((isM(r, _Maint.cmd) & q & refresh.refWant[r]).named('m_ref$r'));
+      mZq.add(
+        (isM(r, _Maint.cmd) &
+                q &
+                ~refresh.refWant[r] &
+                refresh.zqWant[r] &
+                zqFree)
+            .named('m_zq$r'),
+      );
+    }
+    final mAny = [for (var r = 0; r < ranks; r++) mPrea[r] | mRef[r] | mZq[r]];
+    final (mHas, mRank) = ddr3First(mAny);
+    final mGo = (go & mHas).named('m_go');
+
+    // Bank row commands.
+    final actOk = [
+      for (var r = 0; r < ranks; r++)
+        (rrd[r].eq(0) & faw[r][3].eq(0)).named('act_ok$r'),
+    ];
+    final rowReq = [
+      for (var i = 0; i < nb; i++)
+        ((bm[i].actValid & actOk[i ~/ banks]) | bm[i].preValid) &
+            ~mBlock[i ~/ banks],
+    ];
+    final urg = [for (final b in bm) b.urgent];
+    final rowPtr = Logic(name: 'row_ptr', width: iw);
+    final (rowAny, rowIdx) = _rr(rowReq, urg, rowPtr);
+    final rowGo = (go & ~mHas & rowAny).named('row_go');
+    final rowIsAct = ddr3Pick([for (final b in bm) b.actValid], rowIdx);
+
+    // CAS.
+    final casReq = [
+      for (var i = 0; i < nb; i++)
+        bm[i].casValid &
+            ~mBlock[i ~/ banks] &
+            mux<Logic>(mode, blkWr[i ~/ banks], blkRd[i ~/ banks]).eq(0),
+    ];
+    final casPtr = Logic(name: 'cas_ptr', width: iw);
+    final (casAny, casIdx) = _rr(casReq, urg, casPtr);
+    final readFifoDepth = ((pc + 14 + c.tphyRdlat + 4) >> shift) + 3;
+    final casGo = Logic(name: 'cas_go');
+    final rdPush = (casGo & ~mode).named('rd_push');
+    final casCol = ddr3Pick([for (final b in bm) b.casCol], casIdx);
+    final casTag = ddr3Pick([for (final b in bm) b.casTag], casIdx);
+    final casRank = ranks > 1 ? casIdx.getRange(bw) : Const(0);
+    final rowRank = ranks > 1 ? rowIdx.getRange(bw) : Const(0);
+    final mRankBits = ranks > 1 ? mRank : Const(0);
+
+    for (var i = 0; i < nb; i++) {
+      final r = i ~/ banks;
+      final me = rowIdx.eq(Const(i, width: iw));
+      actGrant[i] <= rowGo & me & rowIsAct;
+      preGrant[i] <=
+          (rowGo & me & ~rowIsAct) |
+              (mGo & mPrea[r] & mRank.eq(Const(r, width: mRank.width)));
+      casGrant[i] <= casGo & casIdx.eq(Const(i, width: iw));
+    }
+
+    // Read tags in command order.
+    final retDone = Logic(name: 'ret_done');
+    final tagFifo = HarborRegFifo(
+      name: 'rd_tags',
+      clk: clk,
+      reset: reset,
+      depth: readFifoDepth,
+      pushValid: rdPush,
+      pushData: casTag,
+      popReady: retDone,
+    );
+    casGo <= go & casAny & (mode | tagFifo.pushReady);
+
+    // Mode.
+    final anyRd = any(bm.map((b) => b.hasRead));
+    final anyWr = any(bm.map((b) => b.hasWrite));
+    final urgWr = any(bm.map((b) => b.urgentWrite));
+    final urgRd = any(bm.map((b) => b.urgent & ~b.urgentWrite));
+    final wcw = (nb * sched.queueDepth).bitLength;
+    final wcount = Logic(name: 'wcount', width: wcw);
+    final toWrite =
+        anyWr &
+        (wcount.gte(Const(sched.drainHigh, width: wcw)) |
+            ~anyRd |
+            (urgWr & ~urgRd));
+    final toRead = anyRd & (~anyWr | (urgRd & ~urgWr));
+
+    // Registered command for the DFI.
+    final rowV = Logic(name: 'row_v');
+    final rowRas = Logic(name: 'row_ras_n');
+    final rowCasN = Logic(name: 'row_cas_n');
+    final rowWe = Logic(name: 'row_we_n');
+    final rowCs = Logic(name: 'row_cs_n', width: ranks);
+    final rowBank = Logic(name: 'row_bank', width: bw);
+    final rowAddr = Logic(name: 'row_addr', width: aw);
+    final casV = Logic(name: 'cas_v');
+    final casW = Logic(name: 'cas_w');
+    final casRankQ = Logic(name: 'cas_rank_q', width: rw);
+    final casBankQ = Logic(name: 'cas_bank_q', width: bw);
+    final casColQ = Logic(name: 'cas_col_q', width: colW);
+    final casTagQ = Logic(name: 'cas_tag_q', width: tagWidth);
+
+    Logic csOf(Logic rank) => ranks > 1
+        ? mux<Logic>(rank, Const(1, width: 2), Const(2, width: 2))
+        : Const(0, width: 1);
+    final a10 = Const(1 << 10, width: aw);
+    final mIsPrea = ddr3Pick(mPrea, mRank);
+    final mIsRef = ddr3Pick(mRef, mRank);
+    final mRas = ~(mIsPrea | mIsRef);
+    final mCasN = ~mIsRef;
+    final mWe = mIsRef;
+    final mAddr = mux<Logic>(mIsPrea, a10, Const(0, width: aw));
+
+    final selRow = ddr3Pick([for (final b in bm) b.actRow], rowIdx);
+    final bankOf = rowIdx.getRange(0, bw);
+
+    // Maintenance and update next state.
+    final mNext = <Conditional>[];
+    for (var r = 0; r < ranks; r++) {
+      Const s(_Maint m) => Const(m.index, width: 3);
+      final mine = mGo & mRank.eq(Const(r, width: mRank.width));
+      final want =
+          enable &
+          isU(_Upd.idle) &
+          (refresh.refForce[r] |
+              ((refresh.refWant[r] | refresh.zqWant[r]) & rankEmpty[r]));
+      // Once the banks are closed, pay every REF owed.
+      final again = refresh.refWant[r] | refresh.zqWant[r];
+      final rankBanks = ofRank(r);
+      mNext.add(
+        Case(mState[r], [
+          CaseItem(s(_Maint.idle), [
+            If(want, then: [mState[r] < s(_Maint.drain)]),
+          ]),
+          CaseItem(s(_Maint.drain), [
+            If(
+              quiet[r].eq(0) & all(rankBanks.map((b) => b.preOk)),
+              then: [
+                If(
+                  ~any(rankBanks.map((b) => b.isOpen)) | (mine & mPrea[r]),
+                  then: [mState[r] < s(_Maint.waitRp)],
+                ),
+              ],
+            ),
+          ]),
+          CaseItem(s(_Maint.waitRp), [
+            If(
+              all(rankBanks.map((b) => b.idleOk)),
+              then: [mState[r] < s(_Maint.cmd)],
+            ),
+          ]),
+          CaseItem(s(_Maint.cmd), [
+            If.block([
+              Iff(mine & mRef[r], [
+                mState[r] < s(_Maint.busy),
+                mCount[r] < ddr3Dec(kRfc),
+              ]),
+              ElseIf(mine & mZq[r], [
+                mState[r] < s(_Maint.busy),
+                mCount[r] < ddr3Dec(kZq),
+                mZqBusy[r] < 1,
+              ]),
+              ElseIf(~refresh.refWant[r] & ~refresh.zqWant[r], [
+                mState[r] < s(_Maint.idle),
+              ]),
+            ]),
+          ]),
+          CaseItem(s(_Maint.busy), [
+            If(
+              mCount[r].eq(0),
+              then: [
+                mZqBusy[r] < 0,
+                mState[r] < mux<Logic>(again, s(_Maint.cmd), s(_Maint.idle)),
+              ],
+              orElse: [mCount[r] < mCount[r] - 1],
+            ),
+          ]),
+        ]),
+      );
+      refDone[r] <= mine & mRef[r];
+      zqDone[r] <= mine & mZq[r];
+    }
+
+    final allQuiet =
+        (all(quiet.map((q) => q.eq(0))) & ~tagFifo.popValid & ~casV).named(
+          'all_quiet',
+        );
+    const uw = 16;
+    final uCount = Logic(name: 'upd_count', width: uw);
+    final uAcked = Logic(name: 'upd_acked');
+    final pw = sched.ctrlupdPeriod < 2
+        ? 1
+        : (sched.ctrlupdPeriod - 1).bitLength;
+    final pCount = Logic(name: 'ctrlupd_timer', width: pw);
+    final pPend = Logic(name: 'ctrlupd_pend');
+    final errQ = Logic(name: 'err_q', width: Ddr3SchedErr.values.length);
+    final errSet = Logic(name: 'err_set', width: Ddr3SchedErr.values.length);
+    Const u(_Upd s) => Const(s.index, width: 3);
+    Const e(Ddr3SchedErr x) => Const(1 << x.index, width: errQ.width);
+    final uc = (uCount + 1).named('upd_count_inc');
+    final updNext = Case(upd, [
+      CaseItem(u(_Upd.idle), [
+        uCount < 0,
+        uAcked < 0,
+        If.block([
+          Iff(enable & phyupdReq, [upd < u(_Upd.phyQuiet)]),
+          ElseIf(enable & pPend, [upd < u(_Upd.ctrlQuiet)]),
+        ]),
+      ]),
+      CaseItem(u(_Upd.ctrlQuiet), [
+        If(allQuiet, then: [upd < u(_Upd.ctrlReq), uCount < 0]),
+      ]),
+      CaseItem(u(_Upd.ctrlReq), [
+        uCount < uc,
+        If(ctrlupdAck, then: [uAcked < 1]),
+        If.block([
+          Iff(uAcked & ~ctrlupdAck, [upd < u(_Upd.idle)]),
+          ElseIf(~uAcked & ~ctrlupdAck & uCount.gte(sched.ctrlupdMin - 1), [
+            upd < u(_Upd.idle),
+          ]),
+          ElseIf(uCount.gte(c.tUpdMax + sched.ctrlupdMin), [
+            upd < u(_Upd.idle),
+          ]),
+        ]),
+      ]),
+      CaseItem(u(_Upd.phyQuiet), [
+        uCount < uc,
+        If(allQuiet, then: [upd < u(_Upd.phyAck), uCount < 0]),
+      ]),
+      CaseItem(u(_Upd.phyAck), [
+        uCount < uc,
+        If.block([
+          Iff(~phyupdReq, [upd < u(_Upd.idle)]),
+          ElseIf(uCount.gte(c.tUpdMax - 1), [upd < u(_Upd.phyWait)]),
+        ]),
+      ]),
+      CaseItem(u(_Upd.phyWait), [
+        If(~phyupdReq, then: [upd < u(_Upd.idle)]),
+      ]),
+    ]);
+    errSet <=
+        mux<Logic>(
+              isU(_Upd.ctrlReq) & uCount.gte(c.tUpdMax + sched.ctrlupdMin),
+              e(Ddr3SchedErr.ctrlupdAck),
+              Const(0, width: errQ.width),
+            ) |
+            mux<Logic>(
+              isU(_Upd.phyQuiet) & uCount.gte(c.tPhyupdResp - 1),
+              e(Ddr3SchedErr.phyupdLate),
+              Const(0, width: errQ.width),
+            ) |
+            mux<Logic>(
+              isU(_Upd.phyAck) & uCount.gte(c.tUpdMax - 1) & phyupdReq,
+              e(Ddr3SchedErr.phyupdAck),
+              Const(0, width: errQ.width),
+            ) |
+            mux<Logic>(
+              retDone & ~tagFifo.popValid,
+              e(Ddr3SchedErr.readData),
+              Const(0, width: errQ.width),
+            );
+
+    // Rank timer updates.
+    final rankNext = <Conditional>[];
+    for (var r = 0; r < ranks; r++) {
+      final rc = Const(r, width: 1);
+      final actHere =
+          rowGo & rowIsAct & (ranks > 1 ? rowRank.eq(rc) : Const(1));
+      final casHere = casGo & (ranks > 1 ? casRank.eq(rc) : Const(1));
+      final casOther = casGo & (ranks > 1 ? ~casRank.eq(rc) : Const(0));
+      Logic up(Logic cur, Logic k) => ddr3Max(ddr3Dec(cur), ddr3Dec(k));
+      final rdK = mux<Logic>(
+        casHere,
+        mux<Logic>(mode, kWrSame, one),
+        mux<Logic>(mode, kWrOther, kOther),
+      );
+      final wrK = mux<Logic>(
+        casHere,
+        mux<Logic>(mode, one, kRw),
+        mux<Logic>(mode, kOther, kRw),
+      );
+      rankNext.addAll([
+        rrd[r] < mux<Logic>(actHere, ddr3Dec(kRrd), ddr3Dec(rrd[r])),
+        If(
+          actHere,
+          then: [
+            faw[r][0] < ddr3Dec(kFaw),
+            for (var j = 1; j < 4; j++) faw[r][j] < ddr3Dec(faw[r][j - 1]),
+          ],
+          orElse: [for (var j = 0; j < 4; j++) faw[r][j] < ddr3Dec(faw[r][j])],
+        ),
+        blkRd[r] <
+            mux<Logic>(
+              casHere | casOther,
+              up(blkRd[r], rdK),
+              ddr3Dec(blkRd[r]),
+            ),
+        blkWr[r] <
+            mux<Logic>(
+              casHere | casOther,
+              up(blkWr[r], wrK),
+              ddr3Dec(blkWr[r]),
+            ),
+        quiet[r] < mux<Logic>(casHere, ddr3Dec(kQuiet), ddr3Dec(quiet[r])),
+      ]);
+    }
+
+    final rowPtrW = rowPtr.width;
+    Logic nextPtr(Logic idx) => nb == 1
+        ? Const(0, width: rowPtrW)
+        : mux<Logic>(
+            idx.eq(Const(nb - 1, width: iw)),
+            Const(0, width: iw),
+            idx + 1,
+          );
+    final wcNext =
+        wcount + enqWr.zeroExtend(wcw) - (casGo & mode).zeroExtend(wcw);
+
+    Sequential(clk, [
+      If(
+        reset,
+        then: [
+          mode < 0,
+          wcount < 0,
+          rowPtr < 0,
+          casPtr < 0,
+          rowV < 0,
+          casV < 0,
+          upd < 0,
+          uCount < 0,
+          uAcked < 0,
+          pCount < 0,
+          pPend < 0,
+          errQ < 0,
+          for (var r = 0; r < ranks; r++) ...[
+            rrd[r] < 0,
+            for (var j = 0; j < 4; j++) faw[r][j] < 0,
+            blkRd[r] < 0,
+            blkWr[r] < 0,
+            quiet[r] < 0,
+            mState[r] < 0,
+            mCount[r] < 0,
+            mZqBusy[r] < 0,
+          ],
+        ],
+        orElse: [
+          mode < mux<Logic>(mode, ~toRead, toWrite),
+          wcount < wcNext,
+          If(rowGo, then: [rowPtr < nextPtr(rowIdx)]),
+          If(casGo, then: [casPtr < nextPtr(casIdx)]),
+          ...rankNext,
+          ...mNext,
+          updNext,
+          if (sched.ctrlupdPeriod > 0) ...[
+            If(
+              enable,
+              then: [
+                pCount <
+                    mux<Logic>(
+                      pCount.eq(Const(sched.ctrlupdPeriod - 1, width: pw)),
+                      Const(0, width: pw),
+                      pCount + 1,
+                    ),
+              ],
+            ),
+            If.block([
+              Iff(isU(_Upd.ctrlReq), [pPend < 0]),
+              ElseIf(
+                enable & pCount.eq(Const(sched.ctrlupdPeriod - 1, width: pw)),
+                [pPend < 1],
+              ),
+            ]),
+          ],
+          errQ < errQ | errSet,
+          rowV < mGo | rowGo,
+          rowRas < mux<Logic>(mGo, mRas, Const(0)),
+          rowCasN < mux<Logic>(mGo, mCasN, Const(1)),
+          rowWe < mux<Logic>(mGo, mWe, rowIsAct),
+          rowCs < mux<Logic>(mGo, csOf(mRankBits), csOf(rowRank)),
+          rowBank < mux<Logic>(mGo, Const(0, width: bw), bankOf),
+          rowAddr <
+              mux<Logic>(
+                mGo,
+                mAddr,
+                mux<Logic>(
+                  rowIsAct,
+                  selRow.zeroExtend(aw),
+                  Const(0, width: aw),
+                ),
+              ),
+          casV < casGo,
+          casW < mode,
+          casRankQ < casRank,
+          casBankQ < casIdx.getRange(0, bw),
+          casColQ < casCol,
+          casTagQ < casTag,
+        ],
+      ),
+    ]);
+
+    // Column address pins: A0-A9, A11, A13 carry the column, A12 high asks
+    // for BL8 when MR0 allows on-the-fly bursts.
+    final col = [Const(0, width: 3), casColQ].rconcat();
+    final casAddr = [
+      for (var i = 0; i < aw; i++)
+        if (i < 10)
+          col[i]
+        else if (i == 11 && c.colWidth > 10)
+          col[10]
+        else if (i == 13 && c.colWidth > 11)
+          col[11]
+        else if (i == 12)
+          Const(1)
+        else
+          Const(0),
+    ].rconcat();
+
+    // Command phases.
+    final allCs = Const((1 << ranks) - 1, width: ranks);
+    final csPh = <Logic>[];
+    final rasPh = <Logic>[];
+    final casPh = <Logic>[];
+    final wePh = <Logic>[];
+    final bankPh = <Logic>[];
+    final addrPh = <Logic>[];
+    for (var p = 0; p < ratio; p++) {
+      if (p == 0) {
+        csPh.add(mux<Logic>(rowV, rowCs, allCs));
+        rasPh.add(mux<Logic>(rowV, rowRas, Const(1)));
+        casPh.add(mux<Logic>(rowV, rowCasN, Const(1)));
+        wePh.add(mux<Logic>(rowV, rowWe, Const(1)));
+        bankPh.add(rowBank);
+        addrPh.add(rowAddr);
+      } else if (p == pc) {
+        csPh.add(mux<Logic>(casV, csOf(casRankQ), allCs));
+        rasPh.add(Const(1));
+        casPh.add(mux<Logic>(casV, Const(0), Const(1)));
+        wePh.add(mux<Logic>(casV, ~casW, Const(1)));
+        bankPh.add(casBankQ);
+        addrPh.add(casAddr);
+      } else {
+        csPh.add(allCs);
+        rasPh.add(Const(1));
+        casPh.add(Const(1));
+        wePh.add(Const(1));
+        bankPh.add(Const(0, width: bw));
+        addrPh.add(Const(0, width: aw));
+      }
+    }
+    addOutput('cs_n', width: ranks * ratio) <= csPh.rconcat();
+    addOutput('ras_n', width: ratio) <= rasPh.rconcat();
+    addOutput('cas_n', width: ratio) <= casPh.rconcat();
+    addOutput('we_n', width: ratio) <= wePh.rconcat();
+    addOutput('bank', width: bw * ratio) <= bankPh.rconcat();
+    addOutput('address', width: aw * ratio) <= addrPh.rconcat();
+
+    // Write data. A WR on phase pc of cycle n starts its data at slot
+    // pc + CWL + tphyWrlat of that cycle.
+    final dW = (cwl.zeroExtend(8) + Const(pc + c.tphyWrlat, width: 8)).named(
+      'wr_delay',
+    );
+    final dcW = (dW >>> shift).named('wr_delay_cycles');
+    final dpW = dW.getRange(0, shift).named('wr_delay_phase');
+    final wqLen = (pc + 10 + c.tphyWrlat) >> shift;
+    final wqV = [for (var k = 0; k < wqLen; k++) Logic(name: 'wq_v$k')];
+    final wqT = [
+      for (var k = 0; k < wqLen; k++) Logic(name: 'wq_t$k', width: tagWidth),
+    ];
+    wqV[0] <= casV & casW;
+    wqT[0] <= casTagQ;
+    final fetchSel = (dcW - 1).named('wr_fetch_sel');
+    final fetchV = ddr3Pick(wqV, fetchSel.getRange(0, 4)).named('wr_fetch_v');
+    final fetchT = ddr3Pick(wqT, fetchSel.getRange(0, 4)).named('wr_fetch_t');
+    addOutput('wr_fetch_tag', width: tagWidth) <= fetchT;
+    addOutput('wr_free') <= fetchV;
+    addOutput('wr_free_tag', width: tagWidth) <= fetchT;
+    final d1 = Logic(name: 'wr_d1', width: burstBits);
+    final m1 = Logic(name: 'wr_m1', width: maskBits);
+    final v1 = Logic(name: 'wr_v1');
+    final d2 = Logic(name: 'wr_d2', width: burstBits);
+    final m2 = Logic(name: 'wr_m2', width: maskBits);
+    final v2 = Logic(name: 'wr_v2');
+    // Data and mask regs start at 0 so the DFI never sees X.
+    Sequential(clk, [
+      for (var k = 1; k < wqLen; k++) ...[
+        wqV[k] < mux<Logic>(reset, Const(0), wqV[k - 1]),
+        wqT[k] < wqT[k - 1],
+      ],
+      If(
+        reset,
+        then: [v1 < 0, v2 < 0, d1 < 0, m1 < 0, d2 < 0, m2 < 0],
+        orElse: [
+          v1 < fetchV,
+          v2 < v1,
+          If(fetchV, then: [d1 < wrData, m1 < wrMask]),
+          d2 < d1,
+          m2 < m1,
+        ],
+      ),
+    ]);
+
+    final pairBits = 2 * d;
+    final pairMask = 2 * c.lanes;
+    List<Logic> pairs(Logic v, int w) => [
+      for (var k = 0; k < 4; k++) v.getRange(k * w, (k + 1) * w),
+    ];
+    final d1p = pairs(d1, pairBits);
+    final d2p = pairs(d2, pairBits);
+    final m1p = pairs(m1, pairMask);
+    final m2p = pairs(m2, pairMask);
+    final enPh = <Logic>[];
+    final dataPh = <Logic>[];
+    final maskPh = <Logic>[];
+    final sw = shift + 1;
+    final dpx = dpW.zeroExtend(sw);
+    for (var p = 0; p < ratio; p++) {
+      final pk = Const(p, width: sw);
+      final kStart = (pk - dpx).getRange(0, 2);
+      final inStart = v1 & dpx.lte(pk) & (pk - dpx).lt(4);
+      final kSpill = (pk + Const(ratio, width: sw) - dpx).getRange(0, 2);
+      final inSpill =
+          v2 & (Const(p + ratio, width: sw + 1) - dpW.zeroExtend(sw + 1)).lt(4);
+      enPh.add(inStart | inSpill);
+      dataPh.add(
+        harborBitMux(
+          inStart,
+          ddr3Pick(d1p, kStart),
+          harborBitMux(
+            inSpill,
+            ddr3Pick(d2p, kSpill),
+            Const(0, width: pairBits),
+          ),
+        ),
+      );
+      maskPh.add(
+        harborBitMux(
+          inStart,
+          ddr3Pick(m1p, kStart),
+          harborBitMux(
+            inSpill,
+            ddr3Pick(m2p, kSpill),
+            Const(0, width: pairMask),
+          ),
+        ),
+      );
+    }
+    addOutput('wrdata_en', width: ratio) <= enPh.rconcat();
+    addOutput('wrdata', width: pairBits * ratio) <= dataPh.rconcat();
+    addOutput('wrdata_mask', width: pairMask * ratio) <= maskPh.rconcat();
+
+    // Read enables: from slot pc + CL of the RD cycle, four slots.
+    final dR = (cl.zeroExtend(8) + Const(pc, width: 8)).named('rd_delay');
+    final dcR = (dR >>> shift).named('rd_delay_cycles');
+    final dpR = dR.getRange(0, shift).named('rd_delay_phase');
+    final rqLen = ((pc + 14) >> shift) + 2;
+    final rqV = [for (var k = 0; k < rqLen; k++) Logic(name: 'rq_v$k')];
+    final rqR = [
+      for (var k = 0; k < rqLen; k++) Logic(name: 'rq_r$k', width: rw),
+    ];
+    rqV[0] <= casV & ~casW;
+    rqR[0] <= casRankQ;
+    Sequential(clk, [
+      for (var k = 1; k < rqLen; k++) ...[
+        rqV[k] < mux<Logic>(reset, Const(0), rqV[k - 1]),
+        rqR[k] < rqR[k - 1],
+      ],
+    ]);
+    final rs = ddr3Pick(rqV, dcR.getRange(0, 4));
+    final rsR = ddr3Pick(rqR, dcR.getRange(0, 4));
+    final rp = ddr3Pick(rqV, (dcR + 1).getRange(0, 4));
+    final rpR = ddr3Pick(rqR, (dcR + 1).getRange(0, 4));
+    final renPh = <Logic>[];
+    final rcsPh = <Logic>[];
+    final dprx = dpR.zeroExtend(sw);
+    for (var p = 0; p < ratio; p++) {
+      final pk = Const(p, width: sw);
+      final inStart = rs & dprx.lte(pk) & (pk - dprx).lt(4);
+      final inSpill =
+          rp & (Const(p + ratio, width: sw + 1) - dpR.zeroExtend(sw + 1)).lt(4);
+      renPh.add(inStart | inSpill);
+      rcsPh.add(
+        mux<Logic>(inStart, rsR, mux<Logic>(inSpill, rpR, Const(0, width: rw))),
+      );
+    }
+    addOutput('rddata_en', width: ratio) <= renPh.rconcat();
+    addOutput('rddata_cs', width: rw * ratio) <= rcsPh.rconcat();
+
+    // ODT: high for slots WR + 1 to WR + 6 of the target rank.
+    final odtPh = List.generate(ratio, (_) => <Logic>[]);
+    final kOdt = (6 + pc) ~/ ratio;
+    for (var r = 0; r < ranks; r++) {
+      final ow = [for (var k = 0; k <= kOdt; k++) Logic(name: 'odt_w${r}_$k')];
+      ow[0] <=
+          casV &
+              casW &
+              (ranks > 1 ? casRankQ.eq(Const(r, width: 1)) : Const(1));
+      Sequential(clk, [
+        for (var k = 1; k <= kOdt; k++)
+          ow[k] < mux<Logic>(reset, Const(0), ow[k - 1]),
+      ]);
+      for (var p = 0; p < ratio; p++) {
+        final hits = <Logic>[];
+        for (var k = 0; k <= kOdt; k++) {
+          final dist = k * ratio + p - pc;
+          if (dist >= 1 && dist <= 6) hits.add(ow[k]);
+        }
+        odtPh[p].add(
+          sched.odt && hits.isNotEmpty ? any(hits) & enable : Const(0),
+        );
+      }
+    }
+    addOutput('odt', width: ranks * ratio) <=
+        [for (final ph in odtPh) ph.rconcat()].rconcat();
+
+    // Read data: two beats per valid slot, four slots per burst. At most one
+    // burst ends in a cycle.
+    final g = [
+      for (var k = 0; k < 3; k++) Logic(name: 'rd_g$k', width: pairBits),
+    ];
+    final gPos = Logic(name: 'rd_gpos', width: 2);
+    var pos = gPos;
+    var cur = List<Logic>.of(g);
+    Logic done = Const(0);
+    Logic out = Const(0, width: burstBits);
+    for (var p = 0; p < ratio; p++) {
+      final vp = rddataValid[p];
+      final xp = rddata.getRange(p * pairBits, (p + 1) * pairBits);
+      final end = (vp & pos.eq(3)).named('rd_end$p');
+      out = harborBitMux(end, [cur[0], cur[1], cur[2], xp].rconcat(), out);
+      done = done | end;
+      cur = [
+        for (var k = 0; k < 3; k++) harborBitMux(vp & pos.eq(k), xp, cur[k]),
+      ];
+      pos = mux<Logic>(vp, pos + 1, pos);
+    }
+    retDone <= done;
+    final retV = Logic(name: 'ret_v');
+    final retD = Logic(name: 'ret_d', width: burstBits);
+    final retT = Logic(name: 'ret_t', width: tagWidth);
+    Sequential(clk, [
+      If(reset, then: [gPos < 0, retV < 0], orElse: [gPos < pos, retV < done]),
+      for (var k = 0; k < 3; k++) g[k] < cur[k],
+      If(done, then: [retD < out, retT < tagFifo.popData]),
+    ]);
+    addOutput('rd_ret_valid') <= retV;
+    addOutput('rd_ret_tag', width: tagWidth) <= retT;
+    addOutput('rd_ret_data', width: burstBits) <= retD;
+
+    addOutput('ctrlupd_req') <= isU(_Upd.ctrlReq);
+    addOutput('phyupd_ack') <= isU(_Upd.phyAck);
+    addOutput('refresh_debt', width: ranks * Ddr3Refresh.debtWidth) <=
+        refresh.debt;
+    addOutput('err', width: errQ.width) <= errQ;
+    final qw = (nb * sched.queueDepth).bitLength;
+    addOutput('queue_count', width: qw) <=
+        bm.map((b) => b.count.zeroExtend(qw)).reduce((a, b) => a + b);
+    addOutput('mode_write') <= mode;
+  }
+
+  /// Round robin pick of [req] from [ptr] up, urgent requests first.
+  static (Logic, Logic) _rr(List<Logic> req, List<Logic> urg, Logic ptr) {
+    final n = req.length;
+    final w = ptr.width;
+    final u = [for (var i = 0; i < n; i++) req[i] & urg[i]];
+    final anyU = u.reduce((a, b) => a | b);
+    final pool = [for (var i = 0; i < n; i++) mux<Logic>(anyU, u[i], req[i])];
+    final upper = [
+      for (var i = 0; i < n; i++) pool[i] & Const(i, width: w).gte(ptr),
+    ];
+    final (anyUp, upIdx) = ddr3First(upper);
+    final (anyAll, allIdx) = ddr3First(pool);
+    return (anyAll, mux<Logic>(anyUp, upIdx, allIdx));
+  }
+}
