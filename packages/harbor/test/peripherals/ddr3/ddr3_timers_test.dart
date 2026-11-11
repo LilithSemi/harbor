@@ -11,51 +11,78 @@ final _preset = Ddr3Timings.forPart(
   2500,
 ).clocks();
 
+class _Bench {
+  final clk = SimpleClockGenerator(10).clk;
+  final reset = Logic();
+  final start = Logic();
+  final load = Logic();
+  final index = Logic(width: Ddr3Timers.indexWidth);
+  final value = Logic(width: Ddr3Timers.valueWidth);
+  late final Ddr3Timers t;
+
+  Future<void> boot() async {
+    t = Ddr3Timers(
+      clk,
+      reset,
+      preset: _preset,
+      start: start,
+      load: load,
+      loadIndex: index,
+      loadValue: value,
+    );
+    await t.build();
+    reset.inject(1);
+    start.inject(0);
+    load.inject(0);
+    index.inject(0);
+    value.inject(0);
+    Simulator.setMaxSimTime(2000);
+    unawaited(Simulator.run());
+    await clk.nextPosedge;
+    await clk.nextPosedge;
+    reset.inject(0);
+    await clk.nextPosedge;
+  }
+
+  Future<void> write(Ddr3TimerField f, int v, {int? rawIndex}) async {
+    index.inject(rawIndex ?? f.index);
+    value.inject(v);
+    load.inject(1);
+    await clk.nextPosedge;
+    load.inject(0);
+    await clk.nextPosedge;
+  }
+
+  int get(Ddr3TimerField f) => t.field(f).value.toInt();
+  bool get err => t.loadErr.value == LogicValue.one;
+
+  Future<void> end() async {
+    Simulator.endSimulation();
+    await Simulator.simulationEnded;
+  }
+}
+
 void main() {
   tearDown(() async {
     await Simulator.reset();
   });
 
-  test('widths hold the largest SPD value at 938 ps', () {
+  test('widths hold the largest SPD or JEDEC value at 938 ps', () {
     for (final f in Ddr3TimerField.values) {
-      expect(
-        f.width,
-        greaterThanOrEqualTo(f.maxValue.bitLength),
-        reason: f.name,
-      );
+      expect(f.width, f.maxValue.bitLength, reason: f.name);
     }
     expect(Ddr3TimerField.tRfc.maxValue, greaterThanOrEqualTo(8700));
     expect(Ddr3TimerField.tRefi.maxValue, 7800000 ~/ 938);
     expect(Ddr3TimerField.cl.width, 4);
+    expect(Ddr3TimerField.tXpdll.maxValue, 26);
+    expect(Ddr3TimerField.tWlmrd.maxValue, 40);
+    expect(Ddr3TimerField.tCkesr.maxValue, 9);
+    expect(Ddr3TimerField.values.map((f) => f.name), isNot(contains('al')));
   });
 
   test('a preset value above its field width is rejected', () {
     final t = Ddr3Timings.forPart(Ddr3SpeedBin.s1600k, DdrDensity.gb2, 2500);
-    final big = Ddr3Timings(
-      tCk: t.tCk,
-      cl: t.cl,
-      cwl: t.cwl,
-      tRcd: t.tRcd,
-      tRp: t.tRp,
-      tRas: t.tRas,
-      tRc: t.tRc,
-      tRrd: t.tRrd,
-      tFaw: t.tFaw,
-      tWr: t.tWr,
-      tWtr: t.tWtr,
-      tRtp: t.tRtp,
-      tRfc: t.tRfc,
-      tRefi: t.tRefi,
-      tXpr: t.tXpr,
-      tMod: 1000000,
-      tMrd: t.tMrd,
-      tZqInit: t.tZqInit,
-      tZqOper: t.tZqOper,
-      tZqCs: t.tZqCs,
-      tCke: t.tCke,
-      tXs: t.tXs,
-      tDllk: t.tDllk,
-    ).clocks();
+    final big = t.copyWith(tMod: 1000000).clocks();
     expect(
       () => Ddr3Timers(Logic(), Logic(), preset: big),
       throwsA(isA<ArgumentError>()),
@@ -63,70 +90,84 @@ void main() {
   });
 
   test(
-    'reset loads the preset and the load port overwrites one field',
+    'reset loads the preset and a load before start changes one field',
     () async {
-      final clk = SimpleClockGenerator(10).clk;
-      final reset = Logic();
-      final load = Logic();
-      final index = Logic(width: Ddr3Timers.indexWidth);
-      final value = Logic(width: Ddr3Timers.valueWidth);
-      final t = Ddr3Timers(
-        clk,
-        reset,
-        preset: _preset,
-        load: load,
-        loadIndex: index,
-        loadValue: value,
-      );
-      await t.build();
-
-      reset.inject(1);
-      load.inject(0);
-      index.inject(0);
-      value.inject(0);
-      Simulator.setMaxSimTime(1000);
-      unawaited(Simulator.run());
-
-      await clk.nextPosedge;
-      await clk.nextPosedge;
-      reset.inject(0);
-      await clk.nextPosedge;
+      final b = _Bench();
+      await b.boot();
       for (final f in Ddr3TimerField.values) {
-        expect(t.field(f).value.toInt(), f.of(_preset), reason: f.name);
+        expect(b.get(f), f.of(_preset), reason: f.name);
       }
+      await b.write(Ddr3TimerField.tRfc, 0x123);
+      await b.write(Ddr3TimerField.tWlo, 7);
+      expect(b.get(Ddr3TimerField.tRfc), 0x123);
+      expect(b.get(Ddr3TimerField.tWlo), 7);
+      expect(b.get(Ddr3TimerField.tRp), _preset.tRp);
+      expect(b.err, isFalse);
 
-      index.inject(Ddr3TimerField.tRfc.index);
-      value.inject(0x123);
-      load.inject(1);
-      await clk.nextPosedge;
-      load.inject(0);
-      index.inject(Ddr3TimerField.cl.index);
-      value.inject(0x3FFF);
-      await clk.nextPosedge;
-      await clk.nextPosedge;
-      expect(t.field(Ddr3TimerField.tRfc).value.toInt(), 0x123);
-      expect(t.field(Ddr3TimerField.cl).value.toInt(), _preset.cl);
-      expect(t.field(Ddr3TimerField.tRp).value.toInt(), _preset.tRp);
-
-      // A wide value keeps only the low bits of the field.
-      index.inject(Ddr3TimerField.cl.index);
-      value.inject(0x1F7);
-      load.inject(1);
-      await clk.nextPosedge;
-      load.inject(0);
-      await clk.nextPosedge;
-      expect(t.field(Ddr3TimerField.cl).value.toInt(), 7);
-
-      reset.inject(1);
-      await clk.nextPosedge;
-      await clk.nextPosedge;
-      expect(t.field(Ddr3TimerField.tRfc).value.toInt(), _preset.tRfc);
-      Simulator.endSimulation();
-      await Simulator.simulationEnded;
+      b.reset.inject(1);
+      await b.clk.nextPosedge;
+      await b.clk.nextPosedge;
+      expect(b.get(Ddr3TimerField.tRfc), _preset.tRfc);
+      await b.end();
     },
   );
 
-  test('names are unique per preset', () {
+  test('a value wider than the field sets load_err', () async {
+    final b = _Bench();
+    await b.boot();
+    await b.write(Ddr3TimerField.cl, 0x17);
+    expect(b.get(Ddr3TimerField.cl), _preset.cl);
+    expect(b.err, isTrue);
+    // Sticky: a good load later does not clear it.
+    await b.write(Ddr3TimerField.cl, 7);
+    expect(b.err, isTrue);
+    expect(b.get(Ddr3TimerField.cl), 7);
+    await b.end();
+  });
+
+  test('an index past the last field sets load_err', () async {
+    final b = _Bench();
+    await b.boot();
+    await b.write(Ddr3TimerField.cl, 3, rawIndex: Ddr3TimerField.values.length);
+    expect(b.err, isTrue);
+    for (final f in Ddr3TimerField.values) {
+      expect(b.get(f), f.of(_preset), reason: f.name);
+    }
+    await b.end();
+  });
+
+  test('a load after start sets load_err and changes nothing', () async {
+    final b = _Bench();
+    await b.boot();
+    b.start.inject(1);
+    await b.clk.nextPosedge;
+    b.start.inject(0);
+    await b.write(Ddr3TimerField.tRp, 9);
+    expect(b.get(Ddr3TimerField.tRp), _preset.tRp);
+    expect(b.err, isTrue);
+
+    b.reset.inject(1);
+    await b.clk.nextPosedge;
+    await b.clk.nextPosedge;
+    b.reset.inject(0);
+    await b.clk.nextPosedge;
+    expect(b.err, isFalse);
+    await b.write(Ddr3TimerField.tRp, 9);
+    expect(b.get(Ddr3TimerField.tRp), 9);
+    await b.end();
+  });
+
+  test('a load in the start cycle is refused', () async {
+    final b = _Bench();
+    await b.boot();
+    b.start.inject(1);
+    await b.write(Ddr3TimerField.tRp, 9);
+    expect(b.get(Ddr3TimerField.tRp), _preset.tRp);
+    expect(b.err, isTrue);
+    await b.end();
+  });
+
+  test('names are unique per preset and port set', () {
     final a = Ddr3Timers(Logic(), Logic(), preset: _preset);
     final b = Ddr3Timers(
       Logic(),
@@ -137,6 +178,15 @@ void main() {
         2500,
       ).clocks(),
     );
-    expect(a.definitionName, isNot(b.definitionName));
+    final c = Ddr3Timers(
+      Logic(),
+      Logic(),
+      preset: _preset,
+      start: Logic(),
+      load: Logic(),
+      loadIndex: Logic(width: Ddr3Timers.indexWidth),
+      loadValue: Logic(width: Ddr3Timers.valueWidth),
+    );
+    expect({a.definitionName, b.definitionName, c.definitionName}.length, 3);
   });
 }

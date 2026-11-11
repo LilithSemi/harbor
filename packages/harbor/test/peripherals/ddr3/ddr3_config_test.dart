@@ -12,7 +12,7 @@ int _capacity(HarborDdrConfig c) => _geometryBytes(c) * c.ranks;
 void main() {
   group('HarborDdrConfig board presets match their DRAM part', () {
     test('OrangeCrab is a 1 Gb MT41K64M16 (13 row, 10 col, 8 banks)', () {
-      const c = HarborDdrConfig.orangeCrab();
+      const c = HarborDdrConfig.orangeCrab(speedBin: Ddr3SpeedBin.s1600k);
       expect(c.rowWidth, 13);
       expect(c.colWidth, 10);
       expect(c.banks, 8);
@@ -24,7 +24,7 @@ void main() {
     });
 
     test('Arty S7 is a 2 Gb MT41K128M16 (14 row, 10 col, 8 banks)', () {
-      const c = HarborDdrConfig.artyS7();
+      const c = HarborDdrConfig.artyS7(speedBin: Ddr3SpeedBin.s1600k);
       expect(c.rowWidth, 14);
       expect(c.colWidth, 10);
       expect(c.density, DdrDensity.gb2);
@@ -79,6 +79,7 @@ void main() {
           size: 1 << 30,
           frequency: 400000000,
           rowWidth: 13,
+          speedBin: Ddr3SpeedBin.s1600k,
         ),
         throwsA(isA<AssertionError>()),
       );
@@ -90,8 +91,47 @@ void main() {
         size: 8 * (1 << 13) * (1 << 10) * 2,
         frequency: 400000000,
         rowWidth: 13,
+        speedBin: Ddr3SpeedBin.s1600k,
       );
       expect(c.size, 128 << 20);
+    });
+  });
+
+  group('HarborDdrConfig part facts', () {
+    test('AX7203 and KC705 carry their 1600K bin and part width', () {
+      const ax = HarborDdrConfig.ax7203();
+      expect(ax.speedBin, Ddr3SpeedBin.s1600k);
+      expect(ax.deviceWidth, 16);
+      const kc = HarborDdrConfig.kc705();
+      expect(kc.speedBin, Ddr3SpeedBin.s1600k);
+      expect(kc.deviceWidth, 8);
+      expect(kc.rank1Mirrored, isFalse);
+    });
+
+    test('timings follow the bin, width and temperature', () {
+      const kc = HarborDdrConfig.kc705();
+      expect(
+        kc.timings,
+        Ddr3Timings.forPart(
+          Ddr3SpeedBin.s1600k,
+          DdrDensity.gb8,
+          2500,
+          deviceWidth: 8,
+        ),
+      );
+      final hot = HarborDdrConfig(
+        type: HarborDdrType.ddr3,
+        size: 128 << 20,
+        frequency: 400000000,
+        rowWidth: 13,
+        speedBin: Ddr3SpeedBin.s1600k,
+        extendedTemp: true,
+      );
+      expect(hot.timings.tRefi, 3900000);
+      expect(
+        const HarborDdrConfig.artyS7(speedBin: Ddr3SpeedBin.s1600k).timings.cl,
+        5,
+      );
     });
   });
 }

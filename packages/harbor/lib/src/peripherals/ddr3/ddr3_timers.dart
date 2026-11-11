@@ -13,11 +13,14 @@ int _ck(int ps) => (ps + _tCkMin - 1) ~/ _tCkMin;
 int _maxOf(int a, int b) => a > b ? a : b;
 
 /// One register. [maxValue] is the largest count SPD bytes can encode at
-/// 938 ps (JESD21-C Annex K, MTB 125 ps), or the largest JEDEC value.
+/// 938 ps (JESD21-C Annex K, MTB 125 ps), or the largest JEDEC value
+/// (JESD79-3F Table 68).
+///
+/// Fixed values the file does not hold: tCCD is 4, and write to precharge is
+/// WL + 4 + tWR for BL8. tDAL uses the WR value in MR0, not [tWr]. AL is 0.
 enum Ddr3TimerField {
   cl(14),
   cwl(10),
-  al(13),
   tRcd(0, 255 * 125),
   tRp(0, 255 * 125),
   tRas(0, 4095 * 125),
@@ -37,7 +40,17 @@ enum Ddr3TimerField {
   tZqCs(64, 80000),
   tCke(3, 7500),
   tXs(0, 65535 * 125 + 10000),
-  tDllk(512);
+  tDllk(512),
+  tXp(3, 7500),
+  tXpdll(10, 24000),
+  tCkesr(4, 7500 + _tCkMin),
+  tCksre(5, 10000),
+  tCksrx(5, 10000),
+  tWlmrd(40),
+  tWldqsen(25),
+  tWlo(0, 9000),
+  tWloe(0, 2000),
+  tAonpd(0, 8500);
 
   const Ddr3TimerField(this._nck, [this._ps = 0]);
 
@@ -57,7 +70,6 @@ enum Ddr3TimerField {
   int of(Ddr3Clocks c) => switch (this) {
     cl => c.cl,
     cwl => c.cwl,
-    al => c.al,
     tRcd => c.tRcd,
     tRp => c.tRp,
     tRas => c.tRas,
@@ -78,25 +90,42 @@ enum Ddr3TimerField {
     tCke => c.tCke,
     tXs => c.tXs,
     tDllk => c.tDllk,
+    tXp => c.tXp,
+    tXpdll => c.tXpdll,
+    tCkesr => c.tCkesr,
+    tCksre => c.tCksre,
+    tCksrx => c.tCksrx,
+    tWlmrd => c.tWlmrd,
+    tWldqsen => c.tWldqsen,
+    tWlo => c.tWlo,
+    tWloe => c.tWloe,
+    tAonpd => c.tAonpd,
   };
 }
 
-/// Timing registers in tCK counts. Reset loads [preset]. A cycle with `load`
-/// high writes the low bits of `load_value` into the field with index
-/// `load_index` ([Ddr3TimerField.index]). Each field is an output with its
-/// [Ddr3TimerField.portName].
+/// Timing registers in tCK counts. Reset loads [preset]. Each field is an
+/// output with its [Ddr3TimerField.portName].
+///
+/// Load port: a cycle with `load` high writes `load_value` into the field
+/// with index `load_index` ([Ddr3TimerField.index]). Loads count only before
+/// `start` first goes high. A load after that, an index past the last field
+/// or a value wider than the field sets the sticky `load_err` and changes
+/// nothing. Reset clears `load_err`.
 class Ddr3Timers extends Module {
-  static int get indexWidth => (Ddr3TimerField.values.length - 1).bitLength;
+  static int get indexWidth => Ddr3TimerField.values.length.bitLength;
 
   static int get valueWidth =>
       Ddr3TimerField.values.map((f) => f.width).reduce(_maxOf);
 
   final Ddr3Clocks preset;
 
+  Logic get loadErr => output('load_err');
+
   Ddr3Timers(
     Logic clk,
     Logic reset, {
     required this.preset,
+    Logic? start,
     Logic? load,
     Logic? loadIndex,
     Logic? loadValue,
@@ -111,15 +140,13 @@ class Ddr3Timers extends Module {
         throw ArgumentError.value(v, f.name, 'outside ${f.width} bits');
       }
     }
+    if ((load == null) != (loadIndex == null) ||
+        (load == null) != (loadValue == null) ||
+        (load == null) != (start == null)) {
+      throw ArgumentError('give start, load, loadIndex and loadValue together');
+    }
     clk = addInput('clk', clk);
     reset = addInput('reset', reset);
-    final ld = load == null ? Const(0) : addInput('load', load);
-    final idx = loadIndex == null
-        ? Const(0, width: indexWidth)
-        : addInput('load_index', loadIndex, width: indexWidth);
-    final val = loadValue == null
-        ? Const(0, width: valueWidth)
-        : addInput('load_value', loadValue, width: valueWidth);
 
     final regs = [
       for (final f in Ddr3TimerField.values)
@@ -128,24 +155,64 @@ class Ddr3Timers extends Module {
     for (final f in Ddr3TimerField.values) {
       addOutput(f.portName, width: f.width) <= regs[f.index];
     }
+    final err = Logic(name: 'load_err_q');
+    addOutput('load_err') <= err;
+
+    final presetAll = [
+      for (final f in Ddr3TimerField.values)
+        regs[f.index] < Const(f.of(preset), width: f.width),
+    ];
+    if (load == null) {
+      Sequential(clk, [
+        If(reset, then: [...presetAll, err < 0]),
+      ]);
+      return;
+    }
+    final st = addInput('start', start!);
+    final ld = addInput('load', load);
+    final idx = addInput('load_index', loadIndex!, width: indexWidth);
+    final val = addInput('load_value', loadValue!, width: valueWidth);
+
+    final locked = Logic(name: 'locked');
+    final lockedNow = (locked | st).named('locked_now');
+    final fits = Logic(name: 'value_fits');
+    final last = Ddr3TimerField.values.length - 1;
+    Combinational([
+      fits < 0,
+      Case(idx, [
+        for (final f in Ddr3TimerField.values)
+          CaseItem(Const(f.index, width: indexWidth), [
+            fits <
+                (f.width == valueWidth
+                    ? Const(1)
+                    : val.getRange(f.width).eq(0)),
+          ]),
+      ]),
+    ]);
+    final bad = (lockedNow | idx.gt(Const(last, width: indexWidth)) | ~fits)
+        .named('load_bad');
 
     Sequential(clk, [
       If(
         reset,
-        then: [
-          for (final f in Ddr3TimerField.values)
-            regs[f.index] < Const(f.of(preset), width: f.width),
-        ],
+        then: [...presetAll, err < 0, locked < 0],
         orElse: [
+          If(st, then: [locked < 1]),
           If(
             ld,
             then: [
-              Case(idx, [
-                for (final f in Ddr3TimerField.values)
-                  CaseItem(Const(f.index, width: indexWidth), [
-                    regs[f.index] < val.getRange(0, f.width),
+              If(
+                bad,
+                then: [err < 1],
+                orElse: [
+                  Case(idx, [
+                    for (final f in Ddr3TimerField.values)
+                      CaseItem(Const(f.index, width: indexWidth), [
+                        regs[f.index] < val.getRange(0, f.width),
+                      ]),
                   ]),
-              ]),
+                ],
+              ),
             ],
           ),
         ],

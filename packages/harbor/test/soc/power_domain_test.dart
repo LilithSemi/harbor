@@ -41,7 +41,7 @@ void main() {
       final uart = HarborUart(baseAddress: 0x10000000);
       final ddr = HarborDdr3(
         baseAddress: 0x10006000,
-        config: const HarborDdrConfig.orangeCrab(),
+        config: const HarborDdrConfig.orangeCrab(speedBin: Ddr3SpeedBin.s1600k),
         clockHz: 48000000,
       );
 

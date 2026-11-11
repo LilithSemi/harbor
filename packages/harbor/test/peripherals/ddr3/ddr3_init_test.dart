@@ -99,9 +99,13 @@ class _Preset {
 }
 
 const _presets = [
-  _Preset('artyS7', HarborDdrConfig.artyS7(), 16),
+  _Preset('artyS7', HarborDdrConfig.artyS7(speedBin: Ddr3SpeedBin.s1600k), 16),
   _Preset('ax7203', HarborDdrConfig.ax7203(), 16),
-  _Preset('orangeCrab', HarborDdrConfig.orangeCrab(), 16),
+  _Preset(
+    'orangeCrab',
+    HarborDdrConfig.orangeCrab(speedBin: Ddr3SpeedBin.s1600k),
+    16,
+  ),
   _Preset('kc705', HarborDdrConfig.kc705(), 8),
 ];
 
@@ -230,31 +234,7 @@ void main() {
     test('a short tMOD before ZQCL', () async {
       final p = _presets[1];
       final c = p.timings;
-      final short = Ddr3Timings(
-        tCk: c.tCk,
-        cl: c.cl,
-        cwl: c.cwl,
-        tRcd: c.tRcd,
-        tRp: c.tRp,
-        tRas: c.tRas,
-        tRc: c.tRc,
-        tRrd: c.tRrd,
-        tFaw: c.tFaw,
-        tWr: c.tWr,
-        tWtr: c.tWtr,
-        tRtp: c.tRtp,
-        tRfc: c.tRfc,
-        tRefi: c.tRefi,
-        tXpr: c.tXpr,
-        tMod: 4 * c.tCk,
-        tMrd: c.tMrd,
-        tZqInit: c.tZqInit,
-        tZqOper: c.tZqOper,
-        tZqCs: c.tZqCs,
-        tCke: c.tCke,
-        tXs: c.tXs,
-        tDllk: c.tDllk,
-      ).clocks();
+      final short = c.copyWith(tMod: 4 * c.tCk).clocks();
       final r = await _run(p, 4, preset: short);
       expect(r.bench.violation?.rule, 'tMOD');
     });
@@ -299,9 +279,11 @@ void main() {
   });
 
   test('definition names differ per parameter set', () {
-    final cfg4 = Ddr3DfiConfig.fromConfig(const HarborDdrConfig.artyS7());
+    final cfg4 = Ddr3DfiConfig.fromConfig(
+      const HarborDdrConfig.artyS7(speedBin: Ddr3SpeedBin.s1600k),
+    );
     final cfg8 = Ddr3DfiConfig.fromConfig(
-      const HarborDdrConfig.artyS7(),
+      const HarborDdrConfig.artyS7(speedBin: Ddr3SpeedBin.s1600k),
       ratio: 8,
     );
     final timers = Ddr3Timers(

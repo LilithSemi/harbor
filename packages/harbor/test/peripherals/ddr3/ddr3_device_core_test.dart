@@ -1259,28 +1259,5 @@ void _bootRest(Ddr3DeviceCore d, int mr1) {
   }
 }
 
-Ddr3Timings _tweak(Ddr3Timings t, {int? tRc, int? tRp}) => Ddr3Timings(
-  tCk: t.tCk,
-  cl: t.cl,
-  cwl: t.cwl,
-  tRcd: t.tRcd,
-  tRp: tRp ?? t.tRp,
-  tRas: t.tRas,
-  tRc: tRc ?? t.tRc,
-  tRrd: t.tRrd,
-  tFaw: t.tFaw,
-  tWr: t.tWr,
-  tWtr: t.tWtr,
-  tRtp: t.tRtp,
-  tRfc: t.tRfc,
-  tRefi: t.tRefi,
-  tXpr: t.tXpr,
-  tMod: t.tMod,
-  tMrd: t.tMrd,
-  tZqInit: t.tZqInit,
-  tZqOper: t.tZqOper,
-  tZqCs: t.tZqCs,
-  tCke: t.tCke,
-  tXs: t.tXs,
-  tDllk: t.tDllk,
-);
+Ddr3Timings _tweak(Ddr3Timings t, {int? tRc, int? tRp}) =>
+    t.copyWith(tRc: tRc, tRp: tRp);

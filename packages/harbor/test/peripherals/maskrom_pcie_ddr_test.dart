@@ -81,18 +81,18 @@ void main() {
 
   group('HarborDdrConfig', () {
     test('dataRate DDR is 2x frequency', () {
-      const config = HarborDdrConfig.orangeCrab();
+      const config = HarborDdrConfig.orangeCrab(speedBin: Ddr3SpeedBin.s1600k);
       expect(config.dataRate, equals(400000000 * 2));
     });
 
     test('bandwidthMBs', () {
-      const config = HarborDdrConfig.orangeCrab();
+      const config = HarborDdrConfig.orangeCrab(speedBin: Ddr3SpeedBin.s1600k);
       // dataRate * dataWidth / 8 / 1e6 = 800000000 * 16 / 8 / 1e6 = 1600.0
       expect(config.bandwidthMBs, equals(1600.0));
     });
 
     test('frequencyMhz', () {
-      const config = HarborDdrConfig.orangeCrab();
+      const config = HarborDdrConfig.orangeCrab(speedBin: Ddr3SpeedBin.s1600k);
       expect(config.frequencyMhz, equals(400.0));
     });
   });

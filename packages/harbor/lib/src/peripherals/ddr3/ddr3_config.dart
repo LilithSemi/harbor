@@ -82,6 +82,19 @@ class HarborDdrConfig with HarborPrettyString {
   /// SPD source. When set, the controller loads timings from the module.
   final Ddr3SpdSource? spd;
 
+  /// JEDEC speed bin of the parts. It sets the build-time timings.
+  final Ddr3SpeedBin speedBin;
+
+  /// DQ bits per DRAM part, 4, 8 or 16. It sets the page size.
+  final int deviceWidth;
+
+  /// Case temperature above 85 C. It halves tREFI and sets MR2 SRT.
+  final bool extendedTemp;
+
+  /// Rank 1 address lines are mirrored (SPD byte 63 bit 0): A3/A4, A5/A6,
+  /// A7/A8 and BA0/BA1 swap. The SPD reader can change it at run time.
+  final bool rank1Mirrored;
+
   const HarborDdrConfig({
     required this.type,
     required this.size,
@@ -95,6 +108,10 @@ class HarborDdrConfig with HarborPrettyString {
     this.density = DdrDensity.gb2,
     this.dmRemapping,
     this.spd,
+    required this.speedBin,
+    this.deviceWidth = 16,
+    this.extendedTemp = false,
+    this.rank1Mirrored = false,
   }) : assert(
          size <=
              banks *
@@ -108,9 +125,11 @@ class HarborDdrConfig with HarborPrettyString {
   /// OrangeCrab r0.2 DDR3 config: Micron MT41K64M16, 1 Gb (128MB, 16-bit,
   /// 400 MHz). 8K rows, 1K columns, 8 banks (litedram `MT41K64M16`). The DM
   /// pads are crossed: litex-boards `gsd_orangecrab.py` (commit 8215d8d, line
-  /// 181) sets `dm_remapping = {0:1, 1:0}`.
-  const HarborDdrConfig.orangeCrab()
+  /// 181) sets `dm_remapping = {0:1, 1:0}`. The sources at hand do not
+  /// give the part speed grade, so the caller gives [speedBin].
+  const HarborDdrConfig.orangeCrab({required Ddr3SpeedBin speedBin})
     : this(
+        speedBin: speedBin,
         type: HarborDdrType.ddr3,
         size: 128 * 1024 * 1024,
         dataWidth: 16,
@@ -126,9 +145,11 @@ class HarborDdrConfig with HarborPrettyString {
       );
 
   /// Arty S7 DDR3L config: Micron MT41K128M16, 2 Gb (256MB, 16-bit, 333 MHz).
-  /// 16K rows, 1K columns, 8 banks.
-  const HarborDdrConfig.artyS7()
+  /// 16K rows, 1K columns, 8 banks. The sources at hand do not give the
+  /// part speed grade, so the caller gives [speedBin].
+  const HarborDdrConfig.artyS7({required Ddr3SpeedBin speedBin})
     : this(
+        speedBin: speedBin,
         type: HarborDdrType.ddr3l,
         size: 256 * 1024 * 1024,
         dataWidth: 16,
@@ -151,8 +172,11 @@ class HarborDdrConfig with HarborPrettyString {
   /// The controller uses CL 6 and CWL 5 at tCK 2.5 ns. The part is a 1600K
   /// bin, so [Ddr3Timings.forPart] gives its AC timings. tRFC for 4 Gb is 260
   /// ns (JESD79-3F), the value in [DdrDensity.gb4].
+  /// The -125 marking is DDR3-1600 CL 11 (Micron 4Gb DDR3L data sheet,
+  /// Table 1), the 1600K bin.
   const HarborDdrConfig.ax7203()
     : this(
+        speedBin: Ddr3SpeedBin.s1600k,
         type: HarborDdrType.ddr3,
         size: 1024 * 1024 * 1024,
         dataWidth: 32,
@@ -175,8 +199,12 @@ class HarborDdrConfig with HarborPrettyString {
   /// banks (Micron 8Gb DDR3L Table 2), so density is [DdrDensity.gb8]. [size]
   /// is the fitted module. The SPD is at 0x50 behind the PCA9548 at 0x74,
   /// channel 6 (UG810 v1.9 Figure 1-22 and the I2C devices table).
+  /// The module is MT8JTF12864HZ-1G6G1 (UG810 v1.9, J1): -1G6 is DDR3-1600,
+  /// the 1600K bin, with x8 parts.
   const HarborDdrConfig.kc705()
     : this(
+        speedBin: Ddr3SpeedBin.s1600k,
+        deviceWidth: 8,
         type: HarborDdrType.ddr3,
         size: 1024 * 1024 * 1024,
         dataWidth: 64,
@@ -190,6 +218,15 @@ class HarborDdrConfig with HarborPrettyString {
         dmRemapping: null,
         spd: const Ddr3SpdSource(i2cAddr: 0x50, muxAddr: 0x74, muxChannel: 6),
       );
+
+  /// Build-time timings of the parts at [tCkPs].
+  Ddr3Timings get timings => Ddr3Timings.forPart(
+    speedBin,
+    density,
+    tCkPs,
+    deviceWidth: deviceWidth,
+    extendedTemp: extendedTemp,
+  );
 
   /// Clock period in ps.
   int get tCkPs => (1e12 / frequency).round();

@@ -264,6 +264,37 @@ class Ddr3Timings {
   /// DLL lock time.
   final int tDllk;
 
+  /// Power-down exit with the DLL on to any command.
+  final int tXp;
+
+  /// Precharge power-down exit with the DLL off to a command that needs
+  /// the DLL.
+  final int tXpdll;
+
+  /// CKE low time from self refresh entry to exit.
+  final int tCkesr;
+
+  /// Valid clocks after self refresh or power-down entry.
+  final int tCksre;
+
+  /// Valid clocks before self refresh, power-down or reset exit.
+  final int tCksrx;
+
+  /// Write leveling MRS to the first DQS rising edge.
+  final int tWlmrd;
+
+  /// Write leveling MRS to DQS driven low.
+  final int tWldqsen;
+
+  /// Write leveling output delay, maximum.
+  final int tWlo;
+
+  /// Write leveling output error, maximum.
+  final int tWloe;
+
+  /// Asynchronous Rtt turn-on delay in power-down, maximum.
+  final int tAonpd;
+
   const Ddr3Timings({
     required this.tCk,
     required this.cl,
@@ -289,6 +320,16 @@ class Ddr3Timings {
     required this.tCke,
     required this.tXs,
     required this.tDllk,
+    required this.tXp,
+    required this.tXpdll,
+    required this.tCkesr,
+    required this.tCksre,
+    required this.tCksrx,
+    required this.tWlmrd,
+    required this.tWldqsen,
+    required this.tWlo,
+    required this.tWloe,
+    required this.tAonpd,
   });
 
   /// Builds a set from part values. Times with a clock minimum in the
@@ -340,6 +381,16 @@ class Ddr3Timings {
       tCke: _tckeFor(tCkeMinGrade, tCk),
       tXs: tXpr,
       tDllk: 512 * tCk,
+      tXp: _maxPs(3, tCk, tCkeMinGrade < 1875 ? 6000 : 7500),
+      tXpdll: _maxPs(10, tCk, 24000),
+      tCkesr: _tckeFor(tCkeMinGrade, tCk) + tCk,
+      tCksre: _maxPs(5, tCk, 10000),
+      tCksrx: _maxPs(5, tCk, 10000),
+      tWlmrd: 40 * tCk,
+      tWldqsen: 25 * tCk,
+      tWlo: tCkeMinGrade < 1500 ? 7500 : 9000,
+      tWloe: 2000,
+      tAonpd: 8500,
     );
   }
 
@@ -399,6 +450,79 @@ class Ddr3Timings {
     );
   }
 
+  /// A copy with the given fields changed.
+  Ddr3Timings copyWith({
+    int? tCk,
+    int? cl,
+    int? cwl,
+    int? al,
+    int? tRcd,
+    int? tRp,
+    int? tRas,
+    int? tRc,
+    int? tRrd,
+    int? tFaw,
+    int? tWr,
+    int? tWtr,
+    int? tRtp,
+    int? tRfc,
+    int? tRefi,
+    int? tXpr,
+    int? tMod,
+    int? tMrd,
+    int? tZqInit,
+    int? tZqOper,
+    int? tZqCs,
+    int? tCke,
+    int? tXs,
+    int? tDllk,
+    int? tXp,
+    int? tXpdll,
+    int? tCkesr,
+    int? tCksre,
+    int? tCksrx,
+    int? tWlmrd,
+    int? tWldqsen,
+    int? tWlo,
+    int? tWloe,
+    int? tAonpd,
+  }) => Ddr3Timings(
+    tCk: tCk ?? this.tCk,
+    cl: cl ?? this.cl,
+    cwl: cwl ?? this.cwl,
+    al: al ?? this.al,
+    tRcd: tRcd ?? this.tRcd,
+    tRp: tRp ?? this.tRp,
+    tRas: tRas ?? this.tRas,
+    tRc: tRc ?? this.tRc,
+    tRrd: tRrd ?? this.tRrd,
+    tFaw: tFaw ?? this.tFaw,
+    tWr: tWr ?? this.tWr,
+    tWtr: tWtr ?? this.tWtr,
+    tRtp: tRtp ?? this.tRtp,
+    tRfc: tRfc ?? this.tRfc,
+    tRefi: tRefi ?? this.tRefi,
+    tXpr: tXpr ?? this.tXpr,
+    tMod: tMod ?? this.tMod,
+    tMrd: tMrd ?? this.tMrd,
+    tZqInit: tZqInit ?? this.tZqInit,
+    tZqOper: tZqOper ?? this.tZqOper,
+    tZqCs: tZqCs ?? this.tZqCs,
+    tCke: tCke ?? this.tCke,
+    tXs: tXs ?? this.tXs,
+    tDllk: tDllk ?? this.tDllk,
+    tXp: tXp ?? this.tXp,
+    tXpdll: tXpdll ?? this.tXpdll,
+    tCkesr: tCkesr ?? this.tCkesr,
+    tCksre: tCksre ?? this.tCksre,
+    tCksrx: tCksrx ?? this.tCksrx,
+    tWlmrd: tWlmrd ?? this.tWlmrd,
+    tWldqsen: tWldqsen ?? this.tWldqsen,
+    tWlo: tWlo ?? this.tWlo,
+    tWloe: tWloe ?? this.tWloe,
+    tAonpd: tAonpd ?? this.tAonpd,
+  );
+
   /// The set in clocks. [tCkPs] defaults to [tCk]. Times round up, except
   /// tREFI which rounds down so the interval is never exceeded.
   Ddr3Clocks clocks([int? tCkPs]) {
@@ -429,6 +553,16 @@ class Ddr3Timings {
       tCke: c(tCke),
       tXs: c(tXs),
       tDllk: c(tDllk),
+      tXp: c(tXp),
+      tXpdll: c(tXpdll),
+      tCkesr: c(tCkesr),
+      tCksre: c(tCksre),
+      tCksrx: c(tCksrx),
+      tWlmrd: c(tWlmrd),
+      tWldqsen: c(tWldqsen),
+      tWlo: c(tWlo),
+      tWloe: c(tWloe),
+      tAonpd: c(tAonpd),
     );
   }
 
@@ -457,6 +591,16 @@ class Ddr3Timings {
     tCke,
     tXs,
     tDllk,
+    tXp,
+    tXpdll,
+    tCkesr,
+    tCksre,
+    tCksrx,
+    tWlmrd,
+    tWldqsen,
+    tWlo,
+    tWloe,
+    tAonpd,
   ];
 
   @override
@@ -504,6 +648,16 @@ class Ddr3Clocks {
   final int tCke;
   final int tXs;
   final int tDllk;
+  final int tXp;
+  final int tXpdll;
+  final int tCkesr;
+  final int tCksre;
+  final int tCksrx;
+  final int tWlmrd;
+  final int tWldqsen;
+  final int tWlo;
+  final int tWloe;
+  final int tAonpd;
 
   const Ddr3Clocks({
     required this.tCk,
@@ -530,6 +684,16 @@ class Ddr3Clocks {
     required this.tCke,
     required this.tXs,
     required this.tDllk,
+    required this.tXp,
+    required this.tXpdll,
+    required this.tCkesr,
+    required this.tCksre,
+    required this.tCksrx,
+    required this.tWlmrd,
+    required this.tWldqsen,
+    required this.tWlo,
+    required this.tWloe,
+    required this.tAonpd,
   });
 
   /// Read latency, AL + CL.

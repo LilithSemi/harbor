@@ -386,6 +386,53 @@ void main() {
       );
     });
 
+    test('power-down, self refresh and leveling times (Table 68)', () {
+      final k = Ddr3Timings.forPart(Ddr3SpeedBin.s1600k, DdrDensity.gb2, 2500);
+      expect(k.tXp, 7500);
+      expect(k.tXpdll, 25000);
+      expect(k.tCkesr, k.tCke + 2500);
+      expect(k.tCksre, 12500);
+      expect(k.tCksrx, 12500);
+      expect(k.tWlmrd, 40 * 2500);
+      expect(k.tWldqsen, 25 * 2500);
+      expect(k.tWlo, 7500);
+      expect(k.tWloe, 2000);
+      expect(k.tAonpd, 8500);
+      final c = k.clocks();
+      expect((c.tXp, c.tXpdll, c.tCksre, c.tWlmrd, c.tWlo), (3, 10, 5, 40, 3));
+
+      final fast = Ddr3Timings.forPart(
+        Ddr3SpeedBin.s1600k,
+        DdrDensity.gb2,
+        1250,
+      );
+      expect(fast.tXp, 6000);
+      expect(fast.tXpdll, 24000);
+      expect(fast.tCksre, 10000);
+
+      final slow = Ddr3Timings.forPart(
+        Ddr3SpeedBin.s1066f,
+        DdrDensity.gb2,
+        1875,
+      );
+      expect(slow.tXp, 7500);
+      expect(slow.tWlo, 9000);
+      final mid = Ddr3Timings.forPart(
+        Ddr3SpeedBin.s1333h,
+        DdrDensity.gb2,
+        1500,
+      );
+      expect(mid.tXp, 6000);
+      expect(mid.tWlo, 9000);
+    });
+
+    test('copyWith changes one field', () {
+      final a = Ddr3Timings.forPart(Ddr3SpeedBin.s1600k, DdrDensity.gb2, 2500);
+      final b = a.copyWith(tXp: 9999);
+      expect(b.tXp, 9999);
+      expect(b.copyWith(tXp: a.tXp), a);
+    });
+
     test('equality and hash', () {
       final a = Ddr3Timings.forPart(Ddr3SpeedBin.s1600k, DdrDensity.gb2, 2500);
       final b = Ddr3Timings.forPart(Ddr3SpeedBin.s1600k, DdrDensity.gb2, 2500);
