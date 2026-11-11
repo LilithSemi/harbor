@@ -1,5 +1,5 @@
-import '../util/pretty_string.dart';
-import 'ddr3_timing.dart';
+import '../../util/pretty_string.dart';
+import 'ddr3_jedec.dart';
 
 /// SDRAM memory type.
 enum HarborDdrType {
@@ -26,6 +26,21 @@ enum HarborDdrType {
 
   /// LPDDR5 (low-power).
   lpddr5,
+}
+
+/// Where the controller reads the module SPD over I2C.
+class Ddr3SpdSource {
+  /// SPD EEPROM address on the I2C bus, 7 bit.
+  final int i2cAddr;
+
+  /// I2C mux address, or null when the SPD sits on the main bus.
+  final int? muxAddr;
+
+  /// Mux channel that carries the SPD bus, null when there is no mux.
+  final int? muxChannel;
+
+  const Ddr3SpdSource({required this.i2cAddr, this.muxAddr, this.muxChannel})
+    : assert((muxAddr == null) == (muxChannel == null));
 }
 
 /// SDRAM memory configuration.
@@ -64,15 +79,8 @@ class HarborDdrConfig with HarborPrettyString {
   /// lane `dmRemapping[l]`. Null means pad `l` carries lane `l`.
   final List<int>? dmRemapping;
 
-  /// Puts one register on the ISERDES returns of a Xilinx PHY, next to the I/O
-  /// column. The controller logic can be far from there, and one cycle is not
-  /// long enough for that route at 83 MHz. Ignored with the CK/8 controller,
-  /// where the gearbox already registers the returns.
-  ///
-  /// The read calibration passes in simulation with this stage, but a KC705
-  /// with the stage does not calibrate. Do not use it on hardware until that
-  /// is fixed.
-  final bool readReturnStage;
+  /// SPD source. When set, the controller loads timings from the module.
+  final Ddr3SpdSource? spd;
 
   const HarborDdrConfig({
     required this.type,
@@ -86,7 +94,7 @@ class HarborDdrConfig with HarborPrettyString {
     this.casLatency = 6,
     this.density = DdrDensity.gb2,
     this.dmRemapping,
-    this.readReturnStage = false,
+    this.spd,
   });
 
   /// OrangeCrab r0.2 DDR3 config: Micron MT41K64M16, 1 Gb (128MB, 16-bit,
@@ -105,7 +113,7 @@ class HarborDdrConfig with HarborPrettyString {
       casLatency = 6,
       density = DdrDensity.gb1,
       dmRemapping = const [1, 0],
-      readReturnStage = false;
+      spd = null;
 
   /// Arty S7 DDR3L config: Micron MT41K128M16, 2 Gb (256MB, 16-bit, 333 MHz).
   /// 16K rows, 1K columns, 8 banks.
@@ -121,17 +129,17 @@ class HarborDdrConfig with HarborPrettyString {
       casLatency = 5,
       density = DdrDensity.gb2,
       dmRemapping = null,
-      readReturnStage = false;
+      spd = null;
 
   /// Alinx AX7203 DDR3 config: two Micron MT41J256M16HA-125 (4 Gb x16 each)
   /// on a 32-bit bus, 1 GB, 400 MHz (800 MT/s, AX7203 manual p.6 and p.12).
   /// Each part is 8 banks, 32K rows (A[14:0]) and 1K columns. The two parts
   /// share address and command.
   ///
-  /// The controller uses CL 6 and CWL 5, the DDR3-800 setting that the -125
-  /// part supports at tCK 2.5 ns. Its AC timings in [DdrTiming] are the
-  /// DDR3-1600 values, which are the -125 values. tRFC for 4 Gb is 260 ns in
-  /// the datasheet, [DdrDensity.gb4] uses 300 ns, which is safe.
+  /// The controller uses CL 6 and CWL 5 at tCK 2.5 ns. The part is a 1600K
+  /// bin, so [Ddr3Timings.forPart] gives its AC timings. tRFC for 4 Gb is 260
+  /// ns in the data sheet, [DdrDensity.gb4] uses the JESD79-3 value of 300 ns,
+  /// which is safe.
   const HarborDdrConfig.ax7203()
     : type = HarborDdrType.ddr3,
       size = 1024 * 1024 * 1024,
@@ -144,35 +152,28 @@ class HarborDdrConfig with HarborPrettyString {
       casLatency = 6,
       density = DdrDensity.gb4,
       dmRemapping = null,
-      readReturnStage = false;
+      spd = null;
 
-  /// Xilinx KC705 DDR3 config: the 1 GB single rank SODIMM carries eight 1 Gb
-  /// x8 devices on a 64-bit bus, and the controller drives 32 of those bits,
-  /// so 512 MB is usable. Each device has 14 row bits, 10 column bits and 8
-  /// banks. The default [DdrDensity] is kept: tRFC for 1 Gb is shorter, and a
-  /// longer wait between a refresh and the next command is always legal.
-  ///
-  /// [ckHz] is the CK rate. 333.33 MHz is the default. 300 MHz is the other
-  /// supported rate and runs the controller at 75 MHz. JEDEC allows a DLL on
-  /// tCK(avg) of 3.3 ns at most, and 300 MHz is 3.33 ns, so it is slightly
-  /// slower than the DLL range. Every timing in [DdrTiming] is in ns or in nCK
-  /// from [ckHz], so it stays legal at both rates with CL 6 and CWL 5.
-  ///
-  /// [readReturnStage] is off by default. See its doc.
-  const HarborDdrConfig.kc705({
-    int ckHz = 333333333,
-    this.readReturnStage = false,
-  }) : type = HarborDdrType.ddr3,
-       size = 512 * 1024 * 1024,
-       dataWidth = 32,
-       frequency = ckHz,
-       ranks = 1,
-       banks = 8,
-       rowWidth = 14,
-       colWidth = 10,
-       casLatency = 6,
-       density = DdrDensity.gb2,
-       dmRemapping = null;
+  /// Micron MT8JTF12864HZ-1G6 SODIMM on the KC705: 1 GB, 64-bit, one rank,
+  /// 400 MHz. The board routes A15 and a second rank (S1, CKE1, ODT1), so the
+  /// address and rank widths cover that worst case. The SPD is at 0x50 behind
+  /// the PCA9548 at 0x74, channel 6 (UG810 v1.8, Figure 1-23, Table 1-24).
+  const HarborDdrConfig.kc705()
+    : type = HarborDdrType.ddr3,
+      size = 1024 * 1024 * 1024,
+      dataWidth = 64,
+      frequency = 400000000,
+      ranks = 2,
+      banks = 8,
+      rowWidth = 16,
+      colWidth = 10,
+      casLatency = 6,
+      density = DdrDensity.gb1,
+      dmRemapping = null,
+      spd = const Ddr3SpdSource(i2cAddr: 0x50, muxAddr: 0x74, muxChannel: 6);
+
+  /// Clock period in ps.
+  int get tCkPs => (1e12 / frequency).round();
 
   /// Frequency in MHz.
   double get frequencyMhz => frequency / 1e6;
