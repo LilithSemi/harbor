@@ -1,6 +1,6 @@
 import 'package:rohd/rohd.dart';
 
-import '../../../harbor.dart';
+import '../../util/pretty_string.dart';
 
 /// Configuration for a Wishbone B4 bus interface.
 ///
