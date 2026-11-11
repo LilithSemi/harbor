@@ -24,8 +24,8 @@ enum Ddr3ModuleType {
   microDimm(4),
   miniRdimm(5),
   miniUdimm(6),
-  soRdimm72(8),
-  soUdimm72(9),
+  soUdimm72(8),
+  soRdimm72(9),
   soDimm16(12),
   soDimm32(13),
   unknown(-1);
@@ -76,22 +76,19 @@ class Ddr3SpdTimings {
   });
 
   /// Timing set at clock period [tCkPs]. CL is the lowest supported value
-  /// that meets tAA. Throws [ArgumentError] when [tCkPs] is below tCKmin and
-  /// [StateError] when no supported CL meets tAA.
+  /// that meets tAA and has [tCkPs] in its legal tCK window. Throws
+  /// [ArgumentError] when [tCkPs] is below tCKmin or no CL is legal.
   Ddr3Timings toTimings(int tCkPs, {bool extendedTemp = false}) {
     if (tCkPs < tCkMin) {
       throw ArgumentError.value(tCkPs, 'tCkPs', 'below tCKmin $tCkMin ps');
     }
-    final need = (tAaMin + tCkPs - 1) ~/ tCkPs;
-    int? cl;
-    for (final c in casLatencies) {
-      if (c >= need) {
-        cl = c;
-        break;
-      }
-    }
+    final cl = ddr3LowestLegalCl(tCkPs, tAaMin, casLatencies);
     if (cl == null) {
-      throw StateError('no supported CL meets tAA $tAaMin ps at $tCkPs ps');
+      throw ArgumentError.value(
+        tCkPs,
+        'tCkPs',
+        'no supported CL is legal at this tCK for tAA $tAaMin ps',
+      );
     }
     return Ddr3Timings.derive(
       tCk: tCkPs,

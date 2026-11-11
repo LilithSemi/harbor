@@ -69,7 +69,8 @@ void main() {
       (DdrDensity.mb512, 512, 90000, 1),
       (DdrDensity.gb1, 1024, 110000, 2),
       (DdrDensity.gb2, 2048, 160000, 3),
-      (DdrDensity.gb4, 4096, 300000, 4),
+      // JESD79-3F and Micron 4Gb DDR3L Rev Q Table 58: tRFC 4Gb is 260 ns.
+      (DdrDensity.gb4, 4096, 260000, 4),
       (DdrDensity.gb8, 8192, 350000, 5),
     ];
     for (final (d, mbits, tRfc, code) in rows) {
@@ -158,9 +159,9 @@ void main() {
 
     test('1600K gb4 at 2500 ps (AX7203 rate)', () {
       final t = Ddr3Timings.forPart(Ddr3SpeedBin.s1600k, DdrDensity.gb4, 2500);
-      expect(t.clocks().tRfc, 120);
-      expect(t.tXpr, 310000);
-      expect(t.clocks().tXpr, 124);
+      expect(t.clocks().tRfc, 104);
+      expect(t.tXpr, 270000);
+      expect(t.clocks().tXpr, 108);
     });
 
     test('1600K gb2 x8 at 1250 ps', () {
@@ -258,13 +259,114 @@ void main() {
       expect(t.clocks(5000).tRcd, 3);
     });
 
-    test('every bin at its own tCK gives a legal CL and CWL', () {
+    test('every bin at its own tCK gives the lowest legal CL', () {
+      const expected = {
+        Ddr3SpeedBin.s800d: 6,
+        Ddr3SpeedBin.s800e: 6,
+        Ddr3SpeedBin.s1066e: 7,
+        Ddr3SpeedBin.s1066f: 7,
+        Ddr3SpeedBin.s1066g: 8,
+        Ddr3SpeedBin.s1333f: 9,
+        Ddr3SpeedBin.s1333g: 9,
+        Ddr3SpeedBin.s1333h: 9,
+        Ddr3SpeedBin.s1333j: 10,
+        Ddr3SpeedBin.s1600g: 11,
+        Ddr3SpeedBin.s1600h: 11,
+        Ddr3SpeedBin.s1600j: 11,
+        Ddr3SpeedBin.s1600k: 11,
+      };
       for (final bin in Ddr3SpeedBin.values) {
         final t = Ddr3Timings.forPart(bin, DdrDensity.gb2, bin.tCkMin);
-        expect(t.cl, bin.cl, reason: bin.label);
+        expect(t.cl, expected[bin], reason: bin.label);
+        expect(t.cl * t.tCk, greaterThanOrEqualTo(bin.tAa), reason: bin.label);
         expect(t.tRc, bin.tRc, reason: bin.label);
-        expect(t.tRc, greaterThanOrEqualTo(t.tRas + t.tRp));
       }
+    });
+
+    // Micron 4Gb DDR3L Rev Q Tables 53 to 55: CL 5 needs tCK 3.0 to 3.3 ns,
+    // CL 6 needs 2.5 to 3.3 ns, CL 7 and 8 need 1.875 to under 2.5 ns.
+    test('off-grid tCK picks a CL inside the legal tCK window', () {
+      final k = Ddr3Timings.forPart(Ddr3SpeedBin.s1600k, DdrDensity.gb2, 2750);
+      expect((k.cl, k.cwl), (6, 5));
+      final f = Ddr3Timings.forPart(Ddr3SpeedBin.s1066f, DdrDensity.gb2, 2750);
+      expect((f.cl, f.cwl), (6, 5));
+      final k16 = Ddr3Timings.forPart(
+        Ddr3SpeedBin.s1600k,
+        DdrDensity.gb2,
+        1600,
+      );
+      expect((k16.cl, k16.cwl), (9, 7));
+    });
+
+    test('CL 5 is legal only from 3000 ps', () {
+      expect(
+        Ddr3Timings.forPart(Ddr3SpeedBin.s1600k, DdrDensity.gb2, 3000).cl,
+        5,
+      );
+      expect(
+        Ddr3Timings.forPart(Ddr3SpeedBin.s1600k, DdrDensity.gb2, 2999).cl,
+        6,
+      );
+    });
+
+    // Micron 4Gb DDR3L Rev Q Table 53: the -187 grade supports CL 5, 6, 8.
+    test('1066G skips CL 7', () {
+      final t = Ddr3Timings.forPart(Ddr3SpeedBin.s1066g, DdrDensity.gb2, 2200);
+      expect(t.cl, 8);
+      final f = Ddr3Timings.forPart(Ddr3SpeedBin.s1066f, DdrDensity.gb2, 2200);
+      expect(f.cl, 7);
+    });
+
+    test('1333J skips CL 9', () {
+      final t = Ddr3Timings.forPart(Ddr3SpeedBin.s1333j, DdrDensity.gb2, 1700);
+      expect(t.cl, 10);
+    });
+
+    test('lowest legal CL helper', () {
+      expect(ddr3LowestLegalCl(2750, 13750), 6);
+      expect(ddr3LowestLegalCl(3000, 13750), 5);
+      expect(ddr3LowestLegalCl(1250, 13750), 11);
+      expect(ddr3LowestLegalCl(1250, 16000), isNull);
+      expect(ddr3LowestLegalCl(1000, 13000), 14);
+      expect(ddr3LowestLegalCl(2200, 15000, const [5, 6, 8]), 8);
+    });
+
+    test('8 Gb parts use the 2 KB page values at any width', () {
+      final x8 = Ddr3Timings.forPart(
+        Ddr3SpeedBin.s1600k,
+        DdrDensity.gb8,
+        1250,
+        deviceWidth: 8,
+      );
+      expect(x8.tRrd, 7500);
+      expect(x8.tFaw, 40000);
+      final x8small = Ddr3Timings.forPart(
+        Ddr3SpeedBin.s1600k,
+        DdrDensity.gb4,
+        1250,
+        deviceWidth: 8,
+      );
+      expect(x8small.tRrd, 6000);
+      expect(x8small.tFaw, 30000);
+    });
+
+    test('tWR has no clock minimum', () {
+      final t = Ddr3Timings.derive(
+        tCk: 3300,
+        cl: 5,
+        tRcd: 13750,
+        tRp: 13750,
+        tRas: 35000,
+        tRc: 48750,
+        tRrd: 6000,
+        tFaw: 30000,
+        tWr: 12000,
+        tWtr: 7500,
+        tRtp: 7500,
+        tRfc: 160000,
+        tCkeMinGrade: 1250,
+      );
+      expect(t.tWr, 12000);
     });
 
     test('rejects a clock faster than the bin', () {
@@ -306,6 +408,14 @@ void main() {
       expect(ddr3CwlForTck(1500), 7);
       expect(ddr3CwlForTck(1499), 8);
       expect(ddr3CwlForTck(1250), 8);
+      expect(ddr3CwlForTck(1249), 9);
+      expect(ddr3CwlForTck(1071), 9);
+      expect(ddr3CwlForTck(1070), 10);
+      expect(ddr3CwlForTck(938), 10);
+    });
+
+    test('below 938 ps throws', () {
+      expect(() => ddr3CwlForTck(937), throwsArgumentError);
     });
   });
 

@@ -2,7 +2,7 @@
 /// register encoders. All times are in picoseconds unless a name says clocks.
 library;
 
-/// DDR3 device density (JESD79-3 refresh table).
+/// DDR3 device density with its tRFC (JESD79-3F, Micron 4Gb DDR3L Table 58).
 enum DdrDensity {
   /// 512 Mb.
   mb512(512, 90000, 1),
@@ -14,7 +14,7 @@ enum DdrDensity {
   gb2(2048, 160000, 3),
 
   /// 4 Gb.
-  gb4(4096, 300000, 4),
+  gb4(4096, 260000, 4),
 
   /// 8 Gb.
   gb8(8192, 350000, 5);
@@ -112,6 +112,14 @@ enum Ddr3SpeedBin {
   /// Minimum activate to read or write delay in ps.
   int get tRcd => cl * tCkMin;
 
+  /// CL values the bin supports when it is narrower than the tCK windows,
+  /// or null (Micron 4Gb DDR3L Tables 53 and 54).
+  List<int>? get supportedCl => switch (this) {
+    s1066g => const [5, 6, 8],
+    s1333j => const [5, 6, 8, 10],
+    _ => null,
+  };
+
   /// Minimum precharge time in ps.
   int get tRp => cl * tCkMin;
 
@@ -122,13 +130,43 @@ enum Ddr3SpeedBin {
 /// Largest tCK(avg) JESD79-3 allows with the DLL on, in ps.
 const int ddr3TckMax = 3300;
 
-/// CAS write latency for a clock period (JESD79-3 CWL table).
+/// CAS write latency for a clock period (JESD79-3 CWL table). Throws
+/// [ArgumentError] below 938 ps.
 int ddr3CwlForTck(int tCkPs) {
   if (tCkPs >= 2500) return 5;
   if (tCkPs >= 1875) return 6;
   if (tCkPs >= 1500) return 7;
   if (tCkPs >= 1250) return 8;
-  return 9;
+  if (tCkPs >= 1071) return 9;
+  if (tCkPs >= 938) return 10;
+  throw ArgumentError.value(tCkPs, 'tCkPs', 'below 938 ps');
+}
+
+/// Legal tCK range per CL in ps, low end included and high end excluded
+/// (Micron 4Gb DDR3L Tables 53 to 57). CL 12 is reserved.
+const Map<int, (int, int)> _clWindows = {
+  5: (3000, 3301),
+  6: (2500, 3301),
+  7: (1875, 2500),
+  8: (1875, 2500),
+  9: (1500, 1875),
+  10: (1500, 1875),
+  11: (1250, 1500),
+  13: (1071, 1250),
+  14: (938, 1071),
+};
+
+/// Lowest CL whose tCK window holds [tCkPs] and whose latency is at least
+/// [tAaPs]. When [allowed] is given, only those CL values count. Returns null
+/// when none fits.
+int? ddr3LowestLegalCl(int tCkPs, int tAaPs, [Iterable<int>? allowed]) {
+  for (final MapEntry(key: cl, value: (lo, hi)) in _clWindows.entries) {
+    if (tCkPs < lo || tCkPs >= hi) continue;
+    if (cl * tCkPs < tAaPs) continue;
+    if (allowed != null && !allowed.contains(cl)) continue;
+    return cl;
+  }
+  return null;
 }
 
 /// Smallest write recovery value an MR0 can hold that is at least [clocks].
@@ -285,7 +323,7 @@ class Ddr3Timings {
       tRc: tRc,
       tRrd: _maxPs(4, tCk, tRrd),
       tFaw: tFaw,
-      tWr: _maxPs(4, tCk, tWr),
+      tWr: tWr,
       tWtr: _maxPs(4, tCk, tWtr),
       tRtp: _maxPs(4, tCk, tRtp),
       tRfc: tRfc,
@@ -305,7 +343,8 @@ class Ddr3Timings {
   /// Timings of a part in [bin] with [density] at clock period [tCkPs].
   ///
   /// [deviceWidth] 4 or 8 selects the 1 KB page values for tRRD and tFAW,
-  /// 16 selects the 2 KB page values.
+  /// 16 selects the 2 KB page values. 8 Gb parts always have a 2 KB page.
+  /// Throws [ArgumentError] when no CL is legal at [tCkPs].
   factory Ddr3Timings.forPart(
     Ddr3SpeedBin bin,
     DdrDensity density,
@@ -323,7 +362,16 @@ class Ddr3Timings {
     if (deviceWidth != 4 && deviceWidth != 8 && deviceWidth != 16) {
       throw ArgumentError.value(deviceWidth, 'deviceWidth', 'not 4, 8 or 16');
     }
-    final wide = deviceWidth == 16;
+    // A x16 part or an 8 Gb part has a 2 KB page.
+    final wide = deviceWidth == 16 || density == DdrDensity.gb8;
+    final cl = ddr3LowestLegalCl(tCkPs, bin.tAa, bin.supportedCl);
+    if (cl == null) {
+      throw ArgumentError.value(
+        tCkPs,
+        'tCkPs',
+        'no legal CL for ${bin.label} at this tCK',
+      );
+    }
     final (int rrd, int faw) = switch (bin.dataRate) {
       800 => (10000, wide ? 50000 : 40000),
       1066 => (wide ? 10000 : 7500, wide ? 50000 : 37500),
@@ -332,7 +380,7 @@ class Ddr3Timings {
     };
     return Ddr3Timings.derive(
       tCk: tCkPs,
-      cl: _ceilDiv(bin.tAa, tCkPs) < 5 ? 5 : _ceilDiv(bin.tAa, tCkPs),
+      cl: cl,
       tRcd: bin.tRcd,
       tRp: bin.tRp,
       tRas: bin.tRas,

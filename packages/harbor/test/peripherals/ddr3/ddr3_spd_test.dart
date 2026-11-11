@@ -2,8 +2,9 @@ import 'package:harbor/src/peripherals/ddr3/ddr3_jedec.dart';
 import 'package:harbor/src/peripherals/ddr3/ddr3_spd.dart';
 import 'package:test/test.dart';
 
-/// SPD image for an MT8JTF12864HZ-1G6 (1 GB, x8 devices, one rank), built
-/// from the module data sheet values and the JESD21-C Annex K byte layout.
+/// SPD image for an MT8JTF12864HZ-1G6 (1 GB, x8 devices, one rank). It is
+/// built from data sheet values and the JESD21-C Annex K byte layout. It is
+/// not a dump from a real module.
 final _mt8jtf12864hz = <int>[
   0x92, 0x10, 0x0B, 0x03, 0x02, 0x11, 0x00, 0x01, 0x03, 0x52, 0x01, 0x08, //
   0x0A, 0x00, 0xFC, 0x00,
@@ -111,6 +112,13 @@ void main() {
       expect(info.timings!.toTimings(1250).cl, 11);
     });
 
+    test('toTimings keeps CL inside the legal tCK window', () {
+      // CL 5 would meet tAA at 2750 ps but is legal only from 3000 ps.
+      final t = info.timings!;
+      expect(t.toTimings(2750).cl, 6);
+      expect(t.toTimings(1600).cl, 9);
+    });
+
     test('toTimings rejects a clock faster than tCKmin', () {
       expect(() => info.timings!.toTimings(1200), throwsArgumentError);
     });
@@ -131,7 +139,7 @@ void main() {
         tFawMin: 30000,
         casLatencies: const [6, 7],
       );
-      expect(() => t.toTimings(1250), throwsStateError);
+      expect(() => t.toTimings(1250), throwsArgumentError);
     });
   });
 
@@ -173,6 +181,13 @@ void main() {
       expect(info.isDdr3, isFalse);
       expect(info.timings, isNull);
       expect(info.density, isNull);
+    });
+
+    test('byte 3 codes 8 and 9 are 72b SO-UDIMM and 72b SO-RDIMM', () {
+      final a = List<int>.of(_mt8jtf12864hz)..[3] = 8;
+      final b = List<int>.of(_mt8jtf12864hz)..[3] = 9;
+      expect(Ddr3SpdInfo.decode(a).moduleType, Ddr3ModuleType.soUdimm72);
+      expect(Ddr3SpdInfo.decode(b).moduleType, Ddr3ModuleType.soRdimm72);
     });
 
     test('image shorter than 128 bytes throws', () {
