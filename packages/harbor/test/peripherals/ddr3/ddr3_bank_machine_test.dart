@@ -79,6 +79,10 @@ void main() {
 
     Future<void> enq(int row, int col, {bool write = false}) async {
       await clk.nextNegedge;
+      for (var n = 0; n < 8 && !hi(b.enqReady); n++) {
+        await cycle();
+        await clk.nextNegedge;
+      }
       expect(hi(b.enqReady), isTrue);
       await cycle({
         'enq_valid': 1,
@@ -99,6 +103,7 @@ void main() {
       }
 
       await enq(5, 0);
+      await settle();
       await settle();
       expect(hi(b.actValid), isTrue);
       expect(b.actRow.value.toInt(), 5);
@@ -139,14 +144,14 @@ void main() {
     test('a read and a write to one address never wait together', () async {
       await build(1023);
       await enq(3, 7, write: true);
-      i['enq_row']!.inject(3);
-      i['enq_col']!.inject(7);
-      i['enq_write']!.inject(0);
+      await enq(3, 7);
+      // The read waits in the input register while the write is queued.
+      for (var n = 0; n < 4; n++) {
+        await cycle();
+      }
       await clk.nextNegedge;
+      expect(b.count.value.toInt(), 2);
       expect(hi(b.enqReady), isFalse);
-      i['enq_col']!.inject(8);
-      await clk.nextNegedge;
-      expect(hi(b.enqReady), isTrue);
       await Simulator.endSimulation();
     });
   });

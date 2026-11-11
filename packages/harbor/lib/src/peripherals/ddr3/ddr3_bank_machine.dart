@@ -58,10 +58,13 @@ Logic ddr3Max(Logic a, Logic b) => mux<Logic>(a.gt(b), a, b);
 /// only entry 0, and closes its row for entry 0 even when younger entries
 /// hit it.
 ///
-/// `enq_ready` is low when the queue is full, or when an entry with the same
-/// row and column is a write or the new entry is a write. So two entries
-/// to one address never both wait, and the queue never needs an order check
-/// between its entries.
+/// A request first lands in a one-entry input register. `enq_ready` is high
+/// while that register is empty, so it comes from a flop. The request moves
+/// on into the queue when the queue has room and no entry with the same row
+/// and column is a write, or the request is a write. So two entries to one
+/// address never both wait, and the queue never needs an order check between
+/// its entries. The input register keeps arrival order: a later request to
+/// this bank waits until it has moved on. `count` includes it.
 ///
 /// Bank timers are in controller cycles. A `k_*` input is the count of
 /// cycles from the command to the first cycle a later command may issue:
@@ -196,9 +199,14 @@ class Ddr3BankMachine extends Module {
       mineIdx,
     );
     final full = cnt.eq(Const(depth, width: cw));
+    final pV = Logic(name: 'in_valid');
+    final pW = Logic(name: 'in_write');
+    final pRow = Logic(name: 'in_row', width: rowWidth);
+    final pCol = Logic(name: 'in_col', width: colWidth);
+    final pTag = Logic(name: 'in_tag', width: tagWidth);
     final hazard = [
       for (var i = 0; i < depth; i++)
-        vs[i] & (ws[i] | enqWrite) & rows[i].eq(enqRow) & cols[i].eq(enqCol),
+        vs[i] & (ws[i] | pW) & rows[i].eq(pRow) & cols[i].eq(pCol),
     ].reduce((a, b) => a | b);
 
     final idle = cnt.eq(0);
@@ -218,6 +226,8 @@ class Ddr3BankMachine extends Module {
     final casC = Logic(name: 'cas_col_q', width: colWidth);
     final casT = Logic(name: 'cas_tag_q', width: tagWidth);
     final casI = Logic(name: 'cas_idx_q', width: casIdx.width);
+    // Entries at or above the offered one, the ones a CAS grant shifts.
+    final shiftQ = [for (var i = 0; i < depth; i++) Logic(name: 'shift_q$i')];
     final casWq = Logic(name: 'cas_write_q');
     final actV = Logic(name: 'act_valid_q');
     final actR = Logic(name: 'act_row_q', width: rowWidth);
@@ -234,6 +244,8 @@ class Ddr3BankMachine extends Module {
           casC < ddr3AndOr(casOh, cols),
           casT < ddr3AndOr(casOh, tags),
           casI < casIdx,
+          for (var i = 0; i < depth; i++)
+            shiftQ[i] < casIdx.lte(Const(i, width: casIdx.width)),
           casWq < ddr3AndOr(casOh, ws),
           actV < ~open & ~idle & actNow,
           actR < ddr3Pick(rows, target),
@@ -243,7 +255,7 @@ class Ddr3BankMachine extends Module {
         ],
       ),
     ]);
-    addOutput('enq_ready') <= ~full & ~hazard;
+    addOutput('enq_ready') <= ~pV;
     addOutput('cas_valid') <= casV;
     addOutput('cas_col', width: colWidth) <= casC;
     addOutput('cas_tag', width: tagWidth) <= casT;
@@ -261,27 +273,34 @@ class Ddr3BankMachine extends Module {
     addOutput('is_open') <= open;
     addOutput('pre_ok') <= ~open | preNow;
     addOutput('idle_ok') <= ~open & actNow;
-    addOutput('count', width: cw) <= cnt;
+    addOutput('count', width: cw + 1) <=
+        cnt.zeroExtend(cw + 1) + pV.zeroExtend(cw + 1);
 
     final casWrite = casWq;
     final rem = casGrant;
-    final enq = enqValid;
-    final pos = mux<Logic>(rem, cnt - 1, cnt).named('enq_pos');
+    final enq = (pV & ~full & ~hazard).named('in_move');
+    // The free slot with and without a CAS grant this cycle, from flops.
+    final posRem = [
+      for (var i = 0; i < depth; i++) cnt.eq(Const(i + 1, width: cw)),
+    ];
+    final posKeep = [
+      for (var i = 0; i < depth; i++) cnt.eq(Const(i, width: cw)),
+    ];
     Logic sat(Logic a) => mux<Logic>(a.and(), a, a + 1);
     Logic m1(Logic k) => ddr3Dec(k);
 
     final next = <Conditional>[];
     for (var i = 0; i < depth; i++) {
-      final shift = rem & casI.lte(Const(i, width: casI.width));
+      final shift = rem & shiftQ[i];
       final last = i == depth - 1;
-      final put = enq & pos.eq(Const(i, width: cw));
+      final put = enq & mux<Logic>(rem, posRem[i], posKeep[i]);
       next.add(
         If.block([
           Iff(put, [
-            ws[i] < enqWrite,
-            rows[i] < enqRow,
-            cols[i] < enqCol,
-            tags[i] < enqTag,
+            ws[i] < pW,
+            rows[i] < pRow,
+            cols[i] < pCol,
+            tags[i] < pTag,
             ages[i] < 0,
           ]),
           if (!last)
@@ -302,6 +321,7 @@ class Ddr3BankMachine extends Module {
         reset,
         then: [
           cnt < 0,
+          pV < 0,
           open < 0,
           openRow < 0,
           casWait < 0,
@@ -318,6 +338,16 @@ class Ddr3BankMachine extends Module {
         orElse: [
           ...next,
           cnt < cnt + enq.zeroExtend(cw) - rem.zeroExtend(cw),
+          If.block([
+            Iff(enqValid & ~pV, [
+              pV < 1,
+              pW < enqWrite,
+              pRow < enqRow,
+              pCol < enqCol,
+              pTag < enqTag,
+            ]),
+            ElseIf(enq, [pV < 0]),
+          ]),
           casWait < ddr3Dec(casWait),
           actWait < ddr3Dec(actWait),
           preWait < ddr3Dec(preWait),

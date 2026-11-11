@@ -107,8 +107,9 @@ enum _Upd { idle, ctrlQuiet, ctrlReq, phyQuiet, phyAck }
 /// read burst comes back on `rd_ret_*` with its tag.
 ///
 /// Policy, per cycle:
-/// - A bank whose oldest entry is older than `age_cap` cycles is urgent.
-///   Urgent banks win, then a rotating order.
+/// - A bank whose oldest entry is older than `age_cap` cycles is urgent: it
+///   serves only that entry, and closes its row for it. Banks take turns in
+///   a rotating order, so an urgent bank waits at most one turn.
 /// - A bank issues row hits of the current direction before older misses.
 /// - Reads go first. Writes drain when [Ddr3SchedConfig.drainHigh] writes
 ///   wait, when no read waits, or when the oldest urgent request is a
@@ -398,18 +399,34 @@ class Ddr3Scheduler extends Module {
             .named('m_zq$r'),
       );
     }
-    final mAny = [for (var r = 0; r < ranks; r++) mPrea[r] | mRef[r] | mZq[r]];
+    // The picks read flops only. Maintenance requests are registered and
+    // sit out the cycle after a maintenance grant or a grant to a bank of
+    // the rank, whose effects the registered value has not seen.
+    final lastG = [for (var i = 0; i < nb; i++) Logic(name: 'last_g$i')];
+    final mGoLast = Logic(name: 'm_go_last');
+    final mPreaQ = [for (var r = 0; r < ranks; r++) Logic(name: 'm_prea_q$r')];
+    final mRefQ = [for (var r = 0; r < ranks; r++) Logic(name: 'm_ref_q$r')];
+    final mZqQ = [for (var r = 0; r < ranks; r++) Logic(name: 'm_zq_q$r')];
+    final rankGLast = [
+      for (var r = 0; r < ranks; r++) Logic(name: 'rank_g_last$r'),
+    ];
+    final mFresh = [for (var r = 0; r < ranks; r++) ~mGoLast & ~rankGLast[r]];
+    final mPreaUse = [for (var r = 0; r < ranks; r++) mPreaQ[r] & mFresh[r]];
+    final mRefUse = [for (var r = 0; r < ranks; r++) mRefQ[r] & mFresh[r]];
+    final mZqUse = [for (var r = 0; r < ranks; r++) mZqQ[r] & mFresh[r]];
+    final mAny = [
+      for (var r = 0; r < ranks; r++) mPreaUse[r] | mRefUse[r] | mZqUse[r],
+    ];
     final (mHas, mRank) = ddr3First(mAny);
     final mGo = (go & mHas).named('m_go');
 
     // Bank row commands.
-    final actOk = [
-      for (var r = 0; r < ranks; r++)
-        (rrd[r].eq(0) & faw[r][3].eq(0)).named('act_ok$r'),
-    ];
+    // Rank timer flags, registered from the next counter values.
+    final actOk = [for (var r = 0; r < ranks; r++) Logic(name: 'act_ok$r')];
+    final rdOk = [for (var r = 0; r < ranks; r++) Logic(name: 'rd_ok$r')];
+    final wrOk = [for (var r = 0; r < ranks; r++) Logic(name: 'wr_ok$r')];
     // A bank granted last cycle offers stale commands, so it sits out one
     // cycle. CAS offers also sit out the cycle after a direction change.
-    final lastG = [for (var i = 0; i < nb; i++) Logic(name: 'last_g$i')];
     final modeQ = Logic(name: 'mode_q');
     final rowReq = [
       for (var i = 0; i < nb; i++)
@@ -418,9 +435,10 @@ class Ddr3Scheduler extends Module {
             ~lastG[i],
     ];
     final urg = [for (final b in bm) b.urgent];
-    final rowPtr = Logic(name: 'row_ptr', width: iw);
-    final (rowAny, rowIdx, rowOh) = _rr(rowReq, urg, rowPtr);
+    final rowPtr = Logic(name: 'row_mask', width: nb);
+    final (rowAny, rowIdx, rowOh) = _rr(rowReq, rowPtr);
     final rowGo = (go & ~mHas & rowAny).named('row_go');
+    final rowFree = (go & ~mHas).named('row_free');
     final rowIsAct = ddr3AndOr(rowOh, [for (final b in bm) b.actValid]);
 
     // CAS.
@@ -430,12 +448,13 @@ class Ddr3Scheduler extends Module {
             ~mBlock[i ~/ banks] &
             ~lastG[i] &
             ~(mode ^ modeQ) &
-            mux<Logic>(mode, blkWr[i ~/ banks], blkRd[i ~/ banks]).eq(0),
+            mux<Logic>(mode, wrOk[i ~/ banks], rdOk[i ~/ banks]),
     ];
-    final casPtr = Logic(name: 'cas_ptr', width: iw);
-    final (casAny, casIdx, casOh) = _rr(casReq, urg, casPtr);
+    final casPtr = Logic(name: 'cas_mask', width: nb);
+    final (casAny, casIdx, casOh) = _rr(casReq, casPtr);
     final readFifoDepth = ((pc + 14 + c.tphyRdlat + 4) >> shift) + 3;
     final casGo = Logic(name: 'cas_go');
+    final casFree = Logic(name: 'cas_free');
     final rdPush = (casGo & ~mode).named('rd_push');
     final casCol = ddr3AndOr(casOh, [for (final b in bm) b.casCol]);
     final casTag = ddr3AndOr(casOh, [for (final b in bm) b.casTag]);
@@ -445,12 +464,13 @@ class Ddr3Scheduler extends Module {
 
     for (var i = 0; i < nb; i++) {
       final r = i ~/ banks;
+      // Each grant reads its own bank's offer flop.
       final me = rowOh[i];
-      actGrant[i] <= rowGo & me & rowIsAct;
+      actGrant[i] <= rowFree & me & bm[i].actValid;
       preGrant[i] <=
-          (rowGo & me & ~rowIsAct) |
-              (mGo & mPrea[r] & mRank.eq(Const(r, width: mRank.width)));
-      casGrant[i] <= casGo & casOh[i];
+          (rowFree & me & ~bm[i].actValid) |
+              (mGo & mPreaUse[r] & mRank.eq(Const(r, width: mRank.width)));
+      casGrant[i] <= casFree & casOh[i];
     }
 
     // Read tags in command order.
@@ -464,7 +484,8 @@ class Ddr3Scheduler extends Module {
       pushData: casTag,
       popReady: retDone,
     );
-    casGo <= go & casAny & (mode | tagFifo.pushReady);
+    casFree <= go & (mode | tagFifo.pushReady);
+    casGo <= casFree & casAny;
 
     // Mode.
     final anyRd = any(bm.map((b) => b.hasRead));
@@ -502,8 +523,8 @@ class Ddr3Scheduler extends Module {
         ? mux<Logic>(rank, Const(1, width: 2), Const(2, width: 2))
         : Const(0, width: 1);
     final a10 = Const(1 << 10, width: aw);
-    final mIsPrea = ddr3Pick(mPrea, mRank);
-    final mIsRef = ddr3Pick(mRef, mRank);
+    final mIsPrea = ddr3Pick(mPreaUse, mRank);
+    final mIsRef = ddr3Pick(mRefUse, mRank);
     final mRas = ~(mIsPrea | mIsRef);
     final mCasN = ~mIsRef;
     final mWe = mIsRef;
@@ -535,7 +556,7 @@ class Ddr3Scheduler extends Module {
               quiet[r].eq(0) & all(rankBanks.map((b) => b.preOk)),
               then: [
                 If(
-                  ~any(rankBanks.map((b) => b.isOpen)) | (mine & mPrea[r]),
+                  ~any(rankBanks.map((b) => b.isOpen)) | (mine & mPreaUse[r]),
                   then: [mState[r] < s(_Maint.waitRp)],
                 ),
               ],
@@ -549,11 +570,11 @@ class Ddr3Scheduler extends Module {
           ]),
           CaseItem(s(_Maint.cmd), [
             If.block([
-              Iff(mine & mRef[r], [
+              Iff(mine & mRefUse[r], [
                 mState[r] < s(_Maint.busy),
                 mCount[r] < ddr3Dec(kRfc),
               ]),
-              ElseIf(mine & mZq[r], [
+              ElseIf(mine & mZqUse[r], [
                 mState[r] < s(_Maint.busy),
                 mCount[r] < ddr3Dec(kZq),
                 mZqBusy[r] < 1,
@@ -575,8 +596,8 @@ class Ddr3Scheduler extends Module {
           ]),
         ]),
       );
-      refDone[r] <= mine & mRef[r];
-      zqDone[r] <= mine & mZq[r];
+      refDone[r] <= mine & mRefUse[r];
+      zqDone[r] <= mine & mZqUse[r];
     }
 
     final allQuiet =
@@ -659,6 +680,12 @@ class Ddr3Scheduler extends Module {
             );
 
     // Rank timer updates.
+    Logic le1(Logic v) => v.lte(1);
+    final kRrdLe1 = reg('k_rrd_le1', le1(kRrd));
+    final kWrSameLe1 = reg('k_wr_same_le1', le1(kWrSame));
+    final kWrOtherLe1 = reg('k_wr_other_le1', le1(kWrOther));
+    final kRwLe1 = reg('k_rw_le1', le1(kRw));
+    final kOtherLe1 = Const(((6 + ratio - 1) >> shift) <= 1 ? 1 : 0);
     final rankNext = <Conditional>[];
     for (var r = 0; r < ranks; r++) {
       final rc = Const(r, width: 1);
@@ -700,17 +727,39 @@ class Ddr3Scheduler extends Module {
               ddr3Dec(blkWr[r]),
             ),
         quiet[r] < mux<Logic>(casHere, ddr3Dec(kQuiet), ddr3Dec(quiet[r])),
+        // A counter is 0 next cycle when it is at most 1 now and no command
+        // loads it with more.
+        actOk[r] <
+            mux<Logic>(actHere, kRrdLe1, le1(rrd[r])) &
+                mux<Logic>(actHere, le1(faw[r][2]), le1(faw[r][3])),
+        rdOk[r] <
+            le1(blkRd[r]) &
+                (~(casHere | casOther) |
+                    mux<Logic>(
+                      casHere,
+                      mux<Logic>(mode, kWrSameLe1, Const(1)),
+                      mux<Logic>(mode, kWrOtherLe1, kOtherLe1),
+                    )),
+        wrOk[r] <
+            le1(blkWr[r]) &
+                (~(casHere | casOther) |
+                    mux<Logic>(
+                      casHere,
+                      mux<Logic>(mode, Const(1), kRwLe1),
+                      mux<Logic>(mode, kOtherLe1, kRwLe1),
+                    )),
+        mPreaQ[r] < mPrea[r],
+        mRefQ[r] < mRef[r],
+        mZqQ[r] < mZq[r],
       ]);
     }
 
-    final rowPtrW = rowPtr.width;
-    Logic nextPtr(Logic idx) => nb == 1
-        ? Const(0, width: rowPtrW)
-        : mux<Logic>(
-            idx.eq(Const(nb - 1, width: iw)),
-            Const(0, width: iw),
-            idx + 1,
-          );
+    // The round robin masks keep the banks above the last grant.
+    Logic above(List<Logic> oh) {
+      final g = oh.rconcat().zeroExtend(nb + 1);
+      return (~((g << 1) - 1)).getRange(0, nb);
+    }
+
     final wcNext =
         wcount + enqWr.zeroExtend(wcw) - (casGo & mode).zeroExtend(wcw);
 
@@ -724,8 +773,18 @@ class Ddr3Scheduler extends Module {
           phyIgnore < 0,
           for (final g in lastG) g < 0,
           wcount < 0,
-          rowPtr < 0,
-          casPtr < 0,
+          rowPtr < Const(1, width: nb, fill: true),
+          casPtr < Const(1, width: nb, fill: true),
+          mGoLast < 0,
+          for (final g in rankGLast) g < 0,
+          for (var r = 0; r < ranks; r++) ...[
+            actOk[r] < 1,
+            rdOk[r] < 1,
+            wrOk[r] < 1,
+            mPreaQ[r] < 0,
+            mRefQ[r] < 0,
+            mZqQ[r] < 0,
+          ],
           rowV < 0,
           casV < 0,
           upd < 0,
@@ -763,8 +822,15 @@ class Ddr3Scheduler extends Module {
           for (var i = 0; i < nb; i++)
             lastG[i] < actGrant[i] | preGrant[i] | casGrant[i],
           wcount < wcNext,
-          If(rowGo, then: [rowPtr < nextPtr(rowIdx)]),
-          If(casGo, then: [casPtr < nextPtr(casIdx)]),
+          If(rowGo, then: [rowPtr < above(rowOh)]),
+          If(casGo, then: [casPtr < above(casOh)]),
+          mGoLast < mGo,
+          for (var r = 0; r < ranks; r++)
+            rankGLast[r] <
+                any([
+                  for (var i = r * banks; i < (r + 1) * banks; i++)
+                    actGrant[i] | preGrant[i] | casGrant[i],
+                ]),
           ...rankNext,
           ...mNext,
           updNext,
@@ -1068,35 +1134,26 @@ class Ddr3Scheduler extends Module {
     addOutput('refresh_debt', width: ranks * Ddr3Refresh.debtWidth) <=
         refresh.debt;
     addOutput('err', width: errQ.width) <= errQ;
-    final qw = (nb * sched.queueDepth).bitLength;
+    final qw = (nb * (sched.queueDepth + 1)).bitLength;
     addOutput('queue_count', width: qw) <=
         bm.map((b) => b.count.zeroExtend(qw)).reduce((a, b) => a + b);
     addOutput('mode_write') <= mode;
     addOutput('urgent') <= any(urg);
   }
 
-  /// Round robin pick of [req] from [ptr] up, urgent requests first. Gives
-  /// whether any is picked, its index and its one-hot.
-  static (Logic, Logic, List<Logic>) _rr(
-    List<Logic> req,
-    List<Logic> urg,
-    Logic ptr,
-  ) {
+  /// Round robin pick of [req] from the banks in [mask] up. Gives whether
+  /// any is picked, its index and its one-hot.
+  static (Logic, Logic, List<Logic>) _rr(List<Logic> req, Logic mask) {
     final n = req.length;
-    final w = ptr.width;
-    final u = [for (var i = 0; i < n; i++) req[i] & urg[i]];
-    final anyU = u.reduce((a, b) => a | b);
-    final pool = [for (var i = 0; i < n; i++) mux<Logic>(anyU, u[i], req[i])];
-    final upper = [
-      for (var i = 0; i < n; i++) pool[i] & Const(i, width: w).gte(ptr),
-    ];
+    final w = n <= 2 ? 1 : (n - 1).bitLength;
+    final upper = [for (var i = 0; i < n; i++) req[i] & mask[i]];
     final anyUp = upper.reduce((a, b) => a | b);
     final ohUp = ddr3Lowest(upper);
-    final ohAll = ddr3Lowest(pool);
+    final ohAll = ddr3Lowest(req);
     final oh = [
       for (var i = 0; i < n; i++) mux<Logic>(anyUp, ohUp[i], ohAll[i]),
     ];
     final idx = ddr3AndOr(oh, [for (var i = 0; i < n; i++) Const(i, width: w)]);
-    return (pool.reduce((a, b) => a | b), idx, oh);
+    return (req.reduce((a, b) => a | b), idx, oh);
   }
 }
