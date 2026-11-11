@@ -88,6 +88,10 @@ enum Ddr3SchedErr {
 
   /// Read data came back with no read in flight.
   readData,
+
+  /// A bank of a rank was open after the rank closed all banks for a
+  /// refresh. The rank closes the banks again.
+  maintOpen,
 }
 
 int _w(int n) => n <= 2 ? 1 : (n - 1).bitLength;
@@ -589,9 +593,12 @@ class Ddr3Scheduler extends Module {
           CaseItem(s(_Maint.idle), [
             If(want, then: [mState[r] < s(_Maint.drain)]),
           ]),
+          // An ACT picked before the drain is granted in the drain, so the
+          // rank waits for it. A pending PRE keeps its bank open until its
+          // grant, which holds the drain here in the same way.
           CaseItem(s(_Maint.drain), [
             If(
-              quiet[r].eq(0) & all(rankBanks.map((b) => b.preOk)),
+              quiet[r].eq(0) & ~actPend[r] & all(rankBanks.map((b) => b.preOk)),
               then: [
                 If(
                   ~any(rankBanks.map((b) => b.isOpen)) | (mine & mPreaA),
@@ -601,10 +608,14 @@ class Ddr3Scheduler extends Module {
             ),
           ]),
           CaseItem(s(_Maint.waitRp), [
-            If(
-              all(rankBanks.map((b) => b.idleOk)),
-              then: [mState[r] < s(_Maint.cmd)],
-            ),
+            If.block([
+              Iff(any(rankBanks.map((b) => b.isOpen)), [
+                mState[r] < s(_Maint.drain),
+              ]),
+              ElseIf(all(rankBanks.map((b) => b.idleOk)), [
+                mState[r] < s(_Maint.cmd),
+              ]),
+            ]),
           ]),
           CaseItem(s(_Maint.cmd), [
             If.block([
@@ -662,6 +673,11 @@ class Ddr3Scheduler extends Module {
     Const u(_Upd s) => Const(s.index, width: 3);
     Const e(Ddr3SchedErr x) => Const(1 << x.index, width: errQ.width);
     final uc = (uCount + 1).named('upd_count_inc');
+    // Cycles since `dfi_phyupd_req` rose with no ack, also while the
+    // request waits for maintenance.
+    final rw2 = c.tPhyupdResp.bitLength;
+    final phyWait = Logic(name: 'phyupd_wait', width: rw2);
+    final phyLate = phyWait.eq(Const(c.tPhyupdResp - 1, width: rw2));
     // A PHY update waits while a refresh is forced or a rank is in
     // maintenance, so a PHY that keeps asking cannot hold refresh off.
     final maintFree =
@@ -714,8 +730,16 @@ class Ddr3Scheduler extends Module {
               Const(0, width: errQ.width),
             ) |
             mux<Logic>(
-              isU(_Upd.phyQuiet) & uCount.gte(c.tPhyupdResp - 1),
+              phyLate,
               e(Ddr3SchedErr.phyupdLate),
+              Const(0, width: errQ.width),
+            ) |
+            mux<Logic>(
+              any([
+                for (var r = 0; r < ranks; r++)
+                  isM(r, _Maint.waitRp) & any(ofRank(r).map((b) => b.isOpen)),
+              ]),
+              e(Ddr3SchedErr.maintOpen),
               Const(0, width: errQ.width),
             ) |
             mux<Logic>(
@@ -816,6 +840,7 @@ class Ddr3Scheduler extends Module {
           modeQ < 0,
           served < 0,
           phyIgnore < 0,
+          phyWait < 0,
           for (final g in lastG) g < 0,
           wcount < 0,
           rowPtr < Const(1, width: nb, fill: true),
@@ -867,6 +892,13 @@ class Ddr3Scheduler extends Module {
             ]),
             ElseIf(~phyupdReq, [phyIgnore < 0]),
           ]),
+          If(
+            ~phyupdReq | phyIgnore | isU(_Upd.phyAck),
+            then: [phyWait < 0],
+            orElse: [
+              If(~phyLate, then: [phyWait < phyWait + 1]),
+            ],
+          ),
           for (var i = 0; i < nb; i++)
             lastG[i] < actGrant[i] | preGrant[i] | casGrant[i],
           wcount < wcNext,
@@ -1100,13 +1132,6 @@ class Ddr3Scheduler extends Module {
     final dcR = (dR >>> shift).named('rd_delay_cycles');
     final dpR = dR.getRange(0, shift).named('rd_delay_phase');
     final rqLen = ((pc + Ddr3TimerField.cl.maxValue) >> shift) + 2;
-    // The delay lines cover the largest CWL and CL a load can set.
-    final maxWrTap =
-        ((pc + Ddr3TimerField.cwl.maxValue + c.tphyWrlat) >> shift) - 1;
-    final maxRdTap = ((pc + Ddr3TimerField.cl.maxValue) >> shift) + 1;
-    if (maxWrTap >= wqLen || maxRdTap >= rqLen) {
-      throw StateError('write or read delay line too short');
-    }
     final rqV = [for (var k = 0; k < rqLen; k++) Logic(name: 'rq_v$k')];
     final rqR = [
       for (var k = 0; k < rqLen; k++) Logic(name: 'rq_r$k', width: rw),

@@ -24,6 +24,10 @@ import 'ddr3_timers.dart';
 /// scheduler drains writes), `urgent` (a request is past `age_cap`), and the
 /// sticky `sched_err` with its causes in `sched_err_cause`: the
 /// [Ddr3SchedErr] bits, then a burst address past the size in the top bit.
+/// `geo_ok` is low while the geometry size is past its capacity, and then
+/// `start` does nothing. `load_err` is the sticky error of the timer and
+/// geometry load port (`load`, `load_index`, `load_value`), which is there
+/// only when [load] is given.
 /// `age_cap` sets the request age, in cycles, at which a request wins over
 /// row hits.
 class Ddr3Controller extends Module {
@@ -55,6 +59,9 @@ class Ddr3Controller extends Module {
     Ddr3Drive drive = Ddr3Drive.rzq6,
     Ddr3SchedConfig sched = const Ddr3SchedConfig(),
     Ddr3FrontConfig frontConfig = const Ddr3FrontConfig(),
+    Logic? load,
+    Logic? loadIndex,
+    Logic? loadValue,
     super.name = 'ddr3_controller',
   }) : dfiConfig = dfi.config,
        super(
@@ -63,7 +70,7 @@ class Ddr3Controller extends Module {
              '_${waists.first.config}_${geometry.tag}'
              '_t${tCkPs}_f${fastInit ? 1 : 0}_n${rttNom.bits}'
              '_r${rttWr.bits}_d${drive.bits}_${sched.tag}_${frontConfig.tag}'
-             '_p${Ddr3Timers.presetTag(preset)}',
+             '_p${Ddr3Timers.presetTag(preset)}${load == null ? '' : '_ld'}',
        ) {
     final c = dfi.config;
     clk = addInput('clk', clk);
@@ -71,6 +78,23 @@ class Ddr3Controller extends Module {
     start = addInput('start', start);
     mirror = addInput('mirror', mirror);
     ageCap = addInput('age_cap', ageCap, width: sched.ageWidth);
+    if ((load == null) != (loadIndex == null) ||
+        (load == null) != (loadValue == null)) {
+      throw ArgumentError('give load, loadIndex and loadValue together');
+    }
+    if (load != null) {
+      load = addInput('load', load);
+      loadIndex = addInput(
+        'load_index',
+        loadIndex!,
+        width: Ddr3Timers.indexWidth,
+      );
+      loadValue = addInput(
+        'load_value',
+        loadValue!,
+        width: Ddr3Timers.valueWidth,
+      );
+    }
     final d = dfi.clone()
       ..connectIO(
         this,
@@ -101,6 +125,10 @@ class Ddr3Controller extends Module {
         sizeMb: (c.dataWidth << Ddr3AddressMap(c).burstAddrBits) >> 20,
       ),
       baseBits: c.bankWidth + (c.dataWidth ~/ 8).bitLength - 1,
+      start: load == null ? null : start,
+      load: load,
+      loadIndex: loadIndex,
+      loadValue: loadValue,
     );
     // A geometry whose size is past its capacity does not start.
     init = Ddr3Init(
@@ -251,6 +279,8 @@ class Ddr3Controller extends Module {
     final cause = [s.err, addrErr].rconcat();
     addOutput('init_done') <= init.done;
     addOutput('init_failed') <= init.failed;
+    addOutput('geo_ok') <= timers.geoOk;
+    addOutput('load_err') <= timers.loadErr;
     addOutput('refresh_debt', width: s.refreshDebt.width) <= s.refreshDebt;
     addOutput('queue_count', width: s.queueCount.width) <= s.queueCount;
     addOutput('sched_err_cause', width: errWidth) <= cause;

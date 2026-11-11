@@ -197,6 +197,40 @@ void main() {
     }
   });
 
+  test('a refused start shows on geo_ok and load_err', () async {
+    // Row width 13 holds 128 MB, half of the 256 MB size.
+    final r = await Ddr3CoreRun.start(
+      Ddr3CoreSetup(
+        'geo_refuse',
+        config: _arty,
+        geoLoad: [(Ddr3GeomField.rowWidth.loadIndex, 13)],
+      ),
+      waitInit: false,
+    );
+    await r.s.cycles(2000);
+    expect(r.high('geo_ok'), isFalse);
+    expect(r.high('load_err'), isTrue);
+    expect(r.high('init_done'), isFalse);
+    expect(r.bench.commands, isEmpty);
+  });
+
+  test('a fitting load starts with geo_ok high and no load_err', () async {
+    final r = await Ddr3CoreRun.start(
+      Ddr3CoreSetup(
+        'geo_fit',
+        config: _arty,
+        geoLoad: [(Ddr3GeomField.sizeMb.loadIndex, 128)],
+      ),
+    );
+    await r.drive([
+      (0, _wr(0x40, [5, 6, 7, 8])),
+      (0, _rd(0x40, len: 3)),
+    ]);
+    await r.finish();
+    expect(r.high('geo_ok'), isTrue);
+    expect(r.high('load_err'), isFalse);
+  });
+
   test('a write on a read-only waist gets WRESP_ERR', () async {
     final r = await Ddr3CoreRun.start(
       const Ddr3CoreSetup('ro_write', config: _arty, readChannels: 2),

@@ -58,6 +58,13 @@ class Ddr3CoreSetup {
   /// Device geometry of the model. Null uses [config].
   final Ddr3DeviceGeometry? device;
 
+  /// Loads as (index, value) on the controller load port before `start`.
+  /// Null leaves the controller with no load port.
+  final List<(int, int)>? geoLoad;
+
+  /// DFI cycles from `dfi_phyupd_req` to the latest `dfi_phyupd_ack`.
+  final int tPhyupdResp;
+
   const Ddr3CoreSetup(
     this.name, {
     required this.config,
@@ -80,6 +87,8 @@ class Ddr3CoreSetup {
     this.phyupdToggle = false,
     this.geometry,
     this.device,
+    this.geoLoad,
+    this.tPhyupdResp = 256,
   });
 
   int get size =>
@@ -96,7 +105,8 @@ class Ddr3CoreSetup {
 
   Ddr3Timings get timings => config.timings.copyWith(tRefi: tRefiPs);
 
-  Ddr3DfiConfig get dfi => Ddr3DfiConfig.fromConfig(config, ratio: ratio);
+  Ddr3DfiConfig get dfi =>
+      Ddr3DfiConfig.fromConfig(config, ratio: ratio, tPhyupdResp: tPhyupdResp);
 
   HarborMemoryWaistConfig get waist => HarborMemoryWaistConfig(
     addressWidth: size.bitLength,
@@ -118,6 +128,19 @@ class Ddr3CoreTop extends BridgeModule {
     createPort('start', PortDirection.input);
     createPort('mirror', PortDirection.input);
     createPort('age_cap', PortDirection.input, width: t.sched.ageWidth);
+    if (t.geoLoad != null) {
+      createPort('load', PortDirection.input);
+      createPort(
+        'load_index',
+        PortDirection.input,
+        width: Ddr3Timers.indexWidth,
+      );
+      createPort(
+        'load_value',
+        PortDirection.input,
+        width: Ddr3Timers.valueWidth,
+      );
+    }
     final clk = input('clk');
     final reset = input('reset');
     final cfg = t.waist;
@@ -198,10 +221,15 @@ class Ddr3CoreTop extends BridgeModule {
       rttWr: t.rttWr,
       sched: t.sched,
       frontConfig: t.front,
+      load: t.geoLoad == null ? null : input('load'),
+      loadIndex: t.geoLoad == null ? null : input('load_index'),
+      loadValue: t.geoLoad == null ? null : input('load_value'),
     );
     for (final n in [
       'init_done',
       'init_failed',
+      'geo_ok',
+      'load_err',
       'refresh_debt',
       'queue_count',
       'sched_err',
@@ -247,6 +275,7 @@ class Ddr3CoreRun {
     int ageCap = 255,
     double idle = 0.1,
     double stall = 0.3,
+    bool waitInit = true,
   }) async {
     final dfi = Ddr3Dfi(t.dfi);
     final top = Ddr3CoreTop(t, dfi);
@@ -280,8 +309,17 @@ class Ddr3CoreRun {
           stall: stall,
         ),
     ];
+    final loads = t.geoLoad;
+    var falls = 0;
     s.onFall(() {
-      s.set('start', 1);
+      if (loads != null) {
+        final n = falls++;
+        final ld = n < loads.length;
+        s.set('load', ld ? 1 : 0);
+        s.set('load_index', ld ? loads[n].$1 : 0);
+        s.set('load_value', ld ? loads[n].$2 : 0);
+      }
+      s.set('start', loads == null || falls > loads.length ? 1 : 0);
       s.set('mirror', t.mirror ? 1 : 0);
       s.set('age_cap', ageCap);
       final debt = top.output('refresh_debt').value;
@@ -293,6 +331,7 @@ class Ddr3CoreRun {
     });
     await s.start();
     Simulator.setMaxSimTime(1 << 40);
+    if (!waitInit) return run;
     await waitUntil(s, () => run.high('init_done'), limit: 20000);
     run.initCycle = bench.cycle;
     return run;
