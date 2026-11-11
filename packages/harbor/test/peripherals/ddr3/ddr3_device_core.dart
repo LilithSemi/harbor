@@ -228,6 +228,8 @@ class _Rank {
   /// End of the last write burst inside the device, for tWTR.
   int wrEndAt = _never;
 
+  /// Start of the refresh interval count: the end of tZQinit after the init
+  /// ZQCL. It moves on by the time spent in self refresh.
   int refEpoch = 0;
   int refCredit = 0;
   bool refActive = false;
@@ -581,6 +583,22 @@ class Ddr3DeviceCore {
     for (var i = 0; i < ranks; i++) {
       _checkRefreshDebt(_ranks[i], cycle);
     }
+  }
+
+  /// Ends a run at [cycle]: runs [checkAt], fails on a WR that never got its
+  /// data, and checks ODT windows that end after [cycle] with the last ODT
+  /// value held.
+  void finish(int cycle) {
+    checkAt(cycle);
+    if (_writes.isNotEmpty) {
+      _fail(
+        'write data',
+        cycle,
+        'no data for the WR due at ${_writes.first.due}',
+      );
+    }
+    final end = _odtNeeds.fold(cycle, (m, n) => _max(m, n.to));
+    _settleOdt(end);
   }
 
   void _checkWrites(int cycle) {

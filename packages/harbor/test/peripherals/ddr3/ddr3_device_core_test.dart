@@ -603,6 +603,27 @@ void main() {
       expect(() => d.odt(w + 7, false), _rule('ODT'));
     });
 
+    test('finish checks a window that ends after the last call', () {
+      d = start();
+      d.odt(w + 1, true);
+      d.odt(w + 5, false);
+      expect(() => d.finish(w + 5), _rule('ODT'));
+    });
+
+    test('finish passes with the pin held high past the window', () {
+      d = start();
+      d.odt(w + 1, true);
+      d.finish(w + 3);
+    });
+
+    test('finish fails on a WR with no data', () {
+      final dev = _device();
+      final cy = _boot(dev);
+      dev.command(cy, const Ddr3Cmd.act(0, 0));
+      dev.command(cy + _c.tRcd, const Ddr3Cmd.wr(0, 0));
+      expect(() => dev.finish(cy + _c.tRcd + 1), _rule('write data'));
+    });
+
     test('ODT one clock short fails', () {
       d = start();
       d.odt(w + 1, true);
