@@ -305,17 +305,11 @@ void main() {
       );
     });
 
-    // Micron 4Gb DDR3L Rev Q Table 53: the -187 grade supports CL 5, 6, 8.
-    test('1066G skips CL 7', () {
-      final t = Ddr3Timings.forPart(Ddr3SpeedBin.s1066g, DdrDensity.gb2, 2200);
-      expect(t.cl, 8);
-      final f = Ddr3Timings.forPart(Ddr3SpeedBin.s1066f, DdrDensity.gb2, 2200);
-      expect(f.cl, 7);
-    });
-
-    test('1333J skips CL 9', () {
-      final t = Ddr3Timings.forPart(Ddr3SpeedBin.s1333j, DdrDensity.gb2, 1700);
-      expect(t.cl, 10);
+    // Micron 4Gb DDR3L Rev Q Tables 53 and 54.
+    test('bins with narrow CL sets', () {
+      expect(Ddr3SpeedBin.s1066g.supportedCl, [5, 6, 8]);
+      expect(Ddr3SpeedBin.s1333j.supportedCl, [5, 6, 8, 10]);
+      expect(Ddr3SpeedBin.s1600k.supportedCl, isNull);
     });
 
     test('lowest legal CL helper', () {
@@ -326,7 +320,13 @@ void main() {
       expect(ddr3LowestLegalCl(1000, 13000), 14);
       expect(ddr3LowestLegalCl(3301, 13000), isNull);
       expect(ddr3LowestLegalCl(937, 13000), isNull);
-      expect(ddr3LowestLegalCl(1100, 12500, const [12, 13]), 13);
+      expect(ddr3LowestLegalCl(1100, 12500, const [12, 13]), 12);
+      expect(ddr3LowestLegalCl(1100, 12500), 12);
+      expect(ddr3LowestLegalCl(930, 11000), isNull);
+      expect(ddr3LowestLegalCl(1000, 11000), 12);
+      // The allowed set changes the answer: CL 7 is skipped.
+      expect(ddr3LowestLegalCl(2200, 13125), 7);
+      expect(ddr3LowestLegalCl(2200, 13125, const [8]), 8);
       expect(ddr3LowestLegalCl(2200, 15000, const [5, 6, 8]), 8);
     });
 

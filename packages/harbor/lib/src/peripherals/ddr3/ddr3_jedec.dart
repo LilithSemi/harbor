@@ -156,16 +156,14 @@ const List<(int, int)> _clBands = [
 ];
 
 /// Lowest CL for [tCkPs] that meets [tAaPs] at the low end of the tCK band
-/// holding [tCkPs]. JEDEC rounds tAA down by 10 ps before the division. CL 12
-/// is reserved. When [allowed] is given, only those CL values count. Returns
+/// holding [tCkPs]. When [allowed] is given, only those CL values count. Returns
 /// null when [tCkPs] is outside the bands or no CL fits the band.
 int? ddr3LowestLegalCl(int tCkPs, int tAaPs, [Iterable<int>? allowed]) {
   if (tCkPs > ddr3TckMax) return null;
   for (final (low, maxCl) in _clBands) {
     if (tCkPs < low) continue;
-    final need = _ceilDiv(tAaPs - 10, low);
+    final need = _ceilDiv(tAaPs, low);
     for (var cl = need < 5 ? 5 : need; cl <= maxCl; cl++) {
-      if (cl == 12) continue;
       if (allowed != null && !allowed.contains(cl)) continue;
       return cl;
     }
