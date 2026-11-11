@@ -71,10 +71,13 @@ Logic ddr3Max(Logic a, Logic b) => mux<Logic>(a.gt(b), a, b);
 /// `k_rcd` ACT to CAS, `k_ras` ACT to PRE, `k_rc` ACT to ACT, `k_rp` PRE to
 /// ACT, `k_rtp` RD to PRE and `k_wr_pre` WR to PRE. Each must be at least 1.
 ///
-/// `act_grant`, `pre_grant` and `cas_grant` take the command the outputs
-/// offered. `act_grant_row` is the row the ACT opens, the one the scheduler
-/// sent. `pre_grant` on a closed bank does nothing, so the
-/// scheduler can use it for PREA.
+/// `act_grant` and `pre_grant` take the command the outputs offered.
+/// `act_grant_row` is the row the ACT opens, the one the scheduler sent.
+/// `pre_grant` on a closed bank does nothing, so the scheduler can use it
+/// for PREA. `cas_grant` comes in the cycle after the CAS goes out, with
+/// `cas_grant_idx` and `cas_grant_write`, the `cas_idx` and direction of
+/// the offer the scheduler picked. `k_rtp` and `k_wr_pre` still count from
+/// the CAS cycle.
 class Ddr3BankMachine extends Module {
   final int depth;
   final int rowWidth;
@@ -89,6 +92,7 @@ class Ddr3BankMachine extends Module {
   Logic get casValid => output('cas_valid');
   Logic get casCol => output('cas_col');
   Logic get casTag => output('cas_tag');
+  Logic get casIdx => output('cas_idx');
   Logic get actValid => output('act_valid');
   Logic get actRow => output('act_row');
   Logic get preValid => output('pre_valid');
@@ -110,6 +114,8 @@ class Ddr3BankMachine extends Module {
     required Logic enqCol,
     required Logic enqTag,
     required Logic casGrant,
+    required Logic casGrantIdx,
+    required Logic casGrantWrite,
     required Logic actGrant,
     required Logic actGrantRow,
     required Logic preGrant,
@@ -141,6 +147,8 @@ class Ddr3BankMachine extends Module {
     enqCol = addInput('enq_col', enqCol, width: colWidth);
     enqTag = addInput('enq_tag', enqTag, width: tagWidth);
     casGrant = addInput('cas_grant', casGrant);
+    casGrantIdx = addInput('cas_grant_idx', casGrantIdx, width: _w(depth));
+    casGrantWrite = addInput('cas_grant_write', casGrantWrite);
     actGrant = addInput('act_grant', actGrant);
     actGrantRow = addInput('act_grant_row', actGrantRow, width: rowWidth);
     preGrant = addInput('pre_grant', preGrant);
@@ -229,9 +237,6 @@ class Ddr3BankMachine extends Module {
     final casC = Logic(name: 'cas_col_q', width: colWidth);
     final casT = Logic(name: 'cas_tag_q', width: tagWidth);
     final casI = Logic(name: 'cas_idx_q', width: casIdx.width);
-    // Entries at or above the offered one, the ones a CAS grant shifts.
-    final shiftQ = [for (var i = 0; i < depth; i++) Logic(name: 'shift_q$i')];
-    final casWq = Logic(name: 'cas_write_q');
     final actV = Logic(name: 'act_valid_q');
     final actR = Logic(name: 'act_row_q', width: rowWidth);
     final preV = Logic(name: 'pre_valid_q');
@@ -247,9 +252,6 @@ class Ddr3BankMachine extends Module {
           casC < ddr3AndOr(casOh, cols),
           casT < ddr3AndOr(casOh, tags),
           casI < casIdx,
-          for (var i = 0; i < depth; i++)
-            shiftQ[i] < casIdx.lte(Const(i, width: casIdx.width)),
-          casWq < ddr3AndOr(casOh, ws),
           actV < ~open & ~idle & actNow,
           actR < ddr3Pick(rows, target),
           preV < open & ~idle & preNow & closeIt,
@@ -262,6 +264,7 @@ class Ddr3BankMachine extends Module {
     addOutput('cas_valid') <= casV;
     addOutput('cas_col', width: colWidth) <= casC;
     addOutput('cas_tag', width: tagWidth) <= casT;
+    addOutput('cas_idx', width: casIdx.width) <= casI;
     addOutput('act_valid') <= actV;
     addOutput('act_row', width: rowWidth) <= actR;
     addOutput('pre_valid') <= preV;
@@ -279,7 +282,6 @@ class Ddr3BankMachine extends Module {
     addOutput('count', width: cw + 1) <=
         cnt.zeroExtend(cw + 1) + pV.zeroExtend(cw + 1);
 
-    final casWrite = casWq;
     final rem = casGrant;
     final enq = (pV & ~full & ~hazard).named('in_move');
     // The free slot with and without a CAS grant this cycle, from flops.
@@ -294,7 +296,7 @@ class Ddr3BankMachine extends Module {
 
     final next = <Conditional>[];
     for (var i = 0; i < depth; i++) {
-      final shift = rem & shiftQ[i];
+      final shift = rem & casGrantIdx.lte(Const(i, width: casGrantIdx.width));
       final last = i == depth - 1;
       final put = enq & mux<Logic>(rem, posRem[i], posKeep[i]);
       next.add(
@@ -370,7 +372,7 @@ class Ddr3BankMachine extends Module {
               preWait <
                   ddr3Max(
                     ddr3Dec(preWait),
-                    mux<Logic>(casWrite, m1(kWrPre), m1(kRtp)),
+                    ddr3Dec(mux<Logic>(casGrantWrite, m1(kWrPre), m1(kRtp))),
                   ),
             ]),
           ]),

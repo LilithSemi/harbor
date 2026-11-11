@@ -22,12 +22,14 @@ void main() {
           'act_grant',
           'pre_grant',
           'want_write',
+          'cas_grant_write',
         ])
           n: Logic(name: n),
         'enq_row': Logic(width: 14),
         'act_grant_row': Logic(width: 14),
         'enq_col': Logic(width: 7),
         'enq_tag': Logic(width: 4),
+        'cas_grant_idx': Logic(width: 2),
         'age_cap': Logic(width: 10),
       };
       Logic k(int v) => Const(v, width: Ddr3BankMachine.kWidth);
@@ -40,6 +42,8 @@ void main() {
         enqCol: i['enq_col']!,
         enqTag: i['enq_tag']!,
         casGrant: i['cas_grant']!,
+        casGrantIdx: i['cas_grant_idx']!,
+        casGrantWrite: i['cas_grant_write']!,
         actGrant: i['act_grant']!,
         actGrantRow: i['act_grant_row']!,
         preGrant: i['pre_grant']!,
@@ -97,8 +101,9 @@ void main() {
 
     test('row hits go before an older miss until the age cap', () async {
       await build(12);
-      // Offers are registered, and a bank sits out the cycle after a grant,
-      // as the scheduler does.
+      // Offers are registered, a CAS reaches the bank the cycle after its
+      // pick, and a bank sits out the cycle after a grant, as the scheduler
+      // does.
       Future<void> settle() async {
         await cycle();
         await clk.nextNegedge;
@@ -119,7 +124,9 @@ void main() {
         await clk.nextNegedge;
         if (hi(b.casValid)) {
           issued.add(b.casCol.value.toInt());
-          await cycle({'cas_grant': 1});
+          final idx = b.casIdx.value.toInt();
+          await cycle();
+          await cycle({'cas_grant': 1, 'cas_grant_idx': idx});
           if (b.count.value.toInt() < 3) await enq(5, 4 + n % 3);
           await cycle();
         } else if (hi(b.preValid)) {

@@ -1,6 +1,7 @@
 import 'package:harbor/src/bus/port/fabric_kind.dart';
 import 'package:harbor/src/peripherals/ddr3/ddr3_config.dart';
 import 'package:harbor/src/peripherals/ddr3/ddr3_front.dart';
+import 'package:harbor/src/peripherals/ddr3/ddr3_jedec.dart';
 import 'package:harbor/src/peripherals/ddr3/ddr3_scheduler.dart';
 import 'package:test/test.dart';
 
@@ -399,6 +400,69 @@ void main() {
     // goes out.
     expect(r.maxDebt, lessThanOrEqualTo(2));
     expect(refs, greaterThanOrEqualTo(cycles ~/ period - 2));
+  });
+
+  test('CAS picks meet refresh, updates and direction changes', () async {
+    // Two ranks with reads and writes to the same rows, short refresh and
+    // update periods, and PHY updates. Each CAS pick can meet a drain, a
+    // PREA, a REF, an update or a direction change before its grant.
+    const arty2 = HarborDdrConfig(
+      speedBin: Ddr3SpeedBin.s1600k,
+      type: HarborDdrType.ddr3l,
+      size: 512 * 1024 * 1024,
+      frequency: 333333333,
+      ranks: 2,
+      rowWidth: 14,
+      density: DdrDensity.gb2,
+      rank1Mirrored: true,
+    );
+    final r = await Ddr3CoreRun.start(
+      Ddr3CoreSetup(
+        'cas_race',
+        config: arty2,
+        mirror: true,
+        waistBits: 64,
+        outstanding: 8,
+        tRefiPs: 800000,
+        sched: const Ddr3SchedConfig(
+          queueDepth: 4,
+          drainHigh: 2,
+          postponeMax: 1,
+          ctrlupdPeriod: 300,
+        ),
+        phyupdAt: {for (var i = 0; i < 40; i++) 1500 + 263 * i},
+      ),
+      stall: 0,
+      idle: 0,
+    );
+    final c0 = r.bench.cycle;
+    await r.drive(
+      [
+        for (var i = 0; i < 1600; i++)
+          (
+            0,
+            i % 3 == 0
+                ? _wr(r.at(i % 2, i % 4 & 1, i % 5 == 0 ? 1 : 0, i % 16), [
+                    i,
+                    i + 1,
+                  ], size: 3)
+                : _rd(r.at(i % 2, i % 4 & 1, 0, (i * 3) % 16), len: 1, size: 3),
+          ),
+      ],
+      inFlight: 8,
+      limit: 60000,
+    );
+    final cycles = r.bench.cycle - c0;
+    await r.finish();
+    final ops = r.opCounts();
+    print(
+      'cas race: $cycles cycles, ${ops[Ddr3Op.ref] ?? 0} REF, '
+      '${ops[Ddr3Op.rd] ?? 0} RD, ${ops[Ddr3Op.wr] ?? 0} WR, '
+      'max debt ${r.maxDebt}',
+    );
+    _report(r);
+    expect(r.liveBeats, greaterThan(0));
+    expect(r.maxDebt, lessThanOrEqualTo(2));
   });
 
   test('a PHY update held off by refresh is late from its request', () async {
