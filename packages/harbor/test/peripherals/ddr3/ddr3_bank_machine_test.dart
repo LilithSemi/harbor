@@ -25,6 +25,7 @@ void main() {
         ])
           n: Logic(name: n),
         'enq_row': Logic(width: 14),
+        'act_grant_row': Logic(width: 14),
         'enq_col': Logic(width: 7),
         'enq_tag': Logic(width: 4),
         'age_cap': Logic(width: 10),
@@ -40,6 +41,7 @@ void main() {
         enqTag: i['enq_tag']!,
         casGrant: i['cas_grant']!,
         actGrant: i['act_grant']!,
+        actGrantRow: i['act_grant_row']!,
         preGrant: i['pre_grant']!,
         wantWrite: i['want_write']!,
         ageCap: i['age_cap']!,
@@ -107,7 +109,7 @@ void main() {
       await settle();
       expect(hi(b.actValid), isTrue);
       expect(b.actRow.value.toInt(), 5);
-      await cycle({'act_grant': 1});
+      await cycle({'act_grant': 1, 'act_grant_row': b.actRow.value.toInt()});
       await enq(9, 1); // miss, older than the next hits
       await enq(5, 2);
       await enq(5, 3);

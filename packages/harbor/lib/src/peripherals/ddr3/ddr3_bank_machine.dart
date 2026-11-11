@@ -72,7 +72,8 @@ Logic ddr3Max(Logic a, Logic b) => mux<Logic>(a.gt(b), a, b);
 /// ACT, `k_rtp` RD to PRE and `k_wr_pre` WR to PRE. Each must be at least 1.
 ///
 /// `act_grant`, `pre_grant` and `cas_grant` take the command the outputs
-/// offer in that cycle. `pre_grant` on a closed bank does nothing, so the
+/// offered. `act_grant_row` is the row the ACT opens, the one the scheduler
+/// sent. `pre_grant` on a closed bank does nothing, so the
 /// scheduler can use it for PREA.
 class Ddr3BankMachine extends Module {
   final int depth;
@@ -110,6 +111,7 @@ class Ddr3BankMachine extends Module {
     required Logic enqTag,
     required Logic casGrant,
     required Logic actGrant,
+    required Logic actGrantRow,
     required Logic preGrant,
     required Logic wantWrite,
     required Logic ageCap,
@@ -140,6 +142,7 @@ class Ddr3BankMachine extends Module {
     enqTag = addInput('enq_tag', enqTag, width: tagWidth);
     casGrant = addInput('cas_grant', casGrant);
     actGrant = addInput('act_grant', actGrant);
+    actGrantRow = addInput('act_grant_row', actGrantRow, width: rowWidth);
     preGrant = addInput('pre_grant', preGrant);
     wantWrite = addInput('want_write', wantWrite);
     ageCap = addInput('age_cap', ageCap, width: ageWidth);
@@ -354,7 +357,7 @@ class Ddr3BankMachine extends Module {
           If.block([
             Iff(actGrant, [
               open < 1,
-              openRow < output('act_row'),
+              openRow < actGrantRow,
               casWait < m1(kRcd),
               actWait < m1(kRc),
               preWait < m1(kRas),
