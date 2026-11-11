@@ -116,7 +116,7 @@ void main() {
       // CL 5 would meet tAA at 2750 ps but is legal only from 3000 ps.
       final t = info.timings!;
       expect(t.toTimings(2750).cl, 6);
-      expect(t.toTimings(1600).cl, 9);
+      expect(t.toTimings(1600).cl, 10);
     });
 
     test('toTimings rejects a clock faster than tCKmin', () {

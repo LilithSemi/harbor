@@ -142,29 +142,34 @@ int ddr3CwlForTck(int tCkPs) {
   throw ArgumentError.value(tCkPs, 'tCkPs', 'below 938 ps');
 }
 
-/// Legal tCK range per CL in ps, low end included and high end excluded
-/// (Micron 4Gb DDR3L Tables 53 to 57). CL 12 is reserved.
-const Map<int, (int, int)> _clWindows = {
-  5: (3000, 3301),
-  6: (2500, 3301),
-  7: (1875, 2500),
-  8: (1875, 2500),
-  9: (1500, 1875),
-  10: (1500, 1875),
-  11: (1250, 1500),
-  13: (1071, 1250),
-  14: (938, 1071),
-};
+/// Standard tCK bands: low end in ps and the highest CL the band holds
+/// (JESD79-3 speed bin tables). Each band has one CWL. A band holds tCK from
+/// its low end up to the next band, the first band up to 3300 ps.
+const List<(int, int)> _clBands = [
+  (3000, 6),
+  (2500, 6),
+  (1875, 8),
+  (1500, 10),
+  (1250, 11),
+  (1071, 13),
+  (938, 14),
+];
 
-/// Lowest CL whose tCK window holds [tCkPs] and whose latency is at least
-/// [tAaPs]. When [allowed] is given, only those CL values count. Returns null
-/// when none fits.
+/// Lowest CL for [tCkPs] that meets [tAaPs] at the low end of the tCK band
+/// holding [tCkPs]. JEDEC rounds tAA down by 10 ps before the division. CL 12
+/// is reserved. When [allowed] is given, only those CL values count. Returns
+/// null when [tCkPs] is outside the bands or no CL fits the band.
 int? ddr3LowestLegalCl(int tCkPs, int tAaPs, [Iterable<int>? allowed]) {
-  for (final MapEntry(key: cl, value: (lo, hi)) in _clWindows.entries) {
-    if (tCkPs < lo || tCkPs >= hi) continue;
-    if (cl * tCkPs < tAaPs) continue;
-    if (allowed != null && !allowed.contains(cl)) continue;
-    return cl;
+  if (tCkPs > ddr3TckMax) return null;
+  for (final (low, maxCl) in _clBands) {
+    if (tCkPs < low) continue;
+    final need = _ceilDiv(tAaPs - 10, low);
+    for (var cl = need < 5 ? 5 : need; cl <= maxCl; cl++) {
+      if (cl == 12) continue;
+      if (allowed != null && !allowed.contains(cl)) continue;
+      return cl;
+    }
+    return null;
   }
   return null;
 }

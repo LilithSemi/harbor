@@ -259,28 +259,24 @@ void main() {
       expect(t.clocks(5000).tRcd, 3);
     });
 
-    test('every bin at its own tCK gives the lowest legal CL', () {
-      const expected = {
-        Ddr3SpeedBin.s800d: 6,
-        Ddr3SpeedBin.s800e: 6,
-        Ddr3SpeedBin.s1066e: 7,
-        Ddr3SpeedBin.s1066f: 7,
-        Ddr3SpeedBin.s1066g: 8,
-        Ddr3SpeedBin.s1333f: 9,
-        Ddr3SpeedBin.s1333g: 9,
-        Ddr3SpeedBin.s1333h: 9,
-        Ddr3SpeedBin.s1333j: 10,
-        Ddr3SpeedBin.s1600g: 11,
-        Ddr3SpeedBin.s1600h: 11,
-        Ddr3SpeedBin.s1600j: 11,
-        Ddr3SpeedBin.s1600k: 11,
-      };
+    test('every bin at its own tCKmin gives its label CL', () {
+      expect(Ddr3SpeedBin.values.length, 13);
       for (final bin in Ddr3SpeedBin.values) {
         final t = Ddr3Timings.forPart(bin, DdrDensity.gb2, bin.tCkMin);
-        expect(t.cl, expected[bin], reason: bin.label);
-        expect(t.cl * t.tCk, greaterThanOrEqualTo(bin.tAa), reason: bin.label);
+        expect(t.cl, bin.cl, reason: bin.label);
         expect(t.tRc, bin.tRc, reason: bin.label);
       }
+    });
+
+    test('800D gets CL5 at 2500 ps and 1333F gets CL7 at 1500 ps', () {
+      expect(
+        Ddr3Timings.forPart(Ddr3SpeedBin.s800d, DdrDensity.gb1, 2500).cl,
+        5,
+      );
+      expect(
+        Ddr3Timings.forPart(Ddr3SpeedBin.s1333f, DdrDensity.gb1, 1500).cl,
+        7,
+      );
     });
 
     // Micron 4Gb DDR3L Rev Q Tables 53 to 55: CL 5 needs tCK 3.0 to 3.3 ns,
@@ -295,7 +291,7 @@ void main() {
         DdrDensity.gb2,
         1600,
       );
-      expect((k16.cl, k16.cwl), (9, 7));
+      expect((k16.cl, k16.cwl), (10, 7));
     });
 
     test('CL 5 is legal only from 3000 ps', () {
@@ -328,6 +324,9 @@ void main() {
       expect(ddr3LowestLegalCl(1250, 13750), 11);
       expect(ddr3LowestLegalCl(1250, 16000), isNull);
       expect(ddr3LowestLegalCl(1000, 13000), 14);
+      expect(ddr3LowestLegalCl(3301, 13000), isNull);
+      expect(ddr3LowestLegalCl(937, 13000), isNull);
+      expect(ddr3LowestLegalCl(1100, 12500, const [12, 13]), 13);
       expect(ddr3LowestLegalCl(2200, 15000, const [5, 6, 8]), 8);
     });
 
