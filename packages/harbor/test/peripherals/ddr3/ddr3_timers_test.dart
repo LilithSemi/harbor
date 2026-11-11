@@ -20,13 +20,18 @@ class _Bench {
   final value = Logic(width: Ddr3Timers.valueWidth);
   late final Ddr3Timers t;
 
-  Future<void> boot({Ddr3Geometry? geometry, Ddr3Geometry? max}) async {
+  Future<void> boot({
+    Ddr3Geometry? geometry,
+    Ddr3Geometry? max,
+    int baseBits = 0,
+  }) async {
     t = Ddr3Timers(
       clk,
       reset,
       preset: _preset,
       geometry: geometry,
       maxGeometry: max,
+      baseBits: baseBits,
       start: start,
       load: load,
       loadIndex: index,
@@ -78,6 +83,7 @@ void main() {
         ranks: 2,
         sizeMb: 16384,
       ),
+      baseBits: 6,
     );
     int geo(Ddr3GeomField g) => b.t.geo(g).value.toInt();
     Future<void> load(Ddr3GeomField g, int v) =>
@@ -96,6 +102,49 @@ void main() {
     await load(Ddr3GeomField.colWidth, 12);
     expect(b.err, isTrue);
     expect(geo(Ddr3GeomField.colWidth), 10);
+    await b.end();
+  });
+
+  test('start refuses a size past the loaded capacity', () async {
+    final b = _Bench();
+    await b.boot(
+      geometry: const Ddr3Geometry(
+        colWidth: 11,
+        rowWidth: 16,
+        ranks: 2,
+        sizeMb: 16384,
+      ),
+      baseBits: 6,
+    );
+    Future<void> load(Ddr3GeomField g, int v) =>
+        b.write(Ddr3TimerField.cl, v, rawIndex: g.loadIndex);
+    bool ok() => b.t.geoOk.value == LogicValue.one;
+    expect(ok(), isTrue);
+    await load(Ddr3GeomField.colWidth, 10);
+    await load(Ddr3GeomField.rowWidth, 14);
+    await load(Ddr3GeomField.ranks, 1);
+    expect(b.err, isFalse);
+    expect(ok(), isFalse);
+    b.start.inject(1);
+    await b.clk.nextPosedge;
+    await b.clk.nextPosedge;
+    expect(b.err, isTrue);
+    await b.end();
+  });
+
+  test('timer loads stop at the largest JEDEC or SPD value', () async {
+    final b = _Bench();
+    await b.boot();
+    await b.write(Ddr3TimerField.cl, 14);
+    expect(b.err, isFalse);
+    expect(b.get(Ddr3TimerField.cl), 14);
+    await b.write(Ddr3TimerField.cwl, 10);
+    expect(b.err, isFalse);
+    await b.write(Ddr3TimerField.cwl, 11);
+    expect(b.err, isTrue);
+    expect(b.get(Ddr3TimerField.cwl), 10);
+    await b.write(Ddr3TimerField.cl, 15);
+    expect(b.get(Ddr3TimerField.cl), 14);
     await b.end();
   });
 

@@ -161,6 +161,42 @@ void main() {
     expect(m.decode(0x10000), (0, 0, 1, 0));
   });
 
+  test('the 16 GB two-rank KC705 geometry reaches both ranks', () async {
+    final r = await Ddr3CoreRun.start(
+      const Ddr3CoreSetup(
+        'kc705_2r',
+        config: HarborDdrConfig.kc705(),
+        waistBits: 64,
+        sizeBytes: 1 << 34,
+        mirror: true,
+      ),
+    );
+    final a0 = r.at(0, 2, 77, 5);
+    final a1 = r.at(1, 2, 77, 5);
+    expect(a1 - a0, 1 << 33);
+    await r.drive([
+      (0, _wr(a0, [0xaaaa], size: 3)),
+      (0, _wr(a1, [0x5555], size: 3)),
+      (0, _rd(a0, size: 3)),
+      (0, _rd(a1, size: 3)),
+    ]);
+    await r.finish();
+    expect(r.errors, isEmpty);
+    expect([for (final b in r.req[0].readResp) b.single.$2], [0xaaaa, 0x5555]);
+    for (final rank in [0, 1]) {
+      expect(
+        r.bench.commands.where(
+          (e) => e.$2.isWrite && e.$2.rank == rank && e.$2.row == 0,
+        ),
+        isNotEmpty,
+      );
+      expect(
+        r.device.peek(2, 77, 5 << 3, rank: rank),
+        rank == 0 ? 0xaaaa : 0x5555,
+      );
+    }
+  });
+
   test('a write on a read-only waist gets WRESP_ERR', () async {
     final r = await Ddr3CoreRun.start(
       const Ddr3CoreSetup('ro_write', config: _arty, readChannels: 2),

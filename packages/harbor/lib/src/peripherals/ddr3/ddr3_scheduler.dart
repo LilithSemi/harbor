@@ -112,14 +112,20 @@ enum _Upd { idle, ctrlQuiet, ctrlReq, phyQuiet, phyAck }
 ///   a rotating order, so an urgent bank waits at most one turn.
 /// - A bank issues row hits of the current direction before older misses.
 /// - Reads go first. Writes drain when [Ddr3SchedConfig.drainHigh] writes
-///   wait, when no read waits, or when the oldest urgent request is a
-///   write. The drain runs until no write waits or a read is urgent.
+///   wait and no read is urgent, when no read waits, or when a write is
+///   urgent. The drain runs until no write waits or a read is urgent. With
+///   urgent requests both ways the direction flips after each CAS.
 /// - A rank owing [Ddr3SchedConfig.postponeMax] REF, or owing one with no
 ///   request queued, stops new ACT and CAS, waits for its bursts, sends
 ///   PREA if a bank is open, then every REF it owes. A ZQCS owed goes out
 ///   after the REF, one rank at a time.
 /// - `dfi_ctrlupd_req` and `dfi_phyupd_ack` go high only when no command,
 ///   no data and no read data is in flight.
+///
+/// The command offers of the banks are flops, so a bank sits out the cycle
+/// after any grant to it: one bank issues a CAS at most every other cycle.
+/// CAS also pauses for one cycle when the direction changes. A PHY update
+/// waits while a refresh is forced or a rank is in maintenance.
 ///
 /// AL is 0, bursts are BL8, and there is no auto precharge. CKE stays high
 /// after init: there is no power-down and no self refresh.
@@ -179,7 +185,10 @@ class Ddr3Scheduler extends Module {
         'above the bank queue entries',
       );
     }
-    final zqPeriod = sched.zqPeriod ?? 0;
+    // Ddr3Controller resolves the 128 ms default, see [Ddr3SchedConfig].
+    final zqPeriod =
+        sched.zqPeriod ??
+        (throw ArgumentError.value(null, 'zqPeriod', 'not resolved'));
     final ratio = c.ratio;
     final shift = c.ratioShift;
     final ranks = c.ranks;
@@ -499,7 +508,7 @@ class Ddr3Scheduler extends Module {
     final served = Logic(name: 'served');
     final toWrite =
         anyWr &
-        (wcount.gte(Const(sched.drainHigh, width: wcw)) |
+        ((wcount.gte(Const(sched.drainHigh, width: wcw)) & ~urgRd) |
             ~anyRd |
             (urgWr & (~urgRd | served)));
     final toRead = anyRd & (~anyWr | (urgRd & (~urgWr | served)));
@@ -620,12 +629,20 @@ class Ddr3Scheduler extends Module {
     Const u(_Upd s) => Const(s.index, width: 3);
     Const e(Ddr3SchedErr x) => Const(1 << x.index, width: errQ.width);
     final uc = (uCount + 1).named('upd_count_inc');
+    // A PHY update waits while a refresh is forced or a rank is in
+    // maintenance, so a PHY that keeps asking cannot hold refresh off.
+    final maintFree =
+        (~refresh.refForce.or() &
+                all([for (var r = 0; r < ranks; r++) isM(r, _Maint.idle)]))
+            .named('maint_free');
     final updNext = Case(upd, [
       CaseItem(u(_Upd.idle), [
         uCount < 0,
         uAcked < 0,
         If.block([
-          Iff(enable & phyupdReq & ~phyIgnore, [upd < u(_Upd.phyQuiet)]),
+          Iff(enable & phyupdReq & ~phyIgnore & maintFree, [
+            upd < u(_Upd.phyQuiet),
+          ]),
           ElseIf(enable & pPend, [upd < u(_Upd.ctrlQuiet)]),
         ]),
       ]),
@@ -754,6 +771,10 @@ class Ddr3Scheduler extends Module {
       ]);
     }
 
+    final rowGoQ = Logic(name: 'row_go_q');
+    final casGoQ = Logic(name: 'cas_go_q');
+    final rowOhQ = [for (var i = 0; i < nb; i++) Logic(name: 'row_oh_q$i')];
+    final casOhQ = [for (var i = 0; i < nb; i++) Logic(name: 'cas_oh_q$i')];
     // The round robin masks keep the banks above the last grant.
     Logic above(List<Logic> oh) {
       final g = oh.rconcat().zeroExtend(nb + 1);
@@ -776,6 +797,8 @@ class Ddr3Scheduler extends Module {
           rowPtr < Const(1, width: nb, fill: true),
           casPtr < Const(1, width: nb, fill: true),
           mGoLast < 0,
+          rowGoQ < 0,
+          casGoQ < 0,
           for (final g in rankGLast) g < 0,
           for (var r = 0; r < ranks; r++) ...[
             actOk[r] < 1,
@@ -822,8 +845,16 @@ class Ddr3Scheduler extends Module {
           for (var i = 0; i < nb; i++)
             lastG[i] < actGrant[i] | preGrant[i] | casGrant[i],
           wcount < wcNext,
-          If(rowGo, then: [rowPtr < above(rowOh)]),
-          If(casGo, then: [casPtr < above(casOh)]),
+          // The masks follow the grants one cycle late, which only shifts
+          // the rotation.
+          rowGoQ < rowGo,
+          casGoQ < casGo,
+          for (var i = 0; i < nb; i++) ...[
+            rowOhQ[i] < rowOh[i],
+            casOhQ[i] < casOh[i],
+          ],
+          If(rowGoQ, then: [rowPtr < above(rowOhQ)]),
+          If(casGoQ, then: [casPtr < above(casOhQ)]),
           mGoLast < mGo,
           for (var r = 0; r < ranks; r++)
             rankGLast[r] <
@@ -1036,6 +1067,13 @@ class Ddr3Scheduler extends Module {
     final dcR = (dR >>> shift).named('rd_delay_cycles');
     final dpR = dR.getRange(0, shift).named('rd_delay_phase');
     final rqLen = ((pc + Ddr3TimerField.cl.maxValue) >> shift) + 2;
+    // The delay lines cover the largest CWL and CL a load can set.
+    final maxWrTap =
+        ((pc + Ddr3TimerField.cwl.maxValue + c.tphyWrlat) >> shift) - 1;
+    final maxRdTap = ((pc + Ddr3TimerField.cl.maxValue) >> shift) + 1;
+    if (maxWrTap >= wqLen || maxRdTap >= rqLen) {
+      throw StateError('write or read delay line too short');
+    }
     final rqV = [for (var k = 0; k < rqLen; k++) Logic(name: 'rq_v$k')];
     final rqR = [
       for (var k = 0; k < rqLen; k++) Logic(name: 'rq_r$k', width: rw),

@@ -100,11 +100,13 @@ class Ddr3Controller extends Module {
         ranks: c.ranks,
         sizeMb: (c.dataWidth << Ddr3AddressMap(c).burstAddrBits) >> 20,
       ),
+      baseBits: c.bankWidth + (c.dataWidth ~/ 8).bitLength - 1,
     );
+    // A geometry whose size is past its capacity does not start.
     init = Ddr3Init(
       clk,
       reset,
-      start: start,
+      start: start & timers.geoOk,
       phyReady: d.initComplete,
       timers: timers,
       dfi: c,

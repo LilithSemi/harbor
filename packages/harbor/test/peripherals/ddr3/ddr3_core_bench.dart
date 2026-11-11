@@ -50,6 +50,7 @@ class Ddr3CoreSetup {
   final Ddr3FrontConfig front;
   final Set<int> phyupdAt;
   final bool phyupdStuck;
+  final bool phyupdToggle;
 
   /// Run time geometry at reset. Null uses [config] and [size].
   final Ddr3Geometry? geometry;
@@ -76,6 +77,7 @@ class Ddr3CoreSetup {
     this.front = const Ddr3FrontConfig(),
     this.phyupdAt = const {},
     this.phyupdStuck = false,
+    this.phyupdToggle = false,
     this.geometry,
     this.device,
   });
@@ -264,6 +266,7 @@ class Ddr3CoreRun {
       device,
       phyupdAt: t.phyupdAt,
       phyupdStuck: t.phyupdStuck,
+      phyupdToggle: t.phyupdToggle,
     );
     final run = Ddr3CoreRun._(t, s, bench, device, Random(seed));
     run.req = [

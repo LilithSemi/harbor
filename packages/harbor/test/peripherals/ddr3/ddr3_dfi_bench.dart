@@ -171,6 +171,12 @@ class Ddr3DfiDeviceBench {
   /// bench does not fault the controller for dropping its ack.
   final bool phyupdStuck;
 
+  /// A broken PHY: once raised, `dfi_phyupd_req` stays high for tUpdMax
+  /// cycles, drops for one cycle and rises again, for ever. The bench does
+  /// not check the ack timing in this mode.
+  final bool phyupdToggle;
+  bool _toggleOn = false;
+
   Ddr3RuleViolation? violation;
 
   /// Commands with their slot, in order. NOP and DES are left out.
@@ -228,6 +234,7 @@ class Ddr3DfiDeviceBench {
     this.phyupdAt = const {},
     this.phyupdCycles = 4,
     this.phyupdStuck = false,
+    this.phyupdToggle = false,
   }) : rdDelay = rdDelay ?? dfi.config.tphyRdlat {
     final c = dfi.config;
     if (this.rdDelay < c.ratio || this.rdDelay > c.tphyRdlat) {
@@ -468,6 +475,17 @@ class Ddr3DfiDeviceBench {
     }
 
     final ack = _bit(dfi.phyupdAck);
+    if (phyupdToggle) {
+      if (phyupdAt.contains(_cycle)) _toggleOn = true;
+      if (!_toggleOn) return;
+      if (_phyupdReq && _cycle - _phyupdReqAt >= c.tUpdMax) {
+        _phyupdReq = false;
+      } else if (!_phyupdReq) {
+        _phyupdReq = true;
+        _phyupdReqAt = _cycle;
+      }
+      return;
+    }
     if (phyupdAt.contains(_cycle) && !_phyupdReq) {
       _phyupdReq = true;
       _phyupdReqAt = _cycle;

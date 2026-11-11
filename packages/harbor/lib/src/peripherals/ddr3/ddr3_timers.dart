@@ -201,8 +201,14 @@ enum Ddr3GeomField {
 /// [Ddr3GeomField.loadIndex]). Loads count only before `start` first goes
 /// high. A load after that, an index past the last field, a value wider
 /// than the field or a geometry value outside [Ddr3GeomField.range] of
-/// [maxGeometry] sets the sticky `load_err` and changes nothing. Reset
-/// clears `load_err`.
+/// [maxGeometry] sets the sticky `load_err` and changes nothing. A timer
+/// field takes values up to [Ddr3TimerField.maxValue]. Reset clears
+/// `load_err`.
+///
+/// `geo_ok` is high while `geo_size_mb` fits in the column, row, rank, bank
+/// and byte bits ([baseBits] holds the bank and byte bits). With the load
+/// port, `start` while `geo_ok` is low sets `load_err`, and the controller
+/// does not start.
 class Ddr3Timers extends Module {
   static int get indexWidth =>
       (Ddr3TimerField.values.length + Ddr3GeomField.values.length).bitLength;
@@ -216,7 +222,16 @@ class Ddr3Timers extends Module {
   final Ddr3Geometry? geometry;
   final Ddr3Geometry? maxGeometry;
 
+  /// Bank bits plus log2 of the bytes in one column.
+  final int baseBits;
+
   Logic get loadErr => output('load_err');
+  Logic get geoOk => output('geo_ok');
+
+  /// Whether [g] fits in its own capacity with [baseBits].
+  static bool capacityFits(Ddr3Geometry g, int baseBits) =>
+      (g.sizeMb << 20) <=
+      1 << (g.colWidth + g.rowWidth + (g.ranks > 1 ? 1 : 0) + baseBits);
 
   Ddr3Timers(
     Logic clk,
@@ -224,6 +239,7 @@ class Ddr3Timers extends Module {
     required this.preset,
     this.geometry,
     Ddr3Geometry? maxGeometry,
+    this.baseBits = 0,
     Logic? start,
     Logic? load,
     Logic? loadIndex,
@@ -233,7 +249,7 @@ class Ddr3Timers extends Module {
        super(
          definitionName:
              'Ddr3Timers_${presetTag(preset)}${load == null ? '' : '_ld'}'
-             '${geometry == null ? '' : '_${geometry.tag}_${(maxGeometry ?? geometry).tag}'}',
+             '${geometry == null ? '' : '_${geometry.tag}_${(maxGeometry ?? geometry).tag}_b$baseBits'}',
        ) {
     for (final f in Ddr3TimerField.values) {
       final v = f.of(preset);
@@ -251,6 +267,9 @@ class Ddr3Timers extends Module {
           throw ArgumentError.value(v, g.name, 'outside $lo to $hi');
         }
       }
+      if (!capacityFits(geo, baseBits)) {
+        throw ArgumentError.value(geo.sizeMb, 'sizeMb', 'above the capacity');
+      }
     }
     if ((load == null) != (loadIndex == null) ||
         (load == null) != (loadValue == null) ||
@@ -263,7 +282,7 @@ class Ddr3Timers extends Module {
     // Every register as (index, width, preset, lowest, highest).
     final entries = <(int, int, int, int, int)>[
       for (final f in Ddr3TimerField.values)
-        (f.index, f.width, f.of(preset), 0, (1 << f.width) - 1),
+        (f.index, f.width, f.of(preset), 0, f.maxValue),
       if (geo != null)
         for (final g in Ddr3GeomField.values)
           (
@@ -288,6 +307,20 @@ class Ddr3Timers extends Module {
     }
     final err = Logic(name: 'load_err_q');
     addOutput('load_err') <= err;
+
+    // Capacity check: size in MiB at most 2^(col + row + rank + base - 20).
+    Logic geoOkNow = Const(1);
+    if (geo != null) {
+      int at(Ddr3GeomField g) => names.indexOf(g.portName);
+      final col = regs[at(Ddr3GeomField.colWidth)].zeroExtend(8);
+      final row = regs[at(Ddr3GeomField.rowWidth)].zeroExtend(8);
+      final rk = regs[at(Ddr3GeomField.ranks)].gt(1).zeroExtend(8);
+      final size = regs[at(Ddr3GeomField.sizeMb)].zeroExtend(40);
+      final e = (col + row + rk + Const(baseBits, width: 8)).named('cap_bits');
+      final cap = (Const(1, width: 40) << e.getRange(0, 6)).named('cap_bytes');
+      geoOkNow = ((size << 20).lte(cap) & e.lt(40)).named('geo_fits');
+    }
+    addOutput('geo_ok') <= geoOkNow;
 
     final presetAll = [
       for (var i = 0; i < entries.length; i++)
@@ -327,6 +360,7 @@ class Ddr3Timers extends Module {
         then: [...presetAll, err < 0, locked < 0],
         orElse: [
           If(st, then: [locked < 1]),
+          If(st & ~locked & ~geoOkNow, then: [err < 1]),
           If(
             ld,
             then: [
