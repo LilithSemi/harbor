@@ -134,6 +134,9 @@ enum _Upd { idle, ctrlQuiet, ctrlReq, phyQuiet, phyAck }
 /// CAS also pauses for one cycle when the direction changes. A PHY update
 /// waits while a refresh is forced or a rank is in maintenance.
 ///
+/// With `geo_ranks` given, a rank at or above it gets no refresh and no
+/// ZQCS.
+///
 /// AL is 0, bursts are BL8, and there is no auto precharge. CKE stays high
 /// after init: there is no power-down and no self refresh.
 class Ddr3Scheduler extends Module {
@@ -175,12 +178,15 @@ class Ddr3Scheduler extends Module {
     required Logic rddataValid,
     required Logic ctrlupdAck,
     required Logic phyupdReq,
+    Logic? geoRanks,
     required this.dfi,
     required this.tagWidth,
     this.sched = const Ddr3SchedConfig(),
     super.name = 'ddr3_scheduler',
   }) : super(
-         definitionName: 'Ddr3Scheduler_${dfi.tag}_${sched.tag}_t$tagWidth',
+         definitionName:
+             'Ddr3Scheduler_${dfi.tag}_${sched.tag}_t$tagWidth'
+             '${geoRanks == null ? '' : '_g'}',
        ) {
     dfi.validate();
     sched.validate();
@@ -245,6 +251,13 @@ class Ddr3Scheduler extends Module {
     rddataValid = addInput('rddata_valid', rddataValid, width: ratio);
     ctrlupdAck = addInput('ctrlupd_ack', ctrlupdAck);
     phyupdReq = addInput('phyupd_req', phyupdReq);
+    Logic? rankEn;
+    if (geoRanks != null) {
+      final gr = addInput('geo_ranks', geoRanks, width: geoRanks.width);
+      rankEn = [
+        for (var r = 0; r < ranks; r++) gr.gt(Const(r, width: gr.width)),
+      ].rconcat();
+    }
 
     // Cycle counts from the tCK timers. Each is a ceiling, at least 1.
     const xw = 16;
@@ -370,6 +383,7 @@ class Ddr3Scheduler extends Module {
       tRefi: tRefi,
       refDone: refDone.rconcat(),
       zqDone: zqDone.rconcat(),
+      rankEn: rankEn,
       ranks: ranks,
       ratio: ratio,
       postponeMax: sched.postponeMax,

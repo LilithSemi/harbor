@@ -26,6 +26,9 @@ enum Ddr3InitFail { none, startTimeout, badCl, badCwl, badWr }
 ///    calibrate at the same time on a shared ZQ resistor (JESD79-3F 5.5.3).
 /// 6. `done`.
 ///
+/// With `geo_ranks` given and at 1 on a two rank build, rank 1 gets no MRS
+/// and no ZQCL.
+///
 /// A failed check or the timeout sets `failed` and `fail_code`
 /// ([Ddr3InitFail]) and stops the sequence. Commands go out on phase 0, one
 /// rank at a time, so each wait is the tCK count rounded up to whole cycles.
@@ -77,6 +80,7 @@ class Ddr3Init extends Module {
     Logic reset, {
     required Logic start,
     required Logic phyReady,
+    Logic? geoRanks,
     required Ddr3Timers timers,
     required this.dfi,
     required this.tCkPs,
@@ -90,7 +94,7 @@ class Ddr3Init extends Module {
     super.name = 'ddr3_init',
   }) : super(
          definitionName:
-             'Ddr3Init_${dfi.tag}_t${tCkPs}_f${fastInit ? 1 : 0}'
+             'Ddr3Init_${dfi.tag}${geoRanks == null ? '' : '_g'}_t${tCkPs}_f${fastInit ? 1 : 0}'
              '_b${burst.bits}_d${drive.bits}_n${rttNom.bits}'
              '_w${rttWr.bits}_e${extendedTemp ? 1 : 0}_o$readyTimeout',
        ) {
@@ -102,6 +106,13 @@ class Ddr3Init extends Module {
     reset = addInput('reset', reset);
     start = addInput('start', start);
     phyReady = addInput('phy_ready', phyReady);
+    final single = geoRanks == null || dfi.ranks != 2
+        ? Const(0)
+        : addInput(
+            'geo_ranks',
+            geoRanks,
+            width: geoRanks.width,
+          ).eq(Const(1, width: geoRanks.width)).named('single_rank');
     Logic t(Ddr3TimerField f) =>
         addInput(f.portName, timers.field(f), width: f.width);
     final cl = t(Ddr3TimerField.cl);
@@ -212,8 +223,12 @@ class Ddr3Init extends Module {
         ? mux<Logic>(r, Const(1, width: 2), Const(2, width: 2))
         : Const(0, width: 1);
     final mrsCs = rankSel(mrsRank).named('mrs_cs_n');
-    final lastMrs = mi.eq(mrsTotal - 1).named('last_mrs');
-    final lastZq = (ranks == 2 ? zr.eq(1) : Const(1)).named('last_zq');
+    final lastMrs = mux<Logic>(
+      single,
+      mi.eq(mrsTotal - 2),
+      mi.eq(mrsTotal - 1),
+    ).named('last_mrs');
+    final lastZq = (ranks == 2 ? zr.eq(1) | single : Const(1)).named('last_zq');
 
     Const s(Ddr3InitState x) => Const(x.index, width: stateWidth);
     final zero = cnt.eq(0);
@@ -305,7 +320,7 @@ class Ddr3Init extends Module {
                     weQ < 0,
                     bankQ < mrsBank,
                     addrQ < mrsValue,
-                    mi < mi + 1,
+                    mi < mux<Logic>(single, mi + 2, mi + 1),
                     cnt < mux<Logic>(lastMrs, waitMod, waitMrd),
                   ],
                   orElse: [...zqcl(zr), st < s(Ddr3InitState.zq), cnt < waitZq],

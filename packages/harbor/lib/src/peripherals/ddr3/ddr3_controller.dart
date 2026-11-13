@@ -4,11 +4,13 @@ library;
 import 'package:rohd/rohd.dart';
 
 import '../../bus/port/memory_waist.dart';
+import 'ddr3_config.dart';
 import 'ddr3_dfi.dart';
 import 'ddr3_front.dart';
 import 'ddr3_init.dart';
 import 'ddr3_jedec.dart';
 import 'ddr3_scheduler.dart';
+import 'ddr3_spd_reader.dart';
 import 'ddr3_timers.dart';
 
 /// The controller side of a [Ddr3Dfi], with memory slave waists in front.
@@ -24,6 +26,20 @@ import 'ddr3_timers.dart';
 /// scheduler drains writes), `urgent` (a request is past `age_cap`), and the
 /// sticky `sched_err` with its causes in `sched_err_cause`: the
 /// [Ddr3SchedErr] bits, then a burst address past the size in the top bit.
+/// With [spd] given, a [Ddr3SpdReader] runs after reset, reads the module SPD
+/// over the I2C lines and loads the timers and the geometry before `start`
+/// takes effect. `start` waits for `spd_done`. `spd_status` holds a
+/// [Ddr3SpdStatus]. A failure keeps the preset and the controller starts,
+/// unless [spdRequired] is set: then `start` stays low and `load_err` goes
+/// high. SPD byte 63 bit 0 replaces `mirror` once the SPD loaded. The ports
+/// are `i2c_scl_in`, `i2c_sda_in`, `i2c_scl_oe` and `i2c_sda_oe` (open drain,
+/// high pulls low), `mux_reset_n`, `spd_done` and `spd_status`. [load] and
+/// [spd] exclude each other.
+///
+/// `load_err` sets when a load comes after `start`, a load names a missing
+/// field or a value outside its range, `start` comes while `geo_ok` is low,
+/// or [spdRequired] holds a failed SPD. Only `reset` clears it.
+///
 /// `geo_ok` is low while the geometry size is past its capacity, and then
 /// `start` does nothing. `load_err` is the sticky error of the timer and
 /// geometry load port (`load`, `load_index`, `load_value`), which is there
@@ -33,6 +49,16 @@ import 'ddr3_timers.dart';
 class Ddr3Controller extends Module {
   final Ddr3DfiConfig dfiConfig;
   final Ddr3Geometry geometry;
+
+  /// Where the SPD sits, or null for a build with no SPD reader.
+  final Ddr3SpdSource? spd;
+
+  /// Controller clock in Hz, for the I2C timing. Needed with [spd].
+  final int? spdClockHz;
+
+  /// A failed SPD read holds `start` low.
+  final bool spdRequired;
+  final bool extendedTemp;
 
   late final Ddr3Timers timers;
   late final Ddr3Init init;
@@ -62,6 +88,12 @@ class Ddr3Controller extends Module {
     Logic? load,
     Logic? loadIndex,
     Logic? loadValue,
+    this.spd,
+    this.spdClockHz,
+    Logic? sclIn,
+    Logic? sdaIn,
+    this.spdRequired = false,
+    this.extendedTemp = false,
     super.name = 'ddr3_controller',
   }) : dfiConfig = dfi.config,
        super(
@@ -70,7 +102,9 @@ class Ddr3Controller extends Module {
              '_${waists.first.config}_${geometry.tag}'
              '_t${tCkPs}_f${fastInit ? 1 : 0}_n${rttNom.bits}'
              '_r${rttWr.bits}_d${drive.bits}_${sched.tag}_${frontConfig.tag}'
-             '_p${Ddr3Timers.presetTag(preset)}${load == null ? '' : '_ld'}',
+             '_p${Ddr3Timers.presetTag(preset)}${load == null ? '' : '_ld'}'
+             '${spd == null ? '' : '_spd${spd.i2cAddr}_${spd.muxAddr}_${spd.muxChannel}_c${spdClockHz}_q${spdRequired ? 1 : 0}'}'
+             '_e${extendedTemp ? 1 : 0}',
        ) {
     final c = dfi.config;
     clk = addInput('clk', clk);
@@ -81,6 +115,12 @@ class Ddr3Controller extends Module {
     if ((load == null) != (loadIndex == null) ||
         (load == null) != (loadValue == null)) {
       throw ArgumentError('give load, loadIndex and loadValue together');
+    }
+    if (spd != null && (load != null || spdClockHz == null)) {
+      throw ArgumentError('spd needs spdClockHz and no load port');
+    }
+    if (spd != null && (sclIn == null || sdaIn == null)) {
+      throw ArgumentError('spd needs sclIn and sdaIn');
     }
     if (load != null) {
       load = addInput('load', load);
@@ -113,19 +153,58 @@ class Ddr3Controller extends Module {
         ),
     ];
 
+    final maxGeometry = Ddr3Geometry(
+      colWidth: c.colWidth,
+      rowWidth: c.rowWidth,
+      ranks: c.ranks,
+      sizeMb: (c.dataWidth << Ddr3AddressMap(c).burstAddrBits) >> 20,
+    );
+    final baseBits = c.bankWidth + (c.dataWidth ~/ 8).bitLength - 1;
+    var startEff = start;
+    var mirrorEff = mirror;
+    Ddr3SpdReader? reader;
+    Logic? spdFailed;
+    if (spd != null) {
+      reader = Ddr3SpdReader(
+        clk,
+        reset,
+        sclIn: addInput('i2c_scl_in', sclIn!),
+        sdaIn: addInput('i2c_sda_in', sdaIn!),
+        source: spd!,
+        clockHz: spdClockHz!,
+        tCkPs: tCkPs,
+        dataWidth: c.dataWidth,
+        maxGeometry: maxGeometry,
+        baseBits: baseBits,
+        extendedTemp: extendedTemp,
+      );
+      final ok = reader.status.eq(0);
+      final good = (reader.done & ok).named('spd_loaded');
+      spdFailed = (reader.done & ~ok & Const(spdRequired ? 1 : 0)).named(
+        'spd_required_failed',
+      );
+      startEff = (start & reader.done & ~spdFailed).named('start_spd');
+      mirrorEff = mux<Logic>(good, reader.mirror, mirror).named('mirror_spd');
+      load = reader.load;
+      loadIndex = reader.loadIndex;
+      loadValue = reader.loadValue;
+      addOutput('i2c_scl_oe') <= reader.sclOe;
+      addOutput('i2c_sda_oe') <= reader.sdaOe;
+      addOutput('spd_done') <= reader.done;
+      addOutput('spd_status', width: Ddr3SpdReader.statusWidth) <=
+          reader.status;
+      if (spd!.muxResetPin != null) {
+        addOutput('mux_reset_n') <= reader.muxResetN;
+      }
+    }
     timers = Ddr3Timers(
       clk,
       reset,
       preset: preset,
       geometry: geometry,
-      maxGeometry: Ddr3Geometry(
-        colWidth: c.colWidth,
-        rowWidth: c.rowWidth,
-        ranks: c.ranks,
-        sizeMb: (c.dataWidth << Ddr3AddressMap(c).burstAddrBits) >> 20,
-      ),
-      baseBits: c.bankWidth + (c.dataWidth ~/ 8).bitLength - 1,
-      start: load == null ? null : start,
+      maxGeometry: maxGeometry,
+      baseBits: baseBits,
+      start: load == null ? null : startEff,
       load: load,
       loadIndex: loadIndex,
       loadValue: loadValue,
@@ -134,8 +213,9 @@ class Ddr3Controller extends Module {
     init = Ddr3Init(
       clk,
       reset,
-      start: start & timers.geoOk,
+      start: startEff & timers.geoOk,
       phyReady: d.initComplete,
+      geoRanks: timers.geo(Ddr3GeomField.ranks),
       timers: timers,
       dfi: c,
       tCkPs: tCkPs,
@@ -143,6 +223,7 @@ class Ddr3Controller extends Module {
       drive: drive,
       rttNom: rttNom,
       rttWr: rttWr,
+      extendedTemp: extendedTemp,
     );
 
     final tagW = Ddr3Front.tagWidthFor(ws.length, frontConfig);
@@ -192,6 +273,7 @@ class Ddr3Controller extends Module {
       rddataValid: d.rddataValid,
       ctrlupdAck: d.ctrlupdAck,
       phyupdReq: d.phyupdReq,
+      geoRanks: timers.geo(Ddr3GeomField.ranks),
       dfi: c,
       tagWidth: tagW,
       sched: sched.resolved(
@@ -231,7 +313,7 @@ class Ddr3Controller extends Module {
         s.output('address'),
         phase0(init.address, Const(0, width: c.addressWidth)),
       ),
-      mirror: mirror,
+      mirror: mirrorEff,
       config: c,
     );
     d.resetN <= init.resetN;
@@ -280,7 +362,8 @@ class Ddr3Controller extends Module {
     addOutput('init_done') <= init.done;
     addOutput('init_failed') <= init.failed;
     addOutput('geo_ok') <= timers.geoOk;
-    addOutput('load_err') <= timers.loadErr;
+    addOutput('load_err') <=
+        (spdFailed == null ? timers.loadErr : timers.loadErr | spdFailed);
     addOutput('refresh_debt', width: s.refreshDebt.width) <= s.refreshDebt;
     addOutput('queue_count', width: s.queueCount.width) <= s.queueCount;
     addOutput('sched_err_cause', width: errWidth) <= cause;

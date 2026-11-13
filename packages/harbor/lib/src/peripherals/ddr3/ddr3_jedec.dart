@@ -155,19 +155,27 @@ const List<(int, int)> _clBands = [
   (938, 14),
 ];
 
+/// The tCK band that holds [tCkPs] as its low end in ps and the highest CL
+/// of the band, or null when [tCkPs] is outside the bands.
+(int, int)? ddr3ClBand(int tCkPs) {
+  if (tCkPs > ddr3TckMax) return null;
+  for (final band in _clBands) {
+    if (tCkPs >= band.$1) return band;
+  }
+  return null;
+}
+
 /// Lowest CL for [tCkPs] that meets [tAaPs] at the low end of the tCK band
 /// holding [tCkPs]. When [allowed] is given, only those CL values count. Returns
 /// null when [tCkPs] is outside the bands or no CL fits the band.
 int? ddr3LowestLegalCl(int tCkPs, int tAaPs, [Iterable<int>? allowed]) {
-  if (tCkPs > ddr3TckMax) return null;
-  for (final (low, maxCl) in _clBands) {
-    if (tCkPs < low) continue;
-    final need = _ceilDiv(tAaPs, low);
-    for (var cl = need < 5 ? 5 : need; cl <= maxCl; cl++) {
-      if (allowed != null && !allowed.contains(cl)) continue;
-      return cl;
-    }
-    return null;
+  final band = ddr3ClBand(tCkPs);
+  if (band == null) return null;
+  final (low, maxCl) = band;
+  final need = _ceilDiv(tAaPs, low);
+  for (var cl = need < 5 ? 5 : need; cl <= maxCl; cl++) {
+    if (allowed != null && !allowed.contains(cl)) continue;
+    return cl;
   }
   return null;
 }

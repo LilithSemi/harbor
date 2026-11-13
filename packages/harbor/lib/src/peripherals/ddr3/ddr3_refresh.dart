@@ -15,6 +15,9 @@ import 'ddr3_bank_machine.dart';
 ///
 /// Every [zqPeriod] cycles each rank owes a ZQCS, `zq_want`, until its
 /// `zq_done` pulse. A [zqPeriod] of 0 asks for no ZQCS.
+///
+/// A rank with its `rank_en` bit low owes nothing: its debt stays 0 and it
+/// asks for no ZQCS. With no `rank_en` input every rank is on.
 class Ddr3Refresh extends Module {
   final int ranks;
   final int ratio;
@@ -35,6 +38,7 @@ class Ddr3Refresh extends Module {
     required Logic tRefi,
     required Logic refDone,
     required Logic zqDone,
+    Logic? rankEn,
     required this.ranks,
     required this.ratio,
     this.postponeMax = 8,
@@ -42,7 +46,8 @@ class Ddr3Refresh extends Module {
     super.name = 'ddr3_refresh',
   }) : super(
          definitionName:
-             'Ddr3Refresh_r${ranks}_x${ratio}_p${postponeMax}_z$zqPeriod',
+             'Ddr3Refresh_r${ranks}_x${ratio}_p${postponeMax}_z$zqPeriod'
+             '${rankEn == null ? '' : '_en'}',
        ) {
     if (postponeMax < 1 || postponeMax > 8) {
       throw ArgumentError.value(postponeMax, 'postponeMax', 'not 1 to 8');
@@ -53,6 +58,9 @@ class Ddr3Refresh extends Module {
     tRefi = addInput('t_refi', tRefi, width: tRefi.width);
     refDone = addInput('ref_done', refDone, width: ranks);
     zqDone = addInput('zq_done', zqDone, width: ranks);
+    final en = rankEn == null
+        ? Const((1 << ranks) - 1, width: ranks)
+        : addInput('rank_en', rankEn, width: ranks);
 
     final shift = ratio == 8 ? 3 : 2;
     final period = (tRefi >>> shift).named('refi_cycles');
@@ -83,16 +91,11 @@ class Ddr3Refresh extends Module {
               zt < mux<Logic>(zqWrap, Const(0, width: zw), zt + 1),
             ],
           ),
-          zq <
-              mux<Logic>(
-                zqWrap,
-                Const((1 << ranks) - 1, width: ranks),
-                zq & ~zqDone,
-              ),
+          zq < mux<Logic>(zqWrap, en, zq & ~zqDone) & en,
           for (var r = 0; r < ranks; r++)
             debts[r] <
                 debts[r] +
-                    (wrap & debts[r].lt(15)).zeroExtend(dw) -
+                    (wrap & en[r] & debts[r].lt(15)).zeroExtend(dw) -
                     (refDone[r] & debts[r].gt(0)).zeroExtend(dw),
         ],
       ),

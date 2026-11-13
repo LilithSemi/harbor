@@ -27,6 +27,7 @@ import 'package:rohd_bridge/rohd_bridge.dart';
 import 'ddr3_device_core.dart';
 import 'ddr3_dfi_bench.dart';
 import 'ddr3_waist_driver.dart';
+import 'i2c_spd_model.dart';
 
 /// One bench setup.
 class Ddr3CoreSetup {
@@ -65,6 +66,18 @@ class Ddr3CoreSetup {
   /// DFI cycles from `dfi_phyupd_req` to the latest `dfi_phyupd_ack`.
   final int tPhyupdResp;
 
+  /// SPD image of the module on the I2C bus. When set, the controller reads
+  /// it at [spdClockHz] before init. Null builds no SPD reader.
+  final List<int>? spdImage;
+  final int spdClockHz;
+  final bool spdRequired;
+  final I2cSpdMode spdMode;
+
+  /// Timings and geometry the device model uses when the SPD loads values
+  /// other than the build ones. Null uses the build values.
+  final Ddr3Timings? deviceTimings;
+  final int? deviceRanks;
+
   const Ddr3CoreSetup(
     this.name, {
     required this.config,
@@ -89,6 +102,12 @@ class Ddr3CoreSetup {
     this.device,
     this.geoLoad,
     this.tPhyupdResp = 256,
+    this.spdImage,
+    this.spdClockHz = 200000,
+    this.spdRequired = false,
+    this.spdMode = I2cSpdMode.good,
+    this.deviceTimings,
+    this.deviceRanks,
   });
 
   int get size =>
@@ -143,6 +162,10 @@ class Ddr3CoreTop extends BridgeModule {
     }
     final clk = input('clk');
     final reset = input('reset');
+    if (t.spdImage != null) {
+      createPort('scl_pull', PortDirection.input);
+      createPort('sda_pull', PortDirection.input);
+    }
     final cfg = t.waist;
     final excl = t.exclusive
         ? HarborAxi4Exclusive([(0, 1 << cfg.idWidth)], granuleBytes: 16)
@@ -205,6 +228,8 @@ class Ddr3CoreTop extends BridgeModule {
         inputTags: {PairDirection.fromProvider},
         outputTags: {PairDirection.fromConsumer},
       );
+    final busScl = Logic(name: 'bus_scl');
+    final busSda = Logic(name: 'bus_sda');
     ctrl = Ddr3Controller(
       clk,
       reset,
@@ -224,7 +249,21 @@ class Ddr3CoreTop extends BridgeModule {
       load: t.geoLoad == null ? null : input('load'),
       loadIndex: t.geoLoad == null ? null : input('load_index'),
       loadValue: t.geoLoad == null ? null : input('load_value'),
+      spd: t.spdImage == null ? null : t.config.spd,
+      spdClockHz: t.spdClockHz,
+      spdRequired: t.spdRequired,
+      sclIn: t.spdImage == null ? null : busScl,
+      sdaIn: t.spdImage == null ? null : busSda,
     );
+    if (t.spdImage != null) {
+      busScl <= ~(ctrl.output('i2c_scl_oe') | input('scl_pull'));
+      busSda <= ~(ctrl.output('i2c_sda_oe') | input('sda_pull'));
+      for (final n in ['spd_done', 'spd_status', 'mux_reset_n']) {
+        addOutput(n, width: ctrl.output(n).width) <= ctrl.output(n);
+      }
+      addOutput('bus_scl') <= busScl;
+      addOutput('bus_sda') <= busSda;
+    }
     for (final n in [
       'init_done',
       'init_failed',
@@ -252,6 +291,9 @@ class Ddr3CoreRun {
   final List<String> errors = [];
   late final List<WaistRequester> req;
 
+  /// The I2C bus model, when the setup has an SPD image.
+  I2cSpdModel? spdModel;
+
   /// Reference memory by bus word, 0 by default like the device.
   final Map<int, int> golden = {};
 
@@ -276,6 +318,7 @@ class Ddr3CoreRun {
     double idle = 0.1,
     double stall = 0.3,
     bool waitInit = true,
+    int initLimit = 20000,
   }) async {
     final dfi = Ddr3Dfi(t.dfi);
     final top = Ddr3CoreTop(t, dfi);
@@ -283,8 +326,8 @@ class Ddr3CoreRun {
     final s = Sim(top, clk: clk);
     final device = Ddr3DeviceCore(
       t.device ?? Ddr3DeviceGeometry.fromConfig(t.config),
-      t.timings,
-      ranks: t.config.ranks,
+      t.deviceTimings ?? t.timings,
+      ranks: t.deviceRanks ?? t.config.ranks,
       powerUpResetCycles: 64,
       resetToCkeCycles: 64,
       sharedZq: true,
@@ -298,6 +341,23 @@ class Ddr3CoreRun {
       phyupdToggle: t.phyupdToggle,
     );
     final run = Ddr3CoreRun._(t, s, bench, device, Random(seed));
+    if (t.spdImage != null) {
+      final spd = t.config.spd!;
+      final model = I2cSpdModel(
+        scl: top.output('bus_scl'),
+        sda: top.output('bus_sda'),
+        muxResetN: top.output('mux_reset_n'),
+        image: t.spdImage!,
+        muxAddr: spd.muxAddr!,
+        spdAddr: spd.i2cAddr,
+        muxChannel: spd.muxChannel!,
+        mode: t.spdMode,
+        nsPerUnit: 1000000000 ~/ t.spdClockHz ~/ 10,
+      );
+      top.input('sda_pull').srcConnection! <= model.sdaLow;
+      top.input('scl_pull').srcConnection! <= model.sclLow;
+      run.spdModel = model;
+    }
     run.req = [
       for (var k = 0; k < t.readChannels; k++)
         WaistRequester(
@@ -332,7 +392,7 @@ class Ddr3CoreRun {
     await s.start();
     Simulator.setMaxSimTime(1 << 40);
     if (!waitInit) return run;
-    await waitUntil(s, () => run.high('init_done'), limit: 20000);
+    await waitUntil(s, () => run.high('init_done'), limit: initLimit);
     run.initCycle = bench.cycle;
     return run;
   }

@@ -39,8 +39,16 @@ class Ddr3SpdSource {
   /// Mux channel that carries the SPD bus, null when there is no mux.
   final int? muxChannel;
 
-  const Ddr3SpdSource({required this.i2cAddr, this.muxAddr, this.muxChannel})
-    : assert((muxAddr == null) == (muxChannel == null));
+  /// FPGA pin of the active low mux reset, or null when the board has none.
+  /// The SPD reader drives it low and then high before the first transfer.
+  final String? muxResetPin;
+
+  const Ddr3SpdSource({
+    required this.i2cAddr,
+    this.muxAddr,
+    this.muxChannel,
+    this.muxResetPin,
+  }) : assert((muxAddr == null) == (muxChannel == null));
 }
 
 /// SDRAM memory configuration.
@@ -202,7 +210,8 @@ class HarborDdrConfig with HarborPrettyString {
   /// module uses 8 Gb x8 devices: 64K rows, 2K columns (A[11, 9:0]) and 8
   /// banks (Micron 8Gb DDR3L Table 2), so density is [DdrDensity.gb8]. [size]
   /// is the fitted module. The SPD is at 0x50 behind the PCA9548 at 0x74,
-  /// channel 6 (UG810 v1.9 Figure 1-22 and the I2C devices table).
+  /// channel 6 (UG810 v1.9 Figure 1-22 and the I2C devices table). The mux
+  /// reset IIC_MUX_RESET_B is on pin P23 (UG810, I2C Bus Switch).
   /// The module is MT8JTF12864HZ-1G6G1 (UG810 v1.9, J1): -1G6 is DDR3-1600,
   /// the 1600K bin, with x8 parts.
   const HarborDdrConfig.kc705()
@@ -220,7 +229,12 @@ class HarborDdrConfig with HarborPrettyString {
         casLatency: 6,
         density: DdrDensity.gb8,
         dmRemapping: null,
-        spd: const Ddr3SpdSource(i2cAddr: 0x50, muxAddr: 0x74, muxChannel: 6),
+        spd: const Ddr3SpdSource(
+          i2cAddr: 0x50,
+          muxAddr: 0x74,
+          muxChannel: 6,
+          muxResetPin: 'P23',
+        ),
       );
 
   /// Build-time timings of the parts at [tCkPs].

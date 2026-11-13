@@ -64,8 +64,11 @@ enum _State { idle, addr, addrAck, rx, rxAck, tx, txAck }
 enum _Target { none, mux, spd }
 
 /// Open drain: the bench resolves `sda` as the wired-AND of the master and
-/// [sdaLow], for example `sda <= ~(masterSdaLow | model.sdaLow)`. The model
-/// does not stretch SCL. A violation goes to [Simulator.throwException], so
+/// [sdaLow], for example `sda <= ~(masterSdaLow | model.sdaLow)`, and `scl`
+/// the same way with [sclLow]. With [stretchNs] above 0 the model holds SCL
+/// low for that long after each falling edge inside a transfer. With
+/// [stuckPulses] above 0 it holds SDA low from the start until that many SCL
+/// pulses have gone by. A violation goes to [Simulator.throwException], so
 /// [Simulator.run] throws it when the tick ends.
 class I2cSpdModel {
   final Logic scl;
@@ -86,13 +89,23 @@ class I2cSpdModel {
   /// Length of one simulation time unit in ns.
   final int nsPerUnit;
 
+  /// Time the model holds SCL low after a falling edge in a transfer, in ns.
+  final int stretchNs;
+
+  /// SCL pulses a stuck SDA needs before it lets go.
+  final int stuckPulses;
+
   /// Every violation seen.
   final List<I2cTimingViolation> violations = [];
 
   /// High pulls SDA low.
   final Logic sdaLow = Logic(name: 'spd_model_sda_low');
 
+  /// High pulls SCL low.
+  final Logic sclLow = Logic(name: 'spd_model_scl_low');
+
   final List<int> _image;
+  int _stuckLeft;
   int _control = 0;
   int? _pendingControl;
   int _ptr = 0;
@@ -127,12 +140,16 @@ class I2cSpdModel {
     this.mode = I2cSpdMode.good,
     this.speed = I2cSpeed.standard,
     this.nsPerUnit = 1,
-  }) : _image = List<int>.generate(
+    this.stretchNs = 0,
+    this.stuckPulses = 0,
+  }) : _stuckLeft = stuckPulses,
+       _image = List<int>.generate(
          256,
          (i) => i < image.length ? image[i] & 0xFF : 0xFF,
        ) {
     if (mode == I2cSpdMode.badCrc) _image[126] ^= 0xFF;
-    sdaLow.put(0);
+    sdaLow.put(stuckPulses > 0 ? 1 : 0);
+    sclLow.put(0);
     scl.glitch.listen(_onScl);
     sda.glitch.listen(_onSda);
     muxResetN?.glitch.listen((_) {
@@ -148,7 +165,7 @@ class I2cSpdModel {
 
   bool get _inReset {
     final r = muxResetN;
-    return r != null && r.value.toBool() != true;
+    return r != null && r.value != LogicValue.one;
   }
 
   static int? _bit(LogicValue v) => v.isValid ? v.toInt() : null;
@@ -171,6 +188,13 @@ class I2cSpdModel {
     _selfDrive = true;
     sdaLow.put(low ? 1 : 0);
     _selfDrive = false;
+  }
+
+  void _stretch() {
+    Simulator.injectAction(() => sclLow.put(1));
+    // One unit past a clock edge, so the release never lands on an edge.
+    final end = Simulator.time + (stretchNs + nsPerUnit - 1) ~/ nsPerUnit + 1;
+    Simulator.registerAction(end, () => sclLow.put(0));
   }
 
   void _idle() {
@@ -236,7 +260,9 @@ class I2cSpdModel {
       if (_startInHigh) _min('tHD;STA', _start, speed.tHdSta);
       _startInHigh = false;
       _sclFall = _now;
+      if (_stuckLeft > 0 && --_stuckLeft == 0) _drive(false);
       _fall();
+      if (stretchNs > 0 && _state != _State.idle) _stretch();
     }
   }
 
