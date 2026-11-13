@@ -685,7 +685,9 @@ class Ddr3Scheduler extends Module {
     // request waits for maintenance.
     final rw2 = c.tPhyupdResp.bitLength;
     final phyWait = Logic(name: 'phyupd_wait', width: rw2);
-    final phyLate = phyWait.eq(Const(c.tPhyupdResp - 1, width: rw2));
+    final phyFull = phyWait.eq(Const(c.tPhyupdResp, width: rw2));
+    // No ack after tPhyupdResp cycles.
+    final phyLate = (phyFull & ~isU(_Upd.phyAck)).named('phyupd_late');
     // A PHY update waits while a refresh is forced or a rank is in
     // maintenance, so a PHY that keeps asking cannot hold refresh off.
     final maintFree =
@@ -903,7 +905,7 @@ class Ddr3Scheduler extends Module {
             ~phyupdReq | phyIgnore | isU(_Upd.phyAck),
             then: [phyWait < 0],
             orElse: [
-              If(~phyLate, then: [phyWait < phyWait + 1]),
+              If(~phyFull, then: [phyWait < phyWait + 1]),
             ],
           ),
           for (var i = 0; i < nb; i++)

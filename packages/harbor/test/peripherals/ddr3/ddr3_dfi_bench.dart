@@ -221,6 +221,9 @@ class Ddr3DfiDeviceBench {
   int _phyupdReqAt = 0;
   int? _phyupdAckAt;
 
+  /// Cycles from the last `dfi_phyupd_req` to its `dfi_phyupd_ack`.
+  int? phyupdAckDelay;
+
   Ddr3DfiDeviceBench(
     Logic clk,
     this.dfi,
@@ -493,7 +496,10 @@ class Ddr3DfiDeviceBench {
     }
     if (_phyupdReq) {
       if (ack) {
-        _phyupdAckAt ??= _cycle;
+        if (_phyupdAckAt == null) {
+          _phyupdAckAt = _cycle;
+          phyupdAckDelay = _cycle - _phyupdReqAt;
+        }
         if (_cycle - _phyupdAckAt! >= phyupdCycles && !phyupdStuck) {
           _phyupdReq = false;
         }
@@ -501,7 +507,7 @@ class Ddr3DfiDeviceBench {
         // A stuck request is never answered on time, and that is fine.
       } else if (_phyupdAckAt != null) {
         _err(s, 'dfi_phyupd_ack low before dfi_phyupd_req');
-      } else if (_cycle - _phyupdReqAt > c.tPhyupdResp) {
+      } else if (_cycle - _phyupdReqAt >= c.tPhyupdResp) {
         _err(s, 'no dfi_phyupd_ack in ${c.tPhyupdResp} cycles');
       }
     } else if (ack &&
