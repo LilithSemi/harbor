@@ -24,6 +24,7 @@ class _InitTop extends Module {
     Logic loadIndex,
     Logic loadValue,
     Ddr3Dfi dfi, {
+    Logic? hold,
     required Ddr3Clocks preset,
     required int tCkPs,
     required bool fastInit,
@@ -38,6 +39,7 @@ class _InitTop extends Module {
     load = addInput('load', load);
     loadIndex = addInput('load_index', loadIndex, width: loadIndex.width);
     loadValue = addInput('load_value', loadValue, width: loadValue.width);
+    if (hold != null) hold = addInput('hold', hold);
     final d = dfi.clone()
       ..connectIO(
         this,
@@ -60,6 +62,7 @@ class _InitTop extends Module {
       reset,
       start: start,
       phyReady: d.initComplete,
+      hold: hold,
       timers: timers,
       dfi: c,
       tCkPs: tCkPs,
@@ -221,6 +224,8 @@ class _Mrs {
 Future<(_Mrs, int, int)> _sweep(
   Map<Ddr3TimerField, int> loads, {
   bool hot = false,
+  Ddr3Clocks? preset,
+  int loadErr = 0,
 }) async {
   const p = HarborDdrConfig.ax7203();
   final cfg = Ddr3DfiConfig.fromConfig(p);
@@ -241,7 +246,7 @@ Future<(_Mrs, int, int)> _sweep(
     index,
     value,
     dfi,
-    preset: p.timings.clocks(),
+    preset: preset ?? p.timings.clocks(),
     tCkPs: p.tCkPs,
     fastInit: true,
     extendedTemp: hot,
@@ -289,7 +294,7 @@ Future<(_Mrs, int, int)> _sweep(
   final code = init.failCode.value.toInt();
   Simulator.endSimulation();
   await run;
-  expect(err, 0, reason: 'load_err');
+  expect(err, loadErr, reason: 'load_err');
   return (seen, code, init.state.value.toInt());
 }
 
@@ -491,9 +496,7 @@ void main() {
 
     for (final (field, v, fail) in [
       (Ddr3TimerField.cl, 4, Ddr3InitFail.badCl),
-      (Ddr3TimerField.cl, 15, Ddr3InitFail.badCl),
       (Ddr3TimerField.cwl, 4, Ddr3InitFail.badCwl),
-      (Ddr3TimerField.cwl, 11, Ddr3InitFail.badCwl),
       (Ddr3TimerField.tWr, 17, Ddr3InitFail.badWr),
     ]) {
       test('${field.name} $v fails with ${fail.name}', () async {
@@ -503,6 +506,108 @@ void main() {
         expect(seen.mr, isEmpty);
       });
     }
+
+    // The timers refuse a value past the field maximum, so init keeps the
+    // preset and runs.
+    for (final (field, v) in [
+      (Ddr3TimerField.cl, 15),
+      (Ddr3TimerField.cwl, 11),
+    ]) {
+      test('${field.name} $v is refused by the timers', () async {
+        final (seen, code, _) = await _sweep({field: v}, loadErr: 1);
+        expect(code, 0);
+        expect(seen.mr[0], mr0(ax.cl, ax.tWr));
+        expect(seen.mr[2], encodeMr2(cwl: ax.cwl));
+      });
+    }
+
+    // Init checks its own bound on a preset, which has no load port.
+    for (final (name, fail) in [
+      ('cl 15', Ddr3InitFail.badCl),
+      ('cwl 11', Ddr3InitFail.badCwl),
+    ]) {
+      test('a preset with $name fails with ${fail.name}', () async {
+        final t = HarborDdrConfig.ax7203().timings;
+        final bad = name == 'cl 15'
+            ? t.copyWith(cl: 15).clocks()
+            : t.copyWith(cwl: 11).clocks();
+        final (seen, code, state) = await _sweep({}, preset: bad);
+        expect(code, fail.index);
+        expect(state, Ddr3InitState.failed.index);
+        expect(seen.mr, isEmpty);
+      });
+    }
+  });
+
+  group('hold', () {
+    // Counts the cycles with `start` low and `hold` high. The wait for start
+    // stops while hold is high, and times out after it.
+    Future<(int, int)> run(int holdCycles) async {
+      const p = HarborDdrConfig.ax7203();
+      final cfg = Ddr3DfiConfig.fromConfig(p);
+      final clk = SimpleClockGenerator(10).clk;
+      final reset = Logic(name: 'reset');
+      final hold = Logic(name: 'hold');
+      final index = Logic(name: 'index', width: Ddr3Timers.indexWidth);
+      final value = Logic(name: 'value', width: Ddr3Timers.valueWidth);
+      final dfi = Ddr3Dfi(cfg);
+      final top = _InitTop(
+        clk,
+        reset,
+        Logic(name: 'start'),
+        Logic(name: 'mirror'),
+        Logic(name: 'load'),
+        index,
+        value,
+        dfi,
+        hold: hold,
+        preset: p.timings.clocks(),
+        tCkPs: p.tCkPs,
+        fastInit: true,
+        readyTimeout: 100,
+      );
+      await top.build();
+      dfi.initComplete.inject(1);
+      reset.inject(1);
+      hold.inject(1);
+      for (final l in [
+        top.input('start'),
+        top.input('mirror'),
+        top.input('load'),
+      ]) {
+        l.srcConnection!.inject(0);
+      }
+      index.inject(0);
+      value.inject(0);
+      Simulator.registerAction(22, () => reset.put(0));
+      final sim = Simulator.run();
+      Simulator.setMaxSimTime(40000);
+      var heldFailed = false;
+      var failedAt = -1;
+      for (var i = 0; i < 1500; i++) {
+        await clk.nextPosedge;
+        if (i == holdCycles) hold.inject(0);
+        if (_high(top.init.failed)) {
+          if (i < holdCycles) heldFailed = true;
+          failedAt = i;
+          break;
+        }
+      }
+      Simulator.endSimulation();
+      await sim;
+      return (heldFailed ? 1 : 0, failedAt);
+    }
+
+    test('the wait for start does not time out while hold is high', () async {
+      final (heldFailed, failedAt) = await run(600);
+      expect(heldFailed, 0);
+      expect(failedAt, greaterThan(600));
+    });
+
+    test('the wait for start times out after hold goes low', () async {
+      final (_, failedAt) = await run(600);
+      expect(failedAt - 600, closeTo(100, 5));
+    });
   });
 
   test('definition names differ per parameter set', () {
