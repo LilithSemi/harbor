@@ -129,9 +129,8 @@ enum _Upd { idle, ctrlQuiet, ctrlReq, phyQuiet, phyAck }
 ///   no data and no read data is in flight.
 ///
 /// The command offers of the banks are flops, so a bank sits out the cycle
-/// after any grant to it. A row command is picked in one cycle and granted
-/// in the next. A CAS goes out the cycle after its pick and reaches its
-/// bank in that cycle, so one bank issues a CAS at most every third cycle.
+/// after any grant to it: one bank issues a CAS at most every other cycle.
+/// A row command is picked in one cycle and granted in the next.
 /// CAS also pauses for one cycle when the direction changes. A PHY update
 /// waits while a refresh is forced or a rank is in maintenance.
 ///
@@ -302,10 +301,6 @@ class Ddr3Scheduler extends Module {
     final enqFire = [for (var i = 0; i < nb; i++) Logic(name: 'enq_f$i')];
     // The row of the ACT the scheduler sends, registered with the row pick.
     final rowRowQ = Logic(name: 'row_row_q', width: c.rowWidth);
-    // The queue entry and direction of the CAS the scheduler sends.
-    final qiw = sched.queueDepth <= 2 ? 1 : (sched.queueDepth - 1).bitLength;
-    final casIdxQ = Logic(name: 'cas_qidx_q', width: qiw);
-    final casGrantW = Logic(name: 'cas_grant_w');
     final bm = <Ddr3BankMachine>[];
     for (var i = 0; i < nb; i++) {
       bm.add(
@@ -318,8 +313,6 @@ class Ddr3Scheduler extends Module {
           enqCol: enqCol,
           enqTag: enqTag,
           casGrant: casGrant[i],
-          casGrantIdx: casIdxQ,
-          casGrantWrite: casGrantW,
           actGrant: actGrant[i],
           actGrantRow: rowRowQ,
           preGrant: preGrant[i],
@@ -477,19 +470,13 @@ class Ddr3Scheduler extends Module {
     // A bank granted last cycle offers stale commands, so it sits out one
     // cycle. CAS offers also sit out the cycle after a direction change.
     final modeQ = Logic(name: 'mode_q');
-    final casGoQ = Logic(name: 'cas_go_q');
-    final casOhQ = [for (var i = 0; i < nb; i++) Logic(name: 'cas_oh_q$i')];
-    // A bank with a CAS picked last cycle gets the grant this cycle and is
-    // in no pick.
-    final casPend = [for (var i = 0; i < nb; i++) casGoQ & casOhQ[i]];
     final rowReq = [
       for (var i = 0; i < nb; i++)
         ((bm[i].actValid & actOk[i ~/ banks] & ~actPend[i ~/ banks]) |
                 bm[i].preValid) &
             ~mBlock[i ~/ banks] &
             ~lastG[i] &
-            ~pendBank[i] &
-            ~casPend[i],
+            ~pendBank[i],
     ];
     final urg = [for (final b in bm) b.urgent];
     final rowPtr = Logic(name: 'row_mask', width: nb);
@@ -504,7 +491,6 @@ class Ddr3Scheduler extends Module {
             ~mBlock[i ~/ banks] &
             ~lastG[i] &
             ~pendBank[i] &
-            ~casPend[i] &
             ~(mode ^ modeQ) &
             mux<Logic>(mode, wrOk[i ~/ banks], rdOk[i ~/ banks]),
     ];
@@ -525,7 +511,7 @@ class Ddr3Scheduler extends Module {
       actGrant[i] <= pendBank[i] & rowIsActQ;
       preGrant[i] <=
           (pendBank[i] & ~rowIsActQ) | (mGoQ & mPreaA & rankIs(mRankQ, r));
-      casGrant[i] <= casPend[i];
+      casGrant[i] <= casFree & casOh[i];
     }
 
     // Read tags in command order.
@@ -569,7 +555,6 @@ class Ddr3Scheduler extends Module {
     final rowAddr = Logic(name: 'row_addr', width: aw);
     final casV = Logic(name: 'cas_v');
     final casW = Logic(name: 'cas_w');
-    casGrantW <= casW;
     final casRankQ = Logic(name: 'cas_rank_q', width: rw);
     final casBankQ = Logic(name: 'cas_bank_q', width: bw);
     final casColQ = Logic(name: 'cas_col_q', width: colW);
@@ -608,19 +593,12 @@ class Ddr3Scheduler extends Module {
           CaseItem(s(_Maint.idle), [
             If(want, then: [mState[r] < s(_Maint.drain)]),
           ]),
-          // An ACT or CAS picked before the drain reaches its bank in the
-          // drain, so the rank waits for it. A pending PRE keeps its bank
-          // open until its grant, which holds the drain here in the same way.
+          // An ACT picked before the drain is granted in the drain, so the
+          // rank waits for it. A pending PRE keeps its bank open until its
+          // grant, which holds the drain here in the same way.
           CaseItem(s(_Maint.drain), [
             If(
-              quiet[r].eq(0) &
-                  ~actPend[r] &
-                  ~actPend[r] &
-                  ~any([
-                    for (var i = r * banks; i < (r + 1) * banks; i++)
-                      casPend[i],
-                  ]) &
-                  all(rankBanks.map((b) => b.preOk)),
+              quiet[r].eq(0) & ~actPend[r] & all(rankBanks.map((b) => b.preOk)),
               then: [
                 If(
                   ~any(rankBanks.map((b) => b.isOpen)) | (mine & mPreaA),
@@ -843,6 +821,8 @@ class Ddr3Scheduler extends Module {
       ]);
     }
 
+    final casGoQ = Logic(name: 'cas_go_q');
+    final casOhQ = [for (var i = 0; i < nb; i++) Logic(name: 'cas_oh_q$i')];
     // The round robin masks keep the banks above the last grant.
     Logic above(List<Logic> oh) {
       final g = oh.rconcat().zeroExtend(nb + 1);
@@ -938,7 +918,6 @@ class Ddr3Scheduler extends Module {
             rowOhQ[i] < rowOh[i],
             casOhQ[i] < casOh[i],
           ],
-          casIdxQ < ddr3AndOr(casOh, [for (final b in bm) b.casIdx]),
           If(rowGoQ, then: [rowPtr < above(rowOhQ)]),
           If(casGoQ, then: [casPtr < above(casOhQ)]),
           mGoLast < mGoQ,
