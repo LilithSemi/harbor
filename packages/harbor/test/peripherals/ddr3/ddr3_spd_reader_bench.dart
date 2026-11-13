@@ -187,7 +187,9 @@ Future<SpdRun> readSpd(
     stretchNs: stretchNs,
     stuckPulses: stuckPulses,
     stuckMain: stuckMain,
-    strict: !sclStuckHigh,
+    aborted: sclStuckHigh
+        ? () => top.reader.busErr.value == LogicValue.one
+        : null,
   );
   sdaPull <= model.sdaLow;
   sclPull <= model.sclLow;

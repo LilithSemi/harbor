@@ -265,7 +265,12 @@ class Ddr3CoreTop extends BridgeModule {
     if (t.spdImage != null) {
       busScl <= ~(ctrl.output('i2c_scl_oe') | input('scl_pull'));
       busSda <= ~(ctrl.output('i2c_sda_oe') | input('sda_pull'));
-      for (final n in ['spd_done', 'spd_status', 'mux_reset_n']) {
+      for (final n in [
+        'spd_done',
+        'spd_status',
+        'spd_bus_err',
+        'mux_reset_n',
+      ]) {
         addOutput(n, width: ctrl.output(n).width) <= ctrl.output(n);
       }
       addOutput('bus_scl') <= busScl;
@@ -359,7 +364,9 @@ class Ddr3CoreRun {
         spdAddr: spd.i2cAddr,
         muxChannel: spd.muxChannel!,
         mode: t.spdMode,
-        strict: !t.sclStuckHigh,
+        aborted: t.sclStuckHigh
+            ? () => top.output('spd_bus_err').value == LogicValue.one
+            : null,
         nsPerUnit: 1000000000 ~/ t.spdClockHz ~/ 10,
       );
       top.input('sda_pull').srcConnection! <= model.sdaLow;

@@ -232,6 +232,7 @@ class Ddr3Controller extends Module {
       addOutput('spd_done') <= reader.done;
       addOutput('spd_status', width: Ddr3SpdReader.statusWidth) <=
           reader.status;
+      addOutput('spd_bus_err') <= reader.busErr;
       if (spd!.muxResetPin != null) {
         addOutput('mux_reset_n') <= reader.muxResetN;
       }

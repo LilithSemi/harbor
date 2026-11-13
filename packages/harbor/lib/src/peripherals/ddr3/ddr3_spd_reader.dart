@@ -139,13 +139,17 @@ class Ddr3SpdReader extends Module {
   Logic get done => output('done');
   Logic get status => output('status');
 
+  /// High from a bus error until the next bus command.
+  Logic get busErr => output('bus_err');
+
   static int get statusWidth => (Ddr3SpdStatus.values.length - 1).bitLength;
 
   static int _ceilDiv(int a, int b) => (a + b - 1) ~/ b;
 
-  /// Cycles from reset to `done` in the worst case: every bus phase that
-  /// can wait for SCL waits for the whole stretch limit. A read never takes
-  /// longer, so a build can use it as a ceiling.
+  /// Cycles from reset to `done` with one stretch of the full limit in every
+  /// bus phase that can wait for SCL. A device that pulls SCL low again
+  /// inside one high phase can go past it. The controller uses it as a time
+  /// ceiling, so then init ends with `startTimeout` and nothing hangs.
   int get worstCaseCycles {
     final half = _ceilDiv(clockHz, 2 * busHz);
     final quarter = max(1, half ~/ 4);
@@ -954,6 +958,7 @@ class Ddr3SpdReader extends Module {
     addOutput('mirror') <= b63;
     addOutput('done') <= doneQ;
     addOutput('status', width: statusWidth) <= statusQ;
+    addOutput('bus_err') <= master.err;
   }
 
   static int _log2(int v) => v.bitLength - 1;

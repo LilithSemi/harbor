@@ -97,9 +97,10 @@ class I2cSpdModel {
   /// SCL pulses a stuck SDA needs before it lets go.
   final int stuckPulses;
 
-  /// False skips the time checks, for a test where the master aborts a
-  /// transfer on a bus fault.
-  final bool strict;
+  /// Tells that the master has aborted on a bus fault. A violation at or
+  /// after that time is dropped, for example the SDA release of an aborted
+  /// transfer. Null checks every time.
+  final bool Function()? aborted;
 
   /// The stuck SDA shows on the main bus from the start. Otherwise it shows
   /// only while the mux channel of the EEPROM is selected.
@@ -153,7 +154,7 @@ class I2cSpdModel {
     this.stretchNs = 0,
     this.stuckPulses = 0,
     this.stuckMain = false,
-    this.strict = true,
+    this.aborted,
   }) : _stuckLeft = stuckPulses,
        _image = List<int>.generate(
          256,
@@ -186,12 +187,24 @@ class I2cSpdModel {
 
   void _violate(String rule, String detail) {
     final v = I2cTimingViolation(rule, _now, detail);
-    violations.add(v);
-    Simulator.throwException(v, StackTrace.current);
+    void report() {
+      violations.add(v);
+      Simulator.throwException(v, StackTrace.current);
+    }
+
+    final gone = aborted;
+    if (gone == null) {
+      report();
+      return;
+    }
+    // The abort signal settles in the same timestamp, so ask after it.
+    Simulator.injectAction(() {
+      if (!gone()) report();
+    });
   }
 
   void _min(String rule, int? since, int need) {
-    if (since == null || !strict) return;
+    if (since == null) return;
     final got = _now - since;
     if (got < need) _violate(rule, '$got ns, need $need ns');
   }
