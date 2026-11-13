@@ -53,8 +53,11 @@ class Ddr3Controller extends Module {
   /// Where the SPD sits, or null for a build with no SPD reader.
   final Ddr3SpdSource? spd;
 
-  /// Controller clock in Hz, for the I2C timing. Needed with [spd].
-  final int? spdClockHz;
+  /// Simulation only: a controller clock in Hz for the I2C timing, below the
+  /// real one, so a test reads the SPD in few cycles. The bus runs faster
+  /// than 100 kHz on hardware with it. Null uses the real clock, the DFI
+  /// clock divided by the ratio.
+  final int? spdSimClockHz;
 
   /// A failed SPD read holds `start` low.
   final bool spdRequired;
@@ -89,7 +92,7 @@ class Ddr3Controller extends Module {
     Logic? loadIndex,
     Logic? loadValue,
     this.spd,
-    this.spdClockHz,
+    this.spdSimClockHz,
     Logic? sclIn,
     Logic? sdaIn,
     this.spdRequired = false,
@@ -103,7 +106,7 @@ class Ddr3Controller extends Module {
              '_t${tCkPs}_f${fastInit ? 1 : 0}_n${rttNom.bits}'
              '_r${rttWr.bits}_d${drive.bits}_${sched.tag}_${frontConfig.tag}'
              '_p${Ddr3Timers.presetTag(preset)}${load == null ? '' : '_ld'}'
-             '${spd == null ? '' : '_spd${spd.i2cAddr}_${spd.muxAddr}_${spd.muxChannel}_c${spdClockHz}_q${spdRequired ? 1 : 0}'}'
+             '${spd == null ? '' : '_spd${spd.i2cAddr}_${spd.muxAddr}_${spd.muxChannel}_c${spdSimClockHz}_p${spd.muxResetPin}_q${spdRequired ? 1 : 0}'}'
              '_e${extendedTemp ? 1 : 0}',
        ) {
     final c = dfi.config;
@@ -116,8 +119,17 @@ class Ddr3Controller extends Module {
         (load == null) != (loadValue == null)) {
       throw ArgumentError('give load, loadIndex and loadValue together');
     }
-    if (spd != null && (load != null || spdClockHz == null)) {
-      throw ArgumentError('spd needs spdClockHz and no load port');
+    if (spd != null && load != null) {
+      throw ArgumentError('spd and a load port exclude each other');
+    }
+    final spdClockHz = 1000000000000 ~/ (tCkPs * dfi.config.ratio);
+    if (spdSimClockHz != null &&
+        (spd == null || spdSimClockHz! < 1 || spdSimClockHz! > spdClockHz)) {
+      throw ArgumentError.value(
+        spdSimClockHz,
+        'spdSimClockHz',
+        'needs spd and a value up to $spdClockHz Hz',
+      );
     }
     if (spd != null && (sclIn == null || sdaIn == null)) {
       throw ArgumentError('spd needs sclIn and sdaIn');
@@ -171,7 +183,7 @@ class Ddr3Controller extends Module {
         sclIn: addInput('i2c_scl_in', sclIn!),
         sdaIn: addInput('i2c_sda_in', sdaIn!),
         source: spd!,
-        clockHz: spdClockHz!,
+        clockHz: spdSimClockHz ?? spdClockHz,
         tCkPs: tCkPs,
         dataWidth: c.dataWidth,
         maxGeometry: maxGeometry,
@@ -216,6 +228,7 @@ class Ddr3Controller extends Module {
       start: startEff & timers.geoOk,
       phyReady: d.initComplete,
       geoRanks: timers.geo(Ddr3GeomField.ranks),
+      hold: reader == null ? null : ~reader.done,
       timers: timers,
       dfi: c,
       tCkPs: tCkPs,

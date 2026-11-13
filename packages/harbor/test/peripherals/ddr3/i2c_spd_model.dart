@@ -16,13 +16,15 @@ enum I2cSpdMode {
   badCrc,
 }
 
-/// Minimum bus times in ns (UM10204 Table 10, PCA9548A data sheet).
+/// Minimum bus times in ns (UM10204 Table 10, PCA9548A data sheet). tHD;DAT
+/// is the 300 ns a slave needs internally (UM10204 note on Table 10), not the
+/// 0 ns of the table.
 enum I2cSpeed {
   /// 100 kHz.
-  standard(4700, 4000, 4700, 4000, 4000, 4700, 250, 0),
+  standard(4700, 4000, 4700, 4000, 4000, 4700, 250, 300),
 
   /// 400 kHz.
-  fast(1300, 600, 600, 600, 600, 1300, 100, 0);
+  fast(1300, 600, 600, 600, 600, 1300, 100, 300);
 
   const I2cSpeed(
     this.tLow,
@@ -95,6 +97,10 @@ class I2cSpdModel {
   /// SCL pulses a stuck SDA needs before it lets go.
   final int stuckPulses;
 
+  /// The stuck SDA shows on the main bus from the start. Otherwise it shows
+  /// only while the mux channel of the EEPROM is selected.
+  final bool stuckMain;
+
   /// Every violation seen.
   final List<I2cTimingViolation> violations = [];
 
@@ -142,13 +148,14 @@ class I2cSpdModel {
     this.nsPerUnit = 1,
     this.stretchNs = 0,
     this.stuckPulses = 0,
+    this.stuckMain = false,
   }) : _stuckLeft = stuckPulses,
        _image = List<int>.generate(
          256,
          (i) => i < image.length ? image[i] & 0xFF : 0xFF,
        ) {
     if (mode == I2cSpdMode.badCrc) _image[126] ^= 0xFF;
-    sdaLow.put(stuckPulses > 0 ? 1 : 0);
+    sdaLow.put(stuckPulses > 0 && stuckMain ? 1 : 0);
     sclLow.put(0);
     scl.glitch.listen(_onScl);
     sda.glitch.listen(_onSda);
@@ -189,6 +196,8 @@ class I2cSpdModel {
     sdaLow.put(low ? 1 : 0);
     _selfDrive = false;
   }
+
+  bool get _stuckShows => stuckMain || (_control >> muxChannel) & 1 == 1;
 
   void _stretch() {
     Simulator.injectAction(() => sclLow.put(1));
@@ -235,6 +244,10 @@ class I2cSpdModel {
       if (p != null && !_inReset) _control = p;
       _pendingControl = null;
       _idle();
+      if (_stuckLeft > 0 && _stuckShows) {
+        // One unit past the clock edge, like the stretch release.
+        Simulator.registerAction(Simulator.time + 1, () => _drive(true));
+      }
     }
   }
 
@@ -260,7 +273,7 @@ class I2cSpdModel {
       if (_startInHigh) _min('tHD;STA', _start, speed.tHdSta);
       _startInHigh = false;
       _sclFall = _now;
-      if (_stuckLeft > 0 && --_stuckLeft == 0) _drive(false);
+      if (_stuckLeft > 0 && _stuckShows && --_stuckLeft == 0) _drive(false);
       _fall();
       if (stretchNs > 0 && _state != _State.idle) _stretch();
     }

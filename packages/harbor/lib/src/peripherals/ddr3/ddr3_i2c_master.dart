@@ -28,6 +28,7 @@ enum _St {
   startA,
   startB,
   startC,
+  lead,
   bitC,
   bitA,
   bitB,
@@ -49,8 +50,10 @@ enum _St {
 /// Every bus phase lasts half a bus period, rounded up to whole cycles, so
 /// the bus runs at [busHz] or slower. SCL and SDA are open drain: `scl_oe`
 /// and `sda_oe` high pull the line low. The inputs go through two
-/// flip-flops. SCL changes before SDA, and SDA only changes while SCL is
-/// low, except for START and STOP.
+/// flip-flops. SCL changes before SDA. After the master pulls SCL low it
+/// waits until the synchronized SCL is low, and for a quarter phase, before
+/// it changes SDA, so a slave sees at least 300 ns of data hold at any clock
+/// rate (UM10204 Table 10 note).
 class Ddr3I2cMaster extends Module {
   final int clockHz;
   final int busHz;
@@ -108,6 +111,7 @@ class Ddr3I2cMaster extends Module {
     final clrN = Logic(name: 'clear_count', width: 4);
     final sh = Logic(name: 'shift', width: 8);
     final isRead = Logic(name: 'is_read');
+    final opQ = Logic(name: 'op_q', width: 3);
     final nackQ = Logic(name: 'nack_q');
     final sclOeQ = Logic(name: 'scl_oe_q');
     final sdaOeQ = Logic(name: 'sda_oe_q');
@@ -124,13 +128,18 @@ class Ddr3I2cMaster extends Module {
     Logic inSt(_St x) => st.eq(s(x));
     Const c(Ddr3I2cCmd x) => Const(x.index, width: 3);
     final halfLoad = Const(half - 1, width: tw);
+    final quarterLoad = Const((half ~/ 4 < 1 ? 1 : half ~/ 4) - 1, width: tw);
 
     // A phase counts while SCL is driven low, or while it is released and
     // the bus shows it high, so a stretch does not count.
     final counts = (sclOeQ | sclS).named('counts');
     final atEnd = (tmr.eq(0) & counts).named('phase_end');
     final waiting =
-        ~(inSt(_St.idle) | inSt(_St.fin) | inSt(_St.bitC) | inSt(_St.stopP));
+        ~(inSt(_St.idle) |
+            inSt(_St.fin) |
+            inSt(_St.lead) |
+            inSt(_St.bitC) |
+            inSt(_St.stopP));
     final stretching = (waiting & ~sclOeQ & ~sclS).named('stretching');
     final timeout = (stretching & str.gte(Const(limit, width: sw))).named(
       'stretch_timeout',
@@ -152,6 +161,7 @@ class Ddr3I2cMaster extends Module {
     ];
 
     final accept = (cmdValid & inSt(_St.idle)).named('accept');
+    List<Conditional> lead() => [st < s(_St.lead), tmr < quarterLoad];
     CaseItem wait(_St from, List<Conditional> then) =>
         CaseItem(s(from), [If(atEnd, then: then)]);
 
@@ -166,6 +176,7 @@ class Ddr3I2cMaster extends Module {
           clrN < 0,
           sh < 0,
           isRead < 0,
+          opQ < 0,
           nackQ < 0,
           sclOeQ < 0,
           sdaOeQ < 0,
@@ -196,13 +207,12 @@ class Ddr3I2cMaster extends Module {
                   isRead < cmd.eq(c(Ddr3I2cCmd.read)),
                   sh < txData,
                   cnt < 0,
+                  opQ < cmd,
                   Case(cmd, [
-                    CaseItem(c(Ddr3I2cCmd.start), [
-                      ...next(_St.startA, [sdaOeQ < 0]),
-                    ]),
-                    CaseItem(c(Ddr3I2cCmd.stop), [st < s(_St.stopP)]),
-                    CaseItem(c(Ddr3I2cCmd.write), [st < s(_St.bitC)]),
-                    CaseItem(c(Ddr3I2cCmd.read), [st < s(_St.bitC)]),
+                    CaseItem(c(Ddr3I2cCmd.start), lead()),
+                    CaseItem(c(Ddr3I2cCmd.stop), lead()),
+                    CaseItem(c(Ddr3I2cCmd.write), lead()),
+                    CaseItem(c(Ddr3I2cCmd.read), lead()),
                     CaseItem(c(Ddr3I2cCmd.clear), [
                       clrN < 0,
                       If(
@@ -218,6 +228,25 @@ class Ddr3I2cMaster extends Module {
             wait(_St.startA, next(_St.startB, [sclOeQ < 0])),
             wait(_St.startB, next(_St.startC, [sdaOeQ < 1])),
             wait(_St.startC, [sclOeQ < 1, st < s(_St.fin)]),
+            CaseItem(s(_St.lead), [
+              If(
+                tmr.eq(0) & (~sclOeQ | ~sclS),
+                then: [
+                  Case(opQ, [
+                    CaseItem(
+                      c(Ddr3I2cCmd.start),
+                      next(_St.startA, [sdaOeQ < 0]),
+                    ),
+                    CaseItem(c(Ddr3I2cCmd.stop), [st < s(_St.stopP)]),
+                    CaseItem(c(Ddr3I2cCmd.write), [st < s(_St.bitC)]),
+                    CaseItem(c(Ddr3I2cCmd.read), [st < s(_St.bitC)]),
+                  ]),
+                ],
+                orElse: [
+                  If(~tmr.eq(0), then: [tmr < tmr - 1]),
+                ],
+              ),
+            ]),
             CaseItem(s(_St.bitC), next(_St.bitA, [sdaOeQ < bitPull])),
             wait(_St.bitA, next(_St.bitB, [sclOeQ < 0])),
             wait(_St.bitB, [
@@ -233,7 +262,7 @@ class Ddr3I2cMaster extends Module {
                         mux<Logic>(isRead, sdaS, Const(0)),
                       ].concat(),
                   cnt < cnt + 1,
-                  st < s(_St.bitC),
+                  ...lead(),
                 ],
               ),
             ]),
@@ -245,7 +274,12 @@ class Ddr3I2cMaster extends Module {
             wait(_St.clrB, [
               If(
                 sdaS,
-                then: [sclOeQ < 1, sampQ < 1, st < s(_St.stopP)],
+                then: [
+                  sclOeQ < 1,
+                  sampQ < 1,
+                  opQ < c(Ddr3I2cCmd.stop),
+                  ...lead(),
+                ],
                 orElse: [
                   If(
                     clrN.eq(8),

@@ -25,6 +25,9 @@ enum Ddr3SpdStatus {
   /// The module is not DDR3, or the build cannot run it: the clock, the CL,
   /// the geometry or a timing outside its field.
   unsupported,
+
+  /// The read is not done. This is the value from reset until `done`.
+  busy,
 }
 
 enum _Rs {
@@ -76,7 +79,8 @@ class _Step {
 ///
 /// Sequence: `mux_reset_n` low for [releaseNs] and then high (PCA9548A
 /// reset), [releaseNs] more, a bus clear, the mux channel write when
-/// [source] has a mux, and one random read: address 0 written, then a
+/// [source] has a mux, a second bus clear (a device behind the channel can
+/// hold SDA low only once the channel is on), and one random read: address 0 written, then a
 /// repeated START and 128 sequential reads, a NACK on the last. One
 /// sequential read takes 131 bytes on the bus, byte reads would take about
 /// four times that.
@@ -110,8 +114,9 @@ class _Step {
 /// divisor (byte 9) must not be 0. The module needs 8 banks, a bus width of
 /// [dataWidth] and a geometry inside [maxGeometry].
 ///
-/// A failure loads nothing. `status` holds a [Ddr3SpdStatus] and `done` goes
-/// high when the loads are done or the failure is known.
+/// A failure loads nothing. `status` holds a [Ddr3SpdStatus]: [Ddr3SpdStatus.busy]
+/// from reset, then the result when `done` goes high. `done` goes high when
+/// the loads are done or the failure is known.
 class Ddr3SpdReader extends Module {
   final Ddr3SpdSource source;
   final int clockHz;
@@ -161,6 +166,24 @@ class Ddr3SpdReader extends Module {
              '_w${dataWidth}_${maxGeometry.tag}_e$baseBits'
              '_h${extendedTemp ? 1 : 0}_s${stretchTimeoutUs}_r$releaseNs',
        ) {
+    if ((source.muxAddr == null) != (source.muxChannel == null)) {
+      throw ArgumentError('muxAddr and muxChannel are both set or both null');
+    }
+    final channel = source.muxChannel;
+    if (channel != null && (channel < 0 || channel > 7)) {
+      throw ArgumentError.value(channel, 'muxChannel', 'not 0 to 7');
+    }
+    for (final (n, a) in [
+      ('i2cAddr', source.i2cAddr),
+      ('muxAddr', source.muxAddr),
+    ]) {
+      if (a != null && (a < 0 || a > 0x7F)) {
+        throw ArgumentError.value(a, n, 'not a 7 bit address');
+      }
+    }
+    if (busHz < 1 || busHz > 100000) {
+      throw ArgumentError.value(busHz, 'busHz', 'not 1 to 100000');
+    }
     if (tCkPs < 938 || tCkPs > ddr3TckMax) {
       throw ArgumentError.value(tCkPs, 'tCkPs', 'outside 938 to 3300 ps');
     }
@@ -216,6 +239,7 @@ class Ddr3SpdReader extends Module {
         _Step(Ddr3I2cCmd.write, source.muxAddr! << 1, true),
         _Step(Ddr3I2cCmd.write, 1 << source.muxChannel!, true),
         const _Step(Ddr3I2cCmd.stop),
+        const _Step(Ddr3I2cCmd.clear),
       ],
       const _Step(Ddr3I2cCmd.start),
       _Step(Ddr3I2cCmd.write, spdW, true),
@@ -238,7 +262,7 @@ class Ddr3SpdReader extends Module {
     final holdLoad = Const(holdCycles - 1, width: holdW);
     final muxQ = reg('mux_reset_q', 1);
     final doneQ = reg('done_q', 1);
-    final statusQ = reg('status_q', statusWidth);
+    final statusQ = reg('status_q', statusWidth, Ddr3SpdStatus.busy.index);
     final bi = reg('byte_index', 7);
     final crc = reg('crc', 16);
     final crcLo = reg('crc_lo', 8);
@@ -892,7 +916,12 @@ class Ddr3SpdReader extends Module {
                 then: [rs < st(_Rs.finish)],
               ),
             ]),
-            CaseItem(st(_Rs.finish), [loadQ < 0, doneQ < 1, rs < st(_Rs.end)]),
+            CaseItem(st(_Rs.finish), [
+              loadQ < 0,
+              statusQ < Const(Ddr3SpdStatus.ok.index, width: statusWidth),
+              doneQ < 1,
+              rs < st(_Rs.end),
+            ]),
           ]),
           If(byteIn, then: captures),
         ],

@@ -26,6 +26,9 @@ enum Ddr3InitFail { none, startTimeout, badCl, badCwl, badWr }
 ///    calibrate at the same time on a shared ZQ resistor (JESD79-3F 5.5.3).
 /// 6. `done`.
 ///
+/// With `hold` given and high, the wait for `start` does not count down, so
+/// a slow SPD read does not use up [readyTimeout].
+///
 /// With `geo_ranks` given and at 1 on a two rank build, rank 1 gets no MRS
 /// and no ZQCL.
 ///
@@ -81,6 +84,7 @@ class Ddr3Init extends Module {
     required Logic start,
     required Logic phyReady,
     Logic? geoRanks,
+    Logic? hold,
     required Ddr3Timers timers,
     required this.dfi,
     required this.tCkPs,
@@ -94,7 +98,7 @@ class Ddr3Init extends Module {
     super.name = 'ddr3_init',
   }) : super(
          definitionName:
-             'Ddr3Init_${dfi.tag}${geoRanks == null ? '' : '_g'}_t${tCkPs}_f${fastInit ? 1 : 0}'
+             'Ddr3Init_${dfi.tag}${geoRanks == null ? '' : '_g'}${hold == null ? '' : '_h'}_t${tCkPs}_f${fastInit ? 1 : 0}'
              '_b${burst.bits}_d${drive.bits}_n${rttNom.bits}'
              '_w${rttWr.bits}_e${extendedTemp ? 1 : 0}_o$readyTimeout',
        ) {
@@ -106,6 +110,7 @@ class Ddr3Init extends Module {
     reset = addInput('reset', reset);
     start = addInput('start', start);
     phyReady = addInput('phy_ready', phyReady);
+    final holdOff = hold == null ? Const(0) : addInput('hold', hold);
     final single = geoRanks == null || dfi.ranks != 2
         ? Const(0)
         : addInput(
@@ -294,13 +299,15 @@ class Ddr3Init extends Module {
                   failQ < 1,
                   codeQ < code,
                 ]),
-                ElseIf(zero, [
+                ElseIf(zero & ~holdOff, [
                   st < s(Ddr3InitState.failed),
                   failQ < 1,
                   codeQ <
                       Const(Ddr3InitFail.startTimeout.index, width: failWidth),
                 ]),
-                Else([dec()]),
+                Else([
+                  If(~holdOff, then: [dec()]),
+                ]),
               ]),
             ]),
             CaseItem(s(Ddr3InitState.release), [

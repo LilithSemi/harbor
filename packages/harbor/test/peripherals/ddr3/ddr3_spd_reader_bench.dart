@@ -131,6 +131,9 @@ class SpdRun {
   int? released;
   int? firstStart;
 
+  /// First valid `status` value after reset.
+  int? firstStatus;
+
   SpdRun(this.top, this.model, this.build);
 
   int get status => top.reader.status.value.toInt();
@@ -148,6 +151,7 @@ Future<SpdRun> readSpd(
   int muxAddr = 0x74,
   int stretchNs = 0,
   int stuckPulses = 0,
+  bool stuckMain = false,
   int maxCycles = 300000,
 }) async {
   final clk = SimpleClockGenerator(10).clk;
@@ -170,6 +174,7 @@ Future<SpdRun> readSpd(
     nsPerUnit: build.nsPerUnit,
     stretchNs: stretchNs,
     stuckPulses: stuckPulses,
+    stuckMain: stuckMain,
   );
   sdaPull <= model.sdaLow;
   sclPull <= model.sclLow;
@@ -185,17 +190,22 @@ Future<SpdRun> readSpd(
       run.firstStart ??= now();
     }
   });
+  top.reader.status.glitch.listen((e) {
+    if (e.newValue.isValid) run.firstStatus ??= e.newValue.toInt();
+  });
   reset.inject(1);
   Simulator.registerAction(22, () => reset.put(0));
   // A bus timing violation ends the simulation, so the loop must not be
   // the one the run waits for.
   Simulator.setMaxSimTime(10 * maxCycles + 20);
   final sim = Simulator.run();
+  var ended = false;
+  unawaited(Simulator.simulationEnded.then((_) => ended = true));
   unawaited(() async {
-    for (var i = 0; i < maxCycles && !run.done; i++) {
-      await clk.nextPosedge;
+    for (var i = 0; i < maxCycles && !run.done && !ended; i++) {
+      await Future.any([clk.nextPosedge, Simulator.simulationEnded]);
     }
-    await Simulator.endSimulation();
+    if (!ended) await Simulator.endSimulation();
   }());
   await sim;
   return run;

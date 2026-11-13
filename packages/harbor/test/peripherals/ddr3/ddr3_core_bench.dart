@@ -250,7 +250,7 @@ class Ddr3CoreTop extends BridgeModule {
       loadIndex: t.geoLoad == null ? null : input('load_index'),
       loadValue: t.geoLoad == null ? null : input('load_value'),
       spd: t.spdImage == null ? null : t.config.spd,
-      spdClockHz: t.spdClockHz,
+      spdSimClockHz: t.spdImage == null ? null : t.spdClockHz,
       spdRequired: t.spdRequired,
       sclIn: t.spdImage == null ? null : busScl,
       sdaIn: t.spdImage == null ? null : busSda,

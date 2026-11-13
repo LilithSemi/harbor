@@ -1,3 +1,4 @@
+import 'package:harbor/src/peripherals/ddr3/ddr3_spd_reader.dart';
 import 'package:harbor/src/peripherals/ddr3/ddr3_timers.dart';
 import 'package:rohd/rohd.dart';
 import 'package:test/test.dart';
@@ -13,6 +14,7 @@ void main() {
   group('a good module', () {
     test('the fitted module loads its timings and geometry', () async {
       final r = await readSpd(mt8jtf12864hz);
+      expect(r.firstStatus, Ddr3SpdStatus.busy.index);
       expect(r.status, 0);
       expect(r.model.violations, isEmpty);
       expectLoaded(
