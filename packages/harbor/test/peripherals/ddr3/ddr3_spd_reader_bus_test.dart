@@ -94,6 +94,18 @@ void main() {
       },
     );
 
+    test('SCL stuck high ends the read with status 1', () async {
+      final r = await readSpd(
+        mt8jtf12864hz,
+        sclStuckHigh: true,
+        maxCycles: 100000,
+      );
+      expect(r.done, isTrue);
+      expect(r.status, 1);
+      expect(r.cycles, lessThan(r.top.reader.worstCaseCycles));
+      expectPreset(r);
+    });
+
     test('a bus rate above 100 kHz is refused', () async {
       await expectLater(
         readSpd(

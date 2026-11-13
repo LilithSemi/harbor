@@ -36,6 +36,9 @@ import 'ddr3_timers.dart';
 /// high pulls low), `mux_reset_n`, `spd_done` and `spd_status`. [load] and
 /// [spd] exclude each other.
 ///
+/// A `startTimeout` init failure with `load_err` set means a required SPD
+/// read failed: read `spd_status` for the reason.
+///
 /// `load_err` sets when a load comes after `start`, a load names a missing
 /// field or a value outside its range, `start` comes while `geo_ok` is low,
 /// or [spdRequired] holds a failed SPD. Only `reset` clears it.
@@ -53,10 +56,11 @@ class Ddr3Controller extends Module {
   /// Where the SPD sits, or null for a build with no SPD reader.
   final Ddr3SpdSource? spd;
 
-  /// Simulation only: a controller clock in Hz for the I2C timing, below the
-  /// real one, so a test reads the SPD in few cycles. The bus runs faster
-  /// than 100 kHz on hardware with it. Null uses the real clock, the DFI
-  /// clock divided by the ratio.
+  /// Simulation only, and needs `fastInit`. A controller clock in Hz for the
+  /// I2C timing, below the real one, so a test reads the SPD in few cycles.
+  /// The bus runs faster than 100 kHz on hardware with it. A SoC wrapper
+  /// forwards it from its own simulation flag, never as a parameter of its
+  /// own. Null uses the real clock, the DFI clock divided by the ratio.
   final int? spdSimClockHz;
 
   /// A failed SPD read holds `start` low.
@@ -123,6 +127,13 @@ class Ddr3Controller extends Module {
       throw ArgumentError('spd and a load port exclude each other');
     }
     final spdClockHz = 1000000000000 ~/ (tCkPs * dfi.config.ratio);
+    if (spdSimClockHz != null && !fastInit) {
+      throw ArgumentError.value(
+        spdSimClockHz,
+        'spdSimClockHz',
+        'needs fastInit, it is for simulation only',
+      );
+    }
     if (spdSimClockHz != null &&
         (spd == null || spdSimClockHz! < 1 || spdSimClockHz! > spdClockHz)) {
       throw ArgumentError.value(
@@ -175,6 +186,7 @@ class Ddr3Controller extends Module {
     var startEff = start;
     var mirrorEff = mirror;
     Ddr3SpdReader? reader;
+    Logic? holdInit;
     Logic? spdFailed;
     if (spd != null) {
       reader = Ddr3SpdReader(
@@ -197,6 +209,21 @@ class Ddr3Controller extends Module {
       );
       startEff = (start & reader.done & ~spdFailed).named('start_spd');
       mirrorEff = mux<Logic>(good, reader.mirror, mirror).named('mirror_spd');
+      // The wait for start pauses while the SPD read runs, for at most the
+      // worst case read time.
+      final ceiling = reader.worstCaseCycles;
+      final waited = Logic(name: 'spd_wait', width: ceiling.bitLength);
+      final under = waited.lt(Const(ceiling, width: waited.width));
+      Sequential(clk, [
+        If(
+          reset,
+          then: [waited < 0],
+          orElse: [
+            If(under, then: [waited < waited + 1]),
+          ],
+        ),
+      ]);
+      holdInit = ~reader.done & under;
       load = reader.load;
       loadIndex = reader.loadIndex;
       loadValue = reader.loadValue;
@@ -228,7 +255,7 @@ class Ddr3Controller extends Module {
       start: startEff & timers.geoOk,
       phyReady: d.initComplete,
       geoRanks: timers.geo(Ddr3GeomField.ranks),
-      hold: reader == null ? null : ~reader.done,
+      hold: holdInit,
       timers: timers,
       dfi: c,
       tCkPs: tCkPs,

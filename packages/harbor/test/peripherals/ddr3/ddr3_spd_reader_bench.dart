@@ -69,12 +69,19 @@ class SpdTop extends Module {
   final busSda = Logic(name: 'bus_sda');
   final busScl = Logic(name: 'bus_scl');
 
-  SpdTop(Logic clk, Logic reset, Logic sdaPull, Logic sclPull, SpdBuild b)
-    : super(name: 'spd_top') {
+  SpdTop(
+    Logic clk,
+    Logic reset,
+    Logic sdaPull,
+    Logic sclPull,
+    Logic sclForce,
+    SpdBuild b,
+  ) : super(name: 'spd_top') {
     clk = addInput('clk', clk);
     reset = addInput('reset', reset);
     sdaPull = addInput('sda_pull', sdaPull);
     sclPull = addInput('scl_pull', sclPull);
+    sclForce = addInput('scl_force', sclForce);
     final dfi = Ddr3DfiConfig.fromConfig(b.config);
     final maxGeo = Ddr3Geometry(
       colWidth: dfi.colWidth,
@@ -102,7 +109,7 @@ class SpdTop extends Module {
     reader = Ddr3SpdReader(
       clk,
       reset,
-      sclIn: busScl,
+      sclIn: busScl | sclForce,
       sdaIn: busSda,
       source: b.config.spd!,
       clockHz: b.clockHz,
@@ -134,6 +141,9 @@ class SpdRun {
   /// First valid `status` value after reset.
   int? firstStatus;
 
+  /// Clock cycles to `done`, or to the cycle limit.
+  int cycles = 0;
+
   SpdRun(this.top, this.model, this.build);
 
   int get status => top.reader.status.value.toInt();
@@ -152,13 +162,15 @@ Future<SpdRun> readSpd(
   int stretchNs = 0,
   int stuckPulses = 0,
   bool stuckMain = false,
+  bool sclStuckHigh = false,
   int maxCycles = 300000,
 }) async {
   final clk = SimpleClockGenerator(10).clk;
   final reset = Logic(name: 'reset');
   final sdaPull = Logic(name: 'sda_pull');
   final sclPull = Logic(name: 'scl_pull');
-  final top = SpdTop(clk, reset, sdaPull, sclPull, build);
+  final sclForce = Logic(name: 'scl_force');
+  final top = SpdTop(clk, reset, sdaPull, sclPull, sclForce, build);
   await top.build();
   final spd = build.config.spd!;
   final model = I2cSpdModel(
@@ -175,6 +187,7 @@ Future<SpdRun> readSpd(
     stretchNs: stretchNs,
     stuckPulses: stuckPulses,
     stuckMain: stuckMain,
+    strict: !sclStuckHigh,
   );
   sdaPull <= model.sdaLow;
   sclPull <= model.sclLow;
@@ -193,6 +206,7 @@ Future<SpdRun> readSpd(
   top.reader.status.glitch.listen((e) {
     if (e.newValue.isValid) run.firstStatus ??= e.newValue.toInt();
   });
+  sclForce.inject(sclStuckHigh ? 1 : 0);
   reset.inject(1);
   Simulator.registerAction(22, () => reset.put(0));
   // A bus timing violation ends the simulation, so the loop must not be
@@ -202,9 +216,12 @@ Future<SpdRun> readSpd(
   var ended = false;
   unawaited(Simulator.simulationEnded.then((_) => ended = true));
   unawaited(() async {
-    for (var i = 0; i < maxCycles && !run.done && !ended; i++) {
-      await Future.any([clk.nextPosedge, Simulator.simulationEnded]);
+    var i = 0;
+    while (i < maxCycles && !run.done && !ended) {
+      await clk.nextPosedge;
+      i++;
     }
+    run.cycles = i;
     if (!ended) await Simulator.endSimulation();
   }());
   await sim;

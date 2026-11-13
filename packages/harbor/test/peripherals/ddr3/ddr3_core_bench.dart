@@ -71,6 +71,10 @@ class Ddr3CoreSetup {
   final List<int>? spdImage;
   final int spdClockHz;
   final bool spdRequired;
+  final bool fastInit;
+
+  /// The controller sees SCL high whatever the bus does.
+  final bool sclStuckHigh;
   final I2cSpdMode spdMode;
 
   /// Timings and geometry the device model uses when the SPD loads values
@@ -105,6 +109,8 @@ class Ddr3CoreSetup {
     this.spdImage,
     this.spdClockHz = 200000,
     this.spdRequired = false,
+    this.fastInit = true,
+    this.sclStuckHigh = false,
     this.spdMode = I2cSpdMode.good,
     this.deviceTimings,
     this.deviceRanks,
@@ -164,6 +170,7 @@ class Ddr3CoreTop extends BridgeModule {
     final reset = input('reset');
     if (t.spdImage != null) {
       createPort('scl_pull', PortDirection.input);
+      createPort('scl_force', PortDirection.input);
       createPort('sda_pull', PortDirection.input);
     }
     final cfg = t.waist;
@@ -241,7 +248,7 @@ class Ddr3CoreTop extends BridgeModule {
       preset: t.timings.clocks(),
       tCkPs: t.config.tCkPs,
       geometry: t.geo,
-      fastInit: true,
+      fastInit: t.fastInit,
       rttNom: t.rttNom,
       rttWr: t.rttWr,
       sched: t.sched,
@@ -252,7 +259,7 @@ class Ddr3CoreTop extends BridgeModule {
       spd: t.spdImage == null ? null : t.config.spd,
       spdSimClockHz: t.spdImage == null ? null : t.spdClockHz,
       spdRequired: t.spdRequired,
-      sclIn: t.spdImage == null ? null : busScl,
+      sclIn: t.spdImage == null ? null : busScl | input('scl_force'),
       sdaIn: t.spdImage == null ? null : busSda,
     );
     if (t.spdImage != null) {
@@ -352,6 +359,7 @@ class Ddr3CoreRun {
         spdAddr: spd.i2cAddr,
         muxChannel: spd.muxChannel!,
         mode: t.spdMode,
+        strict: !t.sclStuckHigh,
         nsPerUnit: 1000000000 ~/ t.spdClockHz ~/ 10,
       );
       top.input('sda_pull').srcConnection! <= model.sdaLow;
@@ -381,6 +389,7 @@ class Ddr3CoreRun {
       }
       s.set('start', loads == null || falls > loads.length ? 1 : 0);
       s.set('mirror', t.mirror ? 1 : 0);
+      if (t.sclStuckHigh) s.set('scl_force', 1);
       s.set('age_cap', ageCap);
       final debt = top.output('refresh_debt').value;
       if (debt.isValid) {

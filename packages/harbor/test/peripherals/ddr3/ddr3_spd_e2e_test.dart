@@ -4,6 +4,7 @@ import 'package:test/test.dart';
 
 import 'ddr3_core_bench.dart';
 import 'ddr3_device_core.dart';
+import 'package:harbor/src/peripherals/ddr3/ddr3_dfi.dart';
 import 'ddr3_spd_images.dart';
 import 'ddr3_waist_driver.dart';
 import 'i2c_spd_model.dart';
@@ -23,6 +24,8 @@ Burst _burst(int addr, {int? seed}) => Burst(
 
 Ddr3CoreSetup _setup({
   List<int>? image,
+  bool stuckHigh = false,
+  bool fastInit = true,
   I2cSpdMode mode = I2cSpdMode.good,
   bool required = false,
 }) {
@@ -35,6 +38,8 @@ Ddr3CoreSetup _setup({
     spdImage: img,
     spdMode: mode,
     spdRequired: required,
+    sclStuckHigh: stuckHigh,
+    fastInit: fastInit,
     device: Ddr3DeviceGeometry(
       rowWidth: info.rowWidth,
       colWidth: info.colWidth,
@@ -85,5 +90,23 @@ void main() {
     expect(r.high('load_err'), isTrue);
     expect(r.high('init_done'), isFalse);
     await r.s.stop();
+  });
+
+  test('SCL stuck high ends the SPD read and init still runs', () async {
+    final r = await Ddr3CoreRun.start(_setup(stuckHigh: true), waitInit: false);
+    for (var i = 0; i < 40000 && !r.high('init_done'); i++) {
+      await r.s.cycles(1);
+    }
+    expect(r.high('spd_done'), isTrue);
+    expect(r.out('spd_status'), 1);
+    expect(r.high('init_done'), isTrue);
+    await r.s.stop();
+  });
+
+  test('a sim clock override needs fast init', () {
+    expect(
+      () => Ddr3CoreTop(_setup(fastInit: false), Ddr3Dfi(_setup().dfi)),
+      throwsArgumentError,
+    );
   });
 }

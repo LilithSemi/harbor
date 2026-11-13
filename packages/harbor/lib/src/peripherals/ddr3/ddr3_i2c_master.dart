@@ -140,7 +140,12 @@ class Ddr3I2cMaster extends Module {
             inSt(_St.lead) |
             inSt(_St.bitC) |
             inSt(_St.stopP));
-    final stretching = (waiting & ~sclOeQ & ~sclS).named('stretching');
+    // A stretch also counts when SCL is driven low and the bus still shows it
+    // high, so a line stuck high ends the command with an error.
+    final stretching =
+        ((waiting & ~sclOeQ & ~sclS) | (inSt(_St.lead) & sclOeQ & sclS)).named(
+          'stretching',
+        );
     final timeout = (stretching & str.gte(Const(limit, width: sw))).named(
       'stretch_timeout',
     );
@@ -210,7 +215,7 @@ class Ddr3I2cMaster extends Module {
                   opQ < cmd,
                   Case(cmd, [
                     CaseItem(c(Ddr3I2cCmd.start), lead()),
-                    CaseItem(c(Ddr3I2cCmd.stop), lead()),
+                    CaseItem(c(Ddr3I2cCmd.stop), [sclOeQ < 1, ...lead()]),
                     CaseItem(c(Ddr3I2cCmd.write), lead()),
                     CaseItem(c(Ddr3I2cCmd.read), lead()),
                     CaseItem(c(Ddr3I2cCmd.clear), [

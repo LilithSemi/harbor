@@ -143,6 +143,23 @@ class Ddr3SpdReader extends Module {
 
   static int _ceilDiv(int a, int b) => (a + b - 1) ~/ b;
 
+  /// Cycles from reset to `done` in the worst case: every bus phase that
+  /// can wait for SCL waits for the whole stretch limit. A read never takes
+  /// longer, so a build can use it as a ceiling.
+  int get worstCaseCycles {
+    final half = _ceilDiv(clockHz, 2 * busHz);
+    final quarter = max(1, half ~/ 4);
+    final limit = _ceilDiv(stretchTimeoutUs * clockHz, 1000000);
+    final bit = quarter + 2 * half + 2 * limit + 8;
+    final op = 4 * half + 3 * limit + 16;
+    final release = max(2, _ceilDiv(releaseNs * clockHz, 1000000000));
+    return 2 * release +
+        143 * 9 * bit +
+        32 * op +
+        2 * 9 * (2 * half + 2 * limit) +
+        4096;
+  }
+
   Ddr3SpdReader(
     Logic clk,
     Logic reset, {
