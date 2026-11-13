@@ -72,7 +72,8 @@ Logic ddr3Max(Logic a, Logic b) => mux<Logic>(a.gt(b), a, b);
 /// ACT, `k_rtp` RD to PRE and `k_wr_pre` WR to PRE. Each must be at least 1.
 ///
 /// `act_grant`, `pre_grant` and `cas_grant` take the command the outputs
-/// offered. `act_grant_row` is the row the ACT opens, the one the scheduler
+/// offered. `cas_tag_granted` holds the tag of the last CAS grant from the
+/// next cycle on. `act_grant_row` is the row the ACT opens, the one the scheduler
 /// sent. `pre_grant` on a closed bank does nothing, so the
 /// scheduler can use it for PREA.
 class Ddr3BankMachine extends Module {
@@ -89,6 +90,7 @@ class Ddr3BankMachine extends Module {
   Logic get casValid => output('cas_valid');
   Logic get casCol => output('cas_col');
   Logic get casTag => output('cas_tag');
+  Logic get casTagGranted => output('cas_tag_granted');
   Logic get actValid => output('act_valid');
   Logic get actRow => output('act_row');
   Logic get preValid => output('pre_valid');
@@ -262,6 +264,17 @@ class Ddr3BankMachine extends Module {
     addOutput('cas_valid') <= casV;
     addOutput('cas_col', width: colWidth) <= casC;
     addOutput('cas_tag', width: tagWidth) <= casT;
+    final tagG = Logic(name: 'cas_tag_granted_q', width: tagWidth);
+    Sequential(clk, [
+      If(
+        reset,
+        then: [tagG < 0],
+        orElse: [
+          If(casGrant, then: [tagG < casT]),
+        ],
+      ),
+    ]);
+    addOutput('cas_tag_granted', width: tagWidth) <= tagG;
     addOutput('act_valid') <= actV;
     addOutput('act_row', width: rowWidth) <= actR;
     addOutput('pre_valid') <= preV;

@@ -496,12 +496,12 @@ class Ddr3Scheduler extends Module {
     ];
     final casPtr = Logic(name: 'cas_mask', width: nb);
     final (casAny, casIdx, casOh) = _rr(casReq, casPtr);
-    final readFifoDepth = ((pc + 14 + c.tphyRdlat + 4) >> shift) + 3;
+    // One more entry than the reads in flight: a pick checks for room
+    // before the push of the CAS in front of it is counted.
+    final readFifoDepth = ((pc + 14 + c.tphyRdlat + 4) >> shift) + 4;
     final casGo = Logic(name: 'cas_go');
     final casFree = Logic(name: 'cas_free');
-    final rdPush = (casGo & ~mode).named('rd_push');
     final casCol = ddr3AndOr(casOh, [for (final b in bm) b.casCol]);
-    final casTag = ddr3AndOr(casOh, [for (final b in bm) b.casTag]);
     final casRank = ranks > 1 ? casIdx.getRange(bw) : Const(0);
     final mRankQBits = ranks > 1 ? mRankQ : Const(0);
 
@@ -514,7 +514,15 @@ class Ddr3Scheduler extends Module {
       casGrant[i] <= casFree & casOh[i];
     }
 
-    // Read tags in command order.
+    // Read tags in command order. The tag of a CAS is taken from its bank
+    // in the cycle after the pick, so the pick has no tag select.
+    final casOhQ = [for (var i = 0; i < nb; i++) Logic(name: 'cas_oh_q$i')];
+    final casV = Logic(name: 'cas_v');
+    final casW = Logic(name: 'cas_w');
+    final casTagQ = ddr3AndOr(casOhQ, [
+      for (final b in bm) b.casTagGranted,
+    ]).named('cas_tag_q');
+    final rdPush = (casV & ~casW).named('rd_push');
     final retDone = Logic(name: 'ret_done');
     final tagFifo = HarborRegFifo(
       name: 'rd_tags',
@@ -522,10 +530,13 @@ class Ddr3Scheduler extends Module {
       reset: reset,
       depth: readFifoDepth,
       pushValid: rdPush,
-      pushData: casTag,
+      pushData: casTagQ,
       popReady: retDone,
     );
-    casFree <= go & (mode | tagFifo.pushReady);
+    final tagRoom2 = tagFifo.count
+        .lte(Const(readFifoDepth - 2, width: tagFifo.count.width))
+        .named('tag_room2');
+    casFree <= go & (mode | mux<Logic>(rdPush, tagRoom2, tagFifo.pushReady));
     casGo <= casFree & casAny;
 
     // Mode.
@@ -553,12 +564,9 @@ class Ddr3Scheduler extends Module {
     final rowCs = Logic(name: 'row_cs_n', width: ranks);
     final rowBank = Logic(name: 'row_bank', width: bw);
     final rowAddr = Logic(name: 'row_addr', width: aw);
-    final casV = Logic(name: 'cas_v');
-    final casW = Logic(name: 'cas_w');
     final casRankQ = Logic(name: 'cas_rank_q', width: rw);
     final casBankQ = Logic(name: 'cas_bank_q', width: bw);
     final casColQ = Logic(name: 'cas_col_q', width: colW);
-    final casTagQ = Logic(name: 'cas_tag_q', width: tagWidth);
 
     Logic csOf(Logic rank) => ranks > 1
         ? mux<Logic>(rank, Const(1, width: 2), Const(2, width: 2))
@@ -822,7 +830,6 @@ class Ddr3Scheduler extends Module {
     }
 
     final casGoQ = Logic(name: 'cas_go_q');
-    final casOhQ = [for (var i = 0; i < nb; i++) Logic(name: 'cas_oh_q$i')];
     // The round robin masks keep the banks above the last grant.
     Logic above(List<Logic> oh) {
       final g = oh.rconcat().zeroExtend(nb + 1);
@@ -972,7 +979,6 @@ class Ddr3Scheduler extends Module {
           casRankQ < casRank,
           casBankQ < casIdx.getRange(0, bw),
           casColQ < casCol,
-          casTagQ < casTag,
         ],
       ),
     ]);
