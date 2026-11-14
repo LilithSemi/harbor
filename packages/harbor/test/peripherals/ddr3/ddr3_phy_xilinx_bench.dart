@@ -121,6 +121,9 @@ class Ddr3XilinxPinBench implements Ddr3BenchView {
   int readLoads = 0;
   int writeLoads = 0;
 
+  /// Time spent in this bench.
+  final Stopwatch benchTime = Stopwatch();
+
   int? _lastReadRank;
   final Map<(int, int), int> _offset = {};
 
@@ -171,7 +174,9 @@ class Ddr3XilinxPinBench implements Ddr3BenchView {
     clk.negedge.listen((_) {
       if (violation != null) return;
       try {
+        benchTime.start();
         _onFall();
+        benchTime.stop();
       } on Ddr3RuleViolation catch (v) {
         violation ??= v;
       }

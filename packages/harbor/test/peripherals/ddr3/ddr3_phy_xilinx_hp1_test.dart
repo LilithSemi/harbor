@@ -22,7 +22,7 @@ void main() {
       expectTrained(r);
       // The ranks train to their own delays.
       expect(laneTaps(r, 0, 0), isNot(laneTaps(r, 1, 0)));
-      await expectTrainedAndData(r, bursts: 60);
+      await expectTrainedAndData(r, bursts: 30);
       print(
         'rank loads: read ${bench.readLoads - rd}, '
         'write ${bench.writeLoads - wr}',

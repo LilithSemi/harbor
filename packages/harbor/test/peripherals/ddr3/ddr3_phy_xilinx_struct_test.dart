@@ -175,7 +175,7 @@ void main() {
       () => build(Ddr3PhyXilinx.dfiFor(kc, kc705Phy), ax7203Phy),
       throwsArgumentError,
     );
-    expect(good.rankGap, 12);
+    expect(good.rankGap, 16);
     expect(good.tphyRdlat, 32);
   });
 }

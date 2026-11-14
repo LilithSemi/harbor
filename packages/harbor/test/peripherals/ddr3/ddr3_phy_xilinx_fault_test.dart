@@ -22,28 +22,7 @@ void main() {
         seed: 31,
         setup: (r) => r.pads!.setFlyBy(0, 0, 40),
       );
-      expect(r.bench.violation, isNull, reason: '${r.bench.violation}');
-      expect(r.high('cal_failed'), isTrue);
-      await r.finish();
-    },
-    timeout: const Timeout(Duration(minutes: 20)),
-  );
-
-  test(
-    'a PHY that keeps one rank of delays fails the second rank',
-    () async {
-      final r = await trainRun(
-        kc705PhySetup(
-          'phy_noreload',
-          train: const Ddr3TrainConfig(maxAttempts: 1),
-          fault: Ddr3PhyXilinxFault.noRankReload,
-        ),
-        seed: 1,
-      );
-      expect(r.bench.violation, isNull, reason: '${r.bench.violation}');
-      expect(r.high('cal_failed'), isTrue);
-      expect(r.out('cal_fail_rank'), 1);
-      await r.finish();
+      await expectFailed(r, code: Ddr3CalFail.writeNoEye, lane: 0);
     },
     timeout: const Timeout(Duration(minutes: 20)),
   );

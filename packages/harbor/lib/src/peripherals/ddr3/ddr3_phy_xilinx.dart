@@ -4,7 +4,7 @@ library;
 import 'package:rohd/rohd.dart';
 
 import '../../blackbox/xilinx/xilinx.dart';
-import 'ddr3_bank_machine.dart' show ddr3Pick;
+import 'ddr3_bank_machine.dart' show ddr3Decode, ddr3Pick;
 import 'ddr3_config.dart';
 import 'ddr3_dfi.dart';
 
@@ -17,7 +17,8 @@ enum Ddr3XilinxBank { hr, hp }
 enum Ddr3PhyXilinxFault {
   none,
 
-  /// Write data goes out with no write data lead delay.
+  /// A negative `writeLat` gives no earlier launch, as with no write data
+  /// lead.
   noLead,
 
   /// The delays of a rank load only on a delay request, never on a rank
@@ -153,8 +154,9 @@ class Ddr3XilinxPads {
 /// (TRISTATE_WIDTH 1, UG471 Table 3-8), so a lane drives for the whole
 /// cycles that hold its burst.
 ///
-/// Rank change: the IDELAYE2 load the read delays of a rank 3 cycles after
-/// the seam asks for a read of it, before its data reaches the pins. The
+/// Rank change: the IDELAYE2 load the read delays of a rank 2 cycles after
+/// the seam asks for a read of it, a cycle before its preamble can reach
+/// the pins. The
 /// ODELAYE2 of a lane load the write delays of a rank in the cycle before
 /// the first beat of its burst, 2 to 4 cycles after the burst comes in on
 /// the seam. A load waits for nothing, so the burst before it must have
@@ -198,7 +200,7 @@ class Ddr3PhyXilinx extends Module {
   /// Fewest slots from a CAS to a CAS of the other rank, so that the delay
   /// lines load between the bursts.
   static int rankGapSlots(Ddr3PhyXilinxConfig p, int gateTaps) {
-    final rd = (14 + _rtMax(gateTaps) + p.lineBeats + 1) ~/ 2;
+    final rd = (22 + _rtMax(gateTaps) + p.lineBeats + 1) ~/ 2;
     final wr = (19 + p.lineBeats + 1) ~/ 2;
     final g = rd > wr ? rd : wr;
     return g < 6 ? 6 : g;
@@ -445,11 +447,11 @@ class Ddr3PhyXilinx extends Module {
       final old = ddr3Pick(regs, idx).named('${n}_old');
       final nv = next(old).named('${n}_next');
       final we = (dlyTake & hit).named('${n}_we');
-      for (var i = 0; i < regs.length; i++) {
-        Sequential(clk, reset: reset, [
-          If(we & idx.eq(i), then: [regs[i] < nv]),
-        ]);
-      }
+      final one = ddr3Decode(idx, regs.length);
+      Sequential(clk, reset: reset, [
+        for (var i = 0; i < regs.length; i++)
+          If(we & one[i], then: [regs[i] < nv]),
+      ]);
       return regs;
     }
 
@@ -516,7 +518,7 @@ class Ddr3PhyXilinx extends Module {
     // Write side per rank and lane: coarse half tCK shift of DQS, its fine
     // taps, and the lane shift in half tCK.
     final ht = p.halfTaps;
-    final lead = fault == Ddr3PhyXilinxFault.noLead ? 0 : c.wrdataLead;
+    final lead = c.wrdataLead;
     Logic coarse(Logic dqs6) {
       var cc = k(0, 2);
       for (var t = 1; t <= 3; t++) {
@@ -547,7 +549,9 @@ class Ddr3PhyXilinx extends Module {
       final cc = coarse(wrDqs[i]).named('coarse_$i');
       coarseOf.add(cc);
       // 2 x (lead + lat) + coarse, from 0 to 7.
-      final lat = wrLat[i].signExtend(6);
+      final lat = fault == Ddr3PhyXilinxFault.noLead
+          ? mux<Logic>(wrLat[i][2], k(0, 6), wrLat[i].signExtend(6))
+          : wrLat[i].signExtend(6);
       final sum = (k(2 * lead, 6) + (lat << 1) + cc.zeroExtend(6)).named(
         'shift_sum_$i',
       );
@@ -593,7 +597,7 @@ class Ddr3PhyXilinx extends Module {
     final dlyLoadNow = dlySt.eq(1);
     final noReload = fault == Ddr3PhyXilinxFault.noRankReload;
 
-    // Read rank in effect at the IDELAYE2, from dfi_rddata_cs 2 cycles late.
+    // Read rank in effect at the IDELAYE2, from dfi_rddata_cs a cycle late.
     final en0 = d.rddataEn;
     final enPrev = Logic(name: 'rd_en_prev');
     Sequential(clk, reset: reset, [enPrev < en0[3]]);
@@ -619,10 +623,10 @@ class Ddr3PhyXilinx extends Module {
     }
     final rActive = Logic(name: 'rd_rank', width: rw);
     final rLd = Logic(name: 'rd_ld');
-    final rdNew = csAtFirstEn(enD[2], csD[2]).named('rd_rank_new');
+    final rdNew = csAtFirstEn(enD[1], csD[1]).named('rd_rank_new');
     final rdSwitch = noReload || !multi
         ? Const(0)
-        : (enD[2].or() & rdNew.neq(rActive)).named('rd_switch');
+        : (enD[1].or() & rdNew.neq(rActive)).named('rd_switch');
     Sequential(clk, reset: reset, [
       If(rdSwitch, then: [rActive < rdNew]),
       rLd <
