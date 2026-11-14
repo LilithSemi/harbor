@@ -92,12 +92,18 @@ class Ddr3Controller extends Module {
   @visibleForTesting
   Set<Ddr3CalState> get trainSkip => const {};
 
+  /// The write data lead check of [Ddr3Train]. Only a test subclass turns
+  /// it off, to show a PHY with no lead fails.
+  @protected
+  @visibleForTesting
+  bool get trainLeadCheck => true;
+
   @override
   String get definitionName {
     final skip = trainSkip;
-    return skip.isEmpty
-        ? super.definitionName
-        : '${super.definitionName}_s${skip.map((s) => s.index).join('_')}';
+    return '${super.definitionName}'
+        '${skip.isEmpty ? '' : '_s${skip.map((s) => s.index).join('_')}'}'
+        '${trainLeadCheck ? '' : '_nolead'}';
   }
 
   /// Width of `sched_err_cause`.
@@ -356,6 +362,7 @@ class Ddr3Controller extends Module {
         rttNom: rttNom,
         odtWrite: odt,
         skip: trainSkip,
+        leadCheck: trainLeadCheck,
       );
     } else if (trainWindow != null) {
       throw ArgumentError('trainWindow needs train');

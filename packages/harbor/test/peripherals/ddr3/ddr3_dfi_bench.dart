@@ -522,7 +522,9 @@ class Ddr3DfiDeviceBench {
     final (beats, masks) = p == null
         ? (List.of(_wrBeats), List.of(_wrMasks))
         : p.write(rank, List.of(_wrBeats), List.of(_wrMasks));
-    device.writeData(_wrStart - _cfg.tphyWrlat, beats, masks);
+    // The data came wrdataLead slots early, and the PHY delays it by the
+    // lead. Per lane write latency is in the pad model.
+    device.writeData(_wrStart - _cfg.tphyWrlat + _cfg.wrdataLead, beats, masks);
     _wrBeats.clear();
     _wrMasks.clear();
   }
@@ -786,7 +788,7 @@ class Ddr3DfiScript {
   /// WR at slot [s] with [beats] and DM [masks], at write latency [wl].
   void write(int s, Ddr3Cmd cmd, int wl, List<int> beats, List<int> masks) {
     command(s, cmd, rankMask: 1 << cmd.rank);
-    final first = s + wl + _cfg.tphyWrlat;
+    final first = s + wl + _cfg.tphyWrlat - _cfg.wrdataLead;
     for (var k = 0; k < beats.length ~/ 2; k++) {
       _wr[first + k] = (
         beats[2 * k],

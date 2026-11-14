@@ -63,6 +63,10 @@ class Ddr3TrainConfig {
   /// [Ddr3CalFail.watchdog]. Null uses a bound from the worst run.
   final int? watchdogCycles;
 
+  /// The module and board drive DM. False leaves out `dmCheck`, for DM tied
+  /// low.
+  final bool hasDm;
+
   const Ddr3TrainConfig({
     this.taps = 32,
     this.minEye = 3,
@@ -76,6 +80,7 @@ class Ddr3TrainConfig {
     this.respTimeout = 48,
     this.allowShortLeveling = false,
     this.watchdogCycles,
+    this.hasDm = true,
   });
 
   /// Write DQ start above DQS in taps: a quarter of [tCkPs].
@@ -85,7 +90,8 @@ class Ddr3TrainConfig {
       't${taps}_e${minEye}_a${maxAttempts}_p${tapPs}_c${wlConfirm}'
       '_l${writeLatSearch ? 1 : 0}_w${runtimeTrainable ? 1 : 0}'
       '_f${firmwareStart ? 1 : 0}_d${dlyTimeout}_r$respTimeout'
-      '_s${allowShortLeveling ? 1 : 0}_g${watchdogCycles ?? 0}';
+      '_s${allowShortLeveling ? 1 : 0}_g${watchdogCycles ?? 0}'
+      '_m${hasDm ? 1 : 0}';
 
   void validate(Ddr3DfiConfig dfi) {
     if (taps < 2 || taps > 1 << dfi.delayWidth) {
@@ -109,14 +115,6 @@ class Ddr3TrainConfig {
     }
     if (runtimeTrainable && dfi.delayWidth > 8) {
       throw ArgumentError.value(dfi.delayWidth, 'delayWidth', 'above 8');
-    }
-    // Write latency -1 needs one tCK of write data slack in the PHY.
-    if (dfi.writeLeveling && writeLatSearch && dfi.tphyWrlat < 1) {
-      throw ArgumentError.value(
-        dfi.tphyWrlat,
-        'tphyWrlat',
-        'below 1 with write leveling and writeLatSearch',
-      );
     }
     if (watchdogCycles != null && watchdogCycles! < 1) {
       throw ArgumentError.value(watchdogCycles, 'watchdogCycles');
@@ -163,10 +161,10 @@ enum Ddr3TrainCmd {
   /// Pays the refresh debt and gives the bus to the scheduler.
   release,
 
-  /// As patWrite, with the inverse pattern and the odd beats masked. After
-  /// a patWrite, the column holds the inverse pattern on the even beats and
-  /// the pattern on the odd beats when DM works. A patRead with gate enable
-  /// expects that.
+  /// As patWrite, with the inverse pattern and beats 1, 2, 4 and 7 masked.
+  /// After a patWrite, the column holds the pattern on those beats and the
+  /// inverse on the others when DM works. A patRead with gate enable expects
+  /// that.
   patMask,
 }
 
@@ -373,10 +371,10 @@ endmodule''';
 /// 9. `wcenter` (PHY with a write delay): sweep the write DQ delay above
 ///    DQS, per bit and DM when the PHY has per bit write delays. DM, which
 ///    no read shows, takes the window of the prime DQ.
-/// 10. `dmCheck` (PHY with a write delay): write the pattern to column 24,
-///    write the inverse pattern there with the odd beats masked, and read
-///    back. A lane whose odd beats changed or even beats did not fails with
-///    `dmNoEye`.
+/// 10. `dmCheck` (PHY with a write delay and [Ddr3TrainConfig.hasDm]):
+///    write the pattern to column 24, write the inverse pattern there with
+///    beats 1, 2, 4 and 7 masked, and read back. A lane whose masked beats
+///    changed or other beats did not fails with `dmNoEye`.
 ///
 /// A watchdog stops the hardware sequence with [Ddr3CalFail.watchdog]
 /// after [watchdogBound] cycles, or [Ddr3TrainConfig.watchdogCycles]. It
@@ -488,10 +486,14 @@ class Ddr3Train extends Module {
       if (dfi.perBitRead) Ddr3CalState.deskew,
       Ddr3CalState.center,
       if (dfi.hasOdelay) Ddr3CalState.wcenter,
-      if (dfi.hasOdelay) Ddr3CalState.dmCheck,
+      if (dfi.hasOdelay && train.hasDm) Ddr3CalState.dmCheck,
     ])
       if (!skip.contains(s)) s,
   ];
+
+  /// Beats that patMask masks: 1, 2, 4 and 7. The set has no 2-beat
+  /// period, so a DM a whole tCK early or late shows.
+  static bool _dmMasked(int beat) => const {1, 2, 4, 7}.contains(beat);
 
   /// Training pattern byte of beat [beat] on [lane]. Beats 2k and 2k + 1
   /// are inverses, so every bit toggles inside each pair.
@@ -593,6 +595,7 @@ class Ddr3Train extends Module {
     Ddr3Rtt rttNom = Ddr3Rtt.off,
     bool odtWrite = false,
     this.skip = const {},
+    bool leadCheck = true,
     super.name = 'ddr3_train',
   }) : super(
          definitionName:
@@ -603,6 +606,18 @@ class Ddr3Train extends Module {
        ) {
     dfi.validate();
     train.validate(dfi);
+    // Write latency -1 needs the write data lead (see [Ddr3DfiConfig]).
+    // Only a test turns the check off, to show what fails without it.
+    if (leadCheck &&
+        dfi.writeLeveling &&
+        train.writeLatSearch &&
+        dfi.wrdataLead != 1) {
+      throw ArgumentError.value(
+        dfi.wrdataLead,
+        'wrdataLead',
+        'not 1 with write leveling and writeLatSearch',
+      );
+    }
     if (train.runtimeTrainable != (window != null)) {
       throw ArgumentError('runtimeTrainable and window go together');
     }
@@ -823,8 +838,11 @@ class Ddr3Train extends Module {
     final idleNow = isE(_E.idle) & active;
     // One update window may go before a REF that is due, never two.
     final updWant = (phyupdReq & ~phyIgnore & ~quit).named('phyupd_want');
-    final updGo = (updWant & ~(owed & updServed) & ~refresh.refForce.or())
-        .named('phyupd_go');
+    // A release waiting goes before updates, so firmware can end training
+    // while the PHY keeps asking.
+    final updGo =
+        (updWant & ~(owed & updServed) & ~refresh.refForce.or() & ~relReq)
+            .named('phyupd_go');
     final accept = (idleNow & ~owed & ~updWant & ~relReq & inValid).named(
       'accept',
     );
@@ -884,9 +902,10 @@ class Ddr3Train extends Module {
     const yw = 6;
     final wrY = Logic(name: 'wr_y', width: yw);
     final rdY = Logic(name: 'rd_y', width: yw);
-    final wrYInit = (cwl.zeroExtend(yw) + k0(c.tphyWrlat + 4, yw)).named(
-      'wr_y_init',
-    );
+    final wrYInit =
+        (cwl.zeroExtend(yw) + k0(c.tphyWrlat - c.wrdataLead + 4, yw)).named(
+          'wr_y_init',
+        );
     final rdYInit = (cl.zeroExtend(yw) + k0(4, yw)).named('rd_y_init');
     Logic yNext(Logic y) =>
         mux<Logic>(y.gt(ratio), y - k0(ratio, yw), k0(0, yw));
@@ -903,6 +922,15 @@ class Ddr3Train extends Module {
     final enPh = <Logic>[];
     final dataPh = <Logic>[];
     final maskPh = <Logic>[];
+    final laneOnes = (1 << lanes) - 1;
+    final dmMaskPairs = [
+      for (var k = 0; k < 4; k++)
+        Const(
+          (_dmMasked(2 * k) ? laneOnes : 0) |
+              (_dmMasked(2 * k + 1) ? laneOnes << lanes : 0),
+          width: 2 * lanes,
+        ),
+    ];
     final maskMode = cmdIs(eCmd, Ddr3TrainCmd.patMask).named('mask_mode');
     final renPh = <Logic>[];
     final rcsPh = <Logic>[];
@@ -919,7 +947,11 @@ class Ddr3Train extends Module {
       );
       // Odd beats masked, so DM toggles in the burst.
       maskPh.add(
-        [Const(0, width: lanes), (wIn & maskMode).replicate(lanes)].rconcat(),
+        harborBitMux(
+          wIn & maskMode,
+          ddr3Pick(dmMaskPairs, wk),
+          Const(0, width: 2 * lanes),
+        ),
       );
       final rIn = (rdY.gt(p) & rdY.lte(p + 4)).named('rd_in$p');
       renPh.add(rIn);
@@ -934,10 +966,16 @@ class Ddr3Train extends Module {
     final mprMode = cmdIs(eCmd, Ddr3TrainCmd.mprRead).named('mpr_mode');
     // A patRead with gate enable expects the even beats inverted, as a
     // patMask leaves them.
-    final dmExpect = [
-      (cmdIs(eCmd, Ddr3TrainCmd.patRead) & eGate).replicate(dw),
-      Const(0, width: dw),
-    ].rconcat().named('dm_expect');
+    final dmRead = (cmdIs(eCmd, Ddr3TrainCmd.patRead) & eGate).named('dm_read');
+    // Unmasked beats hold the inverse pattern.
+    final dmInvPairs = [
+      for (var k = 0; k < 4; k++)
+        Const(
+          (_dmMasked(2 * k) ? BigInt.zero : ones) |
+              (_dmMasked(2 * k + 1) ? BigInt.zero : ones << dw),
+          width: 2 * dw,
+        ),
+    ];
     var pos = rdPos;
     var mm = mism;
     var ga = gAnd;
@@ -947,7 +985,12 @@ class Ddr3Train extends Module {
       final expect = harborBitMux(
         mprMode,
         mprPair,
-        ddr3Pick(patPairs, pos.getRange(0, 2)) ^ dmExpect,
+        ddr3Pick(patPairs, pos.getRange(0, 2)) ^
+            harborBitMux(
+              dmRead,
+              ddr3Pick(dmInvPairs, pos.getRange(0, 2)),
+              Const(0, width: 2 * dw),
+            ),
       );
       final x = xp ^ expect;
       mm = harborBitMux(vp, mm | x.getRange(0, dw) | x.getRange(dw), mm);

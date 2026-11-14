@@ -1056,10 +1056,10 @@ class Ddr3Scheduler extends Module {
     addOutput('address', width: aw * ratio) <= addrPh.rconcat();
 
     // Write data. A WR on phase pc of cycle n starts its data at slot
-    // pc + CWL + tphyWrlat of that cycle.
-    final dW = (cwl.zeroExtend(8) + Const(pc + c.tphyWrlat, width: 8)).named(
-      'wr_delay',
-    );
+    // pc + CWL + tphyWrlat - wrdataLead of that cycle.
+    final dW =
+        (cwl.zeroExtend(8) + Const(pc + c.tphyWrlat - c.wrdataLead, width: 8))
+            .named('wr_delay');
     final dcW = (dW >>> shift).named('wr_delay_cycles');
     final dpW = dW.getRange(0, shift).named('wr_delay_phase');
     final wqLen = (pc + Ddr3TimerField.cwl.maxValue + c.tphyWrlat) >> shift;

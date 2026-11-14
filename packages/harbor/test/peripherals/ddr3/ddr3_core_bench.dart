@@ -102,6 +102,13 @@ class Ddr3CoreSetup {
   /// Training steps to leave out, through [Ddr3SkipController].
   final Set<Ddr3CalState> trainSkip;
 
+  /// The write data lead check of the trainer, off only to show a PHY with
+  /// no lead fails.
+  final bool trainLeadCheck;
+
+  /// Write data lead on the DFI. Null uses the default.
+  final int? wrdataLead;
+
   const Ddr3CoreSetup(
     this.name, {
     required this.config,
@@ -143,6 +150,8 @@ class Ddr3CoreSetup {
     this.delayWidth = 8,
     this.pads,
     this.trainSkip = const {},
+    this.trainLeadCheck = true,
+    this.wrdataLead,
   });
 
   bool get window => train?.runtimeTrainable ?? false;
@@ -171,6 +180,7 @@ class Ddr3CoreSetup {
     perBitWrite: perBitWrite,
     gateTaps: gateTaps,
     delayWidth: delayWidth,
+    wrdataLead: wrdataLead,
   );
 
   HarborMemoryWaistConfig get waist => HarborMemoryWaistConfig(
@@ -291,33 +301,36 @@ class Ddr3CoreTop extends BridgeModule {
     }
     final busScl = Logic(name: 'bus_scl');
     final busSda = Logic(name: 'bus_sda');
-    ctrl = (t.trainSkip.isEmpty ? Ddr3Controller.new : _skip(t.trainSkip))(
-      clk,
-      reset,
-      start: input('start'),
-      mirror: input('mirror'),
-      ageCap: input('age_cap'),
-      dfi: d,
-      waists: downs,
-      preset: t.timings.clocks(),
-      tCkPs: t.config.tCkPs,
-      geometry: t.geo,
-      fastInit: t.fastInit,
-      rttNom: t.rttNom,
-      rttWr: t.rttWr,
-      sched: t.sched,
-      frontConfig: t.front,
-      load: t.geoLoad == null ? null : input('load'),
-      loadIndex: t.geoLoad == null ? null : input('load_index'),
-      loadValue: t.geoLoad == null ? null : input('load_value'),
-      spd: t.spdImage == null ? null : t.config.spd,
-      spdSimClockHz: t.spdImage == null ? null : t.spdClockHz,
-      spdRequired: t.spdRequired,
-      sclIn: t.spdImage == null ? null : busScl | input('scl_force'),
-      sdaIn: t.spdImage == null ? null : busSda,
-      train: t.train,
-      trainWindow: win,
-    );
+    ctrl =
+        (t.trainSkip.isEmpty && t.trainLeadCheck
+        ? Ddr3Controller.new
+        : _skip(t.trainSkip, t.trainLeadCheck))(
+          clk,
+          reset,
+          start: input('start'),
+          mirror: input('mirror'),
+          ageCap: input('age_cap'),
+          dfi: d,
+          waists: downs,
+          preset: t.timings.clocks(),
+          tCkPs: t.config.tCkPs,
+          geometry: t.geo,
+          fastInit: t.fastInit,
+          rttNom: t.rttNom,
+          rttWr: t.rttWr,
+          sched: t.sched,
+          frontConfig: t.front,
+          load: t.geoLoad == null ? null : input('load'),
+          loadIndex: t.geoLoad == null ? null : input('load_index'),
+          loadValue: t.geoLoad == null ? null : input('load_value'),
+          spd: t.spdImage == null ? null : t.config.spd,
+          spdSimClockHz: t.spdImage == null ? null : t.spdClockHz,
+          spdRequired: t.spdRequired,
+          sclIn: t.spdImage == null ? null : busScl | input('scl_force'),
+          sdaIn: t.spdImage == null ? null : busSda,
+          train: t.train,
+          trainWindow: win,
+        );
     if (win != null) {
       addOutput('win_rdata', width: 32) <= win.rdata;
       addOutput('win_ack') <= win.ack;
@@ -402,7 +415,7 @@ Ddr3Controller Function(
   Ddr3TrainConfig? train,
   HarborRegisterWaist? trainWindow,
 })
-_skip(Set<Ddr3CalState> skip) =>
+_skip(Set<Ddr3CalState> skip, bool leadCheck) =>
     (
       clk,
       reset, {
@@ -433,6 +446,7 @@ _skip(Set<Ddr3CalState> skip) =>
       clk,
       reset,
       skip: skip,
+      leadCheck: leadCheck,
       start: start,
       mirror: mirror,
       ageCap: ageCap,
@@ -462,11 +476,13 @@ _skip(Set<Ddr3CalState> skip) =>
 /// step is needed.
 class Ddr3SkipController extends Ddr3Controller {
   final Set<Ddr3CalState> skip;
+  final bool leadCheck;
 
   Ddr3SkipController(
     super.clk,
     super.reset, {
     required this.skip,
+    this.leadCheck = true,
     required super.start,
     required super.mirror,
     required super.ageCap,
@@ -494,6 +510,9 @@ class Ddr3SkipController extends Ddr3Controller {
 
   @override
   Set<Ddr3CalState> get trainSkip => skip;
+
+  @override
+  bool get trainLeadCheck => leadCheck;
 }
 
 /// A running bench.

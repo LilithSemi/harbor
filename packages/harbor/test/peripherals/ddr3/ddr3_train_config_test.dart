@@ -13,7 +13,7 @@ Ddr3Train build({
   HarborRegisterWaist? window,
   Ddr3TrainConfig train = const Ddr3TrainConfig(),
   int tPhyupdResp = 256,
-  int? tphyWrlat,
+  int? wrdataLead,
   int delayWidth = 8,
 }) {
   final cfg = kc705Small;
@@ -23,7 +23,7 @@ Ddr3Train build({
     hasOdelay: true,
     gateTaps: 32,
     tPhyupdResp: tPhyupdResp,
-    tphyWrlat: tphyWrlat,
+    wrdataLead: wrdataLead,
     delayWidth: delayWidth,
   );
   final clk = Logic();
@@ -96,14 +96,24 @@ void main() {
     );
   });
 
-  test('write latency -1 needs one tCK of write data slack', () {
-    // At 1:4 the default is the one tCK the -1 needs.
-    expect(build().dfi.tphyWrlat, 1);
+  test('write latency -1 needs the write data lead', () {
+    // Leveling builds default to a lead of 1, with no command delay.
+    final t = build();
+    expect(t.dfi.wrdataLead, 1);
+    expect(t.dfi.tphyWrlat, 0);
     expect(
-      () => build(tphyWrlat: 0),
-      throwsA(isA<ArgumentError>().having((e) => e.name, 'name', 'tphyWrlat')),
+      () => build(wrdataLead: 0),
+      throwsA(isA<ArgumentError>().having((e) => e.name, 'name', 'wrdataLead')),
     );
-    build(tphyWrlat: 0, train: const Ddr3TrainConfig(writeLatSearch: false));
+    build(wrdataLead: 0, train: const Ddr3TrainConfig(writeLatSearch: false));
+  });
+
+  test('hasDm false leaves out the DM check', () {
+    expect(build().steps.last, Ddr3CalState.dmCheck);
+    expect(
+      build(train: const Ddr3TrainConfig(hasDm: false)).steps,
+      isNot(contains(Ddr3CalState.dmCheck)),
+    );
   });
 
   test('a leveling sweep past the delay range needs the opt-in', () {

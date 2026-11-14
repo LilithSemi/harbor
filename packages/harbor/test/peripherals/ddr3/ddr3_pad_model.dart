@@ -84,11 +84,12 @@ class Ddr3PadParams {
 /// Write, with a write delay only: a lane whose DQS delay plus its write
 /// latency in tCK is more than a quarter tCK from its fly-by delay (tDQSS,
 /// with no wrap, so a whole tCK off loses the data) writes random data, and
-/// so does a lane with write latency -1 on a PHY with tphyWrlat 0. A
+/// so does a lane with write latency -1 on a PHY with no write data lead. A
 /// bit is right when its DQ delay above DQS, in ps, is less than half of
 /// [Ddr3PadParams.writeEyePs] from a quarter tCK plus its skew. DM works the
-/// same way with its own skew: a DM outside its eye that changes in the
-/// burst masks random bytes.
+/// same way with its own skew: a DM that changes in the burst and is whole
+/// tCK off masks the wrong beats, and one outside its eye masks random
+/// bytes.
 /// A PHY with no write delay writes the data as given.
 class Ddr3PadModel implements Ddr3PadHooks {
   final Ddr3DfiConfig cfg;
@@ -213,23 +214,29 @@ class Ddr3PadModel implements Ddr3PadHooks {
     return raw >= half ? raw - 2 * half : raw;
   }
 
+  /// Write latency the PHY can give [lane]: it delays the lane data by
+  /// `wrdataLead + writeLat` slots, and a delay below 0 stays at 0.
+  int launchLat(int rank, int lane) {
+    final lat = writeLat(rank, lane);
+    return cfg.wrdataLead + lat >= 0 ? lat : -cfg.wrdataLead;
+  }
+
   /// DQS to CK error of [lane] in ps, with its write latency, no wrap.
   int dqssError(int rank, int lane) {
     final d = _d(rank, lane, ddr3DlyBitDqs, Ddr3DlySel.writeDqs) * p.tapPs;
-    return d + writeLat(rank, lane) * tCkPs - flyBy[rank][lane];
+    return d + launchLat(rank, lane) * tCkPs - flyBy[rank][lane];
   }
 
-  /// The lane launches in the right tCK. A PHY with no write data slack
-  /// (tphyWrlat 0) cannot launch a tCK early.
-  bool _laneOk(int rank, int lane) =>
-      dqssError(rank, lane).abs() * 4 <= tCkPs &&
-      (writeLat(rank, lane) >= 0 || cfg.tphyWrlat >= 1);
+  bool _laneOk(int rank, int lane) => dqssError(rank, lane).abs() * 4 <= tCkPs;
 
-  bool _eyeOk(int rank, int lane, int bit, int skew) {
+  int _eyeError(int rank, int lane, int bit, int skew) {
     final dqs = _d(rank, lane, ddr3DlyBitDqs, Ddr3DlySel.writeDqs);
     final off = (_d(rank, lane, bit, Ddr3DlySel.writeDq) - dqs) * p.tapPs;
-    return (off - (tCkPs ~/ 4 + skew)).abs() * 2 < p.writeEyePs;
+    return off - (tCkPs ~/ 4 + skew);
   }
+
+  bool _eyeOk(int rank, int lane, int bit, int skew) =>
+      _eyeError(rank, lane, bit, skew).abs() * 2 < p.writeEyePs;
 
   bool writeOk(int rank, int lane, int bit) {
     if (!cfg.hasOdelay) return true;
@@ -272,18 +279,39 @@ class Ddr3PadModel implements Ddr3PadHooks {
     _badMask(rank, (l, b) => gateOpen(rank, l) && readOk(rank, l, b)),
   );
 
+  /// Whole tCK that DM of [lane] is off, when it is inside its eye after
+  /// that shift, else null.
+  int? dmShift(int rank, int lane) {
+    if (!cfg.hasOdelay || !_laneOk(rank, lane)) return null;
+    final e = _eyeError(rank, lane, ddr3DlyBitDm, dmSkew[rank][lane]);
+    for (final n in [0, 1, -1, 2, -2]) {
+      if ((e - n * tCkPs).abs() * 2 < p.writeEyePs) return n;
+    }
+    return null;
+  }
+
   @override
   (List<int>, List<int>) write(int rank, List<int> beats, List<int> masks) {
-    // A DM outside its eye still reads a level that holds for the burst.
-    var badDm = 0;
+    final out = List.of(masks);
     for (var l = 0; l < cfg.lanes; l++) {
-      final bits = {for (final m in masks) m >> l & 1};
-      if (bits.length > 1 && !dmOk(rank, l)) badDm |= 1 << l;
+      if (!cfg.hasOdelay) break;
+      final bits = [for (final m in masks) m >> l & 1];
+      // A DM level that holds for the burst still reads right.
+      if (bits.toSet().length < 2) continue;
+      final n = dmShift(rank, l);
+      for (var b = 0; b < masks.length; b++) {
+        // A DM n tCK late masks beat b with the mask of beat b - 2n.
+        final int bit;
+        if (n == null) {
+          bit = _noise.nextInt(2);
+        } else {
+          final from = b - 2 * n;
+          bit = from >= 0 && from < bits.length ? bits[from] : 0;
+        }
+        out[b] = (out[b] & ~(1 << l)) | bit << l;
+      }
     }
-    return (
-      _garble(beats, _badMask(rank, (l, b) => writeOk(rank, l, b))),
-      [for (final m in masks) (m & ~badDm) | (_noise.nextInt(256) & badDm)],
-    );
+    return (_garble(beats, _badMask(rank, (l, b) => writeOk(rank, l, b))), out);
   }
 
   @override

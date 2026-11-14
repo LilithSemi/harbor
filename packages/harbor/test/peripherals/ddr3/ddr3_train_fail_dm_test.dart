@@ -23,4 +23,23 @@ void main() {
     },
     timeout: const Timeout(Duration(minutes: 20)),
   );
+
+  test(
+    'a DM a whole tCK late fails dmNoEye',
+    () async {
+      // The mask lands two beats late. Beats 1, 2, 4 and 7 have no 2-beat
+      // period, so the read shows it.
+      final r = await trainRun(
+        hpSetup(
+          'hp_g1',
+          ranks: 1,
+          train: const Ddr3TrainConfig(maxAttempts: 1),
+        ),
+        seed: 30,
+        setup: (r) => r.pads!.dmSkew[0][1] += 2500,
+      );
+      await expectFailed(r, code: Ddr3CalFail.dmNoEye, lane: 1);
+    },
+    timeout: const Timeout(Duration(minutes: 20)),
+  );
 }

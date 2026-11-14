@@ -61,6 +61,8 @@ Ddr3CoreSetup hpSetup(
   Set<Ddr3CalState> skip = const {},
   bool perBit = true,
   Ddr3PadParams pads = const Ddr3PadParams(),
+  int? wrdataLead,
+  bool leadCheck = true,
 }) => Ddr3CoreSetup(
   name,
   config: kc705Small,
@@ -76,6 +78,8 @@ Ddr3CoreSetup hpSetup(
   rttWr: Ddr3RttWr.rzq2,
   pads: pads,
   trainSkip: skip,
+  wrdataLead: wrdataLead,
+  trainLeadCheck: leadCheck,
   tRefiPs: tRefiPs,
   geometry: Ddr3Geometry(
     colWidth: 10,

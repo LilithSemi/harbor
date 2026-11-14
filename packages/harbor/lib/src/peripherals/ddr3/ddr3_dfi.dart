@@ -44,6 +44,13 @@ class Ddr3DfiConfig {
   /// means the PHY delays the command group by this many slots.
   final int tphyWrlat;
 
+  /// Slots, 0 or 1, that write data, `dfi_wrdata_en` and the mask come on
+  /// the seam before the slot [tphyWrlat] gives. The PHY delays the write
+  /// data of each lane by `wrdataLead + writeLat` slots, so with a lead of
+  /// 1 a lane with `writeLat` -1 launches one tCK early. Commands do not
+  /// move.
+  final int wrdataLead;
+
   /// Most phases from the first `dfi_rddata_en` phase of a read to its first
   /// `dfi_rddata_valid` phase.
   final int tphyRdlat;
@@ -70,14 +77,15 @@ class Ddr3DfiConfig {
     this.perBitWrite = false,
     this.gateTaps = 0,
     this.tphyWrlat = 0,
+    this.wrdataLead = 0,
     this.tphyRdlat = 8,
     this.delayWidth = 8,
     this.tUpdMax = 64,
     this.tPhyupdResp = 256,
   });
 
-  /// Seam for [c]. [tphyWrlat] defaults to the smallest legal value, and
-  /// with [writeLeveling] to at least 1 for a lane with `writeLat` -1.
+  /// Seam for [c]. [tphyWrlat] defaults to the smallest legal value.
+  /// [wrdataLead] defaults to 1 with [writeLeveling], else 0.
   factory Ddr3DfiConfig.fromConfig(
     HarborDdrConfig c, {
     int ratio = 4,
@@ -87,6 +95,7 @@ class Ddr3DfiConfig {
     bool perBitWrite = false,
     int gateTaps = 0,
     int? tphyWrlat,
+    int? wrdataLead,
     int tphyRdlat = 8,
     int delayWidth = 8,
     int tUpdMax = 64,
@@ -103,13 +112,8 @@ class Ddr3DfiConfig {
     perBitRead: perBitRead,
     perBitWrite: perBitWrite,
     gateTaps: gateTaps,
-    tphyWrlat:
-        tphyWrlat ??
-        (ratio > minWl
-            ? ratio - minWl
-            : writeLeveling
-            ? 1
-            : 0),
+    tphyWrlat: tphyWrlat ?? (ratio > minWl ? ratio - minWl : 0),
+    wrdataLead: wrdataLead ?? (writeLeveling ? 1 : 0),
     tphyRdlat: tphyRdlat,
     delayWidth: delayWidth,
     tUpdMax: tUpdMax,
@@ -141,7 +145,7 @@ class Ddr3DfiConfig {
       'x${ratio}_r${ranks}_b${banks}_rw${rowWidth}_cw${colWidth}'
       '_d${dataWidth}_wl${writeLeveling ? 1 : 0}_od${hasOdelay ? 1 : 0}'
       '_pr${perBitRead ? 1 : 0}_pw${perBitWrite ? 1 : 0}_g$gateTaps'
-      '_tw${tphyWrlat}_tr${tphyRdlat}_dl${delayWidth}'
+      '_tw${tphyWrlat}_wd${wrdataLead}_tr${tphyRdlat}_dl${delayWidth}'
       '_u${tUpdMax}_p$tPhyupdResp';
 
   void validate() {
@@ -161,6 +165,18 @@ class Ddr3DfiConfig {
         tphyWrlat,
         'tphyWrlat',
         'below ${ratio - minWl} at 1:$ratio',
+      );
+    }
+    if (wrdataLead < 0 || wrdataLead > 1) {
+      throw ArgumentError.value(wrdataLead, 'wrdataLead', 'not 0 or 1');
+    }
+    // With the lead, write data of a WR on the CAS phase still starts in a
+    // later cycle than the WR.
+    if (ratio ~/ 2 + minWl + tphyWrlat - wrdataLead < ratio) {
+      throw ArgumentError.value(
+        wrdataLead,
+        'wrdataLead',
+        'puts write data in the cycle of its WR at 1:$ratio',
       );
     }
     // Read data comes back in a later cycle than its read enable.
@@ -204,8 +220,8 @@ const int ddr3DlyBitDqs = 9;
 ///
 /// Write data: each phase carries two beats in `dfi_wrdata` (beat 0 low) and
 /// two DM masks in `dfi_wrdata_mask` (1 masks the byte). For a WR in slot
-/// `s`, `dfi_wrdata_en` is high from slot `s + WL + tphyWrlat`, four slots
-/// for BL8 and two for BC4.
+/// `s`, `dfi_wrdata_en` is high from slot `s + WL + tphyWrlat -
+/// wrdataLead`, four slots for BL8 and two for BC4.
 ///
 /// Read data: for a RD in slot `s`, the controller sets `dfi_rddata_en` from
 /// slot `s + RL`, four slots for BL8 and two for BC4, with the rank in
@@ -235,9 +251,11 @@ const int ddr3DlyBitDqs = 9;
 /// `dfi_wrlvl_resp_valid` for one cycle with the DQ sample of each lane in
 /// `dfi_wrlvl_resp`.
 ///
-/// Write latency: on a build with write leveling the PHY holds the write
-/// data of each lane for at least one tCK (`tphyWrlat` >= 1), so a lane with
-/// `writeLat` -1 can launch one tCK early.
+/// Write data lead: the controller puts write data, `dfi_wrdata_en` and the
+/// mask on the seam `wrdataLead` slots before the slot that `tphyWrlat`
+/// gives, and the PHY delays the data of each lane by `wrdataLead +
+/// writeLat` slots. On a build with write leveling the lead is 1, so a lane
+/// with `writeLat` -1 launches one tCK early. Commands do not move.
 ///
 /// Gate training: with `dfi_rdlvl_gate_en` high the PHY opens the read gate
 /// on each read and sets `dfi_rdlvl_resp` for each lane that saw a full
