@@ -826,7 +826,10 @@ class Ddr3Train extends Module {
     final inVal = src(
       hwOn,
       hwVal,
-      winCmd.getRange(24, 24 + dlw),
+      // The window CMD word holds 8 value bits.
+      dlw <= 8
+          ? winCmd.getRange(24, 24 + dlw)
+          : winCmd.getRange(24, 32).zeroExtend(dlw),
     ).named('cmd_value');
 
     final idleNow = isE(_E.idle) & active;
