@@ -454,8 +454,10 @@ class HarborDdr3 extends BridgeModule
   );
 
   /// The DRAM size less the bytes a training window takes.
-  int get usableSize =>
-      board.train.runtimeTrainable ? config.size - trainReserve : config.size;
+  int get usableSize => _hasWindow ? config.size - trainReserve : config.size;
+
+  /// The build has the training register window.
+  bool get _hasWindow => board.train.runtimeTrainable && !fastSim && !_hostSim;
 
   /// Address of the training register window.
   int get trainBase => baseAddress + usableSize;
@@ -663,13 +665,15 @@ class HarborDdr3 extends BridgeModule
 
   /// The training register window as a bus slave `train` on `ddr_clk`, or
   /// null when the board has none.
+  BusSlavePort? _trainPort;
+
   HarborRegisterWaist? _trainWindow(
     Logic ddrClk,
     Logic ddrReset,
     HarborFabricClock fabric,
   ) {
-    if (!board.train.runtimeTrainable || fastSim) return null;
-    final port = BusSlavePort.create(
+    if (!_hasWindow) return null;
+    final port = _trainPort = BusSlavePort.create(
       module: this,
       name: 'train',
       kind: protocol,
@@ -701,6 +705,10 @@ class HarborDdr3 extends BridgeModule
           harborPortErrorBeat(p.interfaceRef.internalInterface!) |
           (w.rdataValid & w.rdataReady & w.rdataErr) |
           (w.wrespValid & w.wrespReady & w.wrespErr);
+    }
+    final t = _trainPort;
+    if (t != null) {
+      beat = beat | harborPortErrorBeat(t.interfaceRef.internalInterface!);
     }
     final err = Logic(name: 'bus_error_r');
     Sequential(clk, [
@@ -872,6 +880,10 @@ class HarborDdr3 extends BridgeModule
     'harbor,sdram-rows': config.rowWidth,
     'harbor,sdram-cols': config.colWidth,
     'harbor,ddr3-speed-bin': config.speedBin.name,
+    if (_hasWindow) ...{
+      'harbor,training-base': trainBase,
+      'harbor,training-size': trainWindowSize,
+    },
   };
 
   @override

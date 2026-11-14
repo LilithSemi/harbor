@@ -267,7 +267,11 @@ class Ddr3XilinxPads {
 /// A delay request changes the copy of its rank and, for the rank in
 /// effect, loads the IDELAYE2 2 cycles later and the ODELAYE2 4 cycles
 /// later, when the new lane shift reaches the pins. `dfi_dly_ack` comes 5
-/// cycles after the request.
+/// cycles after the request. A read delay request waits for the read
+/// pipeline to be idle, and so does its ack. The controller must start no
+/// read of the rank between a request and its ack, as the new taps and the
+/// old capture code would meet. The trainer sends one request at a time and
+/// waits for each ack.
 ///
 /// Init: `dfi_init_complete` follows IDELAYCTRL RDY. With no RDY in
 /// [Ddr3PhyXilinxConfig.rdyTimeout] cycles `phy_init_timeout` sets and init
