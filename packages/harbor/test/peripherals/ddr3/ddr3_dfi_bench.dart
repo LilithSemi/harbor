@@ -200,6 +200,17 @@ class Ddr3DfiDeviceBench {
   int maxDlyHold = 0;
   int _dlyHeld = 0;
 
+  /// Test knobs: delay requests of this lane, or of every lane while
+  /// [dlyDead] is set, get no ack. [rdDrop] returns no read data,
+  /// [wlNoResp] no leveling response, and [wlForce] forces the leveling
+  /// sample of a lane.
+  int? dlyDeadLane;
+  bool dlyDead = false;
+  bool rdDrop = false;
+  bool wlNoResp = false;
+  final Map<int, int> wlForce = {};
+  bool _wlEn = false;
+
   /// Ranks of the WR commands that wait for their data.
   final Queue<int> _wrRanks = Queue();
 
@@ -305,7 +316,9 @@ class Ddr3DfiDeviceBench {
   }
 
   bool _hasDelay(Ddr3DlySel sel) => switch (sel) {
-    Ddr3DlySel.writeDqs || Ddr3DlySel.writeDq => _cfg.hasOdelay,
+    Ddr3DlySel.writeDqs ||
+    Ddr3DlySel.writeDq ||
+    Ddr3DlySel.writeLat => _cfg.hasOdelay,
     Ddr3DlySel.readGate => _cfg.gateTaps > 0,
     _ => true,
   };
@@ -360,6 +373,18 @@ class Ddr3DfiDeviceBench {
     }
     _updates(base);
     _dly(base);
+    final wlEn = _bit(dfi.wrlvlEn);
+    if (wlEn != _wlEn) {
+      _wlEn = wlEn;
+      final lv = [
+        for (var r = 0; r < c.ranks; r++)
+          if (device.modeRegister(1, rank: r) & 0x80 != 0) r,
+      ];
+      if (wlEn && lv.isEmpty) _err(base, 'dfi_wrlvl_en with no rank leveling');
+      for (final r in wlEn ? lv : [for (var r = 0; r < c.ranks; r++) r]) {
+        device.wlDqs(base, wlEn, rank: r);
+      }
+    }
     _wrlvl(base);
   }
 
@@ -459,6 +484,7 @@ class Ddr3DfiDeviceBench {
       if (at <= _rdLast) _err(s, 'read data out of order');
       for (var k = 0; k < r.beats.length ~/ 2; k++) {
         _rdEn[r.start + k] = r.rank;
+        if (rdDrop) continue;
         _rdData[at + k] = (r.beats[2 * k], r.beats[2 * k + 1]);
         _rdGate[at + k] = gate;
         _rdLast = at + k;
@@ -562,7 +588,12 @@ class Ddr3DfiDeviceBench {
       return;
     }
     if (!req) {
-      if (_dlyAckAt != null) _err(s, 'dfi_dly_req dropped before dfi_dly_ack');
+      final dead = dlyDead || dlyDeadLane != null;
+      if (_dlyAckAt != null && !dead) {
+        _err(s, 'dfi_dly_req dropped before dfi_dly_ack');
+      }
+      _dlyAckAt = null;
+      _dlyReq = null;
       return;
     }
     final fields = [
@@ -578,11 +609,12 @@ class Ddr3DfiDeviceBench {
       if (fields[0] >= c.ranks || fields[1] >= c.lanes) {
         _err(s, 'dfi_dly rank or lane out of range');
       }
-      if (fields[2] > ddr3DlyBitDqs || fields[3] > 4 || fields[4] > 2) {
+      if (fields[2] > ddr3DlyBitDqs || fields[3] > 5 || fields[4] > 2) {
         _err(s, 'dfi_dly bit, sel or op out of range');
       }
       _dlyReq = fields;
-      _dlyAckAt = _cycle + dlyAckCycles;
+      final dead = dlyDead || dlyDeadLane == fields[1];
+      _dlyAckAt = dead ? -10 : _cycle + dlyAckCycles;
     } else {
       for (var i = 0; i < fields.length; i++) {
         if (fields[i] != held[i])
@@ -608,11 +640,11 @@ class Ddr3DfiDeviceBench {
     for (var l = 0; l < c.lanes; l++) {
       final d = delay(rank, l, ddr3DlyBitDqs, Ddr3DlySel.writeDqs) * psPerTap;
       final w = device.writeLevelSample(s, l, d, rank: rank);
-      bits |= w.bit << l;
+      bits |= (wlForce[l] ?? w.bit) << l;
       if (w.cycle > at) at = w.cycle;
     }
     final cyc = (at + c.ratio - 1) ~/ c.ratio + wrlvlPhyCycles;
-    _wrlvlResp = (cyc, bits);
+    if (!wlNoResp) _wrlvlResp = (cyc, bits);
   }
 
   void _drive() {

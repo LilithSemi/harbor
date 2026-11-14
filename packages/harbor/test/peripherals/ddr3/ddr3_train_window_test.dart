@@ -1,0 +1,78 @@
+import 'package:harbor/src/peripherals/ddr3/ddr3_dfi.dart';
+import 'package:harbor/src/peripherals/ddr3/ddr3_train.dart';
+import 'package:test/test.dart';
+
+import 'ddr3_core_bench.dart';
+import 'ddr3_train_bench.dart';
+import 'ddr3_train_window_driver.dart';
+import 'ddr3_waist_driver.dart';
+
+void main() {
+  tearDown(() async => endAndReset());
+
+  test('window rejects and errors', () async {
+    const fw = Ddr3TrainConfig(runtimeTrainable: true, firmwareStart: true);
+    final r = await Ddr3CoreRun.start(
+      hpSetup('hp_g1_win', ranks: 1, train: fw),
+      seed: 26,
+    );
+    final w = WinDriver(r.s);
+    Future<int> status() => w.read(Ddr3TrainReg.status);
+    int reject(int st) => st >> 4 & 1;
+
+    // Bad addresses answer with ERR.
+    for (final a in [0x24, 0x3C, 0x02]) {
+      await expectLater(w.readAt(a), throwsStateError);
+    }
+    await expectLater(w.writeAt(0x24, 0), throwsStateError);
+
+    // Reads have no side effects.
+    final a = await status();
+    final b = await status();
+    expect(b, a);
+    expect(await w.read(Ddr3TrainReg.cmd), 0);
+
+    // A part word write is rejected and starts nothing.
+    await w.write(Ddr3TrainReg.cmd, cmdWord(Ddr3TrainCmd.patWrite), sel: 0x3);
+    expect(reject(await status()), 1);
+    expect(await w.read(Ddr3TrainReg.cmd), 0);
+
+    // A read or write of rank 1 is rejected with geo_ranks 1, a delay load
+    // is not.
+    await w.write(Ddr3TrainReg.cmd, cmdWord(Ddr3TrainCmd.patRead, rank: 1));
+    expect(reject(await status()), 1);
+    await w.write(
+      Ddr3TrainReg.cmd,
+      cmdWord(Ddr3TrainCmd.dly, rank: 1, sel: Ddr3DlySel.readDqs, bit: 9),
+    );
+    expect(reject(await status()), 0);
+    while (await status() & 1 == 1) {}
+
+    // A third command while one runs and one waits is rejected.
+    await w.write(Ddr3TrainReg.cmd, cmdWord(Ddr3TrainCmd.patWrite));
+    await w.write(
+      Ddr3TrainReg.cmd,
+      cmdWord(Ddr3TrainCmd.dly, sel: Ddr3DlySel.readDqs, bit: 9),
+    );
+    await w.write(Ddr3TrainReg.cmd, cmdWord(Ddr3TrainCmd.patRead));
+    expect(reject(await status()), 1);
+    while (await status() & 1 == 1) {}
+
+    // Commands are rejected while the hardware sequence runs.
+    await w.write(Ddr3TrainReg.cmd, Ddr3TrainCmd.runHw.index);
+    await w.write(Ddr3TrainReg.cmd, cmdWord(Ddr3TrainCmd.patRead));
+    expect(reject(await status()), 1);
+    await waitUntil(r.s, () => r.high('cal_done'), limit: 200000);
+    var st = 0;
+    while (st >> 1 & 1 == 0) {
+      st = await status();
+    }
+
+    // And after the release.
+    await w.write(Ddr3TrainReg.cmd, cmdWord(Ddr3TrainCmd.patRead));
+    expect(reject(await status()), 1);
+    expect(r.bench.violation, isNull, reason: '${r.bench.violation}');
+    await r.finish();
+    expect(r.errors, isEmpty);
+  }, timeout: const Timeout(Duration(minutes: 28)));
+}

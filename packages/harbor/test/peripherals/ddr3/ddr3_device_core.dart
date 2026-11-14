@@ -239,6 +239,10 @@ class _Rank {
 
   int wlAt = _never;
 
+  /// Cycle the controller started to drive DQS in leveling, or null.
+  int? wlDqsAt;
+  int odtFallAt = _never;
+
   bool odtHigh = false;
   int odtRiseAt = _never;
   int odtWrAt = _never;
@@ -517,6 +521,13 @@ class Ddr3DeviceCore {
       cycle,
       'ODT high in self refresh',
     );
+    // ODT is taken tMOD after the MRS that enters leveling (JESD79-3F 4.8.2).
+    _need(
+      !high || !r.writeLeveling || cycle >= r.wlAt + c.tMod,
+      'write leveling',
+      cycle,
+      'ODT high before tMOD in leveling',
+    );
     if (high) {
       r.odtRiseAt = cycle;
       r.odtWrAt = _never;
@@ -536,6 +547,7 @@ class Ddr3DeviceCore {
 
   void _setOdt(_Rank r, int cycle, bool high) {
     if (high) r.odtRiseAt = cycle;
+    if (!high) r.odtFallAt = cycle;
     if (r.odtHist.last.$1 == cycle) r.odtHist.removeLast();
     r.odtHist.add((cycle, high));
     if (r.odtHist.length > 64) r.odtHist.removeAt(0);
@@ -558,6 +570,27 @@ class Ddr3DeviceCore {
     }
   }
 
+  /// The controller starts or stops driving DQS of [rank] in leveling.
+  /// DQS starts tWLDQSEN (25 nCK) after the MRS, with the DQS termination
+  /// on (JESD79-3F 4.8.2).
+  void wlDqs(int cycle, bool on, {int rank = 0}) {
+    _settleOdt(cycle);
+    final r = _ranks[rank];
+    if (!on) {
+      r.wlDqsAt = null;
+      return;
+    }
+    _need(r.writeLeveling, 'write leveling', cycle, 'DQS with MR1 A7 0');
+    _need(cycle >= r.wlAt + 25, 'tWLDQSEN', cycle, 'DQS < 25 after MRS');
+    _need(
+      !checkOdt || !r.rttNom || r.odtAt(cycle),
+      'ODT',
+      cycle,
+      'DQS before its termination is on',
+    );
+    r.wlDqsAt = cycle;
+  }
+
   /// DQ feedback in write leveling mode: CK as sampled by the DQS rising edge
   /// of [lane] launched [dqsDelayPs] after a CK rising edge. Inside
   /// [wlJitterPs] around a CK edge the bit is random.
@@ -574,6 +607,12 @@ class Ddr3DeviceCore {
     _need(lane < geo.lanes, 'address', cycle, 'lane $lane');
     // tWLMRD is 40 nCK (JESD79-3F Table 68).
     _need(cycle >= r.wlAt + 40, 'tWLMRD', cycle, 'DQS < 40 after MRS');
+    _need(r.wlDqsAt != null, 'write leveling', cycle, 'strobe, DQS not on');
+    // The other ranks keep their outputs off (JESD79-3F 4.8.2).
+    for (final o in _ranks) {
+      if (o == r || o.initStep < 5) continue;
+      _need(o.qoff, 'write leveling', cycle, 'other rank outputs on');
+    }
     // DQS termination needs ODT high when Rtt_Nom is set (JESD79-3F 4.8.1).
     _need(
       !checkOdt || !r.rttNom || r.odtAt(cycle),
@@ -1141,6 +1180,26 @@ class Ddr3DeviceCore {
           );
         }
         _need((v & 1) == 0, 'unsupported mode', cycle, 'DLL-off mode');
+        final rtt = (v >> 2 & 1) | (v >> 6 & 1) << 1 | (v >> 9 & 1) << 2;
+        // With outputs on only RZQ/2, /4 and /6 (JESD79-3F Table 9).
+        _need(
+          (v & 0x80) == 0 || (v & 0x1000) != 0 || rtt <= 3,
+          'mode register',
+          cycle,
+          'Rtt_Nom $rtt in write leveling',
+        );
+        if ((v & 0x80) == 0 && r.writeLeveling) {
+          _need(r.wlDqsAt == null, 'write leveling', cycle, 'exit, DQS on');
+          // ODT low, then ODTLoff plus tAOF max (JESD79-3F 4.8.3).
+          _need(
+            !checkOdt ||
+                !r.rttNom ||
+                (!r.odtHigh && cycle >= r.odtFallAt + r.cwl - 2 + 1),
+            'write leveling',
+            cycle,
+            'exit before the termination is off',
+          );
+        }
         if ((v & 0x80) != 0 && !r.writeLeveling) r.wlAt = cycle;
       case 2:
         final cwl = ((v >> 3) & 7) + 5;

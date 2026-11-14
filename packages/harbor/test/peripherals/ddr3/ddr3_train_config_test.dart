@@ -1,0 +1,101 @@
+import 'package:harbor/src/bus/port/register_waist.dart';
+import 'package:harbor/src/peripherals/ddr3/ddr3_dfi.dart';
+import 'package:harbor/src/peripherals/ddr3/ddr3_jedec.dart';
+import 'package:harbor/src/peripherals/ddr3/ddr3_timers.dart';
+import 'package:harbor/src/peripherals/ddr3/ddr3_train.dart';
+import 'package:rohd/rohd.dart';
+import 'package:test/test.dart';
+
+import 'ddr3_train_bench.dart';
+
+Ddr3Train build({
+  Ddr3Rtt rtt = Ddr3Rtt.off,
+  HarborRegisterWaist? window,
+  Ddr3TrainConfig train = const Ddr3TrainConfig(),
+  int tPhyupdResp = 256,
+}) {
+  final cfg = kc705Small;
+  final dfi = Ddr3DfiConfig.fromConfig(
+    cfg,
+    writeLeveling: true,
+    hasOdelay: true,
+    gateTaps: 32,
+    tPhyupdResp: tPhyupdResp,
+  );
+  final clk = Logic();
+  final reset = Logic();
+  final timers = Ddr3Timers(
+    clk,
+    reset,
+    preset: cfg.timings.clocks(),
+    geometry: Ddr3Geometry.fromConfig(cfg),
+    maxGeometry: Ddr3Geometry.fromConfig(cfg),
+    baseBits: 4,
+  );
+  return Ddr3Train(
+    clk,
+    reset,
+    start: Logic(),
+    geoRanks: timers.geo(Ddr3GeomField.ranks),
+    timers: timers,
+    rddata: Logic(width: 2 * dfi.dataWidth * dfi.ratio),
+    rddataValid: Logic(width: dfi.ratio),
+    wrlvlResp: Logic(width: dfi.lanes),
+    wrlvlRespValid: Logic(),
+    rdlvlResp: Logic(width: dfi.lanes),
+    dlyAck: Logic(),
+    phyupdReq: Logic(),
+    tCkPs: cfg.tCkPs,
+    preset: cfg.timings.clocks(),
+    window: window,
+    dfi: dfi,
+    train: window == null
+        ? train
+        : const Ddr3TrainConfig(runtimeTrainable: true),
+    rttNom: rtt,
+  );
+}
+
+void main() {
+  test('leveling takes only Rtt_Nom RZQ/2, /4 and /6', () {
+    for (final r in [Ddr3Rtt.off, Ddr3Rtt.rzq2, Ddr3Rtt.rzq4, Ddr3Rtt.rzq6]) {
+      build(rtt: r);
+    }
+    for (final r in [Ddr3Rtt.rzq8, Ddr3Rtt.rzq12]) {
+      expect(() => build(rtt: r), throwsArgumentError);
+    }
+  });
+
+  test('the window is 32-bit with at least 6 address bits', () {
+    expect(
+      () => build(window: HarborRegisterWaist(addressWidth: 6, dataWidth: 64)),
+      throwsArgumentError,
+    );
+    expect(
+      () => build(window: HarborRegisterWaist(addressWidth: 5, dataWidth: 32)),
+      throwsArgumentError,
+    );
+    final a = build(
+      window: HarborRegisterWaist(addressWidth: 6, dataWidth: 32),
+    );
+    final b = build(
+      window: HarborRegisterWaist(addressWidth: 8, dataWidth: 32),
+    );
+    expect(a.definitionName, isNot(b.definitionName));
+  });
+
+  test('a primitive must end before tPhyupdResp', () {
+    expect(() => build(tPhyupdResp: 100), throwsArgumentError);
+    expect(
+      () => build(train: const Ddr3TrainConfig(respTimeout: 4)),
+      throwsArgumentError,
+    );
+  });
+
+  test('quarter tCK in taps', () {
+    const t = Ddr3TrainConfig();
+    expect(t.quarterTaps(2500), 8);
+    expect(t.quarterTaps(3000), 10);
+    expect(const Ddr3TrainConfig(tapPs: 52).quarterTaps(2500), 12);
+  });
+}

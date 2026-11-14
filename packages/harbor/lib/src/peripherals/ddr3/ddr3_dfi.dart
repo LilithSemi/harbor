@@ -167,7 +167,10 @@ class Ddr3DfiConfig {
 }
 
 /// `dfi_dly_sel` values.
-enum Ddr3DlySel { writeDqs, writeDq, readDqs, readDq, readGate }
+///
+/// `writeLat` is whole tCK of extra write latency for a lane, from 0. A PHY
+/// with no write delay acks it and does nothing.
+enum Ddr3DlySel { writeDqs, writeDq, readDqs, readDq, readGate, writeLat }
 
 /// `dfi_dly_op` values.
 enum Ddr3DlyOp { load, stepUp, stepDown }

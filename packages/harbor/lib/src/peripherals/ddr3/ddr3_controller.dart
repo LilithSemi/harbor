@@ -26,8 +26,8 @@ import 'ddr3_train.dart';
 /// ranks and answers `dfi_phyupd_req` while it runs. Its status ports are
 /// `cal_done`, `cal_failed`, `cal_state` ([Ddr3CalState]), `cal_attempts`,
 /// `cal_fail_code` ([Ddr3CalFail]), `cal_fail_lane`, `cal_fail_rank`,
-/// `cal_lane_pass`, `cal_lane_code` and `cal_lane_taps` (rank 0 lanes
-/// first), and `train_refresh_debt`. With
+/// `cal_lane_pass`, `cal_lane_done`, `cal_lane_code`, `cal_lane_wlat` and
+/// `cal_lane_taps` (rank 0 lanes first), and `train_refresh_debt`. With
 /// [Ddr3TrainConfig.runtimeTrainable] the register window is the
 /// `cal_win_*` register waist.
 ///
@@ -324,6 +324,8 @@ class Ddr3Controller extends Module {
         rdlvlResp: d.rdlvlResp,
         dlyAck: d.dlyAck,
         phyupdReq: d.phyupdReq,
+        tCkPs: tCkPs,
+        preset: preset,
         window: trainWindow == null
             ? null
             : (trainWindow.clone()..connectIO(
@@ -492,7 +494,9 @@ class Ddr3Controller extends Module {
         'cal_fail_lane',
         'cal_fail_rank',
         'cal_lane_pass',
+        'cal_lane_done',
         'cal_lane_code',
+        'cal_lane_wlat',
         'cal_lane_taps',
       ]) {
         addOutput(n, width: tr.output(n).width) <= tr.output(n);

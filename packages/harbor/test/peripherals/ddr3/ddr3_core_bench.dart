@@ -94,6 +94,7 @@ class Ddr3CoreSetup {
   final bool perBitRead;
   final bool perBitWrite;
   final int gateTaps;
+  final int delayWidth;
 
   /// Pad timing, or null for ideal pads.
   final Ddr3PadParams? pads;
@@ -136,6 +137,7 @@ class Ddr3CoreSetup {
     this.perBitRead = false,
     this.perBitWrite = false,
     this.gateTaps = 0,
+    this.delayWidth = 8,
     this.pads,
   });
 
@@ -164,6 +166,7 @@ class Ddr3CoreSetup {
     perBitRead: perBitRead,
     perBitWrite: perBitWrite,
     gateTaps: gateTaps,
+    delayWidth: delayWidth,
   );
 
   HarborMemoryWaistConfig get waist => HarborMemoryWaistConfig(
@@ -326,7 +329,9 @@ class Ddr3CoreTop extends BridgeModule {
         'cal_fail_lane',
         'cal_fail_rank',
         'cal_lane_pass',
+        'cal_lane_done',
         'cal_lane_code',
+        'cal_lane_wlat',
         'cal_lane_taps',
         'train_refresh_debt',
       ]) {

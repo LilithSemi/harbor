@@ -26,13 +26,17 @@ const kc705Small = HarborDdrConfig(
   rank1Mirrored: true,
 );
 
-/// HR bank PHY: per bit IDELAY, a gate delay, no ODELAY, no fly-by.
+/// HR bank PHY: per bit IDELAY, a gate delay, no ODELAY, no fly-by. The
+/// AX7203 32-bit bus, or with [small] an Arty S7 16-bit bus.
 Ddr3CoreSetup hrSetup(
   String name, {
   Ddr3TrainConfig train = const Ddr3TrainConfig(),
+  bool small = false,
 }) => Ddr3CoreSetup(
   name,
-  config: const HarborDdrConfig.ax7203(),
+  config: small
+      ? const HarborDdrConfig.artyS7()
+      : const HarborDdrConfig.ax7203(),
   train: train,
   perBitRead: true,
   gateTaps: 32,
@@ -40,12 +44,14 @@ Ddr3CoreSetup hrSetup(
 );
 
 /// HP bank PHY on a fly-by module: per bit IDELAY and ODELAY, a gate delay,
-/// write leveling, two ranks. [ranks] sets the run time geometry.
+/// write leveling, two ranks, Rtt_Nom RZQ/4 and dynamic ODT RZQ/2. [ranks]
+/// sets the run time geometry.
 Ddr3CoreSetup hpSetup(
   String name, {
   int ranks = 2,
   Ddr3TrainConfig train = const Ddr3TrainConfig(),
   int tRefiPs = 1600000,
+  int delayWidth = 8,
 }) => Ddr3CoreSetup(
   name,
   config: kc705Small,
@@ -56,6 +62,9 @@ Ddr3CoreSetup hpSetup(
   perBitRead: true,
   perBitWrite: true,
   gateTaps: 32,
+  delayWidth: delayWidth,
+  rttNom: Ddr3Rtt.rzq4,
+  rttWr: Ddr3RttWr.rzq2,
   pads: const Ddr3PadParams(),
   tRefiPs: tRefiPs,
   geometry: Ddr3Geometry(
@@ -103,11 +112,17 @@ List<int> laneTaps(Ddr3CoreRun r, int rank, int lane) {
 /// Every delay the bench holds, by rank, lane, bit and sel.
 Map<String, int> benchDelays(Ddr3CoreRun r) {
   final c = r.t.dfi;
+  List<int> bits(Ddr3DlySel sel) => switch (sel) {
+    Ddr3DlySel.writeDqs || Ddr3DlySel.readDqs => [ddr3DlyBitDqs],
+    Ddr3DlySel.writeDq when c.perBitWrite => [for (var b = 0; b < 9; b++) b],
+    Ddr3DlySel.readDq when c.perBitRead => [for (var b = 0; b < 8; b++) b],
+    _ => [0],
+  };
   final out = <String, int>{};
   for (var rank = 0; rank < c.ranks; rank++) {
     for (var l = 0; l < c.lanes; l++) {
       for (final sel in Ddr3DlySel.values) {
-        for (var b = 0; b <= ddr3DlyBitDqs; b++) {
+        for (final b in bits(sel)) {
           final v = r.bench.delay(rank, l, b, sel);
           if (v != 0) out['r$rank l$l b$b ${sel.name}'] = v;
         }
@@ -168,6 +183,20 @@ List<(int, Burst)> trainTraffic(Ddr3CoreRun r, int n) {
 /// Checks a passing training run, then sends traffic through the normal
 /// path and checks every read.
 Future<void> expectTrainedAndData(Ddr3CoreRun r, {int bursts = 40}) async {
+  expectTrained(r);
+  if (bursts == 0) {
+    await r.finish();
+    expect(r.errors, isEmpty);
+    return;
+  }
+  await r.drive(trainTraffic(r, bursts));
+  await r.finish();
+  expect(r.errors, isEmpty);
+  expect(r.liveBeats, greaterThan(4));
+}
+
+/// Checks a passing training run and the pads at the trained delays.
+void expectTrained(Ddr3CoreRun r) {
   final c = r.t.dfi;
   expect(r.bench.violation, isNull, reason: '${r.bench.violation}');
   expect(
@@ -205,8 +234,75 @@ Future<void> expectTrainedAndData(Ddr3CoreRun r, {int bursts = 40}) async {
     }
   }
   expect(r.maxTrainDebt, lessThanOrEqualTo(2));
-  await r.drive(trainTraffic(r, bursts));
+}
+
+/// Checks a failed training: its code, lane, rank and attempts, and that
+/// the bus went to the scheduler. Ends the run.
+Future<void> expectFailed(
+  Ddr3CoreRun r, {
+  required Ddr3CalFail code,
+  required int lane,
+  int rank = 0,
+}) async {
+  expect(r.bench.violation, isNull, reason: '${r.bench.violation}');
+  expect(r.high('cal_failed'), isTrue);
+  expect(r.high('cal_done'), isFalse);
+  expect(r.out('cal_state'), Ddr3CalState.failed.index);
+  expect(r.out('cal_attempts'), r.t.train!.maxAttempts);
+  expect(Ddr3CalFail.values[r.out('cal_fail_code')], code);
+  expect(r.out('cal_fail_lane'), lane);
+  expect(r.out('cal_fail_rank'), rank);
+  expect(r.out('cal_lane_pass'), 0);
+  final c = r.t.dfi;
+  final codes = r.out('cal_lane_code');
+  expect(codes >> (4 * (rank * c.lanes + lane)) & 0xF, code.index);
+  // The scheduler runs, so the bus does not hang.
   await r.finish();
   expect(r.errors, isEmpty);
-  expect(r.liveBeats, greaterThan(4));
 }
+
+/// Seed of [goldenDelays].
+const goldenSeed = 3;
+
+/// Bench delays after hardware training of `hpSetup(ranks: 1)` on
+/// [goldenSeed].
+const goldenDelays = <String, int>{
+  'r0 l0 b9 writeDqs': 11,
+  'r0 l0 b0 writeDq': 23,
+  'r0 l0 b1 writeDq': 23,
+  'r0 l0 b2 writeDq': 24,
+  'r0 l0 b3 writeDq': 23,
+  'r0 l0 b4 writeDq': 23,
+  'r0 l0 b5 writeDq': 24,
+  'r0 l0 b6 writeDq': 23,
+  'r0 l0 b7 writeDq': 24,
+  'r0 l0 b8 writeDq': 24,
+  'r0 l0 b9 readDqs': 14,
+  'r0 l0 b0 readDq': 4,
+  'r0 l0 b1 readDq': 5,
+  'r0 l0 b2 readDq': 3,
+  'r0 l0 b3 readDq': 5,
+  'r0 l0 b4 readDq': 2,
+  'r0 l0 b5 readDq': 1,
+  'r0 l0 b6 readDq': 2,
+  'r0 l0 b0 readGate': 16,
+  'r0 l1 b9 writeDqs': 17,
+  'r0 l1 b0 writeDq': 29,
+  'r0 l1 b1 writeDq': 30,
+  'r0 l1 b2 writeDq': 30,
+  'r0 l1 b3 writeDq': 29,
+  'r0 l1 b4 writeDq': 30,
+  'r0 l1 b5 writeDq': 29,
+  'r0 l1 b6 writeDq': 29,
+  'r0 l1 b7 writeDq': 30,
+  'r0 l1 b8 writeDq': 29,
+  'r0 l1 b9 readDqs': 13,
+  'r0 l1 b0 readDq': 5,
+  'r0 l1 b1 readDq': 4,
+  'r0 l1 b2 readDq': 3,
+  'r0 l1 b3 readDq': 2,
+  'r0 l1 b4 readDq': 5,
+  'r0 l1 b6 readDq': 1,
+  'r0 l1 b7 readDq': 2,
+  'r0 l1 b0 readGate': 12,
+};

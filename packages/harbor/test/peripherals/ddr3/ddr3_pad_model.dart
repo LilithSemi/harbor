@@ -22,15 +22,21 @@ class Ddr3PadParams {
   /// Write data valid window per DQ bit in ps.
   final int writeEyePs;
 
-  /// Most per bit skew on top of the lane skew, read and write, in ps.
+  /// Read skew spread of the bits of a lane in ps. The bit offsets are 0 to
+  /// this value in even steps, in a random bit order.
   final int bitSkewPs;
 
-  /// Lane read skew range in ps. The bit center at zero delay sits in it.
+  /// Lane read skew range in ps.
   final int readLoPs;
   final int readHiPs;
 
-  /// Lane write skew range in ps around a quarter tCK after DQS.
-  final int writeSkewPs;
+  /// Lane write skew in ps, from a quarter tCK after DQS: a size from
+  /// [writeSkewLoPs] to [writeSkewHiPs] with a random sign.
+  final int writeSkewLoPs;
+  final int writeSkewHiPs;
+
+  /// Most per bit write skew on top of the lane skew, plus or minus, in ps.
+  final int writeBitPs;
 
   /// Gate taps around the gate center that open in the preamble.
   final int gateHalfTaps;
@@ -46,10 +52,12 @@ class Ddr3PadParams {
     this.tapPs = 78,
     this.readEyePs = 560,
     this.writeEyePs = 560,
-    this.bitSkewPs = 120,
+    this.bitSkewPs = 400,
     this.readLoPs = 600,
     this.readHiPs = 1300,
-    this.writeSkewPs = 150,
+    this.writeSkewLoPs = 300,
+    this.writeSkewHiPs = 450,
+    this.writeBitPs = 40,
     this.gateHalfTaps = 3,
     this.flyByLoPs = 250,
     this.flyByHiPs = 1900,
@@ -59,15 +67,16 @@ class Ddr3PadParams {
 
 /// Seeded pad timing for a [Ddr3DfiDeviceBench].
 ///
-/// Read: bit b of lane l is right when the read DQ delay of b plus the read
-/// DQS delay of l, in ps, is less than half of [Ddr3PadParams.readEyePs]
-/// from the bit skew. Else the bit comes back inverted. The whole lane comes
-/// back inverted when its gate delay is not within
-/// [Ddr3PadParams.gateHalfTaps] of the gate center, and the gate response
-/// is low then. A PHY with no gate delay has an open gate.
+/// Read: the sample point of bit b of lane l is the read DQS delay less the
+/// read DQ delay of b, in ps. The bit is right when the point is less than
+/// half of [Ddr3PadParams.readEyePs] from the bit skew. Else it comes back
+/// as seeded random data. A lane whose gate delay is not within
+/// [Ddr3PadParams.gateHalfTaps] of the gate center comes back random, and
+/// its gate response is low. A PHY with no gate delay has an open gate.
 ///
-/// Write, with a write delay only: a lane whose DQS delay is more than a
-/// quarter tCK from its fly-by delay (tDQSS) writes every bit inverted. A
+/// Write, with a write delay only: a lane whose DQS delay plus its write
+/// latency in tCK is more than a quarter tCK from its fly-by delay (tDQSS,
+/// with no wrap, so a whole tCK off loses the data) writes random data. A
 /// bit is right when its DQ delay above DQS, in ps, is less than half of
 /// [Ddr3PadParams.writeEyePs] from a quarter tCK plus its skew. A PHY with
 /// no write delay writes the data as given.
@@ -76,7 +85,9 @@ class Ddr3PadModel implements Ddr3PadHooks {
   final Ddr3PadParams p;
   final int tCkPs;
   final int taps;
+  final Random _noise;
   late final Ddr3DfiDeviceBench bench;
+  Ddr3DeviceCore? _device;
 
   /// Per rank, per DQ bit read skew in ps.
   late final List<List<int>> readSkew;
@@ -96,7 +107,7 @@ class Ddr3PadModel implements Ddr3PadHooks {
     this.p = const Ddr3PadParams(),
     this.taps = 32,
     int seed = 1,
-  }) {
+  }) : _noise = Random(seed * 7919 + 1) {
     final rng = Random(seed);
     int between(int lo, int hi) => lo + rng.nextInt(hi - lo + 1);
     final lanes = cfg.lanes;
@@ -109,10 +120,13 @@ class Ddr3PadModel implements Ddr3PadHooks {
       final wr = <int>[];
       for (var l = 0; l < lanes; l++) {
         final rb = between(p.readLoPs, p.readHiPs);
-        final wb = between(-p.writeSkewPs, p.writeSkewPs);
+        final ws = between(p.writeSkewLoPs, p.writeSkewHiPs);
+        final wb = rng.nextBool() ? ws : -ws;
+        final steps = [for (var b = 0; b < 8; b++) p.bitSkewPs * b ~/ 7]
+          ..shuffle(rng);
         for (var b = 0; b < 8; b++) {
-          rd.add(rb + between(0, p.bitSkewPs));
-          wr.add(wb + between(-p.bitSkewPs ~/ 3, p.bitSkewPs ~/ 3));
+          rd.add(rb + steps[b]);
+          wr.add(wb + between(-p.writeBitPs, p.writeBitPs));
         }
       }
       readSkew.add(rd);
@@ -139,6 +153,7 @@ class Ddr3PadModel implements Ddr3PadHooks {
   /// Puts the fly-by delays into [device] and binds to [b].
   void attach(Ddr3DfiDeviceBench b, Ddr3DeviceCore device) {
     bench = b;
+    _device = device;
     b.pads = this;
     device.mprPrimeOnly = true;
     for (var r = 0; r < cfg.ranks; r++) {
@@ -146,6 +161,12 @@ class Ddr3PadModel implements Ddr3PadHooks {
         device.setLaneSkew(l, flyBy[r][l], rank: r);
       }
     }
+  }
+
+  /// Sets the fly-by delay of [lane] of [rank].
+  void setFlyBy(int rank, int lane, int ps) {
+    flyBy[rank][lane] = ps;
+    _device?.setLaneSkew(lane, ps, rank: rank);
   }
 
   int _d(int rank, int lane, int bit, Ddr3DlySel sel) =>
@@ -158,18 +179,17 @@ class Ddr3PadModel implements Ddr3PadHooks {
 
   bool readOk(int rank, int lane, int bit) {
     final pos =
-        (_d(rank, lane, bit, Ddr3DlySel.readDq) +
-            _d(rank, lane, ddr3DlyBitDqs, Ddr3DlySel.readDqs)) *
+        (_d(rank, lane, ddr3DlyBitDqs, Ddr3DlySel.readDqs) -
+            _d(rank, lane, bit, Ddr3DlySel.readDq)) *
         p.tapPs;
     return (pos - readSkew[rank][lane * 8 + bit]).abs() * 2 < p.readEyePs;
   }
 
-  /// DQS to CK error of [lane] in ps, in -tCK/2 to tCK/2.
+  /// DQS to CK error of [lane] in ps, with its write latency, no wrap.
   int dqssError(int rank, int lane) {
     final d = _d(rank, lane, ddr3DlyBitDqs, Ddr3DlySel.writeDqs) * p.tapPs;
-    var e = (d - flyBy[rank][lane]) % tCkPs;
-    if (e > tCkPs ~/ 2) e -= tCkPs;
-    return e;
+    final lat = _d(rank, lane, 0, Ddr3DlySel.writeLat) * tCkPs;
+    return d + lat - flyBy[rank][lane];
   }
 
   bool writeOk(int rank, int lane, int bit) {
@@ -181,7 +201,7 @@ class Ddr3PadModel implements Ddr3PadHooks {
     return (off - want).abs() * 2 < p.writeEyePs;
   }
 
-  int _flipMask(int rank, bool Function(int lane, int bit) ok) {
+  int _badMask(int rank, bool Function(int lane, int bit) ok) {
     var m = 0;
     for (var l = 0; l < cfg.lanes; l++) {
       for (var b = 0; b < 8; b++) {
@@ -191,20 +211,27 @@ class Ddr3PadModel implements Ddr3PadHooks {
     return m;
   }
 
-  @override
-  List<int> read(int rank, List<int> beats) {
-    final flip = _flipMask(
-      rank,
-      (l, b) => gateOpen(rank, l) && readOk(rank, l, b),
-    );
-    return [for (final x in beats) x ^ flip];
+  int _random() {
+    var v = 0;
+    for (var l = 0; l < cfg.lanes; l++) {
+      v |= _noise.nextInt(256) << (8 * l);
+    }
+    return v;
   }
 
+  List<int> _garble(List<int> beats, int bad) => [
+    for (final x in beats) (x & ~bad) | (_random() & bad),
+  ];
+
   @override
-  List<int> write(int rank, List<int> beats) {
-    final flip = _flipMask(rank, (l, b) => writeOk(rank, l, b));
-    return [for (final x in beats) x ^ flip];
-  }
+  List<int> read(int rank, List<int> beats) => _garble(
+    beats,
+    _badMask(rank, (l, b) => gateOpen(rank, l) && readOk(rank, l, b)),
+  );
+
+  @override
+  List<int> write(int rank, List<int> beats) =>
+      _garble(beats, _badMask(rank, (l, b) => writeOk(rank, l, b)));
 
   @override
   int gate(int rank) {
@@ -215,10 +242,13 @@ class Ddr3PadModel implements Ddr3PadHooks {
     return m;
   }
 
-  /// Makes [lane] of [rank] unreadable at any delay in range: its read
-  /// skew is past the last tap by more than an eye.
-  void breakRead(int rank, int lane) {
-    for (var b = 0; b < 8; b++) {
+  /// Makes [lane] of [rank] unreadable at any delay in range.
+  void breakRead(
+    int rank,
+    int lane, {
+    List<int> bits = const [0, 1, 2, 3, 4, 5, 6, 7],
+  }) {
+    for (final b in bits) {
       readSkew[rank][lane * 8 + b] = 3 * taps * p.tapPs + p.readEyePs;
     }
   }
