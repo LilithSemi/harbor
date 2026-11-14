@@ -51,6 +51,11 @@ class Ddr3PhyXilinxConfig {
   /// the reference clock loses lock. It must cover TIDELAYCTRL_RPW.
   final int idelayRstCycles;
 
+  /// Most read round trip in ps from the command at the pins to the read
+  /// data at the pins, past RL. The gate range must cover it with the
+  /// reach of a full IDELAYE2.
+  final int maxRoundTripPs;
+
   const Ddr3PhyXilinxConfig({
     required this.bank,
     required this.tCkPs,
@@ -59,6 +64,7 @@ class Ddr3PhyXilinxConfig {
     this.idelayBanks = 1,
     this.iodelayGroup = 'ddr3_iodelay',
     this.idelayRstCycles = 16,
+    this.maxRoundTripPs = 2500,
   });
 
   bool get hasOdelay => bank == Ddr3XilinxBank.hp;
@@ -80,7 +86,7 @@ class Ddr3PhyXilinxConfig {
 
   String get tag =>
       '${bank.name}_t${tCkPs}_r${refClkMhz}_y${rdyTimeout}_b${idelayBanks}'
-      '_s${idelayRstCycles}_$iodelayGroup';
+      '_s${idelayRstCycles}_m${maxRoundTripPs}_$iodelayGroup';
 
   void validate() {
     if (refClkMhz != 200) {
@@ -171,18 +177,24 @@ class Ddr3XilinxPads {
 ///   moves by whole half tCK and the ODELAYE2 takes the rest.
 /// - `writeDq` (HP): taps of DQ bit b and DM (bit 8) on the same scale, so a
 ///   quarter tCK above `writeDqs` is the 90 degree launch with 0 taps more.
-/// - `writeLat` (HP): whole tCK on the lane, two's complement.
+/// - `writeLat`: whole tCK on the lane, two's complement, also on HR.
 ///
 /// Write data of a lane is delayed by `2 x (wrdataLead + writeLat)` half
 /// tCK plus the coarse DQS shift, from 0 to 7. DQS has a one tCK preamble
 /// and a half tCK postamble. The tristate of DQ and DQS changes per cycle
 /// (TRISTATE_WIDTH 1, UG471 Table 3-8), so a lane drives for the whole
-/// cycles that hold its burst.
+/// cycles that hold its burst, and on HP one cycle more, as the ODELAYE2
+/// delays the data and not the tristate. [rdWrGapSlots] and [wrRdGapSlots]
+/// give the turnaround slots the controller adds for that.
+///
+/// The ODELAYE2 sits after OSERDESE2 OQ, which UG471 asks to have CLK and
+/// CLKDIV nominally phase aligned. DQ and DM use CK at 90 degrees as CLK,
+/// a quarter tCK from CLKDIV, so the CLKDIV to CLK transfer has that much
+/// less margin and must pass timing in place and route.
 ///
 /// Rank change: the IDELAYE2 load the read delays of a rank 2 cycles after
 /// the seam asks for a read of it, a cycle before its preamble can reach
-/// the pins. The
-/// ODELAYE2 of a lane load the write delays of a rank in the cycle before
+/// the pins. The ODELAYE2 of a lane load the write delays of a rank in the cycle before
 /// the first beat of its burst, 2 to 4 cycles after the burst comes in on
 /// the seam. A load waits for nothing, so the burst before it must have
 /// gone through the delay line: [rankGapSlots] gives the slots a CAS needs
@@ -191,7 +203,8 @@ class Ddr3XilinxPads {
 /// the rank of the last `writeDqs` request are in effect.
 ///
 /// A delay request changes the copy of its rank and, for the rank in
-/// effect, loads the delay lines in the next cycle. `dfi_dly_ack` comes 3
+/// effect, loads the IDELAYE2 2 cycles later and the ODELAYE2 4 cycles
+/// later, when the new lane shift reaches the pins. `dfi_dly_ack` comes 5
 /// cycles after the request.
 ///
 /// Init: `dfi_init_complete` follows IDELAYCTRL RDY. With no RDY in
@@ -204,7 +217,8 @@ class Ddr3XilinxPads {
 /// `dfi_rdlvl_resp` is high for a lane when DQS showed its preamble and
 /// toggled through the burst. Write leveling samples DQ0 of each lane a
 /// fixed time after the strobe. The PHY never asks for an update and never
-/// acks `dfi_ctrlupd_req`.
+/// acks `dfi_ctrlupd_req`. It does not use `dfi_rdlvl_gate_en`: the gate
+/// response is there on every read.
 ///
 /// With [standIn] the primitives are left out: their inputs go to `sim_*`
 /// outputs and the ISERDESE2 data comes in on `sim_*` inputs, so a bench
@@ -220,6 +234,18 @@ class Ddr3PhyXilinx extends Module {
 
   /// ISERDESE2 latency in cycles in NETWORKING mode (UG471).
   static const int iserdesCycles = 2;
+
+  /// OSERDESE2 D1 to D8 for the 8 beats of [word], beat 0 low: D1 goes out
+  /// first (UG471).
+  static List<Logic> oserdesD(Logic word) => [
+    for (var j = 0; j < 8; j++) word[j],
+  ];
+
+  /// The 8 beats of an ISERDESE2 word, first beat first, from its Q outputs:
+  /// Q8 holds the first bit (UG471).
+  static List<Logic> iserdesBeats(Logic Function(int q) q) => [
+    for (var j = 0; j < 8; j++) q(8 - j),
+  ];
 
   /// Read data latency in slots for [gateTaps].
   static int readLatencySlots(int gateTaps) =>
@@ -271,7 +297,7 @@ class Ddr3PhyXilinx extends Module {
       perBitRead: true,
       perBitWrite: p.hasOdelay,
       gateTaps: gateTaps,
-      wrdataLead: wrdataLead,
+      wrdataLead: wrdataLead ?? 1,
       tphyRdlat: readLatencySlots(gateTaps),
       rankGap: c.ranks > 1 ? rankGapSlots(p, gateTaps) : 6,
       rdWrGap: rdWrGapSlots(gateTaps),
@@ -367,6 +393,16 @@ class Ddr3PhyXilinx extends Module {
         c.tphyRdlat,
         'tphyRdlat',
         'below ${readLatencySlots(c.gateTaps)}',
+      );
+    }
+    final half = config.tCkPs ~/ 2;
+    final reach = (config.maxRoundTripPs + half - 1) ~/ half + config.lineBeats;
+    if (reach > _rtMax(c.gateTaps) + 1) {
+      throw ArgumentError.value(
+        c.gateTaps,
+        'gateTaps',
+        'covers ${_rtMax(c.gateTaps) + 1} half tCK, the round trip and the '
+            'IDELAYE2 reach need $reach',
       );
     }
     if (c.delayWidth < 6) {
@@ -556,25 +592,26 @@ class Ddr3PhyXilinx extends Module {
         selIs(Ddr3DlySel.writeDq) & dlyBit.lte(8),
         (o) => nextVal(o, 6, 63),
       );
-      wrLat = shadow('sh_wr_lat', 1, 3, selIs(Ddr3DlySel.writeLat), (o) {
-        // Two's complement, -4 to 3.
-        final neg = val[c.delayWidth - 1];
-        final load = mux<Logic>(
-          neg,
-          mux<Logic>(val.lt((1 << c.delayWidth) - 4), k(4, 3), val.slice(2, 0)),
-          mux<Logic>(val.gt(3), k(3, 3), val.slice(2, 0)),
-        );
-        return mux<Logic>(
-          op.eq(Ddr3DlyOp.load.index),
-          load,
-          mux<Logic>(
-            op.eq(Ddr3DlyOp.stepUp.index),
-            mux<Logic>(o.eq(3), o, o + 1),
-            mux<Logic>(o.eq(4), o, o - 1),
-          ),
-        );
-      });
     }
+
+    wrLat = shadow('sh_wr_lat', 1, 3, selIs(Ddr3DlySel.writeLat), (o) {
+      // Two's complement, -4 to 3.
+      final neg = val[c.delayWidth - 1];
+      final load = mux<Logic>(
+        neg,
+        mux<Logic>(val.lt((1 << c.delayWidth) - 4), k(4, 3), val.slice(2, 0)),
+        mux<Logic>(val.gt(3), k(3, 3), val.slice(2, 0)),
+      );
+      return mux<Logic>(
+        op.eq(Ddr3DlyOp.load.index),
+        load,
+        mux<Logic>(
+          op.eq(Ddr3DlyOp.stepUp.index),
+          mux<Logic>(o.eq(3), o, o + 1),
+          mux<Logic>(o.eq(4), o, o - 1),
+        ),
+      );
+    });
 
     // Write side per rank and lane: coarse half tCK shift of DQS, its fine
     // taps, and the lane shift in half tCK.
@@ -601,13 +638,9 @@ class Ddr3PhyXilinx extends Module {
 
     final coarseOf = <Logic>[];
     final shiftOf = <Logic>[];
+    final shiftOh = <Logic>[];
     for (var i = 0; i < ranks * lanes; i++) {
-      if (!hp) {
-        coarseOf.add(k(0, 2));
-        shiftOf.add(k(2 * lead, 3));
-        continue;
-      }
-      final cc = coarse(wrDqs[i]).named('coarse_$i');
+      final cc = hp ? coarse(wrDqs[i]).named('coarse_$i') : k(0, 2);
       coarseOf.add(cc);
       // 2 x (lead + lat) + coarse, from 0 to 7.
       final lat = fault == Ddr3PhyXilinxFault.noLead
@@ -616,17 +649,20 @@ class Ddr3PhyXilinx extends Module {
       final sum = (k(2 * lead, 6) + (lat << 1) + cc.zeroExtend(6)).named(
         'shift_sum_$i',
       );
-      shiftOf.add(
-        mux<Logic>(
-          sum[5],
-          k(0, 3),
-          mux<Logic>(sum.gt(7), k(7, 3), sum.getRange(0, 3)),
-        ).named('shift_$i'),
+      final sh = mux<Logic>(
+        sum[5],
+        k(0, 3),
+        mux<Logic>(sum.gt(7), k(7, 3), sum.getRange(0, 3)),
+      );
+      // Registered, binary for the burst timing and one-hot for the window.
+      shiftOf.add(reg(sh, 'shift_$i'));
+      shiftOh.add(
+        reg([for (var v = 0; v < 8; v++) sh.eq(v)].rconcat(), 'shift_oh_$i'),
       );
     }
 
     // Delay port sequence: take, load, ack, wait for the request to drop.
-    final dlySt = Logic(name: 'dly_st', width: 2);
+    final dlySt = Logic(name: 'dly_st', width: 3);
     final dlyRankQ = Logic(name: 'dly_rank_q', width: rw);
     final dlyRdQ = Logic(name: 'dly_rd_q');
     final dlyWrQ = Logic(name: 'dly_wr_q');
@@ -649,13 +685,18 @@ class Ddr3PhyXilinx extends Module {
           dlyRdQ < isRdSel,
           dlyWrQ < isWrSel,
         ]),
-        ElseIf(dlySt.eq(1), [dlySt < 2]),
-        ElseIf(dlySt.eq(2), [dlySt < 3, dlyAck < 1]),
-        ElseIf(dlySt.eq(3) & ~d.dlyReq, [dlySt < 0]),
+        ElseIf(dlySt.eq(4), [dlySt < 5, dlyAck < 1]),
+        ElseIf(dlySt.eq(5), [
+          If(~d.dlyReq, then: [dlySt < 0]),
+        ]),
+        ElseIf(dlySt.neq(0), [dlySt < dlySt + 1]),
       ]),
     ]);
     d.dlyAck <= dlyAck;
+    // Read delays load in state 1. Write delays load in state 3, so the
+    // fine taps reach the pins with the lane shift, which is registered.
     final dlyLoadNow = dlySt.eq(1);
+    final dlyWrLoadNow = dlySt.eq(3);
     final noReload = fault == Ddr3PhyXilinxFault.noRankReload;
 
     // Read rank in effect at the IDELAYE2, from dfi_rddata_cs a cycle late.
@@ -850,6 +891,8 @@ class Ddr3PhyXilinx extends Module {
 
       Logic shiftOfRank(Logic r) =>
           multi ? mux<Logic>(r[0], shiftOf[lanes + l], shiftOf[l]) : shiftOf[l];
+      Logic ohOfRank(Logic r) =>
+          multi ? mux<Logic>(r[0], shiftOh[lanes + l], shiftOh[l]) : shiftOh[l];
 
       final sRank = Logic(name: 'w_srank_$l', width: rw);
       final wActive = Logic(name: 'w_arank_$l', width: rw);
@@ -895,7 +938,7 @@ class Ddr3PhyXilinx extends Module {
           sRank < sNow,
           ldT < now,
           If(ldT, then: [wActive < sRank]),
-          ldQ < ldT | (dlyLoadNow & dlyWrQ & dlyRankQ.eq(wActive)),
+          ldQ < ldT | (dlyWrLoadNow & dlyWrQ & dlyRankQ.eq(wActive)),
         ]);
       } else {
         sNow = Const(0, width: rw);
@@ -906,35 +949,24 @@ class Ddr3PhyXilinx extends Module {
           pRank < 0,
           pCnt < 0,
           ldT < 0,
-          ldQ < (hp ? dlyLoadNow & dlyWrQ : Const(0)),
+          ldQ < (hp ? dlyWrLoadNow & dlyWrQ : Const(0)),
         ]);
       }
       odlyLd.add(ldQ);
 
       // Output word: beat i is stream beat 8 + i - shift.
-      final b = shiftOfRank(sNow).named('w_shift_now_$l');
-      Logic window(Logic s, int bpb) {
-        var out = s.getRange(8 * bpb, 16 * bpb);
-        for (var v = 1; v < 8; v++) {
-          out = mux<Logic>(
-            b.eq(v),
-            s.getRange((8 - v) * bpb, (16 - v) * bpb),
-            out,
-          );
-        }
-        return out;
-      }
+      final oh = ohOfRank(sNow).named('w_shift_oh_$l');
+      Logic window(Logic s, int bpb) => [
+        for (var v = 0; v < 8; v++)
+          s.getRange((8 - v) * bpb, (16 - v) * bpb) & oh[v].replicate(8 * bpb),
+      ].reduce((a, b) => a | b);
 
       final enW = window(enS, 1).named('w_en_win_$l');
       final dqW = window(dqS, 8);
       final dmW = window(dmS, 1);
       final dqsOeW = window(dqsOeS, 1);
       final dqsValW = window(dqsValS, 1);
-      final dqOut = [
-        for (var j = 0; j < 8; j++)
-          mux<Logic>(enW[j], dqW.getRange(8 * j, 8 * j + 8), k(0, 8)),
-      ].rconcat();
-      dqD.add(reg(dqOut, 'dq_d_$l'));
+      dqD.add(reg(dqW, 'dq_d_$l'));
       dmD.add(reg(dmW & enW, 'dm_d_$l'));
       dqsD.add(reg(dqsValW, 'dqs_d_$l'));
       // On HP the ODELAYE2 delays the data but not the tristate, so the
@@ -1261,8 +1293,7 @@ class Ddr3PhyXilinx extends Module {
         dataWidth: 8,
         name: '${n}_iserdes',
       );
-      // Q8 is the first beat (UG471, ISERDESE2 bit order).
-      return [for (var j = 0; j < 8; j++) ser.output('Q${8 - j}')];
+      return iserdesBeats((q) => ser.output('Q$q'));
     }
 
     final qDq = <Logic>[];
@@ -1274,7 +1305,9 @@ class Ddr3PhyXilinx extends Module {
         final ser = XilinxOserdese2(
           clk: clocks.ck90,
           clkdiv: clk,
-          d: [for (var j = 0; j < 8; j++) w.dqD[l][8 * j + b]],
+          d: oserdesD(
+            [for (var j = 0; j < 8; j++) w.dqD[l][8 * j + b]].rconcat(),
+          ),
           t1: w.dqT[l],
           dataRateTq: 'SDR',
           rst: reset,
@@ -1294,7 +1327,7 @@ class Ddr3PhyXilinx extends Module {
       final sDqs = XilinxOserdese2(
         clk: clocks.ck,
         clkdiv: clk,
-        d: [for (var j = 0; j < 8; j++) w.dqsD[l][j]],
+        d: oserdesD(w.dqsD[l]),
         t1: w.dqsT[l],
         dataRateTq: 'SDR',
         rst: reset,
@@ -1321,7 +1354,7 @@ class Ddr3PhyXilinx extends Module {
       final sDm = XilinxOserdese2(
         clk: clocks.ck90,
         clkdiv: clk,
-        d: [for (var j = 0; j < 8; j++) w.dmD[l][j]],
+        d: oserdesD(w.dmD[l]),
         hasTristate: false,
         rst: reset,
         name: 'dm_oserdes_$l',

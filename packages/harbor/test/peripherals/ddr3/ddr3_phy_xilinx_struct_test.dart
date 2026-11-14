@@ -207,6 +207,18 @@ void main() {
       () => build(gaps(good.rdWrGap, good.wrRdGap - 1), kc705Phy),
       throwsArgumentError,
     );
+    // A round trip the gate range cannot cover.
+    expect(
+      () => build(
+        good,
+        const Ddr3PhyXilinxConfig(
+          bank: Ddr3XilinxBank.hp,
+          tCkPs: 2500,
+          maxRoundTripPs: 20000,
+        ),
+      ),
+      throwsArgumentError,
+    );
     expect(good.rankGap, 16);
     expect(good.rdWrGap, 6);
     expect(good.wrRdGap, 11);
