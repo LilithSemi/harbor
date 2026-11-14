@@ -287,11 +287,17 @@ class Ddr3Scheduler extends Module {
     final kWrPre = reg('k_wr_pre', kc(x(cwl) + cx(4 + pc) + x(tWr)));
     final kRfc = reg('k_rfc', kc(x(tRfc)));
     final kZq = reg('k_zqcs', kc(x(tZqCs)));
-    final kRw = reg('k_rw', kc(x(cl) + cx(7) - x(cwl)));
-    final kWrSame = reg('k_wr_same', kc(x(cwl) + cx(4) + x(tWtr)));
+    final kRw = reg('k_rw', kc(x(cl) + cx(7 + c.rdWrGap) - x(cwl)));
+    final kWrSame = reg('k_wr_same', kc(x(cwl) + cx(4 + c.wrRdGap) + x(tWtr)));
     final kWrOther = reg(
       'k_wr_other',
-      kc(mux<Logic>((x(cwl) + cx(6)).gt(x(cl)), x(cwl) + cx(6) - x(cl), cx(0))),
+      kc(
+        mux<Logic>(
+          (x(cwl) + cx(6 + c.wrRdGap)).gt(x(cl)),
+          x(cwl) + cx(6 + c.wrRdGap) - x(cl),
+          cx(0),
+        ),
+      ),
     );
     final kOther = Const((c.rankGap + ratio - 1) >> shift, width: kw);
     final one = Const(1, width: kw);

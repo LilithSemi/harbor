@@ -152,8 +152,14 @@ Future<Ddr3CoreRun> trainRun(
   required int seed,
   void Function(Ddr3CoreRun r)? setup,
   int limit = 400000,
+  int ageCap = 255,
 }) async {
-  final r = await Ddr3CoreRun.start(t, seed: seed, setup: setup);
+  final r = await Ddr3CoreRun.start(
+    t,
+    seed: seed,
+    setup: setup,
+    ageCap: ageCap,
+  );
   final from = r.bench.cycle;
   await waitUntil(
     r.s,
@@ -253,6 +259,64 @@ List<(int, Burst)> trainTraffic(Ddr3CoreRun r, int n) {
   return [
     for (final b in [...writes, ...reads]) (0, b),
   ];
+}
+
+/// Writes and reads in turn, so the bus turns around often: writes to one
+/// rank with reads of a row of the other, then writes to a third row with
+/// reads of the first writes.
+List<(int, Burst)> mixedTraffic(Ddr3CoreRun r, int n) {
+  final gen = BurstGen(
+    r.rng,
+    busBytes: r.busBytes,
+    idWidth: r.t.idWidth,
+    span: 0x400,
+    errBase: r.t.size,
+    long: 0,
+  );
+  final ranks = r.t.geo.ranks;
+  Burst at(Burst b, int base, {required bool write}) => Burst(
+    id: b.id,
+    write: write,
+    addr: b.addr + base,
+    len: b.len,
+    size: b.size,
+    burst: b.burst,
+    data: b.data,
+    strb: b.strb,
+  );
+  final out = <(int, Burst)>[];
+  final first = <Burst>[];
+  for (var i = 0; i < n ~/ 4; i++) {
+    final w = at(
+      gen.next(write: true),
+      r.at(i % ranks, i % 4, 5, 0),
+      write: true,
+    );
+    first.add(w);
+    out
+      ..add((0, w))
+      ..add((
+        0,
+        at(
+          gen.next(write: false),
+          r.at((i + 1) % ranks, (i + 1) % 4, 7, 0),
+          write: false,
+        ),
+      ));
+  }
+  for (var i = 0; i < n ~/ 4; i++) {
+    out
+      ..add((
+        0,
+        at(
+          gen.next(write: true),
+          r.at(i % ranks, (i + 2) % 4, 9, 0),
+          write: true,
+        ),
+      ))
+      ..add((0, at(first[i], 0, write: false)));
+  }
+  return out;
 }
 
 /// Checks a passing training run, then sends traffic through the normal

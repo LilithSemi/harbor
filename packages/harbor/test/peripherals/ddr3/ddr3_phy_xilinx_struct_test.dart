@@ -133,6 +133,8 @@ void main() {
       gateTaps: 32,
       tphyRdlat: 64,
       rankGap: good.rankGap,
+      rdWrGap: good.rdWrGap,
+      wrRdGap: good.wrRdGap,
     );
     expect(
       () => build(withRatio(8), kc705Phy),
@@ -152,6 +154,8 @@ void main() {
           perBitWrite: true,
           gateTaps: 32,
           tphyRdlat: good.tphyRdlat,
+          rdWrGap: good.rdWrGap,
+          wrRdGap: good.wrRdGap,
         ),
         kc705Phy,
       ),
@@ -166,6 +170,8 @@ void main() {
           perBitWrite: true,
           gateTaps: 32,
           rankGap: good.rankGap,
+          rdWrGap: good.rdWrGap,
+          wrRdGap: good.wrRdGap,
         ),
         kc705Phy,
       ),
@@ -175,7 +181,29 @@ void main() {
       () => build(Ddr3PhyXilinx.dfiFor(kc, kc705Phy), ax7203Phy),
       throwsArgumentError,
     );
+    Ddr3DfiConfig gaps(int rw, int wr) => Ddr3DfiConfig.fromConfig(
+      kc,
+      writeLeveling: true,
+      hasOdelay: true,
+      perBitRead: true,
+      perBitWrite: true,
+      gateTaps: 32,
+      tphyRdlat: good.tphyRdlat,
+      rankGap: good.rankGap,
+      rdWrGap: rw,
+      wrRdGap: wr,
+    );
+    expect(
+      () => build(gaps(good.rdWrGap - 1, good.wrRdGap), kc705Phy),
+      throwsArgumentError,
+    );
+    expect(
+      () => build(gaps(good.rdWrGap, good.wrRdGap - 1), kc705Phy),
+      throwsArgumentError,
+    );
     expect(good.rankGap, 16);
+    expect(good.rdWrGap, 6);
+    expect(good.wrRdGap, 11);
     expect(good.tphyRdlat, 32);
   });
 }

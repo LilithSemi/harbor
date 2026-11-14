@@ -206,6 +206,24 @@ class Ddr3PhyXilinx extends Module {
     return g < 6 ? 6 : g;
   }
 
+  /// Slots to add to the RD to WR spacing of CL + 7 - CWL. The PHY drives
+  /// DQ and DQS for whole cycles, so it may drive up to 7 beats before the
+  /// write preamble, and a lane may launch one tCK early. The read burst
+  /// with its postamble must be off the pins before that.
+  static int rdWrGapSlots(int gateTaps) {
+    final g = (19 + _rtMax(gateTaps) + 1) ~/ 2 - 7;
+    return g < 0 ? 0 : g;
+  }
+
+  /// Slots to add to the WR to RD spacing of CWL + 6 - CL. The drive ends at
+  /// the end of the cycle that holds the postamble of the latest lane, and
+  /// on an HP bank one cycle later, as the ODELAYE2 delays OQ but not TQ.
+  static int wrRdGapSlots(Ddr3PhyXilinxConfig p) {
+    final end = 23 + (p.hasOdelay ? 8 : 0);
+    final g = (end + 2 + 1) ~/ 2 - 6;
+    return g < 0 ? 0 : g;
+  }
+
   /// The seam this PHY implements for [c].
   static Ddr3DfiConfig dfiFor(
     HarborDdrConfig c,
@@ -225,6 +243,8 @@ class Ddr3PhyXilinx extends Module {
       wrdataLead: wrdataLead,
       tphyRdlat: readLatencySlots(gateTaps),
       rankGap: c.ranks > 1 ? rankGapSlots(p, gateTaps) : 6,
+      rdWrGap: rdWrGapSlots(gateTaps),
+      wrRdGap: wrRdGapSlots(p),
     );
   }
 
@@ -317,6 +337,13 @@ class Ddr3PhyXilinx extends Module {
     }
     if (c.delayWidth < 6) {
       throw ArgumentError.value(c.delayWidth, 'delayWidth', 'below 6');
+    }
+    if (c.rdWrGap < rdWrGapSlots(c.gateTaps) ||
+        c.wrRdGap < wrRdGapSlots(config)) {
+      throw ArgumentError(
+        'turnaround gaps below ${rdWrGapSlots(c.gateTaps)} RD to WR and '
+        '${wrRdGapSlots(config)} WR to RD: the PHY drives whole cycles',
+      );
     }
     if (c.ranks > 1 && c.rankGap < rankGapSlots(config, c.gateTaps)) {
       throw ArgumentError.value(
@@ -876,8 +903,14 @@ class Ddr3PhyXilinx extends Module {
       dqD.add(reg(dqOut, 'dq_d_$l'));
       dmD.add(reg(dmW & enW, 'dm_d_$l'));
       dqsD.add(reg(dqsValW, 'dqs_d_$l'));
-      dqT.add(reg(~enW.or(), 'dq_t_$l', init: 1));
-      dqsT.add(reg(~(dqsOeW.or() | lvl1), 'dqs_t_$l', init: 1));
+      // On HP the ODELAYE2 delays the data but not the tristate, so the
+      // drive holds one cycle more for the delayed end of a burst.
+      final dqOe = enW.or().named('dq_oe_$l');
+      final dqsOe = dqsOeW.or().named('dqs_oe_$l');
+      final dqHold = hp ? reg(dqOe, 'dq_oe_hold_$l') : Const(0);
+      final dqsHold = hp ? reg(dqsOe, 'dqs_oe_hold_$l') : Const(0);
+      dqT.add(reg(~(dqOe | dqHold), 'dq_t_$l', init: 1));
+      dqsT.add(reg(~(dqsOe | dqsHold | lvl1), 'dqs_t_$l', init: 1));
 
       if (hp) {
         final i0 = l;

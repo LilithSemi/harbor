@@ -606,6 +606,26 @@ class Ddr3XilinxPinBench implements Ddr3BenchView {
         }
       }
       final dqsTap = _tapAt(_odqs[l], b);
+      // The ODELAYE2 delays the data, not the tristate: each delayed beat
+      // must end before the drive does.
+      void held(int x, int tap, bool Function(int) on, String what) {
+        var off = x;
+        while (on(off)) {
+          off++;
+        }
+        if ((x + 1) * (_tCk ~/ 2) + tap * phy.tapPs > off * (_tCk ~/ 2)) {
+          _err(x ~/ 2, '$what beat $x of lane $l ends after its drive');
+        }
+      }
+
+      for (var x = b - 2; x <= b + 7; x++) {
+        held(x, dqsTap, dqsOn, 'DQS');
+      }
+      for (var j = 0; j < 8; j++) {
+        for (var bit = 0; bit < 8; bit++) {
+          held(b - 1 + j, _tapAt(_odq[l * 8 + bit], b), dqOn, 'DQ');
+        }
+      }
       pads.launchPs[(w.rank, l)] =
           (b - nominal) * (_tCk ~/ 2) + dqsTap * phy.tapPs;
       for (var bit = 0; bit < 8; bit++) {

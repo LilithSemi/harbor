@@ -69,6 +69,12 @@ class Ddr3DfiConfig {
   /// that loads the delays of a rank between bursts can ask for more.
   final int rankGap;
 
+  /// Slots the controller adds to the RD to WR spacing, and to the WR to RD
+  /// spacing of the same or the other rank, for a PHY that drives the bus
+  /// for longer than the burst.
+  final int rdWrGap;
+  final int wrRdGap;
+
   const Ddr3DfiConfig({
     this.ratio = 4,
     this.ranks = 1,
@@ -88,6 +94,8 @@ class Ddr3DfiConfig {
     this.tUpdMax = 64,
     this.tPhyupdResp = 256,
     this.rankGap = 6,
+    this.rdWrGap = 0,
+    this.wrRdGap = 0,
   });
 
   /// Seam for [c]. [wrdataLead] defaults to 1 with [writeLeveling], else 0.
@@ -108,6 +116,8 @@ class Ddr3DfiConfig {
     int tUpdMax = 64,
     int tPhyupdResp = 256,
     int rankGap = 6,
+    int rdWrGap = 0,
+    int wrRdGap = 0,
   }) => Ddr3DfiConfig(
     ratio: ratio,
     ranks: c.ranks,
@@ -129,6 +139,8 @@ class Ddr3DfiConfig {
     tUpdMax: tUpdMax,
     tPhyupdResp: tPhyupdResp,
     rankGap: rankGap,
+    rdWrGap: rdWrGap,
+    wrRdGap: wrRdGap,
   );
 
   /// Smallest write latency, CWL 5 with AL 0.
@@ -162,7 +174,7 @@ class Ddr3DfiConfig {
       '_d${dataWidth}_wl${writeLeveling ? 1 : 0}_od${hasOdelay ? 1 : 0}'
       '_pr${perBitRead ? 1 : 0}_pw${perBitWrite ? 1 : 0}_g$gateTaps'
       '_tw${tphyWrlat}_wd${wrdataLead}_tr${tphyRdlat}_dl${delayWidth}'
-      '_u${tUpdMax}_p${tPhyupdResp}_k$rankGap';
+      '_u${tUpdMax}_p${tPhyupdResp}_k${rankGap}_t${rdWrGap}_${wrRdGap}';
 
   void validate() {
     if (ratio != 4 && ratio != 8) {
@@ -194,6 +206,9 @@ class Ddr3DfiConfig {
     }
     if (rankGap < 6) {
       throw ArgumentError.value(rankGap, 'rankGap', 'below tCCD plus 2');
+    }
+    if (rdWrGap < 0 || wrRdGap < 0) {
+      throw ArgumentError('turnaround gaps must not be negative');
     }
     if (tUpdMax < 1 || tPhyupdResp < 1) {
       throw ArgumentError('update windows must be at least 1 cycle');
