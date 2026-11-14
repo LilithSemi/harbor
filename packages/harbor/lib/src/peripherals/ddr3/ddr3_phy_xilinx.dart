@@ -24,6 +24,13 @@ enum Ddr3PhyXilinxFault {
   /// The delays of a rank load only on a delay request, never on a rank
   /// change.
   noRankReload,
+
+  /// The gate samples DQS at the read DQS taps, and the capture moves by
+  /// the coarse gate only, not by the IDELAYE2 of each bit.
+  fixedGate,
+
+  /// The PHY takes a seam with no turnaround gaps.
+  noTurnaroundGap,
 }
 
 /// Build options of [Ddr3PhyXilinx].
@@ -41,7 +48,8 @@ class Ddr3PhyXilinxConfig {
   final int rdyTimeout;
 
   /// I/O banks with delay lines. Each needs its own IDELAYCTRL (UG471,
-  /// IDELAYCTRL Locations). The board pins give it.
+  /// IDELAYCTRL Locations). The board pins give it, and each IDELAYCTRL
+  /// needs a LOC in its bank from the board pins, or a placement check.
   final int idelayBanks;
 
   /// IODELAY_GROUP of the IDELAYCTRLs and every delay line.
@@ -56,6 +64,12 @@ class Ddr3PhyXilinxConfig {
   /// reach of a full IDELAYE2.
   final int maxRoundTripPs;
 
+  /// Words of read capture slack on each side of the nominal read window,
+  /// 0 or 1, for latencies that differ from UG471 on the board. One word
+  /// makes the gate range 24 half tCK, the read latency one cycle longer and
+  /// the rank and turnaround gaps larger.
+  final int readSlack;
+
   const Ddr3PhyXilinxConfig({
     required this.bank,
     required this.tCkPs,
@@ -65,6 +79,7 @@ class Ddr3PhyXilinxConfig {
     this.iodelayGroup = 'ddr3_iodelay',
     this.idelayRstCycles = 16,
     this.maxRoundTripPs = 2500,
+    this.readSlack = 0,
   });
 
   bool get hasOdelay => bank == Ddr3XilinxBank.hp;
@@ -78,6 +93,16 @@ class Ddr3PhyXilinxConfig {
   /// Taps in a quarter tCK: DQ and DM go out on the 90 degree CK.
   int get quarterTaps => (tCkPs ~/ 4 + tapPs ~/ 2) ~/ tapPs;
 
+  /// Taps of one fine gate step, an eighth of a tCK.
+  int get fineTaps {
+    final f = (halfTaps + 4) ~/ 8;
+    return f < 1 ? 1 : f;
+  }
+
+  /// Gate taps this PHY wants: 8 fine steps per half tCK over 8 half tCK,
+  /// plus 8 on each side with read slack.
+  int get gateTaps => 8 * (8 + 16 * readSlack);
+
   /// Half tCK beats that a full 31 tap delay line spans.
   int get lineBeats => (31 * tapPs + tCkPs ~/ 2 - 1) ~/ (tCkPs ~/ 2);
 
@@ -86,7 +111,7 @@ class Ddr3PhyXilinxConfig {
 
   String get tag =>
       '${bank.name}_t${tCkPs}_r${refClkMhz}_y${rdyTimeout}_b${idelayBanks}'
-      '_s${idelayRstCycles}_m${maxRoundTripPs}_$iodelayGroup';
+      '_s${idelayRstCycles}_m${maxRoundTripPs}_k${readSlack}_$iodelayGroup';
 
   void validate() {
     if (refClkMhz != 200) {
@@ -97,6 +122,9 @@ class Ddr3PhyXilinxConfig {
     }
     if (rdyTimeout < 16) throw ArgumentError.value(rdyTimeout, 'rdyTimeout');
     if (idelayBanks < 1) throw ArgumentError.value(idelayBanks, 'idelayBanks');
+    if (readSlack < 0 || readSlack > 1) {
+      throw ArgumentError.value(readSlack, 'readSlack', 'not 0 or 1');
+    }
     if (idelayRstCycles < 4) {
       throw ArgumentError.value(idelayRstCycles, 'idelayRstCycles');
     }
@@ -247,17 +275,15 @@ class Ddr3PhyXilinx extends Module {
     for (var j = 0; j < 8; j++) q(8 - j),
   ];
 
-  /// Read data latency in slots for [gateTaps].
-  static int readLatencySlots(int gateTaps) =>
-      4 * (pinCycles + _extraWords(gateTaps) + iserdesCycles + 1);
-
-  static int _rtMax(int gateTaps) => gateTaps ~/ 4 - 1;
-  static int _extraWords(int gateTaps) => (7 + _rtMax(gateTaps)) ~/ 8;
+  /// Read data latency in slots.
+  static int readLatencySlots(Ddr3PhyXilinxConfig p, int gateTaps) =>
+      4 * (_ReadGeo(p, gateTaps).outCycle + 1);
 
   /// Fewest slots from a CAS to a CAS of the other rank, so that the delay
   /// lines load between the bursts.
   static int rankGapSlots(Ddr3PhyXilinxConfig p, int gateTaps) {
-    final rd = (22 + _rtMax(gateTaps) + p.lineBeats + 1) ~/ 2;
+    final r = _ReadGeo(p, gateTaps);
+    final rd = (23 + r.rtHi + p.lineBeats + 8 * p.readSlack + 1) ~/ 2;
     final wr = (19 + p.lineBeats + 1) ~/ 2;
     final g = rd > wr ? rd : wr;
     return g < 6 ? 6 : g;
@@ -267,17 +293,17 @@ class Ddr3PhyXilinx extends Module {
   /// DQ and DQS for whole cycles, so it may drive up to 7 beats before the
   /// write preamble, and a lane may launch one tCK early. The read burst
   /// with its postamble must be off the pins before that.
-  static int rdWrGapSlots(int gateTaps) {
-    final g = (19 + _rtMax(gateTaps) + 1) ~/ 2 - 7;
+  static int rdWrGapSlots(Ddr3PhyXilinxConfig p, int gateTaps) {
+    final g = (19 + _ReadGeo(p, gateTaps).rtHi + 1) ~/ 2 - 7;
     return g < 0 ? 0 : g;
   }
 
   /// Slots to add to the WR to RD spacing of CWL + 6 - CL. The drive ends at
   /// the end of the cycle that holds the postamble of the latest lane, and
   /// on an HP bank one cycle later, as the ODELAYE2 delays OQ but not TQ.
-  static int wrRdGapSlots(Ddr3PhyXilinxConfig p) {
+  static int wrRdGapSlots(Ddr3PhyXilinxConfig p, int gateTaps) {
     final end = 23 + (p.hasOdelay ? 8 : 0);
-    final g = (end + 2 + 1) ~/ 2 - 6;
+    final g = (end + 2 - _ReadGeo(p, gateTaps).rtLo + 1) ~/ 2 - 6;
     return g < 0 ? 0 : g;
   }
 
@@ -286,9 +312,10 @@ class Ddr3PhyXilinx extends Module {
     HarborDdrConfig c,
     Ddr3PhyXilinxConfig p, {
     bool writeLeveling = true,
-    int gateTaps = 32,
+    int? gateTaps,
     int? wrdataLead,
   }) {
+    final gt = gateTaps ?? p.gateTaps;
     final wl = writeLeveling && p.hasOdelay;
     return Ddr3DfiConfig.fromConfig(
       c,
@@ -296,12 +323,12 @@ class Ddr3PhyXilinx extends Module {
       hasOdelay: p.hasOdelay,
       perBitRead: true,
       perBitWrite: p.hasOdelay,
-      gateTaps: gateTaps,
+      gateTaps: gt,
       wrdataLead: wrdataLead ?? 1,
-      tphyRdlat: readLatencySlots(gateTaps),
-      rankGap: c.ranks > 1 ? rankGapSlots(p, gateTaps) : 6,
-      rdWrGap: rdWrGapSlots(gateTaps),
-      wrRdGap: wrRdGapSlots(p),
+      tphyRdlat: readLatencySlots(p, gt),
+      rankGap: c.ranks > 1 ? rankGapSlots(p, gt) : 6,
+      rdWrGap: rdWrGapSlots(p, gt),
+      wrRdGap: wrRdGapSlots(p, gt),
     );
   }
 
@@ -378,8 +405,14 @@ class Ddr3PhyXilinx extends Module {
     if (!c.perBitRead || c.perBitWrite != config.hasOdelay) {
       throw ArgumentError('perBitRead must be set, perBitWrite on HP only');
     }
-    if (c.gateTaps < 8 || c.gateTaps > 64 || c.gateTaps % 4 != 0) {
-      throw ArgumentError.value(c.gateTaps, 'gateTaps', 'not 8 to 64 by 4');
+    if (c.gateTaps % 8 != 0 ||
+        c.gateTaps ~/ 8 - 16 * config.readSlack < 4 ||
+        c.gateTaps > 1 << c.delayWidth) {
+      throw ArgumentError.value(
+        c.gateTaps,
+        'gateTaps',
+        'not 8 fine steps per half tCK over at least 4 half tCK',
+      );
     }
     if (c.tphyWrlat != 0) {
       throw ArgumentError.value(
@@ -388,31 +421,32 @@ class Ddr3PhyXilinx extends Module {
         'commands and write data share one pipeline here',
       );
     }
-    if (c.tphyRdlat < readLatencySlots(c.gateTaps)) {
-      throw ArgumentError.value(
-        c.tphyRdlat,
-        'tphyRdlat',
-        'below ${readLatencySlots(c.gateTaps)}',
-      );
+    final lat = readLatencySlots(config, c.gateTaps);
+    if (c.tphyRdlat < lat) {
+      throw ArgumentError.value(c.tphyRdlat, 'tphyRdlat', 'below $lat');
     }
+    // The coarse gate range must hold the round trip and the fine step.
     final half = config.tCkPs ~/ 2;
-    final reach = (config.maxRoundTripPs + half - 1) ~/ half + config.lineBeats;
-    if (reach > _rtMax(c.gateTaps) + 1) {
+    final reach = (config.maxRoundTripPs + half - 1) ~/ half + 1;
+    final range = c.gateTaps ~/ 8 - 16 * config.readSlack;
+    if (reach > range) {
       throw ArgumentError.value(
         c.gateTaps,
         'gateTaps',
-        'covers ${_rtMax(c.gateTaps) + 1} half tCK, the round trip and the '
-            'IDELAYE2 reach need $reach',
+        'covers $range half tCK, the round trip and the fine gate step need '
+            '$reach',
       );
     }
     if (c.delayWidth < 6) {
       throw ArgumentError.value(c.delayWidth, 'delayWidth', 'below 6');
     }
-    if (c.rdWrGap < rdWrGapSlots(c.gateTaps) ||
-        c.wrRdGap < wrRdGapSlots(config)) {
+    final rdWr = rdWrGapSlots(config, c.gateTaps);
+    final wrRd = wrRdGapSlots(config, c.gateTaps);
+    if (fault != Ddr3PhyXilinxFault.noTurnaroundGap &&
+        (c.rdWrGap < rdWr || c.wrRdGap < wrRd)) {
       throw ArgumentError(
-        'turnaround gaps below ${rdWrGapSlots(c.gateTaps)} RD to WR and '
-        '${wrRdGapSlots(config)} WR to RD: the PHY drives whole cycles',
+        'turnaround gaps below $rdWr RD to WR and $wrRd WR to RD: the PHY '
+        'drives whole cycles',
       );
     }
     if (c.ranks > 1 && c.rankGap < rankGapSlots(config, c.gateTaps)) {
@@ -441,11 +475,9 @@ class Ddr3PhyXilinx extends Module {
     final hp = p.hasOdelay;
     final multi = ranks > 1;
     final gw = _bits(c.gateTaps);
-    final rtMax = _rtMax(c.gateTaps);
-    final rtW = _bits(rtMax + 1);
-    final extra = _extraWords(c.gateTaps);
-    final hist = extra + 2;
-    final outCycle = pinCycles + extra + iserdesCycles;
+    final geo = _ReadGeo(p, c.gateTaps);
+    final hist = geo.hist;
+    final outCycle = geo.outCycle;
 
     Logic reg(Logic v, String n, {int init = 0}) {
       final q = Logic(name: n, width: v.width);
@@ -725,10 +757,13 @@ class Ddr3PhyXilinx extends Module {
     }
     final rActive = Logic(name: 'rd_rank', width: rw);
     final rLd = Logic(name: 'rd_ld');
-    final rdNew = csAtFirstEn(enD[1], csD[1]).named('rd_rank_new');
+    // With read slack the data can come a word earlier, so the load is a
+    // cycle earlier too.
+    final sw = 1 - p.readSlack;
+    final rdNew = csAtFirstEn(enD[sw], csD[sw]).named('rd_rank_new');
     final rdSwitch = noReload || !multi
         ? Const(0)
-        : (enD[1].or() & rdNew.neq(rActive)).named('rd_switch');
+        : (enD[sw].or() & rdNew.neq(rActive)).named('rd_switch');
     Sequential(clk, reset: reset, [
       If(rdSwitch, then: [rActive < rdNew]),
       rLd <
@@ -750,7 +785,15 @@ class Ddr3PhyXilinx extends Module {
     final idlyDqsCnt = <Logic>[];
     for (var l = 0; l < lanes; l++) {
       final dqs = pickR(rdDqs, 1, l, 0, rActive);
-      idlyDqsCnt.add(dqs.named('idly_dqs_cnt_$l'));
+      // DQS is sampled at the fine gate step, so the gate sees a clean DQS
+      // at some step whatever the round trip phase.
+      final g = pickR(gate, 1, l, 0, rActive);
+      idlyDqsCnt.add(
+        (fault == Ddr3PhyXilinxFault.fixedGate
+                ? dqs
+                : g.getRange(0, 3).zeroExtend(5) * k(p.fineTaps, 5))
+            .named('idly_dqs_cnt_$l'),
+      );
       for (var b = 0; b < 8; b++) {
         final dq = pickR(rdDq, 8, l, b, rActive);
         idlyDqCnt.add(
@@ -1021,36 +1064,65 @@ class Ddr3PhyXilinx extends Module {
     final rdOut = <Logic>[for (var q = 0; q < 4; q++) Logic(width: 2 * dw)];
     final rdBeats = List.generate(4, (_) => List.generate(2, (_) => <Logic>[]));
     final resp = <Logic>[];
+    // Each bit is captured g / 8 beats late, plus the whole beats that its
+    // IDELAYE2 moves it past the DQS sample point of the gate:
+    // floor((dq taps - gate fine taps + half tCK / 2) / half tCK).
+    final ht2 = p.halfTaps;
+    final fine7 = 7 * p.fineTaps;
+    final shW = _bits(geo.shMax + 1);
     for (var l = 0; l < lanes; l++) {
       final g = multi
           ? mux<Logic>(rankO[0], gate[lanes + l], gate[l])
           : gate[l];
-      final rt = g.getRange(2, gw).zeroExtend(rtW).named('rd_rt_$l');
-      Logic shifted(Logic z) {
+      final coarse = g.getRange(3, gw).zeroExtend(shW).named('rd_c_$l');
+      final fine = (g.getRange(0, 3).zeroExtend(7) * k(p.fineTaps, 7)).named(
+        'rd_f_$l',
+      );
+      final dqsO = multi
+          ? mux<Logic>(rankO[0], rdDqs[lanes + l], rdDqs[l])
+          : rdDqs[l];
+      Logic shifted(Logic z, Logic sh) {
         var out = z;
-        for (var v = 1; v <= rtMax; v++) {
-          out = mux<Logic>(rt.eq(v), z >>> v, out);
+        for (var v = 1; v <= geo.shMax; v++) {
+          out = mux<Logic>(sh.eq(v), z >>> v, out);
         }
         return out;
       }
 
       for (var bit = 0; bit < 8; bit++) {
         final pin = l * 8 + bit;
+        final dq = multi
+            ? mux<Logic>(
+                rankO[0],
+                rdDq[(lanes + l) * 8 + bit],
+                rdDq[l * 8 + bit],
+              )
+            : rdDq[l * 8 + bit];
+        final t = mux<Logic>(dq.gt(dqsO), k(0, 5), dqsO - dq).zeroExtend(7);
+        // v = t - fine + half / 2 + 7 fine steps, never below 0.
+        final v = (t + k(ht2 ~/ 2 + fine7, 7) - fine).named('rd_v_$pin');
+        var ex = k(0, shW);
+        for (var m = geo.extraMin + 1; m <= geo.extraMax; m++) {
+          ex = ex + v.gte(m * ht2 + fine7).zeroExtend(shW);
+        }
+        if (fault == Ddr3PhyXilinxFault.fixedGate) ex = k(-geo.extraMin, shW);
+        final sh = (coarse + ex).named('rd_sh_$pin');
         final z = [
           for (var i = hist - 1; i >= 0; i--)
             yDq[i].getRange(pin * 8, pin * 8 + 8),
         ].rconcat();
-        final s = shifted(z);
+        final sv = shifted(z, sh);
+        final base = 8 + geo.extraMin;
         for (var q = 0; q < 4; q++) {
           for (var h = 0; h < 2; h++) {
-            rdBeats[q][h].add(s[8 + 2 * q + h]);
+            rdBeats[q][h].add(sv[base + 2 * q + h]);
           }
         }
       }
       final zs = [
         for (var i = hist - 1; i >= 0; i--) yDqs[i].getRange(l * 8, l * 8 + 8),
       ].rconcat();
-      final s = shifted(zs).named('rd_dqs_s_$l');
+      final s = shifted(zs, coarse).named('rd_dqs_s_$l');
       final ok = [
         for (var q = 0; q < 4; q++)
           ~enO[q] |
@@ -1093,7 +1165,10 @@ class Ddr3PhyXilinx extends Module {
     // flags it and never completes init, so the controller init times out.
     // IDELAYCTRL RST: high in reset and while the reference is not locked,
     // then for idelayRstCycles more.
-    final locked = clocks?.locked ?? Const(1);
+    // The lock comes from the clock tree, so two flops first.
+    final locked = clocks?.locked == null
+        ? Const(1)
+        : reg(reg(clocks!.locked!, 'locked_s1'), 'locked_s2');
     final rstW = _bits(p.idelayRstCycles + 1);
     final rstCnt = Logic(name: 'idelay_rst_cnt', width: rstW);
     Sequential(
@@ -1378,6 +1453,58 @@ class Ddr3PhyXilinx extends Module {
             ).rdy,
         ].reduce((a, b) => a & b);
   }
+}
+
+/// Read capture geometry. Beats count from the nominal first beat of a
+/// burst at the pins. The gate value g is 8 fine steps per half tCK: the
+/// coarse part c = g / 8 delays the capture by c beats, less 8 per slack
+/// word, and each bit moves by extra beats for its IDELAYE2.
+class _ReadGeo {
+  final int extraMin;
+  final int extraMax;
+  final int rtLo;
+  final int rtHi;
+  final int shMax;
+  final int hist;
+  final int outCycle;
+
+  factory _ReadGeo(Ddr3PhyXilinxConfig p, int gateTaps) {
+    final s = p.readSlack;
+    final ht = p.halfTaps;
+    final cMax = gateTaps ~/ 8 - 1;
+    final exMin = ((ht ~/ 2 - 7 * p.fineTaps) / ht).floor();
+    final exMax = ((31 + ht ~/ 2) / ht).floor();
+    final shMax = cMax + exMax - exMin;
+    // Words from the one before the nominal word, less the slack word, to
+    // the last beat a capture can take.
+    final hist = (15 + cMax + exMax) ~/ 8 + 1;
+    final outCycle =
+        Ddr3PhyXilinx.pinCycles -
+        1 -
+        s +
+        hist -
+        1 +
+        Ddr3PhyXilinx.iserdesCycles;
+    return _ReadGeo._(
+      exMin,
+      exMax,
+      exMin - 8 * s,
+      cMax - 8 * s + exMax,
+      shMax,
+      hist,
+      outCycle,
+    );
+  }
+
+  _ReadGeo._(
+    this.extraMin,
+    this.extraMax,
+    this.rtLo,
+    this.rtHi,
+    this.shMax,
+    this.hist,
+    this.outCycle,
+  );
 }
 
 class _Wiring {

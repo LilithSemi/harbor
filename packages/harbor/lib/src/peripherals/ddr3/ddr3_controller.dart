@@ -137,6 +137,7 @@ class Ddr3Controller extends Module {
     this.extendedTemp = false,
     Ddr3TrainConfig? train,
     HarborRegisterWaist? trainWindow,
+    int initReadyTimeout = 1 << 24,
     super.name = 'ddr3_controller',
   }) : dfiConfig = dfi.config,
        super(
@@ -148,7 +149,8 @@ class Ddr3Controller extends Module {
              '_p${Ddr3Timers.presetTag(preset)}${load == null ? '' : '_ld'}'
              '${spd == null ? '' : '_spd${spd.i2cAddr}_${spd.muxAddr}_${spd.muxChannel}_c${spdSimClockHz}_p${spd.muxResetPin}_q${spdRequired ? 1 : 0}'}'
              '_e${extendedTemp ? 1 : 0}'
-             '${train == null ? '' : '_tr${train.tag}'}',
+             '${train == null ? '' : '_tr${train.tag}'}'
+             '${initReadyTimeout == 1 << 24 ? '' : '_o$initReadyTimeout'}',
        ) {
     final c = dfi.config;
     clk = addInput('clk', clk);
@@ -298,6 +300,7 @@ class Ddr3Controller extends Module {
       dfi: c,
       tCkPs: tCkPs,
       fastInit: fastInit,
+      readyTimeout: initReadyTimeout,
       drive: drive,
       rttNom: rttNom,
       rttWr: rttWr,

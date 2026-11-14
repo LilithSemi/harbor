@@ -1,6 +1,8 @@
 /// Training setups and checks shared by the training tests.
 library;
 
+import 'dart:math';
+
 import 'package:harbor/src/peripherals/ddr3/ddr3_config.dart';
 import 'package:harbor/src/peripherals/ddr3/ddr3_dfi.dart';
 import 'package:harbor/src/peripherals/ddr3/ddr3_jedec.dart';
@@ -94,14 +96,23 @@ Ddr3CoreSetup hpSetup(
 Ddr3CoreSetup ax7203PhySetup(
   String name, {
   Ddr3PhyXilinxFault fault = Ddr3PhyXilinxFault.none,
+  Ddr3PadParams pads = const Ddr3PadParams(),
+  Ddr3TrainConfig train = const Ddr3TrainConfig(),
+  int readSlack = 0,
+  int initReadyTimeout = 1 << 24,
 }) => Ddr3CoreSetup(
   name,
   config: const HarborDdrConfig.ax7203(),
-  train: const Ddr3TrainConfig(),
+  initReadyTimeout: initReadyTimeout,
+  train: train,
   perBitRead: true,
   gateTaps: 32,
-  pads: const Ddr3PadParams(),
-  xilinx: const Ddr3PhyXilinxConfig(bank: Ddr3XilinxBank.hr, tCkPs: 2500),
+  pads: pads,
+  xilinx: Ddr3PhyXilinxConfig(
+    bank: Ddr3XilinxBank.hr,
+    tCkPs: 2500,
+    readSlack: readSlack,
+  ),
   phyFault: fault,
 );
 
@@ -263,9 +274,55 @@ List<(int, Burst)> trainTraffic(Ddr3CoreRun r, int n) {
   ];
 }
 
+/// Smallest CAS to CAS spacing in slots per kind: RRo and WWo for the same
+/// direction on the other rank, and RW or WR with s or o for a turnaround
+/// on the same or the other rank.
+Map<String, int> leastSpacing(Ddr3CoreRun r) {
+  final least = <String, int>{};
+  (int, bool, int)? last;
+  for (final (slot, cmd) in r.bench.commands) {
+    if (!cmd.isRead && !cmd.isWrite) continue;
+    final p = last;
+    last = (slot, cmd.isWrite, cmd.rank);
+    if (p == null) continue;
+    final gap = slot - p.$1;
+    final String k;
+    if (p.$2 == cmd.isWrite) {
+      if (p.$3 == cmd.rank) continue;
+      k = cmd.isWrite ? 'WWo' : 'RRo';
+    } else {
+      k =
+          '${p.$2 ? 'W' : 'R'}${cmd.isWrite ? 'W' : 'R'}'
+          '${p.$3 == cmd.rank ? 's' : 'o'}';
+    }
+    if (gap < (least[k] ?? 1 << 30)) least[k] = gap;
+  }
+  return least;
+}
+
+/// Checks that the turnarounds of [least] keep the seam gaps and that each
+/// one came within a cycle of its floor, so the floors were tested.
+void expectTightTurnarounds(Ddr3CoreRun r, Map<String, int> least) {
+  final c = r.t.dfi;
+  final cl = r.device.readLatency();
+  final cwl = r.device.writeLatency();
+  final rw = cl + 7 - cwl + c.rdWrGap;
+  final wrOther = cwl + 6 - cl + c.wrRdGap;
+  final wtr = r.t.timings.clocks().tWtr;
+  final wrSame = max(cwl + 4 + wtr, wrOther);
+  for (final k in ['RWs', 'RWo']) {
+    expect(least[k], greaterThanOrEqualTo(rw), reason: k);
+    expect(least[k], lessThan(rw + 4), reason: k);
+  }
+  expect(least['WRo'], greaterThanOrEqualTo(wrOther));
+  expect(least['WRo'], lessThan(wrOther + 4));
+  expect(least['WRs'], greaterThanOrEqualTo(wrSame));
+}
+
 /// Writes and reads in turn, so the bus turns around often: writes to one
 /// rank with reads of a row of the other, then writes to a third row with
-/// reads of the first writes.
+/// reads of the first writes. Then writes and reads that change rank each
+/// time.
 List<(int, Burst)> mixedTraffic(Ddr3CoreRun r, int n) {
   final gen = BurstGen(
     r.rng,
@@ -317,6 +374,20 @@ List<(int, Burst)> mixedTraffic(Ddr3CoreRun r, int n) {
         ),
       ))
       ..add((0, at(first[i], 0, write: false)));
+  }
+  // Writes, then reads, that change rank each time.
+  final last = <Burst>[];
+  for (var i = 0; i < n ~/ 4; i++) {
+    final w = at(
+      gen.next(write: true),
+      r.at(i % ranks, i % 4, 11, 0),
+      write: true,
+    );
+    last.add(w);
+    out.add((0, w));
+  }
+  for (final w in last) {
+    out.add((0, at(w, 0, write: false)));
   }
   return out;
 }

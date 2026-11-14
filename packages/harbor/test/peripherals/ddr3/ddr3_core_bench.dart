@@ -121,6 +121,9 @@ class Ddr3CoreSetup {
   final int rdWrGap;
   final int wrRdGap;
 
+  /// Controller cycles to wait for the PHY at init.
+  final int initReadyTimeout;
+
   const Ddr3CoreSetup(
     this.name, {
     required this.config,
@@ -169,6 +172,7 @@ class Ddr3CoreSetup {
     this.rankGap = 6,
     this.rdWrGap = 0,
     this.wrRdGap = 0,
+    this.initReadyTimeout = 1 << 24,
   });
 
   bool get window => train?.runtimeTrainable ?? false;
@@ -188,12 +192,13 @@ class Ddr3CoreSetup {
   Ddr3Timings get timings => config.timings.copyWith(tRefi: tRefiPs);
 
   Ddr3DfiConfig get dfi => xilinx != null
-      ? Ddr3PhyXilinx.dfiFor(
-          config,
-          xilinx!,
-          writeLeveling: writeLeveling,
-          gateTaps: gateTaps,
-          wrdataLead: wrdataLead,
+      ? _phyDfi(
+          Ddr3PhyXilinx.dfiFor(
+            config,
+            xilinx!,
+            writeLeveling: writeLeveling,
+            wrdataLead: wrdataLead,
+          ),
         )
       : Ddr3DfiConfig.fromConfig(
           config,
@@ -209,6 +214,31 @@ class Ddr3CoreSetup {
           rankGap: rankGap,
           rdWrGap: rdWrGap,
           wrRdGap: wrRdGap,
+        );
+
+  /// [c], with no turnaround gaps for the PHY fault that takes that.
+  Ddr3DfiConfig _phyDfi(Ddr3DfiConfig c) =>
+      phyFault != Ddr3PhyXilinxFault.noTurnaroundGap
+      ? c
+      : Ddr3DfiConfig(
+          ratio: c.ratio,
+          ranks: c.ranks,
+          banks: c.banks,
+          rowWidth: c.rowWidth,
+          colWidth: c.colWidth,
+          dataWidth: c.dataWidth,
+          writeLeveling: c.writeLeveling,
+          hasOdelay: c.hasOdelay,
+          perBitRead: c.perBitRead,
+          perBitWrite: c.perBitWrite,
+          gateTaps: c.gateTaps,
+          tphyWrlat: c.tphyWrlat,
+          wrdataLead: c.wrdataLead,
+          tphyRdlat: c.tphyRdlat,
+          delayWidth: c.delayWidth,
+          tUpdMax: c.tUpdMax,
+          tPhyupdResp: c.tPhyupdResp,
+          rankGap: c.rankGap,
         );
 
   HarborMemoryWaistConfig get waist => HarborMemoryWaistConfig(
@@ -382,6 +412,7 @@ class Ddr3CoreTop extends BridgeModule {
           sdaIn: t.spdImage == null ? null : busSda,
           train: t.train,
           trainWindow: win,
+          initReadyTimeout: t.initReadyTimeout,
         );
     if (win != null) {
       addOutput('win_rdata', width: 32) <= win.rdata;
@@ -466,6 +497,7 @@ Ddr3Controller Function(
   bool spdRequired,
   Ddr3TrainConfig? train,
   HarborRegisterWaist? trainWindow,
+  int initReadyTimeout,
 })
 _skip(Set<Ddr3CalState> skip, bool leadCheck) =>
     (
@@ -494,6 +526,7 @@ _skip(Set<Ddr3CalState> skip, bool leadCheck) =>
       spdRequired = false,
       train,
       trainWindow,
+      initReadyTimeout = 1 << 24,
     }) => Ddr3SkipController(
       clk,
       reset,
@@ -522,6 +555,7 @@ _skip(Set<Ddr3CalState> skip, bool leadCheck) =>
       spdRequired: spdRequired,
       train: train,
       trainWindow: trainWindow,
+      initReadyTimeout: initReadyTimeout,
     );
 
 /// A controller whose training leaves out [skip], for tests that prove a
@@ -558,6 +592,7 @@ class Ddr3SkipController extends Ddr3Controller {
     super.spdRequired,
     super.train,
     super.trainWindow,
+    super.initReadyTimeout,
   });
 
   @override

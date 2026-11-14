@@ -54,6 +54,12 @@ class Ddr3PadParams {
   /// Jitter band of the write leveling sample in ps.
   final int wlJitterPs;
 
+  /// For a PHY that samples reads with CK: the read round trip of each
+  /// lane is (n + 0.5 + phase) half tCK with n from 0 to 3, so at phase 0.5
+  /// a sample with no delay sits on a beat edge. Null picks a seeded phase
+  /// per lane.
+  final double? readPhase;
+
   const Ddr3PadParams({
     this.tapPs = 78,
     this.readEyePs = 560,
@@ -69,6 +75,7 @@ class Ddr3PadParams {
     this.flyByLoPs = 250,
     this.flyByHiPs = 1900,
     this.wlJitterPs = 50,
+    this.readPhase,
   });
 }
 

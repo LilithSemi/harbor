@@ -136,7 +136,7 @@ void main() {
       hasOdelay: true,
       perBitRead: true,
       perBitWrite: true,
-      gateTaps: 32,
+      gateTaps: 64,
       tphyRdlat: 64,
       rankGap: good.rankGap,
       rdWrGap: good.rdWrGap,
@@ -158,7 +158,7 @@ void main() {
           hasOdelay: true,
           perBitRead: true,
           perBitWrite: true,
-          gateTaps: 32,
+          gateTaps: 64,
           tphyRdlat: good.tphyRdlat,
           rdWrGap: good.rdWrGap,
           wrRdGap: good.wrRdGap,
@@ -174,7 +174,7 @@ void main() {
           hasOdelay: true,
           perBitRead: true,
           perBitWrite: true,
-          gateTaps: 32,
+          gateTaps: 64,
           rankGap: good.rankGap,
           rdWrGap: good.rdWrGap,
           wrRdGap: good.wrRdGap,
@@ -193,7 +193,7 @@ void main() {
       hasOdelay: true,
       perBitRead: true,
       perBitWrite: true,
-      gateTaps: 32,
+      gateTaps: 64,
       tphyRdlat: good.tphyRdlat,
       rankGap: good.rankGap,
       rdWrGap: rw,
@@ -219,9 +219,25 @@ void main() {
       ),
       throwsArgumentError,
     );
-    expect(good.rankGap, 16);
-    expect(good.rdWrGap, 6);
+    expect(good.rankGap, 17);
+    expect(good.rdWrGap, 7);
     expect(good.wrRdGap, 11);
-    expect(good.tphyRdlat, 32);
+    expect(good.tphyRdlat, 36);
+    // One word of read slack: 8 more half tCK of gate on each side, a cycle
+    // more latency and larger gaps.
+    const slack = Ddr3PhyXilinxConfig(
+      bank: Ddr3XilinxBank.hp,
+      tCkPs: 2500,
+      idelayBanks: 3,
+      readSlack: 1,
+    );
+    final s1 = Ddr3PhyXilinx.dfiFor(kc, slack);
+    expect(s1.gateTaps, 192);
+    expect(s1.tphyRdlat, 40);
+    expect(s1.rdWrGap, 11);
+    expect(s1.wrRdGap, 15);
+    expect(s1.rankGap, 25);
+    expect(build(s1, slack), isNotNull);
+    expect(() => build(good, slack), throwsArgumentError);
   });
 }

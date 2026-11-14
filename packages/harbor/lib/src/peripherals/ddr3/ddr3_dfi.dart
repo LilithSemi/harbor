@@ -69,9 +69,10 @@ class Ddr3DfiConfig {
   /// that loads the delays of a rank between bursts can ask for more.
   final int rankGap;
 
-  /// Slots the controller adds to the RD to WR spacing, and to the WR to RD
-  /// spacing of the same or the other rank, for a PHY that drives the bus
-  /// for longer than the burst.
+  /// Slots the controller adds to the RD to WR spacing of CL + 7 - CWL,
+  /// and to the WR to RD spacing of CWL + 6 - CL of the other rank, for a
+  /// PHY that drives the bus for longer than the burst. WR to RD of the
+  /// same rank is at least that and at least CWL + 4 + tWTR.
   final int rdWrGap;
   final int wrRdGap;
 
@@ -258,7 +259,9 @@ const int ddr3DlyBitDqs = 9;
 ///
 /// Init: the controller holds `dfi_init_start` high from reset. The PHY sets
 /// `dfi_init_complete` when its clocks and delays are ready. The controller
-/// sends no command before that.
+/// sends no command before that. `dfi_init_complete` can fall later, for
+/// example when the PHY delay calibration stops, and the controller does not
+/// look at it after init.
 ///
 /// Updates: the controller raises `dfi_ctrlupd_req` only when no command,
 /// no write data and no read data is in flight: every read has its

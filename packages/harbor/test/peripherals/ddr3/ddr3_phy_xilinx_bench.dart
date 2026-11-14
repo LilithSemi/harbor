@@ -14,22 +14,68 @@ import 'ddr3_dfi_bench.dart';
 import 'ddr3_pad_model.dart';
 
 /// [Ddr3PadModel] with its timing taken from the pins: the bench sets the
-/// DQS launch and DQ offsets it sees on each write burst, and the read
-/// sample point from the IDELAYE2 taps on each read burst, per rank. The
-/// PHY captures the read gate itself, so the gate is always open here.
+/// DQS launch and DQ offsets it sees on each write burst, and the DQ
+/// IDELAYE2 delay on each read burst, per rank.
+///
+/// Reads are sampled with CK at each half tCK. Bit b of a lane reaches the
+/// sampler `rho + sigma_b + its IDELAYE2 delay` after its nominal time,
+/// with the lane round trip rho and the bit skew sigma_b around 0. A sample
+/// takes the beat it falls in, so the delay moves the data by whole beats
+/// when it passes a beat edge. The bit is good when the sample is within
+/// half of [Ddr3PadParams.readEyePs] of the middle of the beat, else the
+/// sample is random. DQS works the same way through its own IDELAYE2 with
+/// no skew. The PHY captures the read gate itself, so [gateOpen] is true.
 class Ddr3XilinxPadModel extends Ddr3PadModel {
   Ddr3XilinxPadModel(
     super.cfg, {
     required super.tCkPs,
     super.p,
     super.taps,
-    super.seed,
-  });
+    int seed = 1,
+  }) : super(seed: seed) {
+    final rng = Random(seed * 131 + 17);
+    final half = tCkPs ~/ 2;
+    for (var r = 0; r < cfg.ranks; r++) {
+      final lane = <int>[];
+      final sg = <int>[];
+      for (var l = 0; l < cfg.lanes; l++) {
+        final ph = p.readPhase ?? rng.nextDouble();
+        lane.add(((rng.nextInt(4) + 0.5 + ph) * half).round());
+        final skew = readSkew[r].sublist(l * 8, l * 8 + 8);
+        final mid = (skew.reduce(min) + skew.reduce(max)) ~/ 2;
+        sg.addAll([for (final k in skew) k - mid]);
+      }
+      rho.add(lane);
+      sigma.add(sg);
+    }
+  }
 
   static const int _far = 1 << 30;
   final Map<(int, int), int> launchPs = {};
   final Map<(int, int, int), int> abovePs = {};
+
+  /// DQ IDELAYE2 delay in ps of the last read of the rank.
   final Map<(int, int, int), int> pointPs = {};
+
+  /// Read round trip per rank and lane, and bit skew per rank and DQ, in ps.
+  final List<List<int>> rho = [];
+  final List<List<int>> sigma = [];
+
+  int get _half => tCkPs ~/ 2;
+
+  /// Whole beats a read moves at offset [ps]: the sample takes the beat
+  /// ceil(ps / half tCK) after its nominal one.
+  int beatsAt(int ps) => (ps + _half - 1) ~/ _half;
+
+  /// The sample at offset [ps] is inside the eye.
+  bool cleanAt(int ps) {
+    final f = ps % _half;
+    return (f - _half ~/ 2).abs() * 2 < p.readEyePs;
+  }
+
+  /// Offset of DQ [bit] of [lane] with [delayPs] of IDELAYE2.
+  int dqAt(int rank, int lane, int bit, int delayPs) =>
+      rho[rank][lane] + sigma[rank][lane * 8 + bit] + delayPs;
 
   @override
   int dqsLaunchPs(int rank, int lane) => launchPs[(rank, lane)] ?? _far;
@@ -39,14 +85,45 @@ class Ddr3XilinxPadModel extends Ddr3PadModel {
       abovePs[(rank, lane, bit)] ?? _far;
 
   @override
-  int readPointPs(int rank, int lane, int bit) =>
-      pointPs[(rank, lane, bit)] ?? _far;
+  bool readOk(int rank, int lane, int bit) {
+    final d = pointPs[(rank, lane, bit)];
+    return d != null && cleanAt(dqAt(rank, lane, bit, d));
+  }
 
   @override
   bool gateOpen(int rank, int lane) => true;
 
-  /// Read return of [lane] in half tCK past its first possible beat.
-  int roundTrip(int rank, int lane) => gateCenter[rank][lane] >> 2;
+  /// A gate value for [lane]: the fine step with DQS nearest the middle of
+  /// a beat, and the coarse beats that come with it.
+  int gateFor(int rank, int lane, Ddr3PhyXilinxConfig phy) {
+    var best = 0;
+    var bestErr = 1 << 30;
+    for (var f = 0; f < 8; f++) {
+      final ps = rho[rank][lane] + f * phy.fineTaps * phy.tapPs;
+      final e = (ps % _half - _half ~/ 2).abs();
+      if (e < bestErr) {
+        bestErr = e;
+        best = f;
+      }
+    }
+    final ps = rho[rank][lane] + best * phy.fineTaps * phy.tapPs;
+    return 8 * (beatsAt(ps) + 8 * phy.readSlack) + best;
+  }
+
+  /// IDELAYE2 taps that put DQ [bit] nearest the middle of a beat.
+  int readTapFor(int rank, int lane, int bit, Ddr3PhyXilinxConfig phy) {
+    var best = 0;
+    var bestErr = 1 << 30;
+    for (var t = 0; t < 32; t++) {
+      final ps = dqAt(rank, lane, bit, t * phy.tapPs);
+      final e = (ps % _half - _half ~/ 2).abs();
+      if (e < bestErr) {
+        bestErr = e;
+        best = t;
+      }
+    }
+    return best;
+  }
 }
 
 class _Out {
@@ -355,11 +432,13 @@ class Ddr3XilinxPinBench implements Ddr3BenchView {
     final c = cfg;
     final m = n - 2;
     for (final r in _rd.toList()) {
+      // Earliest sample a burst can reach: its nominal beat less one beat
+      // and the preamble.
       final bases = [
         for (var l = 0; l < c.lanes; l++)
-          2 * r.start + pads.roundTrip(r.rank, l),
+          2 * r.start + pads.rho[r.rank][l] ~/ (phy.tCkPs ~/ 2),
       ];
-      final first = bases.reduce(min) - 2;
+      final first = bases.reduce(min) - 4;
       if (first >= 8 * (m + 1)) continue;
       _rd.remove(r);
       _place(r, bases);
@@ -405,39 +484,44 @@ class Ddr3XilinxPinBench implements Ddr3BenchView {
   }
 
   /// Puts read burst [r] on the pins, through the taps at its first beat.
-  void _place(_Rd r, List<int> bases) {
+  /// [pins] holds the first beat of each lane on the pins.
+  void _place(_Rd r, List<int> pins) {
     final c = cfg;
-    final at = bases.reduce(min);
+    final at = pins.reduce(min);
+    final nominal = 2 * r.start;
+    _lastReadRank = r.rank;
     for (var l = 0; l < c.lanes; l++) {
       for (final x in _iChange[l]) {
-        if (x > bases[l] - 2 && x < bases[l] + 8 + phy.lineBeats) {
+        if (x > pins[l] - 2 && x < pins[l] + 8 + phy.lineBeats) {
           _err(x ~/ 2, 'IDELAYE2 load at beat $x in a read burst of lane $l');
         }
       }
       for (var b = 0; b < 8; b++) {
         pads.pointPs[(r.rank, l, b)] = _tapAt(_idq[l * 8 + b], at) * phy.tapPs;
       }
-    }
-    _lastReadRank = r.rank;
-    final beats = pads.read(r.rank, r.beats);
-    for (var l = 0; l < c.lanes; l++) {
+      // The device drives the lane on the pins from its preamble to its
+      // postamble.
       for (var j = -2; j <= 8; j++) {
-        final x = bases[l] + j;
-        final data = j >= 0 && j < 8;
-        final i = _in.putIfAbsent(x, () => _In(c.lanes));
-        // Back to back bursts share no preamble or postamble.
-        if (i.drive >> l & 1 == 1) {
-          if (!data) continue;
-          if (i.data >> l & 1 == 1) _err(x ~/ 2, 'read bursts overlap');
-        }
-        i.drive |= 1 << l;
-        if (!data) continue;
-        i.data |= 1 << l;
-        i.dq[l] = beats[j] >> (8 * l) & 0xFF;
-        if (j.isEven) {
-          i.dqs |= 1 << l;
-        } else {
-          i.dqs &= ~(1 << l);
+        _in.putIfAbsent(pins[l] + j, () => _In(c.lanes)).drive |= 1 << l;
+      }
+      // DQS through its IDELAYE2.
+      final dqsPs = pads.rho[r.rank][l] + _tapAt(_idqs[l], at) * phy.tapPs;
+      final dqsOk = pads.cleanAt(dqsPs);
+      final kd = pads.beatsAt(dqsPs);
+      for (var j = -2; j < 8; j++) {
+        final i = _in.putIfAbsent(nominal + kd + j, () => _In(c.lanes));
+        final v = dqsOk ? (j >= 0 && j.isEven ? 1 : 0) : _noise.nextInt(2);
+        i.dqs = (i.dqs & ~(1 << l)) | v << l;
+      }
+      // DQ through the IDELAYE2 of each bit.
+      for (var b = 0; b < 8; b++) {
+        final ps = pads.dqAt(r.rank, l, b, pads.pointPs[(r.rank, l, b)]!);
+        final ok = pads.cleanAt(ps);
+        final kb = pads.beatsAt(ps);
+        for (var j = 0; j < 8; j++) {
+          final i = _in.putIfAbsent(nominal + kb + j, () => _In(c.lanes));
+          final v = ok ? r.beats[j] >> (8 * l + b) & 1 : _noise.nextInt(2);
+          i.dq[l] = (i.dq[l] & ~(1 << b)) | v << b;
         }
       }
     }
