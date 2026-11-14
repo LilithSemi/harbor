@@ -516,16 +516,16 @@ XilinxDdr3Clocks buildXilinxDdr3ClockTree(
 ///
 /// This exists because folding the core clock onto a spare CLKOUT of the DDR
 /// MMCM makes the core (sys) clock and the DDR controller (ctrl) clock two
-/// outputs of ONE VCO, hence phase-locked at a fixed sub-cycle relationship. The
-/// async 2-FF gray synchronizer in the sys<->ctrl CDC bridge then sits
-/// metastable at that pathological fixed phase and resolves the SAME wrong way,
-/// corrupting the crossed read data intermittently (the creek Weir->Ferrite
-/// boot coin-flip: the first ifetch of Ferrite's entry comes back as an illegal
-/// instruction, mcause=2). Two SEPARATE PLLs each have their own VCO, so their
-/// relative phase drifts within the PLL jitter bounds: the crossing is genuinely
-/// asynchronous and the 2-FF synchronizer works as designed. A dedicated core
-/// PLL also decouples the core frequency from the DDR clock tree (independent
-/// CPU frequency scaling).
+/// outputs of ONE VCO, hence phase-locked at a fixed sub-cycle relationship.
+/// The async 2-FF gray synchronizer in the sys<->ctrl CDC bridge then sits
+/// metastable at that fixed phase and resolves the SAME wrong way, corrupting
+/// the crossed read data intermittently (a boot coin-flip: the first ifetch
+/// of the entry comes back as an illegal instruction, mcause=2). Two SEPARATE
+/// PLLs each have their own VCO, so their relative phase drifts within the
+/// PLL jitter bounds: the crossing is genuinely asynchronous and the 2-FF
+/// synchronizer works as designed. A dedicated core PLL also decouples the
+/// core frequency from the DDR clock tree (independent CPU frequency
+/// scaling).
 ///
 /// [source] must already be BUFG-buffered and shared with the DDR PLL. Returns
 /// the (global-BUFG) core clock, the PLL LOCKED, and the realised MHz.
@@ -1490,14 +1490,14 @@ class XilinxIddr extends BridgeModule {
 /// Xilinx 7-series OSERDESE2: output serial-to-parallel serializer with an
 /// IN-SITE tristate serializer.
 ///
-/// It replaces
-/// the plain [XilinxOddr] + a SHARED FABRIC tristate on the DDR3 write DQ
-/// pins, which is what stalled the DDR3 route at overused=32 on the OLOGIC
-/// D1 pins: with a plain ODDR + a fabric-LUT tristate, nextpnr's ODDR packer
-/// branch (pack_io_xc7.cc) fails to strip `$PACKER_GND_NET` off the OLOGIC spare
-/// inputs and double-binds `wr_word[N]` + a GND tie onto `IOI_OLOGIC*_D1`. The
-/// OSERDESE2 packer branch DOES strip it, and the in-site tristate keeps data
-/// (OQ) and the tristate (TQ) both inside the OLOGIC so D1 never contends.
+/// It replaces the plain [XilinxOddr] plus a SHARED FABRIC tristate on the
+/// DDR3 write DQ pins, which stalled the DDR3 route at overused=32 on the
+/// OLOGIC D1 pins: with a plain ODDR and a fabric-LUT tristate, nextpnr's
+/// ODDR packer branch (pack_io_xc7.cc) fails to strip `$PACKER_GND_NET` off
+/// the OLOGIC spare inputs and double-binds `wr_word[N]` and a GND tie onto
+/// `IOI_OLOGIC*_D1`. The OSERDESE2 packer branch DOES strip it, and the
+/// in-site tristate keeps data (OQ) and the tristate (TQ) both inside the
+/// OLOGIC so D1 never contends.
 ///
 /// Recipe for the ODELAY-not-supported branch, the only one valid on the
 /// xc7s50 HR banks:

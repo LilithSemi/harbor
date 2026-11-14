@@ -1,6 +1,5 @@
 import 'package:harbor/harbor.dart';
 import 'package:rohd/rohd.dart';
-import 'package:rohd_bridge/rohd_bridge.dart';
 import 'package:test/test.dart';
 
 import 'harbor_ddr3_bench.dart';
