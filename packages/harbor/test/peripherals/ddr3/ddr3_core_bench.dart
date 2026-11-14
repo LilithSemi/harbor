@@ -20,6 +20,7 @@ import 'package:harbor/src/peripherals/ddr3/ddr3_jedec.dart';
 import 'package:harbor/src/peripherals/ddr3/ddr3_controller.dart';
 import 'package:harbor/src/peripherals/ddr3/ddr3_dfi.dart';
 import 'package:harbor/src/peripherals/ddr3/ddr3_front.dart';
+import 'package:harbor/src/peripherals/ddr3/ddr3_phy_ecp5.dart';
 import 'package:harbor/src/peripherals/ddr3/ddr3_phy_xilinx.dart';
 import 'package:harbor/src/peripherals/ddr3/ddr3_scheduler.dart';
 import 'package:harbor/src/peripherals/ddr3/ddr3_timers.dart';
@@ -30,6 +31,7 @@ import 'package:rohd_bridge/rohd_bridge.dart';
 import 'ddr3_device_core.dart';
 import 'ddr3_dfi_bench.dart';
 import 'ddr3_pad_model.dart';
+import 'ddr3_phy_ecp5_bench.dart';
 import 'ddr3_phy_xilinx_bench.dart';
 import 'ddr3_waist_driver.dart';
 import 'i2c_spd_model.dart';
@@ -116,6 +118,14 @@ class Ddr3CoreSetup {
   final Ddr3PhyXilinxConfig? xilinx;
   final Ddr3PhyXilinxFault phyFault;
 
+  /// An ECP5 PHY stand-in between the controller and the pads, or null.
+  final Ddr3PhyEcp5Config? ecp5;
+  final Ddr3PhyEcp5Fault ecp5Fault;
+
+  /// Read round trip of every lane in tCK on the ECP5 pads, or null for a
+  /// seeded one per lane.
+  final double? ecp5RtTck;
+
   /// Seam spacing for the DFI bench: rank change and turnarounds.
   final int rankGap;
   final int rdWrGap;
@@ -169,6 +179,9 @@ class Ddr3CoreSetup {
     this.wrdataLead,
     this.xilinx,
     this.phyFault = Ddr3PhyXilinxFault.none,
+    this.ecp5,
+    this.ecp5Fault = Ddr3PhyEcp5Fault.none,
+    this.ecp5RtTck,
     this.rankGap = 6,
     this.rdWrGap = 0,
     this.wrRdGap = 0,
@@ -191,7 +204,9 @@ class Ddr3CoreSetup {
 
   Ddr3Timings get timings => config.timings.copyWith(tRefi: tRefiPs);
 
-  Ddr3DfiConfig get dfi => xilinx != null
+  Ddr3DfiConfig get dfi => ecp5 != null
+      ? Ddr3PhyEcp5.dfiFor(config, ecp5!)
+      : xilinx != null
       ? _phyDfi(
           Ddr3PhyXilinx.dfiFor(
             config,
@@ -337,7 +352,18 @@ class Ddr3CoreTop extends BridgeModule {
       downs.add(down);
     }
     final Ddr3Dfi d;
-    if (t.xilinx == null) {
+    if (t.ecp5 != null) {
+      d = Ddr3Dfi(dfi.config);
+      final phy = Ddr3PhyEcp5(
+        clk,
+        reset,
+        dfi: d,
+        config: t.ecp5!,
+        standIn: true,
+        fault: t.ecp5Fault,
+      );
+      _simPorts(phy);
+    } else if (t.xilinx == null) {
       d = dfi.clone()
         ..connectIO(
           this,
@@ -355,17 +381,7 @@ class Ddr3CoreTop extends BridgeModule {
         standIn: true,
         fault: t.phyFault,
       );
-      for (final i in phy.inputs.values) {
-        if (!i.name.startsWith('sim_')) continue;
-        createPort(i.name, PortDirection.input, width: i.width);
-        i.srcConnection! <= input(i.name);
-      }
-      for (final o in phy.outputs.values) {
-        if (!o.name.startsWith('sim_') && !o.name.startsWith('phy_')) {
-          continue;
-        }
-        addOutput(o.name, width: o.width) <= o;
-      }
+      _simPorts(phy);
     }
     HarborRegisterWaist? win;
     if (t.window) {
@@ -466,6 +482,23 @@ class Ddr3CoreTop extends BridgeModule {
       'urgent',
     ]) {
       addOutput(n, width: ctrl.output(n).width) <= ctrl.output(n);
+    }
+  }
+}
+
+extension on Ddr3CoreTop {
+  /// The `sim_*` and `phy_*` ports of a stand-in [phy] on this top.
+  void _simPorts(Module phy) {
+    for (final i in phy.inputs.values) {
+      if (!i.name.startsWith('sim_')) continue;
+      createPort(i.name, PortDirection.input, width: i.width);
+      i.srcConnection! <= input(i.name);
+    }
+    for (final o in phy.outputs.values) {
+      if (!o.name.startsWith('sim_') && !o.name.startsWith('phy_')) {
+        continue;
+      }
+      addOutput(o.name, width: o.width) <= o;
     }
   }
 }
@@ -669,7 +702,10 @@ class Ddr3CoreRun {
       wlSeed: seed,
     )..mirrorOddRanks = t.mirror;
     final xilinx = t.xilinx;
-    final Ddr3BenchView bench = xilinx == null
+    final ecp5 = t.ecp5;
+    final Ddr3BenchView bench = ecp5 != null
+        ? Ddr3Ecp5PinBench(clk, top, t.dfi, ecp5, device)
+        : xilinx == null
         ? Ddr3DfiDeviceBench(
             clk,
             dfi,
@@ -680,7 +716,17 @@ class Ddr3CoreRun {
           )
         : Ddr3XilinxPinBench(clk, top, t.dfi, xilinx, device);
     final run = Ddr3CoreRun._(t, s, bench, device, Random(seed));
-    if (bench is Ddr3XilinxPinBench) {
+    if (bench is Ddr3Ecp5PinBench) {
+      final pads = Ddr3Ecp5PadModel(
+        t.dfi,
+        tCkPs: t.config.tCkPs,
+        p: t.pads ?? const Ddr3PadParams(),
+        seed: seed,
+        rtTck: t.ecp5RtTck,
+      )..bindDevice(device);
+      bench.pads = pads;
+      run.pads = pads;
+    } else if (bench is Ddr3XilinxPinBench) {
       final pads = Ddr3XilinxPadModel(
         t.dfi,
         tCkPs: t.config.tCkPs,

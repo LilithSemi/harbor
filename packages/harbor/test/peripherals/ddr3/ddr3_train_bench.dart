@@ -6,6 +6,7 @@ import 'dart:math';
 import 'package:harbor/src/peripherals/ddr3/ddr3_config.dart';
 import 'package:harbor/src/peripherals/ddr3/ddr3_dfi.dart';
 import 'package:harbor/src/peripherals/ddr3/ddr3_jedec.dart';
+import 'package:harbor/src/peripherals/ddr3/ddr3_phy_ecp5.dart';
 import 'package:harbor/src/peripherals/ddr3/ddr3_phy_xilinx.dart';
 import 'package:harbor/src/peripherals/ddr3/ddr3_timers.dart';
 import 'package:harbor/src/peripherals/ddr3/ddr3_train.dart';
@@ -114,6 +115,33 @@ Ddr3CoreSetup ax7203PhySetup(
     readSlack: readSlack,
   ),
   phyFault: fault,
+);
+
+/// Training for [Ddr3PhyEcp5]: one sweep step is [Ddr3PhyEcp5Config.dqStep]
+/// DELAYF steps, and a delay request may wait for a long DELAYF move.
+Ddr3TrainConfig ecp5Train(Ddr3PhyEcp5Config p) => Ddr3TrainConfig(
+  taps: p.readTaps,
+  tapPs: p.stepPs,
+  dlyTimeout: Ddr3PhyEcp5.dlyAckMax(p) + 8,
+);
+
+/// OrangeCrab on the ECP5 PHY stand-in.
+Ddr3CoreSetup orangeCrabPhySetup(
+  String name, {
+  Ddr3PhyEcp5Config phy = const Ddr3PhyEcp5Config.orangeCrab(),
+  Ddr3PhyEcp5Fault fault = Ddr3PhyEcp5Fault.none,
+  Ddr3PadParams pads = const Ddr3PadParams(),
+  double? rtTck,
+  int initReadyTimeout = 1 << 24,
+}) => Ddr3CoreSetup(
+  name,
+  config: const HarborDdrConfig.orangeCrab(),
+  initReadyTimeout: initReadyTimeout,
+  train: ecp5Train(phy),
+  pads: pads,
+  ecp5: phy,
+  ecp5Fault: fault,
+  ecp5RtTck: rtTck,
 );
 
 /// Fly-by of 0 to 150 ps. With CK of lane 0 set to 40 ps, lane 0 levels
@@ -310,13 +338,17 @@ void expectTightTurnarounds(Ddr3CoreRun r, Map<String, int> least) {
   final wrOther = cwl + 6 - cl + c.wrRdGap;
   final wtr = r.t.timings.clocks().tWtr;
   final wrSame = max(cwl + 4 + wtr, wrOther);
-  for (final k in ['RWs', 'RWo']) {
+  final multi = r.t.geo.ranks > 1;
+  for (final k in ['RWs', if (multi) 'RWo']) {
     expect(least[k], greaterThanOrEqualTo(rw), reason: k);
     expect(least[k], lessThan(rw + 4), reason: k);
   }
-  expect(least['WRo'], greaterThanOrEqualTo(wrOther));
-  expect(least['WRo'], lessThan(wrOther + 4));
+  if (multi) {
+    expect(least['WRo'], greaterThanOrEqualTo(wrOther));
+    expect(least['WRo'], lessThan(wrOther + 4));
+  }
   expect(least['WRs'], greaterThanOrEqualTo(wrSame));
+  if (!multi) expect(least['WRs'], lessThan(wrSame + 4));
 }
 
 /// Writes and reads in turn, so the bus turns around often: writes to one

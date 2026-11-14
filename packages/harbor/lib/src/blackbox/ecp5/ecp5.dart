@@ -1306,6 +1306,47 @@ class Ecp5Clkdivf extends BridgeModule {
   }
 }
 
+/// ECP5 ECLKBRIDGECS: edge clock bridge between the banks of one side and
+/// across sides (TN-02035 3.1, 5.12.1). [sel] low passes [clk0].
+class Ecp5Eclkbridgecs extends BridgeModule {
+  Logic get ecsout => output('ECSOUT');
+
+  Ecp5Eclkbridgecs({
+    required Logic clk0,
+    required Logic clk1,
+    required Logic sel,
+    super.name = 'eclkbridgecs',
+  }) : super('ECLKBRIDGECS', isSystemVerilogLeaf: true) {
+    addInput('CLK0', clk0);
+    addInput('CLK1', clk1);
+    addInput('SEL', sel);
+    addOutput('ECSOUT');
+  }
+}
+
+/// ECP5 OSHX2A: x2 address and command output for DDR3 (TN-02035 8.16.1).
+/// [d0] goes out first, then [d1], in one [sclk] cycle. The PHY drives CS#
+/// with it (TN-02035 Table 8.17). No simulation model.
+class Ecp5Oshx2a extends BridgeModule {
+  Logic get q => output('Q');
+
+  Ecp5Oshx2a({
+    required Logic d0,
+    required Logic d1,
+    required Logic sclk,
+    required Logic eclk,
+    required Logic rst,
+    super.name = 'oshx2a',
+  }) : super('OSHX2A', isSystemVerilogLeaf: true) {
+    addInput('D0', d0);
+    addInput('D1', d1);
+    addInput('SCLK', sclk);
+    addInput('ECLK', eclk);
+    addInput('RST', rst);
+    addOutput('Q');
+  }
+}
+
 /// ECP5 DQSBUFM: the DQS strobe buffer + read/write delay + read pointer for
 /// one byte lane. The heart of the DDR read path: it delays the incoming DQS
 /// ([dqsi]) by the DDRDLLA-calibrated 90 degrees to make [dqsr90] (the read
@@ -1354,17 +1395,20 @@ class Ecp5Dqsbufm extends BridgeModule {
     // Default null -> the prior per-bit Const(0) tie-off, so every other
     // instantiation stays byte-identical (back-compat).
     Logic? dyndelay,
+    // DQS_LI_DEL_* and DQS_LO_DEL_* (TN-02035 Table 8.16) as (adjust, value).
+    // Null keeps the factory value, which gives the 90 degree shift.
+    (String, int)? readDelayAdjust,
+    (String, int)? writeDelayAdjust,
     super.name = 'dqsbufm',
   }) : super('DQSBUFM', isSystemVerilogLeaf: true) {
-    // DQS read/write delay calibration. These center DQSR90 in the read eye and
-    // are REQUIRED for the read-delay DLL to consume the DDRDEL 90-degree code.
-    // Without them the tool default leaves DQSR90 uncalibrated and BURSTDET
-    // never fires (DLL locks but no burst is detected). Values are litedram's
-    // ECP5DDRPHY DDR3 settings (DQS_LI_DEL_VAL=1, DQS_LO_DEL_VAL=4, both MINUS).
-    createParameter('DQS_LI_DEL_ADJ', '"MINUS"');
-    createParameter('DQS_LI_DEL_VAL', '1');
-    createParameter('DQS_LO_DEL_ADJ', '"MINUS"');
-    createParameter('DQS_LO_DEL_VAL', '4');
+    if (readDelayAdjust != null) {
+      createParameter('DQS_LI_DEL_ADJ', '"${readDelayAdjust.$1}"');
+      createParameter('DQS_LI_DEL_VAL', '${readDelayAdjust.$2}');
+    }
+    if (writeDelayAdjust != null) {
+      createParameter('DQS_LO_DEL_ADJ', '"${writeDelayAdjust.$1}"');
+      createParameter('DQS_LO_DEL_VAL', '${writeDelayAdjust.$2}');
+    }
     dqsi = addInput('DQSI', dqsi);
     read0 = addInput('READ0', read0);
     read1 = addInput('READ1', read1);
