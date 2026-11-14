@@ -319,7 +319,9 @@ class Ddr3Ecp5PinBench implements Ddr3BenchView {
       _err(4 * n, 'PAUSE falls one cycle after a READCLKSEL change');
     }
     _selChange = null;
-    if (n > 0 && sel != _prevSel) {
+    // The PAUSE rule holds after a reset (TN-02035 6.2.4): a change with
+    // the DQSBUFM in reset is free.
+    if (n > 0 && sel != _prevSel && !ddrReset) {
       if (pause != 1 || _pause[n - 1] != 1) {
         _err(4 * n, 'READCLKSEL changes outside PAUSE');
       }

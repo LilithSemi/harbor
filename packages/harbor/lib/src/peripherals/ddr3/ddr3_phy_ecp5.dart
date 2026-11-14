@@ -8,6 +8,7 @@ import '../../clock/clock_domain.dart' show Ecp5Ddr3Clocks;
 import 'ddr3_bank_machine.dart' show ddr3Pick;
 import 'ddr3_config.dart';
 import 'ddr3_dfi.dart';
+import 'ddr3_train.dart' show Ddr3TrainRam;
 
 int _bits(int n) => n <= 2 ? 1 : (n - 1).bitLength;
 
@@ -104,7 +105,8 @@ class Ddr3PhyEcp5Config {
   /// Read delay values on the seam, from 0.
   int get readTaps => delayfSteps ~/ dqStep;
 
-  /// PLL lock wait in controller cycles.
+  /// PLL lock wait in controller cycles. It counts the controller clock,
+  /// which is CLKOS of the same PLL and may run off frequency until LOCK.
   int get pllCycles =>
       pllLockTimeout ?? (15000000000 + 4 * tCkPs - 1) ~/ (4 * tCkPs);
 
@@ -289,23 +291,29 @@ class Ddr3PhyEcp5 extends Module {
   /// Slots from the seam to the controller word of the command pins.
   static const int cmdSlots = 12;
 
-  /// Assumed slots from a controller word to the pins: 12 through the
-  /// gearbox and 2 through an output cell. For READ to the DQSBUFM too.
-  static const int outSlots = 14;
+  /// Assumed slots from a controller word to the pins: 10 through the
+  /// gearbox and 2 through an output cell. READ goes from the gearbox into
+  /// DQSBUFM with no output cell, and the PHY takes it on the same slots,
+  /// as the READ pulse position is trained.
+  static const int outSlots = 12;
 
-  /// Slots the gearbox start may add to [outSlots].
-  static const int outSpread = 2;
+  /// Slots the gearbox start may add to [outSlots] (10 to 14 measured).
+  static const int outSpread = 4;
 
   /// Assumed slots from the last DQS edge of a group to its IDDRX2DQA word.
   static const int iddrSlots = 4;
 
-  /// Slots from an IDDRX2DQA word to the controller side of the gearbox.
-  static const int inSlots = 16;
+  /// Slots from an IDDRX2DQA word to the controller side of the gearbox,
+  /// at least (14 to 18 measured).
+  static const int inSlots = 14;
 
-  /// Groups of 4 beats in the read buffer of a lane. A lane holds at most
-  /// (tphyRdlat less the earliest group arrival) / 2 + 2 groups, 14 for the
-  /// OrangeCrab build.
-  static const int fifoGroups = 16;
+  /// Slots the gearbox start may add to [inSlots].
+  static const int inSpread = 4;
+
+  /// Groups of 4 beats in the read buffer of a lane, in LUT RAM. A lane
+  /// holds at most (tphyRdlat less the earliest group arrival) / 2 + 2
+  /// groups, 18 for the OrangeCrab build.
+  static const int fifoGroups = 32;
 
   /// Read data latency in slots.
   static int readLatencySlots(Ddr3PhyEcp5Config p) {
@@ -318,6 +326,7 @@ class Ddr3PhyEcp5 extends Module {
         iddrSlots +
         2 +
         inSlots +
+        inSpread +
         4 +
         4 +
         p.readSlack;
@@ -1002,9 +1011,6 @@ class Ddr3PhyEcp5 extends Module {
         k(2, 2),
         mux<Logic>(dv0 | dv1, k(1, 2), k(0, 2)),
       ).named('rd_push_$l');
-      final ent = [
-        for (var e = 0; e < ng; e++) Logic(name: 'rd_ring_${l}_$e', width: 32),
-      ];
       // wp counts groups, rp counts pairs, each with a wrap bit.
       final wp = Logic(name: 'rd_wp_$l', width: gw + 1);
       final rp = Logic(name: 'rd_rp_$l', width: gw + 2);
@@ -1016,13 +1022,7 @@ class Ddr3PhyEcp5 extends Module {
       );
       final wpN = (wp + npush.zeroExtend(gw + 1)).named('rd_wp_next_$l');
       final err = Logic(name: 'rd_err_$l');
-      final wl = wp.getRange(0, gw);
       Sequential(clk, reset: reset, [
-        for (var e = 0; e < ng; e++)
-          If(
-            (k(e, gw) - wl).lt(npush.zeroExtend(gw)),
-            then: [ent[e] < mux<Logic>((k(e, gw) - wl)[0], group(1), first)],
-          ),
         wp < wpN,
         // With no read in flight the ring drops what it holds.
         rp < mux<Logic>(inflight, rp + got, wpN.zeroExtend(gw + 2) << 1),
@@ -1032,11 +1032,49 @@ class Ddr3PhyEcp5 extends Module {
         ),
       ]);
       errs.add(err);
-      // The three groups from the read pointer hold the next 4 pairs.
-      final rg = rp.getRange(1, gw + 1);
+      // LUT RAM in two banks by group parity, so the two groups of a cycle
+      // go to two write ports. Each bank has two copies for two reads: the
+      // three groups from the read pointer hold the next 4 pairs, rg and
+      // rg + 2 in the bank of rg, rg + 1 in the other.
+      final rg = rp.getRange(1, gw + 1).named('rd_g_$l');
+      final even = ~rg[0];
+      final banks = <List<Logic>>[];
+      for (var bank = 0; bank < 2; bank++) {
+        // Group wp takes the first group, wp + 1 the second.
+        final firstHere = (wp[0].eq(bank) & npush.gt(0)).named(
+          'rd_w1_${l}_$bank',
+        );
+        final secondHere = (wp[0].eq(1 - bank) & npush.eq(2)).named(
+          'rd_w2_${l}_$bank',
+        );
+        final wa = mux<Logic>(
+          firstHere,
+          wp.getRange(1, gw),
+          (wp + 1).getRange(1, gw),
+        );
+        final wd = mux<Logic>(firstHere, first, group(1));
+        // The first group from rg in this bank.
+        final ga = (rg + mux<Logic>(rg[0].eq(bank), k(0, gw), k(1, gw))).named(
+          'rd_ga_${l}_$bank',
+        );
+        banks.add([
+          for (var cp = 0; cp < 2; cp++)
+            Ddr3TrainRam(
+              clk,
+              width: 32,
+              depth: ng ~/ 2,
+              wrEn: firstHere | secondHere,
+              wrAddr: wa,
+              wrData: wd,
+              rdAddr: (ga.getRange(1, gw) + cp).named('rd_ra_${l}_${bank}_$cp'),
+              name: 'rd_ram_${l}_${bank}_$cp',
+            ).rdData,
+        ]);
+      }
       final win = [
-        for (var i = 0; i < 3; i++)
-          ddr3Pick(ent, (rg + i).named('rd_g${i}_$l')),
+        mux<Logic>(even, banks[0][0], banks[1][0]),
+        mux<Logic>(even, banks[1][0], banks[0][0]),
+        mux<Logic>(even, banks[0][1], banks[1][1]),
       ];
       final pairs = [
         for (final g in win) ...[g.getRange(0, 16), g.getRange(16, 32)],
@@ -1425,21 +1463,22 @@ class Ddr3PhyEcp5 extends Module {
 ///
 /// SCLK (ECLKSYNCB and CLKDIVF) and the controller clock (PLL) have one
 /// rate ratio but an unknown edge offset, so no path goes from one clock
-/// to the other in one cycle. Each direction has 4 words of storage. The
-/// writer side sends its word count as a Gray code through two flops. The
-/// reader starts on the last word that count shows and then reads one word
-/// per controller cycle, as fast as the writer writes. So a word is read
-/// one to two controller cycles after it is written, and its entry is
-/// written again two cycles after the read. The only one cycle crossing is
-/// the Gray count into its two synchronizer flops. The `cross_s` and
-/// `cross_c` outputs show the nets that the SCLK and controller registers
-/// take from the other clock, for tests.
+/// to the other in one cycle. Each direction has a RAM of [depth] words,
+/// written on the writer clock and read with no clock at a reader pointer
+/// into a reader register. The writer sends its word count as a Gray code
+/// through two flops. The reader starts on the newest word that count
+/// shows, then reads one word per controller cycle, as fast as the writer
+/// writes. So a word is read at least 1.5 controller cycles after it is
+/// written, and written again more than 12 cycles after the read.
+///
+/// The SCLK side has an asynchronous reset, as SCLK has no edges while
+/// [sreset] is high in the PHY init. The RAM cells have no reset.
 class Ddr3Ecp5Gearbox extends Module {
   Logic get outNarrow => output('out_narrow');
   Logic get inWide => output('in_wide');
 
   /// Words of storage in each direction.
-  static const int depth = 4;
+  static const int depth = 16;
 
   Ddr3Ecp5Gearbox(
     Logic clk,
@@ -1462,45 +1501,52 @@ class Ddr3Ecp5Gearbox extends Module {
     final ow = outWide.width;
     final h = ow ~/ 2;
     final iw = inNarrow.width;
+    const aw = 4;
+    const pw = aw + 1;
     Logic gray(Logic b) => b ^ (b >>> 1);
-    Logic bin(Logic g) => [g[0] ^ g[1] ^ g[2], g[1] ^ g[2], g[2]].rconcat();
+    Logic bin(Logic g) {
+      final bits = <Logic>[];
+      var acc = g[pw - 1];
+      bits.add(acc);
+      for (var i = pw - 2; i >= 0; i--) {
+        acc = acc ^ g[i];
+        bits.add(acc);
+      }
+      return bits.reversed.toList().rconcat();
+    }
 
     // Out: the controller writes, SCLK reads.
-    final ent = [
-      for (var e = 0; e < depth; e++) Logic(name: 'oe_$e', width: ow),
-    ];
-    final wp = Logic(name: 'o_wp', width: 3);
-    final wg = Logic(name: 'o_wg', width: 3);
-    Sequential(clk, reset: cr, [
-      for (var e = 0; e < depth; e++)
-        If(wp.getRange(0, 2).eq(e), then: [ent[e] < outWide]),
-      wp < wp + 1,
-      wg < gray(wp + 1),
-    ]);
-    final s1 = Logic(name: 'o_sync1', width: 3);
-    final s2 = Logic(name: 'o_sync2', width: 3);
+    final wp = Logic(name: 'o_wp', width: pw);
+    final wg = Logic(name: 'o_wg', width: pw);
+    Sequential(clk, reset: cr, [wp < wp + 1, wg < gray(wp + 1)]);
+    final s1 = Logic(name: 'o_sync1', width: pw);
+    final s2 = Logic(name: 'o_sync2', width: pw);
     final run = Logic(name: 'o_run');
-    final rp = Logic(name: 'o_rp', width: 2);
+    final rp = Logic(name: 'o_rp', width: aw);
     final half = Logic(name: 'o_half');
     final o = Logic(name: 'o', width: h);
-    final word = [for (var e = 0; e < depth; e++) ent[e]];
-    final cur = ddr3Pick(word, rp).named('o_cur');
-    final crossS = mux<Logic>(
-      half,
-      cur.getRange(h),
-      cur.getRange(0, h),
-    ).named('cross_s_d');
-    Sequential(sclk, reset: sreset, [
+    final oram = Ddr3TrainRam(
+      clk,
+      width: ow,
+      depth: depth,
+      wrEn: ~cr,
+      wrAddr: wp.getRange(0, aw),
+      wrData: outWide,
+      rdAddr: rp,
+      name: 'out_ram',
+    );
+    final cur = oram.rdData;
+    Sequential(sclk, reset: sreset, asyncReset: true, [
       s1 < wg,
       s2 < s1,
       If.block([
         Iff(~run & s2.neq(0), [
           run < 1,
-          rp < (bin(s2) - 1).getRange(0, 2),
+          rp < (bin(s2) - 1).getRange(0, aw),
           half < 0,
         ]),
         ElseIf(run, [
-          o < crossS,
+          o < mux<Logic>(half, cur.getRange(h), cur.getRange(0, h)),
           half < ~half,
           If(half, then: [rp < rp + 1]),
         ]),
@@ -1509,48 +1555,42 @@ class Ddr3Ecp5Gearbox extends Module {
     addOutput('out_narrow', width: h) <= o;
 
     // In: SCLK writes, the controller reads.
-    final ient = [
-      for (var e = 0; e < depth; e++) Logic(name: 'ie_$e', width: 2 * iw),
-    ];
     final lo = Logic(name: 'i_lo', width: iw);
     final hh = Logic(name: 'i_half');
-    final iwp = Logic(name: 'i_wp', width: 3);
-    final iwg = Logic(name: 'i_wg', width: 3);
-    Sequential(sclk, reset: sreset, [
+    final iwp = Logic(name: 'i_wp', width: pw);
+    final iwg = Logic(name: 'i_wg', width: pw);
+    Sequential(sclk, reset: sreset, asyncReset: true, [
       hh < ~hh,
       If(
         ~hh,
         then: [lo < inNarrow],
-        orElse: [
-          for (var e = 0; e < depth; e++)
-            If(
-              iwp.getRange(0, 2).eq(e),
-              then: [
-                ient[e] < [lo, inNarrow].rconcat(),
-              ],
-            ),
-          iwp < iwp + 1,
-          iwg < gray(iwp + 1),
-        ],
+        orElse: [iwp < iwp + 1, iwg < gray(iwp + 1)],
       ),
     ]);
-    final c1 = Logic(name: 'i_sync1', width: 3);
-    final c2 = Logic(name: 'i_sync2', width: 3);
+    final c1 = Logic(name: 'i_sync1', width: pw);
+    final c2 = Logic(name: 'i_sync2', width: pw);
     final irun = Logic(name: 'i_run');
-    final irp = Logic(name: 'i_rp', width: 2);
+    final irp = Logic(name: 'i_rp', width: aw);
     final q = Logic(name: 'q', width: 2 * iw);
-    final crossC = ddr3Pick(ient, irp).named('cross_c_d');
+    final iram = Ddr3TrainRam(
+      sclk,
+      width: 2 * iw,
+      depth: depth,
+      wrEn: hh,
+      wrAddr: iwp.getRange(0, aw),
+      wrData: [lo, inNarrow].rconcat(),
+      rdAddr: irp,
+      name: 'in_ram',
+    );
     Sequential(clk, reset: cr, [
       c1 < iwg,
       c2 < c1,
       If.block([
-        Iff(~irun & c2.neq(0), [irun < 1, irp < (bin(c2) - 1).getRange(0, 2)]),
-        ElseIf(irun, [q < crossC, irp < irp + 1]),
+        Iff(~irun & c2.neq(0), [irun < 1, irp < (bin(c2) - 1).getRange(0, aw)]),
+        ElseIf(irun, [q < iram.rdData, irp < irp + 1]),
       ]),
     ]);
     addOutput('in_wide', width: q.width) <= q;
-    addOutput('cross_s', width: h) <= crossS;
-    addOutput('cross_c', width: 2 * iw) <= crossC;
   }
 }
 

@@ -30,7 +30,7 @@ void main() {
     final r = await trainRun(
       orangeCrabPhySetup('ecp5_slow'),
       seed: 6,
-      setup: (r) => (r.bench as Ddr3Ecp5PinBench).readLate = 20,
+      setup: (r) => (r.bench as Ddr3Ecp5PinBench).readLate = 32,
     );
     expect(r.high('cal_failed'), isTrue);
     expect(
