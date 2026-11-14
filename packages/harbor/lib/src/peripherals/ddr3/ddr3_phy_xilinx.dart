@@ -36,8 +36,8 @@ class Ddr3PhyXilinxConfig {
   /// IDELAYCTRL reference in MHz. It sets the tap size.
   final int refClkMhz;
 
-  /// Cycles to wait for IDELAYCTRL RDY before `dfi_init_complete` sets
-  /// anyway, with `phy_init_timeout` set.
+  /// Cycles to wait for IDELAYCTRL RDY. After that `phy_init_timeout` sets
+  /// and `dfi_init_complete` stays low.
   final int rdyTimeout;
 
   const Ddr3PhyXilinxConfig({
@@ -168,6 +168,12 @@ class Ddr3XilinxPads {
 /// A delay request changes the copy of its rank and, for the rank in
 /// effect, loads the delay lines in the next cycle. `dfi_dly_ack` comes 3
 /// cycles after the request.
+///
+/// Init: `dfi_init_complete` follows IDELAYCTRL RDY. With no RDY in
+/// [Ddr3PhyXilinxConfig.rdyTimeout] cycles `phy_init_timeout` sets and init
+/// never completes, so the controller ends with its init timeout.
+/// `phy_idelay_rdy` is RDY now, `phy_rdy_lost` is set when RDY fell after
+/// it was high.
 ///
 /// Read data comes back [readLatencySlots] after `dfi_rddata_en`.
 /// `dfi_rdlvl_resp` is high for a lane when DQS showed its preamble and
@@ -1023,13 +1029,16 @@ class Ddr3PhyXilinx extends Module {
     d.ctrlupdAck <= Const(0);
     d.phyupdReq <= Const(0);
 
-    // Init: IDELAYCTRL RDY through two flops, or a timeout.
+    // Init: IDELAYCTRL RDY through two flops. With no RDY in time the PHY
+    // flags it and never completes init, so the controller init times out.
     final rdy = Logic(name: 'idelay_rdy');
     final rdy1 = reg(rdy, 'rdy_s1');
     final rdy2 = reg(rdy1, 'rdy_s2');
     final initT = Logic(name: 'init_count', width: _bits(p.rdyTimeout + 1));
     final timeout = Logic(name: 'init_timeout');
     final initDone = Logic(name: 'init_done');
+    final rdySeen = Logic(name: 'rdy_seen');
+    final rdyLost = Logic(name: 'rdy_lost');
     Sequential(clk, reset: reset, [
       If(
         d.initStart & ~rdy2 & ~timeout,
@@ -1041,10 +1050,14 @@ class Ddr3PhyXilinx extends Module {
           ),
         ],
       ),
-      initDone < d.initStart & (rdy2 | timeout),
+      initDone < d.initStart & rdy2 & ~timeout,
+      If(rdySeen & ~rdy2, then: [rdyLost < 1]),
+      If(rdy2, then: [rdySeen < 1]),
     ]);
     d.initComplete <= initDone;
     addOutput('phy_init_timeout') <= timeout;
+    addOutput('phy_idelay_rdy') <= rdy2;
+    addOutput('phy_rdy_lost') <= rdyLost;
     addOutput('phy_rank_fifo_err') <= fifoErr;
 
     final wire = _Wiring(

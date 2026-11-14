@@ -117,6 +117,9 @@ class Ddr3XilinxPinBench implements Ddr3BenchView {
   @override
   int? ckeSlot;
 
+  /// Test knob: IDELAYCTRL RDY never rises.
+  bool rdyNever = false;
+
   /// Cycles with an IDELAYE2 load, and with an ODELAYE2 load.
   int readLoads = 0;
   int writeLoads = 0;
@@ -391,7 +394,10 @@ class Ddr3XilinxPinBench implements Ddr3BenchView {
         .input('sim_dqs_q')
         .srcConnection!
         .put(LogicValue.ofBigInt(dqs, c.lanes * 8));
-    top.input('sim_idelay_rdy').srcConnection!.put(n >= 16 ? 1 : 0);
+    top
+        .input('sim_idelay_rdy')
+        .srcConnection!
+        .put(n >= 16 && !rdyNever ? 1 : 0);
   }
 
   /// Puts read burst [r] on the pins, through the taps at its first beat.
