@@ -736,6 +736,7 @@ void main() {
       d.setLaneSkew(0, 300);
       d.setLaneSkew(1, 900);
       d.command(cy, Ddr3Cmd.mrs(1, encodeMr1(writeLeveling: true)));
+      d.wlDqs(cy + 25, true);
       cy += 40;
       int sample(int lane, int delay) =>
           d.writeLevelSample(cy, lane, delay).bit;
@@ -747,6 +748,7 @@ void main() {
       expect(sample(1, 600), 0);
       expect(sample(1, 900), 1);
       expect(sample(1, 900 + 1250), 0);
+      d.wlDqs(cy, false);
       d.command(cy + 1, Ddr3Cmd.mrs(1, _mr1));
       d.command(cy + 1 + _c.tMod, const Ddr3Cmd.act(0, 0));
     });
@@ -756,6 +758,7 @@ void main() {
       final d = _device(t: t, speedBin: Ddr3SpeedBin.s1600k);
       final cy = _boot(d);
       d.command(cy, Ddr3Cmd.mrs(1, encodeMr1(writeLeveling: true)));
+      d.wlDqs(cy + 25, true);
       expect(d.writeLevelSample(cy + 40, 0, 0).cycle, cy + 46);
     });
 
@@ -763,6 +766,7 @@ void main() {
       final d = _device(wlJitterPs: 200);
       final cy = _boot(d);
       d.command(cy, Ddr3Cmd.mrs(1, encodeMr1(writeLeveling: true)));
+      d.wlDqs(cy + 25, true);
       Set<int> bits(int delay) => {
         for (var i = 0; i < 64; i++) d.writeLevelSample(cy + 40, 0, delay).bit,
       };
@@ -780,6 +784,7 @@ void main() {
         Ddr3Cmd.mrs(1, encodeMr1(writeLeveling: true, rttNom: Ddr3Rtt.rzq4)),
       );
       d.odt(cy + _c.tMod, true);
+      d.wlDqs(cy + 30, true);
       d.writeLevelSample(cy + 40, 0, 0);
       d.odt(cy + 50, false);
       expect(() => d.writeLevelSample(cy + 51, 0, 0), _rule('ODT'));
@@ -1198,6 +1203,7 @@ void main() {
       final d = _device();
       final cy = _boot(d);
       d.command(cy, Ddr3Cmd.mrs(1, encodeMr1(writeLeveling: true)));
+      d.wlDqs(cy + 25, true);
       expect(() => d.writeLevelSample(cy + 39, 0, 0), _rule('tWLMRD'));
       d.writeLevelSample(cy + 40, 0, 0);
     });
