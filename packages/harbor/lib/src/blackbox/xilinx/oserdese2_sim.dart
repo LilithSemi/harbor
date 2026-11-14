@@ -11,13 +11,12 @@ import 'package:rohd/rohd.dart';
 /// Two configurations are modelled, matching the two [XilinxOserdese2] uses:
 ///   * DATA_RATE_OQ="DDR", DATA_WIDTH=8: the BL8 data/DQS/DM path: 8 beats shift
 ///     out two-per-[clk] (DDR), D1 first .. D8 last, over one [clkdiv] cycle.
-///   * DATA_RATE_OQ="SDR", DATA_WIDTH=4: the UberDDR3 command serializer
-///     (ddr3_phy.v OSERDESE2_cmd): 4 beats shift out one-per-[clk] (SDR), D1
+///   * DATA_RATE_OQ="SDR", DATA_WIDTH=4: the command serializer: 4 beats shift out one-per-[clk] (SDR), D1
 ///     first .. D4 last, over one [clkdiv] cycle. This is the CK-aligned
 ///     command/address/control path that places a command onto exactly one of
 ///     the 4 CK slots per controller tick.
 ///
-/// Contract mirrored from the primitive / UberDDR3: the [dataWidth] parallel
+/// Contract of the primitive: the [dataWidth] parallel
 /// beats are captured once per [clkdiv] cycle and shifted out onto [oq], D1
 /// FIRST (D1 is the first serialized beat, D[dataWidth] last). The in-site
 /// tristate is a pure BUF: [tq] follows [t1] combinationally (TQ = T1), which is

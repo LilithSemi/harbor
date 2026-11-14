@@ -312,7 +312,6 @@ HarborSoC _soc(
     ddr.input('ddr_reset').srcConnection! <= soc.clockDomain('sys')!.reset;
     ddr.input('ddr_ck_fast').srcConnection! <= tree.ddrCk;
     ddr.input('ddr_ck90_fast').srcConnection! <= tree.ddrCk90;
-    ddr.input('ddr_ck_dqs_fast').srcConnection! <= tree.ddrCkDqs;
     ddr.input('ddr_idelay_ref').srcConnection! <= tree.idelayRef;
     for (final pad in _ddrPads) {
       soc.exposePin(ddr, pad, externalName: pad);
@@ -411,9 +410,16 @@ void main() {
       File('${dir.path}/support/nextpnr/show_bels.py').existsSync(),
       isFalse,
     );
-    final phySv = File('${dir.path}/rtl/Ddr3Phy.sv').readAsStringSync();
-    expect(phySv, contains(' ck_oserdes('));
-    expect(phySv, isNot(contains('ck_oddr')));
+    final rtlLines = Directory('${dir.path}/rtl')
+        .listSync(recursive: true)
+        .whereType<File>()
+        .expand((f) => f.readAsLinesSync())
+        .toList();
+    final ckSerdes = rtlLines.singleWhere(
+      (line) => line.contains(' ck_oserdes('),
+    );
+    expect(rtlLines.where((line) => line.contains('ck_oddr')), isEmpty);
+    expect(ckSerdes, contains('.RST('));
   });
 
   test('geared DDR constraints name the CK/8 controller BUFG output', () async {
@@ -604,9 +610,9 @@ void main() {
           .whereType<File>()
           .map((f) => f.readAsStringSync())
           .join('\n');
-      // The first calibration beat, one byte on each of the four lanes.
-      expect(rtl, contains("256'h91919191777777772929292"));
-      expect(rtl, contains(RegExp(r'\[255:0\]\s+calib_data')));
+      // Two beats of 32 bits in each of the four DFI phases.
+      expect(rtl, contains(RegExp(r'\[255:0\]\s+dfi_wrdata')));
+      expect(rtl, contains(RegExp(r'\[3:0\]\s+ddr3_dqs_p')));
     });
 
     test('the RGMII RX clocks are on clock capable balls', () {

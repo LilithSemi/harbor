@@ -27,7 +27,7 @@ import '../pdk/klayout.dart';
 import '../pdk/pad_library.dart';
 import '../pdk/pad_plan.dart';
 import '../peripherals/flash.dart';
-import '../peripherals/harbor_ddr3.dart';
+import '../peripherals/ddr3/harbor_ddr3.dart';
 import '../peripherals/harbor_sdram.dart';
 import 'board_led.dart';
 import '../peripherals/maskrom.dart';

@@ -5,9 +5,15 @@ library;
 
 import 'package:rohd/rohd.dart';
 
+import '../../arith/fpu_config.dart' show harborStableDefinitionName;
 import 'ddr3_config.dart';
 
 int _bits(int n) => n <= 2 ? 1 : (n - 1).bitLength;
+
+/// A definition name from [prefix] and [tail]. A long [tail] becomes a hash,
+/// so the name of a generated file stays short.
+String ddr3DefinitionName(String prefix, String tail) =>
+    harborStableDefinitionName(prefix, [tail], maxLength: 150);
 
 /// Shape of one controller to PHY seam, and what the PHY can do.
 class Ddr3DfiConfig {

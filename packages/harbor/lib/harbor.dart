@@ -354,8 +354,16 @@ export 'src/peripherals/crypto.dart';
 export 'src/peripherals/ddr3_command_latency.dart';
 export 'src/peripherals/ddr3/ddr3_config.dart';
 export 'src/peripherals/ddr3/ddr3_jedec.dart';
+export 'src/peripherals/ddr3/ddr3_phy_ecp5.dart'
+    show Ddr3PhyEcp5Config, Ddr3PhyEcp5Fault;
+export 'src/peripherals/ddr3/ddr3_phy_xilinx.dart'
+    show Ddr3PhyXilinxConfig, Ddr3PhyXilinxFault, Ddr3XilinxBank;
+export 'src/peripherals/ddr3/ddr3_sim_device.dart' show Ddr3SimDevice;
+export 'src/peripherals/ddr3/ddr3_train.dart'
+    show Ddr3CalFail, Ddr3CalState, Ddr3TrainConfig;
 export 'src/peripherals/ddr3/ddr3_spd.dart';
 export 'src/peripherals/ddr3_performance_monitor.dart';
+export 'src/peripherals/ddr3/harbor_ddr3.dart';
 export 'src/peripherals/harbor_sdram.dart';
 export 'src/peripherals/sdram_config.dart';
 export 'src/peripherals/sdram_cycles.dart';

@@ -19,8 +19,7 @@ import 'package:rohd/rohd.dart';
 /// [loadBeat]/direct wiring in tests. The model's job here is the Q1..Q8 port
 /// map + bitslip rotate contract the assembler consumes, not fast-clock timing.
 ///
-/// Xilinx bit-order convention (matches the real ISERDESE2 / UberDDR3 /
-/// LiteDRAM): Q1 is the NEWEST (last-arriving) beat, Q[dataWidth] is the OLDEST
+/// Xilinx bit-order convention (matches the real ISERDESE2): Q1 is the NEWEST (last-arriving) beat, Q[dataWidth] is the OLDEST
 /// (first-arriving) beat. The PHY read packer therefore takes beat 0 (the first
 /// DQ beat off the DRAM) from Q[dataWidth] and beat [dataWidth]-1 from Q1.
 class IserdesE2SimModel extends Module {

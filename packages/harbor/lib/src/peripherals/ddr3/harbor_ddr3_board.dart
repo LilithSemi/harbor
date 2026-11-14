@@ -1,0 +1,165 @@
+/// Board options of [HarborDdr3]: the PHY, training and termination.
+library;
+
+import 'ddr3_config.dart';
+import 'ddr3_jedec.dart';
+import 'ddr3_phy_ecp5.dart';
+import 'ddr3_phy_xilinx.dart';
+import 'ddr3_train.dart';
+
+/// What a board adds to the memory part in [HarborDdrConfig]: the PHY build
+/// options, the training options and the termination.
+///
+/// Exactly one of [xilinx] and [ecp5] is set. [HarborDdr3Board.generic] gives
+/// a board for a part with no preset.
+class HarborDdr3Board {
+  /// Board name.
+  final String name;
+
+  /// The memory part.
+  final HarborDdrConfig config;
+
+  /// 7-series PHY options, or null for an ECP5 board.
+  final Ddr3PhyXilinxConfig? xilinx;
+
+  /// ECP5 PHY options, or null for a 7-series board.
+  final Ddr3PhyEcp5Config? ecp5;
+
+  /// Training options.
+  final Ddr3TrainConfig train;
+
+  /// MR1 Rtt_Nom, MR2 Rtt_WR and the output drive.
+  final Ddr3Rtt rttNom;
+  final Ddr3RttWr rttWr;
+  final Ddr3Drive drive = Ddr3Drive.rzq6;
+
+  const HarborDdr3Board._({
+    required this.name,
+    required this.config,
+    this.xilinx,
+    this.ecp5,
+    this.train = const Ddr3TrainConfig(),
+    this.rttNom = Ddr3Rtt.off,
+    this.rttWr = Ddr3RttWr.off,
+  }) : assert((xilinx == null) != (ecp5 == null));
+
+  /// CK period in ps.
+  int get tCkPs => (xilinx?.tCkPs ?? ecp5!.tCkPs);
+
+  /// A board for [config] with default PHY options. [ecp5] picks the
+  /// ECP5 PHY, else the 7-series HR PHY. With [tCkPs] null the CK period of
+  /// [config] is used.
+  factory HarborDdr3Board.generic(
+    HarborDdrConfig config, {
+    bool ecp5 = false,
+    int? tCkPs,
+    bool runtimeTrain = false,
+  }) {
+    final t = tCkPs ?? config.tCkPs;
+    if (ecp5) {
+      final p = Ddr3PhyEcp5Config(tCkPs: t, dmRemapping: config.dmRemapping);
+      return HarborDdr3Board._(
+        name: 'generic-ecp5',
+        config: config,
+        ecp5: p,
+        train: _ecp5Train(p, runtimeTrain),
+      );
+    }
+    return HarborDdr3Board._(
+      name: 'generic-xilinx',
+      config: config,
+      xilinx: Ddr3PhyXilinxConfig(bank: Ddr3XilinxBank.hr, tCkPs: t),
+      train: _xilinxTrain(runtimeTrain),
+    );
+  }
+
+  /// Arty S7-50: one x16 part on an HR bank, bank 34 of the xc7s50. With
+  /// [runtimeTrain] the training register window is built and the hardware
+  /// sequence waits for firmware.
+  factory HarborDdr3Board.artyS7({
+    int tCkPs = 2500,
+    bool runtimeTrain = false,
+    HarborDdrConfig config = const HarborDdrConfig.artyS7(),
+  }) => HarborDdr3Board._(
+    name: runtimeTrain ? 'arty-s7-runtime' : 'arty-s7',
+    config: config,
+    xilinx: Ddr3PhyXilinxConfig(
+      bank: Ddr3XilinxBank.hr,
+      tCkPs: tCkPs,
+      maxRoundTripPs: 2000,
+      idelayLocs: const ['IDELAYCTRL_X1Y0'],
+    ),
+    train: _xilinxTrain(runtimeTrain),
+  );
+
+  /// AX7203: two x16 parts on a 32-bit HR bus, bank 35 of the xc7a200t.
+  factory HarborDdr3Board.ax7203({int tCkPs = 2500}) => HarborDdr3Board._(
+    name: 'ax7203',
+    config: const HarborDdrConfig.ax7203(),
+    xilinx: Ddr3PhyXilinxConfig(
+      bank: Ddr3XilinxBank.hr,
+      tCkPs: tCkPs,
+      maxRoundTripPs: 2500,
+      idelayLocs: const ['IDELAYCTRL_X1Y3'],
+    ),
+  );
+
+  /// KC705: a 64-bit SODIMM with two ranks on HP banks 32 and 34 of the
+  /// xc7k325t, with fly-by CK routing. The SPD is on I2C mux channel 6.
+  factory HarborDdr3Board.kc705({
+    int tCkPs = 2500,
+    bool runtimeTrain = false,
+  }) => HarborDdr3Board._(
+    name: 'kc705',
+    config: const HarborDdrConfig.kc705(),
+    xilinx: Ddr3PhyXilinxConfig(
+      bank: Ddr3XilinxBank.hp,
+      tCkPs: tCkPs,
+      maxRoundTripPs: 3500,
+      idelayBanks: 2,
+      idelayLocs: const ['IDELAYCTRL_X1Y0', 'IDELAYCTRL_X1Y2'],
+    ),
+    train: _xilinxTrain(runtimeTrain),
+    rttNom: Ddr3Rtt.rzq4,
+    rttWr: Ddr3RttWr.rzq2,
+  );
+
+  /// OrangeCrab r0.2: one x16 part on ECP5 DQS lanes, with crossed DM pads.
+  factory HarborDdr3Board.orangeCrab({
+    int tCkPs = 2500,
+    bool runtimeTrain = false,
+  }) {
+    final p = Ddr3PhyEcp5Config(
+      tCkPs: tCkPs,
+      eclkBridge: true,
+      dmRemapping: const [1, 0],
+      updateCycles: const Ddr3PhyEcp5Config.orangeCrab().updateCycles,
+    );
+    return HarborDdr3Board._(
+      name: 'orangecrab',
+      config: const HarborDdrConfig.orangeCrab(),
+      ecp5: p,
+      train: _ecp5Train(p, runtimeTrain),
+    );
+  }
+
+  /// A window build waits for firmware to start training.
+  static Ddr3TrainConfig _xilinxTrain(bool runtime) =>
+      Ddr3TrainConfig(runtimeTrainable: runtime, firmwareStart: runtime);
+
+  /// One training step is [Ddr3PhyEcp5Config.dqStep] DELAYF steps, and a
+  /// delay request may wait for a long DELAYF move.
+  static Ddr3TrainConfig _ecp5Train(Ddr3PhyEcp5Config p, bool runtime) =>
+      Ddr3TrainConfig(
+        taps: p.readTaps,
+        tapPs: p.stepPs,
+        dlyTimeout: Ddr3PhyEcp5.dlyAckMax(p) + 8,
+        runtimeTrainable: runtime,
+        firmwareStart: runtime,
+      );
+
+  /// Short text with every field, for definition names.
+  String get tag =>
+      '${xilinx?.tag ?? ecp5!.tag}_${train.tag}_n${rttNom.bits}'
+      '_r${rttWr.bits}_d${drive.bits}';
+}

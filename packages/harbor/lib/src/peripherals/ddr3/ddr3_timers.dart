@@ -247,9 +247,11 @@ class Ddr3Timers extends Module {
     super.name = 'ddr3_timers',
   }) : maxGeometry = maxGeometry ?? geometry,
        super(
-         definitionName:
-             'Ddr3Timers_${presetTag(preset)}${load == null ? '' : '_ld'}'
-             '${geometry == null ? '' : '_${geometry.tag}_${(maxGeometry ?? geometry).tag}_b$baseBits'}',
+         definitionName: ddr3DefinitionName(
+           'Ddr3Timers',
+           '${presetTag(preset)}${load == null ? '' : '_ld'}'
+               '${geometry == null ? '' : '_${geometry.tag}_${(maxGeometry ?? geometry).tag}_b$baseBits'}',
+         ),
        ) {
     for (final f in Ddr3TimerField.values) {
       final v = f.of(preset);

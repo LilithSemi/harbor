@@ -184,9 +184,11 @@ class Ddr3Scheduler extends Module {
     this.sched = const Ddr3SchedConfig(),
     super.name = 'ddr3_scheduler',
   }) : super(
-         definitionName:
-             'Ddr3Scheduler_${dfi.tag}_${sched.tag}_t$tagWidth'
-             '${geoRanks == null ? '' : '_g'}',
+         definitionName: ddr3DefinitionName(
+           'Ddr3Scheduler',
+           '${dfi.tag}_${sched.tag}_t$tagWidth'
+               '${geoRanks == null ? '' : '_g'}',
+         ),
        ) {
     dfi.validate();
     sched.validate();

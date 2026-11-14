@@ -156,10 +156,12 @@ class Ddr3Front extends Module {
   }) : waistConfig = waist.first.config,
        waists = waist.length,
        super(
-         definitionName:
-             'Ddr3Front_${dfi.tag}_a${waist.first.config.addressWidth}'
-             '_d${waist.first.config.dataWidth}'
-             '_i${waist.first.config.idWidth}_w${waist.length}_${front.tag}',
+         definitionName: ddr3DefinitionName(
+           'Ddr3Front',
+           '${dfi.tag}_a${waist.first.config.addressWidth}'
+               '_d${waist.first.config.dataWidth}'
+               '_i${waist.first.config.idWidth}_w${waist.length}_${front.tag}',
+         ),
        ) {
     final m = map;
     final wc = waistConfig;

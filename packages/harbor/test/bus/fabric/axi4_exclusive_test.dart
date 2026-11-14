@@ -5,7 +5,7 @@ import 'package:rohd/rohd.dart';
 import 'package:rohd_bridge/rohd_bridge.dart';
 import 'package:test/test.dart';
 
-import '../../peripherals/ddr3_fast_bench.dart';
+import '../../peripherals/ddr3/harbor_ddr3_fabric_bench.dart';
 import '../../peripherals/sdram_memory_port_bench.dart';
 import '../port/memory_harness.dart';
 import '../port/port_harness.dart';

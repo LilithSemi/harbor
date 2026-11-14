@@ -287,7 +287,11 @@ class Ddr3TrainRam extends Module with SystemVerilog {
         return;
       }
       final we = wrEn.value;
-      if (we.isValid && we.toBool()) {
+      if (!we.isValid) {
+        // An X enable can write any entry, so all of them become X.
+        cells.fillRange(0, depth, unknown);
+        unawaited(Simulator.clkStable.first.then((_) => read()));
+      } else if (we.toBool()) {
         final wa = wrAddr.value;
         if (!wa.isValid) throw StateError('$name: write address not valid');
         if (wa.toInt() < depth) cells[wa.toInt()] = wrData.value;
@@ -592,11 +596,13 @@ class Ddr3Train extends Module {
     bool leadCheck = true,
     super.name = 'ddr3_train',
   }) : super(
-         definitionName:
-             'Ddr3Train_${dfi.tag}_${train.tag}_k${tCkPs}_d${drive.bits}'
-             '_n${rttNom.bits}_o${odtWrite ? 1 : 0}'
-             '${skip.isEmpty ? '' : '_s${skip.map((s) => s.index).join('_')}'}'
-             '${window == null ? '' : '_wa${window.addressWidth}_wd${window.dataWidth}'}',
+         definitionName: ddr3DefinitionName(
+           'Ddr3Train',
+           '${dfi.tag}_${train.tag}_k${tCkPs}_d${drive.bits}'
+               '_n${rttNom.bits}_o${odtWrite ? 1 : 0}'
+               '${skip.isEmpty ? '' : '_s${skip.map((s) => s.index).join('_')}'}'
+               '${window == null ? '' : '_wa${window.addressWidth}_wd${window.dataWidth}'}',
+         ),
        ) {
     dfi.validate();
     train.validate(dfi);

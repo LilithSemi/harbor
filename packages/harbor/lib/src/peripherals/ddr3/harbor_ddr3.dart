@@ -1,0 +1,725 @@
+/// SoC wrapper for the DDR3 controller: native memory slave ports, the
+/// controller, a board PHY and the pads.
+library;
+
+import 'package:meta/meta.dart';
+import 'package:rohd/rohd.dart';
+import 'package:rohd_bridge/rohd_bridge.dart';
+
+import '../../arith/fpu_config.dart' show harborStableDefinitionName;
+import '../../bus/bus_exports.dart';
+import '../../soc/acpi.dart';
+import '../../soc/device_tree.dart';
+import '../../soc/svd.dart';
+import '../../soc/target.dart';
+import '../memory_waist_beats.dart';
+import 'ddr3_config.dart';
+import 'ddr3_controller.dart';
+import 'ddr3_dfi.dart';
+import 'ddr3_jedec.dart';
+import 'ddr3_phy_ecp5.dart';
+import 'ddr3_phy_xilinx.dart';
+import 'ddr3_scheduler.dart';
+import 'ddr3_sim_device.dart';
+import 'ddr3_timers.dart';
+import 'harbor_ddr3_board.dart';
+
+export 'harbor_ddr3_board.dart';
+
+/// SoC wrapper for the DDR3 controller.
+///
+///   bus (clk, memory slave port of [protocol], [outstanding] in flight)
+///     -> port layer crossing to `ddr_clk`
+///     -> [Ddr3Controller] -> board PHY -> `sdram_*` pads
+///
+/// The controller runs on `ddr_clk`, CK / 4, with `ddr_reset`. The native
+/// ports run on `clk` and `reset`, the fabric clock. A port layer crossing
+/// joins the two, so a SoC may drive both from one clock. Writes are not
+/// posted: a write response comes when every burst of the write is in a bank
+/// queue. Each port answers in acceptance order per direction. The ports are
+/// `bus`, and `bus_r1` and up with [readChannels] over 1. Those are read
+/// only AXI4 ports, and a write to one ends with an error response.
+///
+/// The PHY comes from [board]. A 7-series board has the inputs
+/// `ddr_ck_fast`, `ddr_ck90_fast` and `ddr_idelay_ref`, from
+/// [buildXilinxDdr3ClockTree]. An ECP5 board has `ddr_ck_fast` and
+/// `ddr_locked`, from [buildEcp5Ddr3ClockTree]. The pads are `sdram_ck`,
+/// `sdram_ck_n`, `sdram_cke`, `sdram_cs_n`, `sdram_ras_n`, `sdram_cas_n`,
+/// `sdram_we_n`, `sdram_ba`, `sdram_addr`, `sdram_dm`, `sdram_dq`,
+/// `sdram_dqs`, `sdram_odt` and `sdram_reset_n`, and on a 7-series board
+/// `sdram_dqs_n`. On ECP5 `sdram_ck_n` is the inverse of `sdram_ck` and
+/// `sdram_dqs` is a differential pad. `sdram_ck`, `sdram_cke`, `sdram_cs_n`
+/// and `sdram_odt` have one bit per rank.
+///
+/// With [fastSim] a [Ddr3SimDevice] takes the place of the PHY and the pads.
+/// The wrapper then has no clock tree inputs and no pads, trains nothing and
+/// reports `cal_done`. With [phyStandIn] the PHY has no primitives. The
+/// wrapper then has the `sim_*` ports of the PHY in place of the pads, for a
+/// bench that models the primitives.
+///
+/// When [HarborDdrConfig.spd] is set and [useSpd] is true the controller
+/// reads the module SPD over the I2C lines `i2c_scl_in`, `i2c_sda_in`,
+/// `i2c_scl_oe`, `i2c_sda_oe` (open drain, high pulls low) and `mux_reset_n`.
+///
+/// With [Ddr3TrainConfig.runtimeTrainable] in the board the training
+/// register window is the bus slave `train`, at [trainBase], and the DRAM
+/// loses its last [trainReserve] bytes: [usableSize] is the DRAM size less
+/// those bytes. A SoC adds it with [HarborSoC.addPeripheralSlave].
+///
+/// Status outputs are the ones of [Ddr3Controller], and the PHY ones:
+/// `phy_idelay_rdy`, `phy_rdy_lost`, `phy_init_timeout` and
+/// `phy_rank_fifo_err` on a 7-series board, `phy_init_err`, `phy_dll_lock`,
+/// `phy_dll_lost`, `phy_pll_lost`, `phy_upd_timeout`, `phy_rd_fifo_err` and
+/// `phy_rd_underflow` on an ECP5 board. `bus_error` is sticky.
+class HarborDdr3 extends BridgeModule
+    with
+        HarborDeviceTreeNodeProvider,
+        HarborSystemMemoryProvider,
+        HarborAcpiDeviceProvider,
+        HarborSvdPeripheralProvider,
+        HarborBusErrorSource {
+  /// The memory part.
+  final HarborDdrConfig config;
+
+  /// PHY, training and termination options.
+  final HarborDdr3Board board;
+
+  /// Base address in the SoC memory map.
+  final int baseAddress;
+
+  /// Controller clock in Hz, for the device tree. The controller clock
+  /// itself is `ddr_clk`.
+  final int clockHz;
+
+  /// Build target. A [HarborSimTarget] implies [fastSim].
+  final HarborDeviceTarget? target;
+
+  /// CK period in ps.
+  final int ckPeriodPs;
+
+  /// Fabric kind of the bus ports.
+  final HarborFabricKind protocol;
+
+  /// Bus address width.
+  final int busAddressWidth;
+
+  /// Bus data width.
+  final int busDataWidth;
+
+  /// Request ID width of the bus ports.
+  final int idWidth;
+
+  /// The IDs of the AXI4 exclusive monitor on `bus`, or null for no monitor.
+  final HarborAxi4Exclusive? exclusive;
+
+  /// Requests each bus port keeps in flight. A Wishbone port has one.
+  final int outstanding;
+
+  /// The largest Wishbone burst block the SoC fabric plans for.
+  final int wishboneBurstBeats;
+
+  /// Bus ports with reads: `bus` and [readChannels] less 1 read only ports.
+  final int readChannels;
+
+  /// Entries in each FIFO of the port crossings, or null for the default of
+  /// the port layer.
+  final int? cdcDepth;
+
+  /// The device model in place of the PHY and pads.
+  final bool fastSim;
+
+  /// A PHY with no primitives and `sim_*` ports.
+  final bool phyStandIn;
+
+  /// Read the SPD when the memory part has an SPD source.
+  final bool useSpd;
+
+  /// A test fault of the 7-series PHY.
+  @visibleForTesting
+  final Ddr3PhyXilinxFault xilinxFault;
+
+  /// A test fault of the ECP5 PHY.
+  @visibleForTesting
+  final Ddr3PhyEcp5Fault ecp5Fault;
+
+  /// Bytes at the top of the DRAM that a training window build takes out.
+  static const int trainReserve = 4096;
+
+  /// Bytes of the training register window.
+  static const int trainWindowSize = 64;
+
+  /// Memory slave port `bus`.
+  late final HarborMemorySlavePort bus;
+
+  /// The read only ports `bus_r1` and up.
+  late final List<HarborMemorySlavePort> readPorts;
+
+  /// The controller.
+  late final Ddr3Controller controller;
+
+  /// The device model of a [fastSim] build, or null.
+  Ddr3SimDevice? simDevice;
+
+  /// The PHY, or null with [fastSim].
+  Module? phyModule;
+
+  @override
+  Logic get busError => output('bus_error');
+
+  HarborDdr3({
+    HarborDdrConfig? config,
+    HarborDdr3Board? board,
+    required this.baseAddress,
+    required this.clockHz,
+    this.target,
+    int? ckPeriodPs,
+    this.protocol = HarborFabricKind.wishbone,
+    int? busAddressWidth,
+    this.busDataWidth = 32,
+    this.idWidth = 1,
+    this.exclusive,
+    int? outstanding,
+    this.wishboneBurstBeats = 8,
+    this.readChannels = 1,
+    this.cdcDepth,
+    bool fastSim = false,
+    this.phyStandIn = false,
+    this.useSpd = true,
+    this.xilinxFault = Ddr3PhyXilinxFault.none,
+    this.ecp5Fault = Ddr3PhyEcp5Fault.none,
+    super.name = 'ddr3',
+  }) : config = _config(config, board),
+       ckPeriodPs = ckPeriodPs ?? board?.tCkPs ?? config!.tCkPs,
+       board = _board(config, board, target, ckPeriodPs),
+       busAddressWidth = busAddressWidth ?? 32,
+       outstanding =
+           outstanding ?? (protocol == HarborFabricKind.wishbone ? 1 : 8),
+       fastSim = fastSim || target is HarborSimTarget,
+       super(
+         _definitionName(
+           config: _config(config, board),
+           board: _board(config, board, target, ckPeriodPs),
+           target: target,
+           protocol: protocol,
+           busAddressWidth: busAddressWidth ?? 32,
+           busDataWidth: busDataWidth,
+           idWidth: idWidth,
+           outstanding:
+               outstanding ?? (protocol == HarborFabricKind.wishbone ? 1 : 8),
+           wishboneBurstBeats: wishboneBurstBeats,
+           readChannels: readChannels,
+           cdcDepth: cdcDepth,
+           fastSim: fastSim || target is HarborSimTarget,
+           phyStandIn: phyStandIn,
+           useSpd: useSpd,
+           exclusive: exclusive,
+           xilinxFault: xilinxFault,
+           ecp5Fault: ecp5Fault,
+         ),
+       ) {
+    _validate();
+    final clk = addInput('clk', Logic());
+    final reset = addInput('reset', Logic());
+    final ddrClk = addInput('ddr_clk', Logic());
+    final ddrReset = addInput('ddr_reset', Logic());
+    _build(clk, reset, ddrClk, ddrReset);
+  }
+
+  static HarborDdrConfig _config(HarborDdrConfig? c, HarborDdr3Board? b) {
+    if (c == null && b == null) {
+      throw ArgumentError('give a config or a board');
+    }
+    if (c != null && b != null && !identical(c, b.config)) {
+      throw ArgumentError('config is not the config of the board');
+    }
+    return c ?? b!.config;
+  }
+
+  static HarborDdr3Board _board(
+    HarborDdrConfig? c,
+    HarborDdr3Board? b,
+    HarborDeviceTarget? target,
+    int? ckPeriodPs,
+  ) {
+    final config = _config(c, b);
+    return b ??
+        HarborDdr3Board.generic(
+          config,
+          ecp5:
+              target is HarborFpgaTarget &&
+              target.vendor == HarborFpgaVendor.ecp5,
+          tCkPs: ckPeriodPs,
+        );
+  }
+
+  static String _definitionName({
+    required HarborDdrConfig config,
+    required HarborDdr3Board board,
+    required HarborDeviceTarget? target,
+    required HarborFabricKind protocol,
+    required int busAddressWidth,
+    required int busDataWidth,
+    required int idWidth,
+    required int outstanding,
+    required int wishboneBurstBeats,
+    required int readChannels,
+    required int? cdcDepth,
+    required bool fastSim,
+    required bool phyStandIn,
+    required bool useSpd,
+    required HarborAxi4Exclusive? exclusive,
+    required Ddr3PhyXilinxFault xilinxFault,
+    required Ddr3PhyEcp5Fault ecp5Fault,
+  }) {
+    final burst = protocol == HarborFabricKind.wishbone
+        ? '_b$wishboneBurstBeats'
+        : '';
+    final spd = config.spd;
+    return harborStableDefinitionName(
+      'HarborDdr3_${fastSim
+          ? 'sim'
+          : board.xilinx != null
+          ? 'xilinx'
+          : 'ecp5'}'
+      '_${protocol.name}_i${idWidth}_n${outstanding}_c$readChannels$burst',
+      [
+        'a$busAddressWidth',
+        'd$busDataWidth',
+        config.type.name,
+        'sz${config.size}',
+        'dw${config.dataWidth}x${config.deviceWidth}',
+        'k${config.ranks}b${config.banks}r${config.rowWidth}'
+            'c${config.colWidth}',
+        config.speedBin.name,
+        config.density.name,
+        if (config.extendedTemp) 'xt',
+        if (config.rank1Mirrored) 'mir',
+        if (config.dmRemapping != null) 'dm${config.dmRemapping!.join()}',
+        if (spd != null && useSpd)
+          'spd${spd.i2cAddr}_${spd.muxAddr}_${spd.muxChannel}'
+              '_${spd.muxResetPin}',
+        if (!fastSim) board.tag,
+        if (fastSim) 't${board.tCkPs}',
+        if (cdcDepth != null) 'q$cdcDepth',
+        if (phyStandIn) 'stand',
+        if (xilinxFault != Ddr3PhyXilinxFault.none) 'xf${xilinxFault.index}',
+        if (ecp5Fault != Ddr3PhyEcp5Fault.none) 'ef${ecp5Fault.index}',
+        ?exclusive?.tag,
+      ],
+    );
+  }
+
+  void _validate() {
+    if (outstanding < 1) {
+      throw ArgumentError.value(outstanding, 'outstanding', 'must be >= 1');
+    }
+    if (protocol == HarborFabricKind.wishbone && outstanding != 1) {
+      throw ArgumentError.value(
+        outstanding,
+        'outstanding',
+        'a Wishbone port has one request in flight',
+      );
+    }
+    if (exclusive != null && protocol != HarborFabricKind.axi4) {
+      throw ArgumentError.value(
+        protocol,
+        'protocol',
+        'an exclusive monitor needs an AXI4 port',
+      );
+    }
+    if (readChannels < 1) {
+      throw ArgumentError.value(readChannels, 'readChannels', 'must be >= 1');
+    }
+    if (readChannels > 1 && protocol != HarborFabricKind.axi4) {
+      throw ArgumentError.value(
+        protocol,
+        'protocol',
+        'read channels need AXI4 ports',
+      );
+    }
+    if (board.tCkPs != ckPeriodPs) {
+      throw ArgumentError.value(
+        ckPeriodPs,
+        'ckPeriodPs',
+        'the board PHY is built for a CK period of ${board.tCkPs} ps',
+      );
+    }
+    if (fastSim && phyStandIn) {
+      throw ArgumentError('fastSim and phyStandIn exclude each other');
+    }
+    if (target is HarborFpgaTarget && !fastSim && !phyStandIn) {
+      final vendor = (target! as HarborFpgaTarget).vendor;
+      final ecp5 = vendor == HarborFpgaVendor.ecp5;
+      if (ecp5 != (board.ecp5 != null)) {
+        throw ArgumentError.value(
+          vendor,
+          'target',
+          'the board PHY is for ${board.ecp5 != null ? 'ECP5' : '7-series'}',
+        );
+      }
+    }
+  }
+
+  /// Memory waist of the bus ports.
+  HarborMemoryWaistConfig get _waistConfig => HarborMemoryWaistConfig(
+    addressWidth: busAddressWidth,
+    dataWidth: busDataWidth,
+    idWidth: idWidth,
+    outstanding: outstanding,
+  );
+
+  /// The DRAM size less the bytes a training window takes.
+  int get usableSize =>
+      board.train.runtimeTrainable ? config.size - trainReserve : config.size;
+
+  /// Address of the training register window.
+  int get trainBase => baseAddress + usableSize;
+
+  /// Byte lanes of the DRAM data bus.
+  int get lanes => config.dataWidth ~/ 8;
+
+  /// The seam of this build.
+  Ddr3DfiConfig get dfiConfig {
+    if (fastSim) return Ddr3DfiConfig.fromConfig(config);
+    final x = board.xilinx;
+    return x != null
+        ? Ddr3PhyXilinx.dfiFor(config, x)
+        : Ddr3PhyEcp5.dfiFor(config, board.ecp5!);
+  }
+
+  void _build(Logic clk, Logic reset, Logic ddrClk, Logic ddrReset) {
+    final fabric = HarborFabricClock(clk: clk, reset: reset);
+    bus = HarborMemorySlavePort.create(
+      module: this,
+      name: 'bus',
+      kind: protocol,
+      config: _waistConfig,
+      clk: ddrClk,
+      reset: ddrReset,
+      wishboneBurstBeats: wishboneBurstBeats,
+      exclusive: exclusive,
+      deviceAddressWidth: (config.size - 1).bitLength,
+      fabricClock: fabric,
+      cdcDepth: cdcDepth,
+    );
+    readPorts = [
+      for (var k = 1; k < readChannels; k++)
+        HarborMemorySlavePort.create(
+          module: this,
+          name: 'bus_r$k',
+          kind: protocol,
+          config: _waistConfig,
+          clk: ddrClk,
+          reset: ddrReset,
+          readOnly: true,
+          fabricClock: fabric,
+          cdcDepth: cdcDepth,
+        ),
+    ];
+
+    final dfi = Ddr3Dfi(dfiConfig);
+    final reg = _trainWindow(ddrClk, ddrReset, fabric);
+    final spd = useSpd ? config.spd : null;
+    Logic? sclIn;
+    Logic? sdaIn;
+    if (spd != null) {
+      sclIn = addInput('i2c_scl_in', Logic());
+      sdaIn = addInput('i2c_sda_in', Logic());
+    }
+    final sched = const Ddr3SchedConfig();
+    final trained = !fastSim;
+    controller = Ddr3Controller(
+      ddrClk,
+      bus.reset,
+      start: Const(1),
+      mirror: Const(config.rank1Mirrored ? 1 : 0),
+      ageCap: Const((1 << sched.ageWidth) - 1, width: sched.ageWidth),
+      dfi: dfi,
+      waists: [bus.waist, for (final p in readPorts) p.waist],
+      preset: Ddr3Timings.forPart(
+        config.speedBin,
+        config.density,
+        ckPeriodPs,
+        deviceWidth: config.deviceWidth,
+        extendedTemp: config.extendedTemp,
+      ).clocks(ckPeriodPs),
+      tCkPs: ckPeriodPs,
+      geometry: Ddr3Geometry.fromConfig(config),
+      fastInit: fastSim,
+      rttNom: board.rttNom,
+      rttWr: board.rttWr,
+      drive: board.drive,
+      sched: sched,
+      spd: spd,
+      spdSimClockHz: fastSim && spd != null ? 200000 : null,
+      sclIn: sclIn,
+      sdaIn: sdaIn,
+      extendedTemp: config.extendedTemp,
+      train: trained ? board.train : null,
+      trainWindow: reg,
+    );
+
+    if (fastSim) {
+      simDevice = Ddr3SimDevice(ddrClk, bus.reset, dfi: dfi);
+    } else if (board.xilinx != null) {
+      _xilinxPhy(ddrClk, dfi);
+    } else {
+      _ecp5Phy(ddrClk, dfi);
+    }
+
+    for (final e in controller.outputs.entries) {
+      addOutput(e.key, width: e.value.width) <= e.value;
+    }
+    if (!trained) {
+      addOutput('cal_done') <= Const(1);
+      addOutput('cal_failed') <= Const(0);
+    }
+    _busError(clk, reset);
+  }
+
+  /// The training register window as a bus slave `train` on `ddr_clk`, or
+  /// null when the board has none.
+  HarborRegisterWaist? _trainWindow(
+    Logic ddrClk,
+    Logic ddrReset,
+    HarborFabricClock fabric,
+  ) {
+    if (!board.train.runtimeTrainable || fastSim) return null;
+    final port = BusSlavePort.create(
+      module: this,
+      name: 'train',
+      kind: protocol,
+      addressWidth: 6,
+      dataWidth: 32,
+      clk: ddrClk,
+      reset: ddrReset,
+      useErr: true,
+      fabricClock: fabric,
+    );
+    final w = HarborRegisterWaist(addressWidth: 6, dataWidth: 32);
+    w.addr <= port.addr;
+    w.wdata <= port.dataIn;
+    w.stb <= port.stb;
+    w.we <= port.we;
+    w.sel <= port.sel;
+    port.dataOut <= w.rdata;
+    port.ack <= w.ack;
+    port.err! <= w.err;
+    return w;
+  }
+
+  void _busError(Logic clk, Logic reset) {
+    Logic beat = Const(0);
+    for (final p in [bus, ...readPorts]) {
+      final w = p.fabricWaist;
+      beat =
+          beat |
+          harborPortErrorBeat(p.interfaceRef.internalInterface!) |
+          (w.rdataValid & w.rdataReady & w.rdataErr) |
+          (w.wrespValid & w.wrespReady & w.wrespErr);
+    }
+    final err = Logic(name: 'bus_error_r');
+    Sequential(clk, [
+      If(
+        reset,
+        then: [err < 0],
+        orElse: [
+          If(beat, then: [err < 1]),
+        ],
+      ),
+    ]);
+    addOutput('bus_error') <= err;
+  }
+
+  void _xilinxPhy(Logic ddrClk, Ddr3Dfi dfi) {
+    final x = board.xilinx!;
+    final c = dfi.config;
+    final Ddr3PhyXilinxClocks? clocks;
+    final Ddr3XilinxPads? pads;
+    if (phyStandIn) {
+      clocks = null;
+      pads = null;
+    } else {
+      final ck = addInput('ddr_ck_fast', Logic());
+      final ck90 = addInput('ddr_ck90_fast', Logic());
+      final ref = addInput('ddr_idelay_ref', Logic());
+      clocks = Ddr3PhyXilinxClocks(
+        ck: ck,
+        ck90: ck90,
+        ref: ref,
+        refMhz: x.refClkMhz.toDouble(),
+        ckMhz: 1e6 / ckPeriodPs,
+      );
+      createPort('sdram_dq', PortDirection.inOut, width: c.dataWidth);
+      createPort('sdram_dqs', PortDirection.inOut, width: c.lanes);
+      createPort('sdram_dqs_n', PortDirection.inOut, width: c.lanes);
+      pads = Ddr3XilinxPads(
+        dq: inOut('sdram_dq') as LogicNet,
+        dqsP: inOut('sdram_dqs') as LogicNet,
+        dqsN: inOut('sdram_dqs_n') as LogicNet,
+      );
+    }
+    final phy = Ddr3PhyXilinx(
+      ddrClk,
+      bus.reset,
+      dfi: dfi,
+      config: x,
+      clocks: clocks,
+      pads: pads,
+      standIn: phyStandIn,
+      fault: xilinxFault,
+    );
+    phyModule = phy;
+    for (final n in const [
+      'phy_idelay_rdy',
+      'phy_rdy_lost',
+      'phy_init_timeout',
+      'phy_rank_fifo_err',
+    ]) {
+      addOutput(n) <= phy.output(n);
+    }
+    if (phyStandIn) {
+      _simPorts(phy);
+      return;
+    }
+    _padOutputs(phy, ckN: phy.output('ddr3_ck_n'), ck: phy.output('ddr3_ck_p'));
+  }
+
+  void _ecp5Phy(Logic ddrClk, Ddr3Dfi dfi) {
+    final e = board.ecp5!;
+    final c = dfi.config;
+    final Ddr3PhyEcp5Clocks? clocks;
+    final Ddr3Ecp5Pads? pads;
+    if (phyStandIn) {
+      clocks = null;
+      pads = null;
+    } else {
+      final ck = addInput('ddr_ck_fast', Logic());
+      final locked = addInput('ddr_locked', Logic());
+      clocks = Ddr3PhyEcp5Clocks(
+        ck: ck,
+        ckMhz: 1e6 / ckPeriodPs,
+        ctrlMhz: 1e6 / ckPeriodPs / 4,
+        locked: locked,
+      );
+      createPort('sdram_dq', PortDirection.inOut, width: c.dataWidth);
+      createPort('sdram_dqs', PortDirection.inOut, width: c.lanes);
+      pads = Ddr3Ecp5Pads(
+        dq: inOut('sdram_dq') as LogicNet,
+        dqs: inOut('sdram_dqs') as LogicNet,
+      );
+    }
+    final phy = Ddr3PhyEcp5(
+      ddrClk,
+      bus.reset,
+      dfi: dfi,
+      config: e,
+      clocks: clocks,
+      pads: pads,
+      standIn: phyStandIn,
+      fault: ecp5Fault,
+    );
+    phyModule = phy;
+    addOutput('phy_init_err', width: 2) <= phy.output('phy_init_err');
+    for (final n in const [
+      'phy_dll_lock',
+      'phy_dll_lost',
+      'phy_pll_lost',
+      'phy_rd_underflow',
+      'phy_upd_timeout',
+      'phy_rd_fifo_err',
+    ]) {
+      addOutput(n) <= phy.output(n);
+    }
+    if (phyStandIn) {
+      _simPorts(phy);
+      return;
+    }
+    final ck = phy.output('ddr3_ck');
+    _padOutputs(phy, ck: ck, ckN: ~ck);
+  }
+
+  /// The `sim_*` ports of a stand-in [phy] on this module.
+  void _simPorts(Module phy) {
+    for (final i in phy.inputs.values) {
+      if (!i.name.startsWith('sim_')) continue;
+      createPort(i.name, PortDirection.input, width: i.width);
+      i.srcConnection! <= input(i.name);
+    }
+    for (final o in phy.outputs.values) {
+      if (!o.name.startsWith('sim_')) continue;
+      addOutput(o.name, width: o.width) <= o;
+    }
+  }
+
+  /// The command and mask pads from the PHY outputs.
+  void _padOutputs(Module phy, {required Logic ck, required Logic ckN}) {
+    final ranks = config.ranks;
+    Logic rep(Logic l) => l.replicate(ranks);
+    addOutput('sdram_ck', width: ranks) <= rep(ck);
+    addOutput('sdram_ck_n', width: ranks) <= rep(ckN);
+    const map = {
+      'cke': 'sdram_cke',
+      'cs_n': 'sdram_cs_n',
+      'odt': 'sdram_odt',
+      'ras_n': 'sdram_ras_n',
+      'cas_n': 'sdram_cas_n',
+      'we_n': 'sdram_we_n',
+      'ba': 'sdram_ba',
+      'addr': 'sdram_addr',
+      'reset_n': 'sdram_reset_n',
+    };
+    for (final e in map.entries) {
+      final o = phy.output('ddr3_${e.key}');
+      addOutput(e.value, width: o.width) <= o;
+    }
+    final dm = phy.output('ddr3_dm');
+    addOutput('sdram_dm', width: dm.width) <= dm;
+  }
+
+  String get _sdramType =>
+      config.type == HarborDdrType.ddr3l ? 'ddr3l' : 'ddr3';
+
+  Map<String, Object> get _commonProperties => {
+    'sdram-type': _sdramType,
+    'data-width': config.dataWidth,
+    'clock-frequency': clockHz,
+    'harbor,sdram-ranks': config.ranks,
+    'harbor,sdram-banks': config.banks,
+    'harbor,sdram-rows': config.rowWidth,
+    'harbor,sdram-cols': config.colWidth,
+    'harbor,ddr3-speed-bin': config.speedBin.name,
+  };
+
+  @override
+  HarborDeviceTreeNode get dtNode => HarborDeviceTreeNode(
+    compatible: const ['harbor,sdram-controller', 'harbor,ddr3-sdram'],
+    reg: BusAddressRange(baseAddress, usableSize),
+    properties: _commonProperties,
+  );
+
+  @override
+  List<BusAddressRange> get systemMemory => [
+    BusAddressRange(baseAddress, usableSize),
+  ];
+
+  @override
+  HarborAcpiDevice get acpiDevice => HarborAcpiDevice(
+    hid: 'PRP0001',
+    uid: 0,
+    memory: [BusAddressRange(baseAddress, usableSize)],
+    properties: {
+      'compatible': const ['harbor,sdram-controller', 'harbor,ddr3-sdram'],
+      ..._commonProperties,
+    },
+  );
+
+  @override
+  HarborSvdPeripheral get svdPeripheral => HarborSvdPeripheral(
+    name: 'DDR3',
+    groupName: 'DDR3',
+    description: 'DDR3 SDRAM controller',
+    baseAddress: baseAddress,
+    size: usableSize,
+  );
+}

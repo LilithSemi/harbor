@@ -23,8 +23,7 @@ class XilinxMmcme2Adv extends BridgeModule {
     int? clkout3Divide,
     double clkout3Phase = 0.0,
     // CLKOUT4: the DDR3 write DQS launch clock. On the Arty HR bank (no ODELAYE2)
-    // the HW-verified UberDDR3 oracle launches the DQS OSERDES on !i_ddr3_clk
-    // (180-degree/inverted CK) while DQ/DM ride ck90, so the DQS edge lands
+    // the DQS OSERDES launches on the inverted CK (180 degrees) while DQ/DM ride ck90, so the DQS edge lands
     // centered in the DQ eye AND the strobe frames the write off CK. This gives a
     // dedicated 180-degree (sweepable) DQS clock without inverting a global net.
     int? clkout4Divide,
@@ -96,8 +95,8 @@ class XilinxMmcme2Adv extends BridgeModule {
 
 /// Xilinx 7-series PLLE2_ADV: the openXC7-proven DDR3 clock generator.
 ///
-/// The HW-verified UberDDR3 openXC7 Arty-S7 flow drives its whole DDR3 clock
-/// tree from a PLLE2_ADV with COMPENSATION "INTERNAL" and the feedback wired
+/// The openXC7 flow locks a DDR3 clock tree from a PLLE2_ADV with
+/// COMPENSATION "INTERNAL" and the feedback wired
 /// DIRECTLY (CLKFBIN <= CLKFBOUT, no BUFG). MMCME2_ADV with ZHOLD + a feedback
 /// BUFG builds and LOCKS on openXC7 in isolation, but once the DDR PHY's
 /// ISERDES/OSERDES/IDELAY + BUFIO/BUFR clocking is in the same design the
@@ -179,7 +178,7 @@ class XilinxPlle2Adv extends BridgeModule {
 }
 
 /// The four related clocks a DDR3-667 PHY needs off one MMCM VCO, each on its
-/// own global buffer. Ratios are the UberDDR3 (HW-verified openXC7) scheme:
+/// own global buffer. The ratios are:
 /// a fast DDR CK, a controller clock at CK/4 (the ISERDESE2 CLKDIV), a
 /// ~200 MHz IDELAYCTRL reference, and a 90-degree copy of the DDR CK for the
 /// write path.
@@ -224,8 +223,8 @@ class XilinxDdr3Clocks {
   /// 90-degree DDR CK for the write launch path (ODDR/OSERDESE2 data centering).
   final Logic ddrCk90;
 
-  /// DDR CK for the write DQS launch (default 180-degree = the UberDDR3 Arty
-  /// HR-bank oracle's !i_ddr3_clk). DQS on this while DQ/DM ride ddrCk90 puts
+  /// DDR CK for the write DQS launch (default 180-degree, the inverted CK).
+  /// DQS on this while DQ/DM ride ddrCk90 puts
   /// the DQS edge in the center of the DQ eye AND edge-frames the write off CK
   /// (JEDEC tDQSS). The phase is a build-sweepable bring-up knob.
   final Logic ddrCkDqs;
@@ -353,8 +352,7 @@ solveDdr3ClockTree(int finHz, int ddrCkHz, int idelayRefHz) {
       final ckFrac = (ckDiv - ckDiv.round()).abs(); // 0 when integer
       final intBias = ckFrac * 1e-3;
       // Among otherwise-equal solutions prefer the HIGHEST VCO (lower MMCM output
-      // jitter, matches the HW-verified UberDDR3 oracle's VCO=1200 for 100 MHz ->
-      // CK 400). Tiny tie-break, below intBias so it never flips an integer CK.
+      // jitter, VCO 1200 MHz for 100 MHz -> CK 400). Tiny tie-break, below intBias so it never flips an integer CK.
       final vcoBias = ((1200e6 - vco) / 1200e6) * 1e-6;
       final score = ckErr + ctrlErr + refErr + intBias + vcoBias;
       if (score < bestScore) {
@@ -389,8 +387,7 @@ XilinxDdr3Clocks buildXilinxDdr3ClockTree(
   required int sourceHz,
   int ddrCkHz = 333333333,
   int idelayRefHz = 200000000,
-  // DQS launch phase (CLKOUT4). 180.0 = the UberDDR3 Arty HR-bank oracle
-  // (!i_ddr3_clk). Sweepable for write-timing bring-up (135/180/225 walk tDQSS
+  // DQS launch phase (CLKOUT4). 180.0 is the inverted CK. Sweepable for write-timing bring-up (135/180/225 walk tDQSS
   // in sub-CK steps, the phase the whole-tick sweep could never vary).
   double dqsPhaseDeg = 180.0,
   // Optional slow SoC/core clock (CLKOUT5) off the SAME VCO. When set, a
@@ -437,8 +434,8 @@ XilinxDdr3Clocks buildXilinxDdr3ClockTree(
   final coreDivide = coreClkHz == null
       ? null
       : (sol.vco / coreClkHz).round().clamp(1, 128);
-  // PLLE2_ADV + COMPENSATION INTERNAL + DIRECT feedback: the UberDDR3-proven
-  // openXC7 form. See [XilinxPlle2Adv]. All divides are integers.
+  // PLLE2_ADV + COMPENSATION INTERNAL + DIRECT feedback: the form
+  // that locks on openXC7. See [XilinxPlle2Adv]. All divides are integers.
   final pll = parent.addSubModule(
     XilinxPlle2Adv(
       clkfboutMult: sol.mult.round(),
@@ -453,7 +450,7 @@ XilinxDdr3Clocks buildXilinxDdr3ClockTree(
       // 0/90/180/270 = errs 3/2/16/16, flat across 68-113).
       clkout3Phase: 90.0,
       // CLKOUT4 = DQS launch CK (same divide as CK, phase = dqsPhaseDeg,
-      // default 180 = oracle !i_ddr3_clk).
+      // default 180, the inverted CK).
       clkout4Divide: sol.ckDivide.round(),
       clkout4Phase: dqsPhaseDeg,
       // CLKOUT5 = slow SoC/core clock (optional) OR the CK/8 controller clock
@@ -465,7 +462,7 @@ XilinxDdr3Clocks buildXilinxDdr3ClockTree(
   pll.input('CLKIN1').srcConnection! <= source;
   pll.input('CLKIN2').srcConnection! <= Const(0);
   pll.input('CLKINSEL').srcConnection! <= Const(1);
-  // INTERNAL compensation: feedback wired directly, NO BUFG (UberDDR3 form).
+  // INTERNAL compensation: feedback wired directly, NO BUFG.
   pll.input('CLKFBIN').srcConnection! <= pll.output('CLKFBOUT');
   pll.input('RST').srcConnection! <= Const(0);
   pll.input('PWRDWN').srcConnection! <= Const(0);
@@ -673,8 +670,7 @@ class XilinxBufio extends BridgeModule {
 /// Drives the CLK_HROW leaf-clock tree of ONE clock region. Unlike a BUFG (which
 /// lands on the global spine), a BUFH output reaches the HCLK_IOI leaf that feeds
 /// the ILOGIC/ISERDESE2 CLK pins directly (HCLK_IOI_CK_BUFHCLK -> IOI_LEAF_GCLK
-/// -> IOI_ILOGIC*_CLK). This is the path the HW-verified UberDDR3 bitstream uses
-/// for its DDR read clock (7 BUFHCE in its routed .fasm). A plain BUFG feeding 16
+/// -> IOI_ILOGIC*_CLK). This is the path a DDR read clock takes. A plain BUFG feeding 16
 /// ILOGIC CLK pins in the DDR bank cannot fan out on the leaf and the router
 /// stalls (overused=32, 2 per ISERDESE2). BUFHCE bels ARE placeable on xc7s50
 /// (unlike BUFR/BUFIO), so this routes on openXC7. CE tied high (always enabled).
@@ -1494,8 +1490,7 @@ class XilinxIddr extends BridgeModule {
 /// Xilinx 7-series OSERDESE2: output serial-to-parallel serializer with an
 /// IN-SITE tristate serializer.
 ///
-/// This is the HW-verified UberDDR3 write-datapath primitive (the openXC7 Arty
-/// S7 oracle, /tmp/uberddr3_ref/rtl/ddr3_phy.v `OSERDESE2_data`). It replaces
+/// It replaces
 /// the plain [XilinxOddr] + a SHARED FABRIC tristate on the DDR3 write DQ
 /// pins, which is what stalled the DDR3 route at overused=32 on the OLOGIC
 /// D1 pins: with a plain ODDR + a fabric-LUT tristate, nextpnr's ODDR packer
@@ -1504,8 +1499,8 @@ class XilinxIddr extends BridgeModule {
 /// OSERDESE2 packer branch DOES strip it, and the in-site tristate keeps data
 /// (OQ) and the tristate (TQ) both inside the OLOGIC so D1 never contends.
 ///
-/// Recipe (matches the oracle EXACTLY for the ODELAY-not-supported branch, the
-/// only one valid on the xc7s50 HR banks, lines 617-684):
+/// Recipe for the ODELAY-not-supported branch, the only one valid on the
+/// xc7s50 HR banks:
 ///   - `DATA_RATE_OQ = "DDR"`, `DATA_RATE_TQ = "BUF"` (the in-site tristate: the
 ///     TQ output is a combinational BUF pass-through of T1, staying in the
 ///     OLOGIC as `ODDR_TDDR.IN_USE` rather than a routed fabric net),
@@ -1518,7 +1513,7 @@ class XilinxIddr extends BridgeModule {
 ///     control (high = high-Z / read), `.CLK` the fast DDR CK, `.CLKDIV` the
 ///     controller (CK/4), `.OCE`/`.TCE` tied high, `.RST` the sync reset.
 ///
-/// The resulting FASM for a DQ site is exactly the oracle's write pin block:
+/// The resulting FASM for a DQ site is the write pin block:
 /// `OSERDES.IN_USE`, `OSERDES.DATA_RATE_OQ.DDR`, `OSERDES.DATA_RATE_TQ.BUF`,
 /// `OSERDES.DATA_WIDTH.DDR.W8`, `ODDR_TDDR.IN_USE`, `OQUSED`, `ZINV_T1`.
 ///
@@ -1545,7 +1540,7 @@ class XilinxOserdese2 extends BridgeModule {
     Logic? rst,
     // When false (DM, DQS-less clock, the command serializer, ...) the tristate
     // serializer is not used: T1 ties low, TCE ties low, TQ is left open
-    // (matching the oracle's DM OSERDESE2 with `.TCE(1'b0)`, `.T1(0)`, `.TQ()`),
+    // (`.TCE(1'b0)`, `.T1(0)`, `.TQ()`),
     // so the FASM omits the ODDR_TDDR feature and the pin is a plain driven
     // output.
     bool hasTristate = true,
@@ -1553,15 +1548,14 @@ class XilinxOserdese2 extends BridgeModule {
     // BL8 gearbox, 8 beats over 4 CK). The command path is SDR/4: a 4:1 SERDES on
     // CLK=ck333, CLKDIV=ctrl83 places cs_n low on exactly ONE of the 4 CK rising
     // edges per controller cycle (SDR samples the CK rising edge only), so the
-    // DRAM decodes the command once, not four times (the UberDDR3 command SERDES,
-    // ddr3_phy.v OSERDESE2_cmd, DATA_WIDTH=4). Defaults keep every existing
+    // DRAM decodes the command once, not four times (DATA_WIDTH=4). Defaults keep every existing
     // caller (DDR/8) byte-identical.
     String dataRateOq = 'DDR',
     int dataWidth = 8,
     String initOq = "1'b0",
     // Invert CLK on-chip (IS_CLK_INVERTED). Used for the write DQS OSERDES to
     // clock it on !CK (the exact 180-deg DQS-vs-CK relationship for tDQSS) off
-    // the SAME CK net as command/DQ, the UberDDR3 oracle's `.CLK(!i_ddr3_clk)`
+    // the SAME CK net as command/DQ
     // instead of a separate CLKOUT4 net whose insertion-delay skew pushes DQS
     // off tDQSS.
     bool clkInverted = false,
@@ -1575,8 +1569,8 @@ class XilinxOserdese2 extends BridgeModule {
       );
     }
     createParameter('DATA_RATE_OQ', '"$dataRateOq"');
-    // Always BUF for the tristate rate (matches the oracle's DM OSERDESE2 too,
-    // which uses DATA_RATE_TQ("BUF") with TCE=0 and TQ open). BUF keeps the
+    // Always BUF for the tristate rate (also for DM, with TCE=0 and TQ open).
+    // BUF keeps the
     // in-site ODDR_TDDR when the tristate is used and is harmless when it is not.
     createParameter('DATA_RATE_TQ', '"$dataRateTq"');
     createParameter('DATA_WIDTH', '$dataWidth');
@@ -1664,8 +1658,8 @@ class XilinxIdelaye2 extends BridgeModule {
     // (tied 0) in the other modes.
     Logic? cntValueIn,
     // 'DATA' for a data line, 'CLOCK' for a strobe (DQS). A clock-like signal
-    // needs the CLOCK pattern for the IDELAY to track it correctly (per UberDDR3,
-    // the DQS read IDELAY uses SIGNAL_PATTERN=CLOCK).
+    // needs the CLOCK pattern for the IDELAY to track it correctly (the DQS read
+    // IDELAY uses SIGNAL_PATTERN=CLOCK).
     String signalPattern = 'DATA',
     this.iodelayGroup,
     super.name = 'idelay',
@@ -1766,6 +1760,10 @@ class XilinxIdelayctrl extends BridgeModule {
   /// IODELAY_GROUP attribute of this instance, or null for none.
   final String? iodelayGroup;
 
+  /// LOC attribute of this instance, such as `IDELAYCTRL_X1Y0`, or null for
+  /// none.
+  final String? loc;
+
   @override
   String instantiationVerilog(
     String instanceType,
@@ -1774,7 +1772,12 @@ class XilinxIdelayctrl extends BridgeModule {
   ) {
     final v = super.instantiationVerilog(instanceType, instanceName, ports);
     final g = iodelayGroup;
-    return g == null ? v : '(* IODELAY_GROUP = "$g" *)\n$v';
+    final l = loc;
+    return [
+      if (g != null) '(* IODELAY_GROUP = "$g" *)',
+      if (l != null) '(* LOC = "$l" *)',
+      v,
+    ].join('\n');
   }
 
   Logic get rdy => output('RDY');
@@ -1783,6 +1786,7 @@ class XilinxIdelayctrl extends BridgeModule {
     required Logic refclk,
     required Logic rst,
     this.iodelayGroup,
+    this.loc,
     super.name = 'idelayctrl',
   }) : super('IDELAYCTRL', isSystemVerilogLeaf: true) {
     addInput('REFCLK', refclk);
@@ -1867,8 +1871,7 @@ class XilinxIserdese2 extends BridgeModule {
     addInput('CLK', clk);
     addInput('CLKB', clkb);
     // Only bind CLKDIV when a driver is given. Left null (the NETWORKING read
-    // path) the pin is emitted UNCONNECTED, 0 pips, matching the routed
-    // UberDDR3 reference so the design routes on openXC7 (see the ctor doc).
+    // path) the pin is emitted UNCONNECTED, 0 pips, so the design routes on openXC7 (see the ctor doc).
     if (clkdiv != null) {
       addInput('CLKDIV', clkdiv);
     }
@@ -1880,13 +1883,13 @@ class XilinxIserdese2 extends BridgeModule {
     // INTERFACE_TYPE("MEMORY"). In NETWORKING (input-only capture) they must be
     // LEFT UNCONNECTED. The BUFG->ILOGIC/OCLKINV arc does not exist in 7-series
     // silicon (correctly absent from the chipdb), so ANY driver (Const OR a clock
-    // net) makes the ISERDESE2 unrouteable. Matches UberDDR3's proven Arty S7
-    // ISERDESE2 (.OCLK()/.OCLKB() open). So they are intentionally NOT declared.
+    // net) makes the ISERDESE2 unrouteable. Leaving
+    // .OCLK()/.OCLKB() open routes. So they are intentionally NOT declared.
     // Data ins: D is unused (IFD read path uses DDLY; the OFB train path uses
     // OFB) and MUST be left UNCONNECTED, not tied to GND. Tying D to GND makes
     // the router push $PACKER_GND_NET onto ILOGIC DINV_OUT, which is unrouteable
     // at a fabric-pinned (off-pad) ISERDESE2 like the bitslip-reference train
-    // cell. Matches UberDDR3's proven `.D()` open. Declared as an open port.
+    // cell. Left open, `.D()` routes. Declared as an open port.
     createPort('D', PortDirection.input);
     if (ddly != null) {
       addInput('DDLY', ddly);
@@ -1900,7 +1903,7 @@ class XilinxIserdese2 extends BridgeModule {
     // ties GND onto the OLOGIC D1 fabric input, contending with the write
     // OSERDESE2's real D1 net for INT_R.../IMUX34 -> the permanent overused=32
     // (16x OLOGIC_D1 + 16x IMUX34). Declared as an open port (createPort, no
-    // driver) so the emitted SV is `.OFB()` open, matching the UberDDR3 oracle.
+    // driver) so the emitted SV is `.OFB()` open.
     // The bitslip-reference train serdes is the exception: OFB_USED="TRUE" with a
     // real OFB loopback net (the OLOGIC->ILOGIC feedback IS the intended path,
     // no pad), so it binds OFB as a driven input.
@@ -1916,8 +1919,8 @@ class XilinxIserdese2 extends BridgeModule {
     addInput('RST', rst ?? Const(0));
     // Unused control inputs are left OPEN (not GND-tied): a GND tie on these
     // ILOGIC sitewires is unrouteable at a fabric-pinned (off-pad) ISERDESE2
-    // like the bitslip-reference train cell. Matches UberDDR3's proven open
-    // `.DYNCLKSEL()/.DYNCLKDIVSEL()/.SHIFTIN1()/.SHIFTIN2()`.
+    // like the bitslip-reference train cell. Leaving
+    // `.DYNCLKSEL()/.DYNCLKDIVSEL()/.SHIFTIN1()/.SHIFTIN2()` open routes.
     createPort('DYNCLKSEL', PortDirection.input);
     createPort('DYNCLKDIVSEL', PortDirection.input);
     createPort('SHIFTIN1', PortDirection.input);

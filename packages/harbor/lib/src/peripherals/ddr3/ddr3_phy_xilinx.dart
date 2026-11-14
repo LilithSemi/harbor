@@ -31,6 +31,9 @@ enum Ddr3PhyXilinxFault {
 
   /// The PHY takes a seam with no turnaround gaps.
   noTurnaroundGap,
+
+  /// A read delay request does not wait for the reads in flight.
+  noReadHold,
 }
 
 /// Build options of [Ddr3PhyXilinx].
@@ -54,6 +57,10 @@ class Ddr3PhyXilinxConfig {
 
   /// IODELAY_GROUP of the IDELAYCTRLs and every delay line.
   final String iodelayGroup;
+
+  /// LOC of the IDELAYCTRL of each bank in [idelayBanks], such as
+  /// `IDELAYCTRL_X1Y0`. Empty leaves the placement to the tool.
+  final List<String> idelayLocs;
 
   /// Controller cycles the IDELAYCTRL RST stays high after reset or after
   /// the reference clock loses lock. It must cover TIDELAYCTRL_RPW.
@@ -79,6 +86,7 @@ class Ddr3PhyXilinxConfig {
     this.rdyTimeout = 4096,
     this.idelayBanks = 1,
     this.iodelayGroup = 'ddr3_iodelay',
+    this.idelayLocs = const [],
     this.idelayRstCycles = 16,
     this.maxRoundTripPs = 2500,
     this.readSlack = 0,
@@ -117,7 +125,8 @@ class Ddr3PhyXilinxConfig {
 
   String get tag =>
       '${bank.name}_t${tCkPs}_r${refClkMhz}_y${rdyTimeout}_b${idelayBanks}'
-      '_s${idelayRstCycles}_m${maxRoundTripPs}_k${readSlack}_$iodelayGroup';
+      '_s${idelayRstCycles}_m${maxRoundTripPs}_k${readSlack}_$iodelayGroup'
+      '${idelayLocs.isEmpty ? '' : '_${idelayLocs.join('_')}'}';
 
   void validate() {
     if (refClkMhz != 200) {
@@ -137,6 +146,13 @@ class Ddr3PhyXilinxConfig {
       );
     }
     if (idelayBanks < 1) throw ArgumentError.value(idelayBanks, 'idelayBanks');
+    if (idelayLocs.isNotEmpty && idelayLocs.length != idelayBanks) {
+      throw ArgumentError.value(
+        idelayLocs,
+        'idelayLocs',
+        'one LOC for each of the $idelayBanks banks',
+      );
+    }
     if (readSlack < 0 || readSlack > 1) {
       throw ArgumentError.value(readSlack, 'readSlack', 'not 0 or 1');
     }
@@ -364,9 +380,11 @@ class Ddr3PhyXilinx extends Module {
     super.name = 'ddr3_phy_xilinx',
   }) : dfiConfig = dfi.config,
        super(
-         definitionName:
-             'Ddr3PhyXilinx_${dfi.config.tag}_${config.tag}'
-             '_${standIn ? 's' : 'p'}${fault.index}',
+         definitionName: ddr3DefinitionName(
+           'Ddr3PhyXilinx',
+           '${dfi.config.tag}_${config.tag}'
+               '_${standIn ? 's' : 'p'}${fault.index}',
+         ),
        ) {
     final c = dfiConfig;
     config.validate();
@@ -737,11 +755,17 @@ class Ddr3PhyXilinx extends Module {
     final dlyLaneQ = Logic(name: 'dly_lane_q', width: c.laneWidth);
     final dlyRdQ = Logic(name: 'dly_rd_q');
     final dlyWrQ = Logic(name: 'dly_wr_q');
-    dlyIdle <= dlySt.eq(0);
     final isRdSel =
         selIs(Ddr3DlySel.readDqs) |
         selIs(Ddr3DlySel.readDq) |
         selIs(Ddr3DlySel.readGate);
+    // A read delay changes the taps and the capture code of a lane. A burst
+    // in the read pipeline would see the new taps with the old code, so the
+    // request waits, and its ack with it, until no read is in flight.
+    final rdBusy = Logic(name: 'rd_busy');
+    final hold = fault != Ddr3PhyXilinxFault.noReadHold;
+    final rdHold = hold ? rdBusy : Const(0);
+    dlyIdle <= dlySt.eq(0) & ~(isRdSel & rdHold);
     final isWrSel =
         selIs(Ddr3DlySel.writeDqs) |
         selIs(Ddr3DlySel.writeDq) |
@@ -750,13 +774,14 @@ class Ddr3PhyXilinx extends Module {
     Sequential(clk, reset: reset, [
       dlyAck < 0,
       If.block([
-        Iff(dlySt.eq(0) & d.dlyReq, [
+        Iff(dlyIdle & d.dlyReq, [
           dlySt < 1,
           dlyRankQ < (multi ? d.dlyRank : Const(0)),
           dlyLaneQ < d.dlyLane,
           dlyRdQ < isRdSel,
           dlyWrQ < isWrSel,
         ]),
+        ElseIf(dlySt.eq(1) & dlyRdQ & rdHold, []),
         ElseIf(dlySt.eq(4), [dlySt < 5, dlyAck < 1]),
         ElseIf(dlySt.eq(5), [
           If(~d.dlyReq, then: [dlySt < 0]),
@@ -767,7 +792,7 @@ class Ddr3PhyXilinx extends Module {
     d.dlyAck <= dlyAck;
     // Read delays load in state 1. Write delays load in state 3, so the
     // fine taps reach the pins with the lane shift, which is registered.
-    final dlyLoadNow = dlySt.eq(1);
+    final dlyLoadNow = dlySt.eq(1) & ~rdHold;
     final dlyWrLoadNow = dlySt.eq(3);
     final noReload = fault == Ddr3PhyXilinxFault.noRankReload;
 
@@ -795,6 +820,7 @@ class Ddr3PhyXilinx extends Module {
       csD.add(reg(csD.last, 'rd_cs_d$i'));
       firstD.add(reg(firstD.last, 'rd_first_d$i'));
     }
+    rdBusy <= enD.map((e) => e.or()).reduce((a, b) => a | b);
     final rActive = Logic(name: 'rd_rank', width: rw);
     final rLd = Logic(name: 'rd_ld');
     // With read slack the data can come a word earlier, so the load is a
@@ -870,7 +896,7 @@ class Ddr3PhyXilinx extends Module {
       if (fault == Ddr3PhyXilinxFault.fixedGate) ex = k(ex0, shW);
       ruCodes.add((ruCoarse + ex).named('ru_code_$b'));
     }
-    final ruWrite = (dlySt.eq(1) & dlyRdQ).named('ru_write');
+    final ruWrite = (dlySt.eq(1) & dlyRdQ & ~rdHold).named('ru_write');
     Sequential(
       clk,
       reset: reset,
@@ -1532,6 +1558,7 @@ class Ddr3PhyXilinx extends Module {
               refclk: clocks.ref,
               rst: w.idelayRst,
               iodelayGroup: config.iodelayGroup,
+              loc: config.idelayLocs.isEmpty ? null : config.idelayLocs[b],
               name: 'idelayctrl_$b',
             ).rdy,
         ].reduce((a, b) => a & b);

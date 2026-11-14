@@ -97,10 +97,12 @@ class Ddr3Init extends Module {
     this.readyTimeout = 1 << 24,
     super.name = 'ddr3_init',
   }) : super(
-         definitionName:
-             'Ddr3Init_${dfi.tag}${geoRanks == null ? '' : '_g'}${hold == null ? '' : '_h'}_t${tCkPs}_f${fastInit ? 1 : 0}'
-             '_b${burst.bits}_d${drive.bits}_n${rttNom.bits}'
-             '_w${rttWr.bits}_e${extendedTemp ? 1 : 0}_o$readyTimeout',
+         definitionName: ddr3DefinitionName(
+           'Ddr3Init',
+           '${dfi.tag}${geoRanks == null ? '' : '_g'}${hold == null ? '' : '_h'}_t${tCkPs}_f${fastInit ? 1 : 0}'
+               '_b${burst.bits}_d${drive.bits}_n${rttNom.bits}'
+               '_w${rttWr.bits}_e${extendedTemp ? 1 : 0}_o$readyTimeout',
+         ),
        ) {
     dfi.validate();
     if (readyTimeout < 1) {

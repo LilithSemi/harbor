@@ -2,6 +2,8 @@ import 'package:harbor/src/peripherals/ddr3/ddr3_phy_ecp5.dart';
 import 'package:rohd/rohd.dart';
 import 'package:test/test.dart';
 
+const _idle = 0xA5;
+
 /// Counters on both sides of a [Ddr3Ecp5Gearbox]. The controller word is
 /// its count n with the half in bit 7, the SCLK word its count m.
 class _GearTop extends Module {
@@ -23,6 +25,7 @@ class _GearTop extends Module {
         [Const(1), n].rconcat(),
       ].rconcat(),
       inNarrow: m,
+      outIdle: BigInt.from(_idle),
     );
     addOutput('o', width: 8) <= g.outNarrow;
     addOutput('q', width: 16) <= g.inWide;
@@ -191,4 +194,25 @@ void main() {
       _expect(await _run(t, reinit: true, shift: sh), 'start $t shift $sh');
     }
   });
+
+  test(
+    'the narrow output shows the idle word in reset, with no SCLK',
+    () async {
+      final clk = Logic(name: 'clk');
+      final sclk = Logic(name: 'sclk');
+      final reset = Logic(name: 'reset');
+      final top = _GearTop(clk, sclk, reset);
+      await top.build();
+      Simulator.registerAction(0, () {
+        clk.put(0);
+        sclk.put(0);
+        reset.put(0);
+      });
+      Simulator.registerAction(10, () => reset.put(1));
+      Simulator.setMaxSimTime(50);
+      await Simulator.run();
+      expect(top.output('o').value.toInt(), _idle);
+      await Simulator.reset();
+    },
+  );
 }

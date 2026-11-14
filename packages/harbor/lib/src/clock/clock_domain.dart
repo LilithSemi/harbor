@@ -408,7 +408,7 @@ class HarborClockGenerator {
   }) {
     // Reset hold until the providing PLL is up, BELT-AND-SUSPENDERS: release on
     // (PLL LOCKED) OR (a fixed fallback timer expires), whichever comes first.
-    // The HW-verified UberDDR3 openXC7 flow gates on PLL LOCKED, but whether
+    // The openXC7 flow gates on PLL LOCKED, but whether
     // LOCKED physically reaches the fabric is PLACEMENT-DEPENDENT on openXC7's
     // lenient router (some netlists route it, some silently do not. A pure
     // LOCKED gate then hangs that build in reset forever even though the clock
@@ -434,7 +434,7 @@ class HarborClockGenerator {
     // [inputReset] (the raw-pin POR counter) is intentionally NOT mixed in
     // unless the caller passes [hardReset]: the timer above already covers
     // power-up, and dropping it lets that POR counter DCE so the raw pin feeds
-    // ONLY the PLL (the UberDDR3 arrangement).
+    // ONLY the PLL.
     final domain = HarborClockDomain(
       config: config,
       clk: providedClk,

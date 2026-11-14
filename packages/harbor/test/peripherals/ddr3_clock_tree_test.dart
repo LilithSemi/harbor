@@ -82,7 +82,7 @@ void main() {
     await wrap.build();
     final sv = wrap.dumpSystemVerilog();
 
-    // One PLLE2, UberDDR3-proven openXC7 form (INTERNAL compensation, feedback
+    // One PLLE2, openXC7 form that locks (INTERNAL compensation, feedback
     // wired directly with no BUFG).
     expect(sv, contains('PLLE2_ADV'));
     expect(sv, contains('.COMPENSATION("INTERNAL")'));
@@ -92,7 +92,7 @@ void main() {
     expect(sv, contains('.CLKOUT3_DIVIDE('));
     expect(sv, contains('.CLKOUT3_PHASE(90.0)'));
     // CLKOUT4 = the DQS launch clock at the default 180-degree oracle phase
-    // (the UberDDR3 Arty HR-bank !i_ddr3_clk DQS launch, sub-CK DQS-vs-CK).
+    // (the inverted CK DQS launch, sub-CK DQS-vs-CK).
     expect(sv, contains('.CLKOUT4_DIVIDE('));
     expect(sv, contains('.CLKOUT4_PHASE(180.0)'));
     // A dedicated BUFG per output (5). INTERNAL compensation wires the feedback

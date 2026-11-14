@@ -380,9 +380,11 @@ class Ddr3PhyEcp5 extends Module {
     super.name = 'ddr3_phy_ecp5',
   }) : dfiConfig = dfi.config,
        super(
-         definitionName:
-             'Ddr3PhyEcp5_${dfi.config.tag}_${config.tag}'
-             '_${standIn ? 's' : 'p'}${fault.index}',
+         definitionName: ddr3DefinitionName(
+           'Ddr3PhyEcp5',
+           '${dfi.config.tag}_${config.tag}'
+               '_${standIn ? 's' : 'p'}${fault.index}',
+         ),
        ) {
     final c = dfiConfig;
     config.validate();
@@ -1262,6 +1264,20 @@ class Ddr3PhyEcp5 extends Module {
       put('dqst_$l', w.dqsT[l]);
       put('read_$l', w.read[l]);
     }
+    // The pins idle with no command selected and the tristates off.
+    var idle = BigInt.zero;
+    for (final e in slices.entries) {
+      final n = e.key;
+      if (n.startsWith('cs_n_') ||
+          n.startsWith('ras_n_') ||
+          n.startsWith('cas_n_') ||
+          n.startsWith('we_n_') ||
+          n.startsWith('dqt_') ||
+          n.startsWith('dqst_')) {
+        final (at, h) = e.value;
+        idle |= ((BigInt.one << h) - BigInt.one) << at;
+      }
+    }
     // Read groups: per lane DATAVALID, then Q0 to Q3 of each DQ.
     final inPins = Logic(name: 'iddr_q', width: lanes * 33);
     final gear = Ddr3Ecp5Gearbox(
@@ -1271,6 +1287,7 @@ class Ddr3PhyEcp5 extends Module {
       rst,
       outWide: [half0.rconcat(), half1.rconcat()].rconcat(),
       inNarrow: inPins,
+      outIdle: idle,
     );
     Logic out(String n) {
       final (at, h) = slices[n]!;
@@ -1472,7 +1489,9 @@ class Ddr3PhyEcp5 extends Module {
 /// written, and written again more than 12 cycles after the read.
 ///
 /// The SCLK side has an asynchronous reset, as SCLK has no edges while
-/// [sreset] is high in the PHY init. The RAM cells have no reset.
+/// [sreset] is high in the PHY init. The narrow output takes [outIdle] in
+/// that reset, so the pins show the idle command. The RAM cells have no
+/// reset.
 class Ddr3Ecp5Gearbox extends Module {
   Logic get outNarrow => output('out_narrow');
   Logic get inWide => output('in_wide');
@@ -1487,9 +1506,13 @@ class Ddr3Ecp5Gearbox extends Module {
     Logic sreset, {
     required Logic outWide,
     required Logic inNarrow,
+    required BigInt outIdle,
     super.name = 'ddr3_ecp5_gearbox',
   }) : super(
-         definitionName: 'Ddr3Ecp5Gearbox_o${outWide.width}_i${inNarrow.width}',
+         definitionName: ddr3DefinitionName(
+           'Ddr3Ecp5Gearbox',
+           'o${outWide.width}_i${inNarrow.width}_z${outIdle.toRadixString(16)}',
+         ),
        ) {
     clk = addInput('clk', clk);
     sclk = addInput('sclk', sclk);
@@ -1536,22 +1559,28 @@ class Ddr3Ecp5Gearbox extends Module {
       name: 'out_ram',
     );
     final cur = oram.rdData;
-    Sequential(sclk, reset: sreset, asyncReset: true, [
-      s1 < wg,
-      s2 < s1,
-      If.block([
-        Iff(~run & s2.neq(0), [
-          run < 1,
-          rp < (bin(s2) - 1).getRange(0, aw),
-          half < 0,
+    Sequential(
+      sclk,
+      reset: sreset,
+      asyncReset: true,
+      resetValues: {o: Const(outIdle, width: h)},
+      [
+        s1 < wg,
+        s2 < s1,
+        If.block([
+          Iff(~run & s2.neq(0), [
+            run < 1,
+            rp < (bin(s2) - 1).getRange(0, aw),
+            half < 0,
+          ]),
+          ElseIf(run, [
+            o < mux<Logic>(half, cur.getRange(h), cur.getRange(0, h)),
+            half < ~half,
+            If(half, then: [rp < rp + 1]),
+          ]),
         ]),
-        ElseIf(run, [
-          o < mux<Logic>(half, cur.getRange(h), cur.getRange(0, h)),
-          half < ~half,
-          If(half, then: [rp < rp + 1]),
-        ]),
-      ]),
-    ]);
+      ],
+    );
     addOutput('out_narrow', width: h) <= o;
 
     // In: SCLK writes, the controller reads.

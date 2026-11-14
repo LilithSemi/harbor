@@ -141,16 +141,18 @@ class Ddr3Controller extends Module {
     super.name = 'ddr3_controller',
   }) : dfiConfig = dfi.config,
        super(
-         definitionName:
-             'Ddr3Controller_${dfi.config.tag}_w${waists.length}'
-             '_${waists.first.config}_${geometry.tag}'
-             '_t${tCkPs}_f${fastInit ? 1 : 0}_n${rttNom.bits}'
-             '_r${rttWr.bits}_d${drive.bits}_${sched.tag}_${frontConfig.tag}'
-             '_p${Ddr3Timers.presetTag(preset)}${load == null ? '' : '_ld'}'
-             '${spd == null ? '' : '_spd${spd.i2cAddr}_${spd.muxAddr}_${spd.muxChannel}_c${spdSimClockHz}_p${spd.muxResetPin}_q${spdRequired ? 1 : 0}'}'
-             '_e${extendedTemp ? 1 : 0}'
-             '${train == null ? '' : '_tr${train.tag}'}'
-             '${initReadyTimeout == 1 << 24 ? '' : '_o$initReadyTimeout'}',
+         definitionName: ddr3DefinitionName(
+           'Ddr3Controller',
+           '${dfi.config.tag}_w${waists.length}'
+               '_${waists.first.config}_${geometry.tag}'
+               '_t${tCkPs}_f${fastInit ? 1 : 0}_n${rttNom.bits}'
+               '_r${rttWr.bits}_d${drive.bits}_${sched.tag}_${frontConfig.tag}'
+               '_p${Ddr3Timers.presetTag(preset)}${load == null ? '' : '_ld'}'
+               '${spd == null ? '' : '_spd${spd.i2cAddr}_${spd.muxAddr}_${spd.muxChannel}_c${spdSimClockHz}_p${spd.muxResetPin}_q${spdRequired ? 1 : 0}'}'
+               '_e${extendedTemp ? 1 : 0}'
+               '${train == null ? '' : '_tr${train.tag}'}'
+               '${initReadyTimeout == 1 << 24 ? '' : '_o$initReadyTimeout'}',
+         ),
        ) {
     final c = dfi.config;
     clk = addInput('clk', clk);
