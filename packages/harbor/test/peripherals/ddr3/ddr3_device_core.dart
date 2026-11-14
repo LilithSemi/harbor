@@ -365,6 +365,10 @@ class Ddr3DeviceCore {
   /// BA0/BA1 for those ranks before [command].
   bool mirrorOddRanks = false;
 
+  /// MPR reads drive the pattern on DQ0 of each byte lane and 0 on the
+  /// other DQ, as Micron parts do (JESD79-3F 4.10.1 allows both).
+  bool mprPrimeOnly = false;
+
   /// Read bursts in the order they appear on the bus.
   final Queue<Ddr3ReadBurst> readData = Queue();
 
@@ -1004,7 +1008,12 @@ class Ddr3DeviceCore {
     final List<int> beats;
     if (r.mpr) {
       // Predefined pattern 0, 1, 0, 1 on every DQ (JESD79-3F Table 13).
-      beats = [for (var i = 0; i < n; i++) i.isOdd ? _dataMask : 0];
+      var prime = 0;
+      for (var l = 0; l < geo.lanes; l++) {
+        prime |= 1 << (8 * l);
+      }
+      final high = mprPrimeOnly ? prime : _dataMask;
+      beats = [for (var i = 0; i < n; i++) i.isOdd ? high : 0];
     } else {
       final b = r.banks[cmd.bank];
       final base = cmd.col & ~7;

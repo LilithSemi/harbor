@@ -10,6 +10,7 @@ import 'package:harbor/src/bus/axi4/axi4_interface.dart';
 import 'package:harbor/src/bus/axi4/axi4_memory_port.dart';
 import 'package:harbor/src/bus/port/fabric_kind.dart';
 import 'package:harbor/src/bus/port/memory_waist.dart';
+import 'package:harbor/src/bus/port/register_waist.dart';
 import 'package:harbor/src/bus/tilelink/tilelink_interface.dart';
 import 'package:harbor/src/bus/tilelink/tilelink_memory_port.dart';
 import 'package:harbor/src/bus/wishbone/wishbone_interface.dart';
@@ -21,11 +22,13 @@ import 'package:harbor/src/peripherals/ddr3/ddr3_dfi.dart';
 import 'package:harbor/src/peripherals/ddr3/ddr3_front.dart';
 import 'package:harbor/src/peripherals/ddr3/ddr3_scheduler.dart';
 import 'package:harbor/src/peripherals/ddr3/ddr3_timers.dart';
+import 'package:harbor/src/peripherals/ddr3/ddr3_train.dart';
 import 'package:rohd/rohd.dart';
 import 'package:rohd_bridge/rohd_bridge.dart';
 
 import 'ddr3_device_core.dart';
 import 'ddr3_dfi_bench.dart';
+import 'ddr3_pad_model.dart';
 import 'ddr3_waist_driver.dart';
 import 'i2c_spd_model.dart';
 
@@ -82,6 +85,19 @@ class Ddr3CoreSetup {
   final Ddr3Timings? deviceTimings;
   final int? deviceRanks;
 
+  /// Training options, or null for a build with no training.
+  final Ddr3TrainConfig? train;
+
+  /// PHY abilities on the DFI.
+  final bool writeLeveling;
+  final bool hasOdelay;
+  final bool perBitRead;
+  final bool perBitWrite;
+  final int gateTaps;
+
+  /// Pad timing, or null for ideal pads.
+  final Ddr3PadParams? pads;
+
   const Ddr3CoreSetup(
     this.name, {
     required this.config,
@@ -114,7 +130,16 @@ class Ddr3CoreSetup {
     this.spdMode = I2cSpdMode.good,
     this.deviceTimings,
     this.deviceRanks,
+    this.train,
+    this.writeLeveling = false,
+    this.hasOdelay = false,
+    this.perBitRead = false,
+    this.perBitWrite = false,
+    this.gateTaps = 0,
+    this.pads,
   });
+
+  bool get window => train?.runtimeTrainable ?? false;
 
   int get size =>
       geometry != null ? geometry!.sizeMb << 20 : sizeBytes ?? config.size;
@@ -130,8 +155,16 @@ class Ddr3CoreSetup {
 
   Ddr3Timings get timings => config.timings.copyWith(tRefi: tRefiPs);
 
-  Ddr3DfiConfig get dfi =>
-      Ddr3DfiConfig.fromConfig(config, ratio: ratio, tPhyupdResp: tPhyupdResp);
+  Ddr3DfiConfig get dfi => Ddr3DfiConfig.fromConfig(
+    config,
+    ratio: ratio,
+    tPhyupdResp: tPhyupdResp,
+    writeLeveling: writeLeveling,
+    hasOdelay: hasOdelay,
+    perBitRead: perBitRead,
+    perBitWrite: perBitWrite,
+    gateTaps: gateTaps,
+  );
 
   HarborMemoryWaistConfig get waist => HarborMemoryWaistConfig(
     addressWidth: size.bitLength,
@@ -235,6 +268,20 @@ class Ddr3CoreTop extends BridgeModule {
         inputTags: {PairDirection.fromProvider},
         outputTags: {PairDirection.fromConsumer},
       );
+    HarborRegisterWaist? win;
+    if (t.window) {
+      win = HarborRegisterWaist(addressWidth: 6, dataWidth: 32);
+      createPort('win_addr', PortDirection.input, width: 6);
+      createPort('win_wdata', PortDirection.input, width: 32);
+      createPort('win_stb', PortDirection.input);
+      createPort('win_we', PortDirection.input);
+      createPort('win_sel', PortDirection.input, width: 4);
+      win.addr <= input('win_addr');
+      win.wdata <= input('win_wdata');
+      win.stb <= input('win_stb');
+      win.we <= input('win_we');
+      win.sel <= input('win_sel');
+    }
     final busScl = Logic(name: 'bus_scl');
     final busSda = Logic(name: 'bus_sda');
     ctrl = Ddr3Controller(
@@ -261,7 +308,31 @@ class Ddr3CoreTop extends BridgeModule {
       spdRequired: t.spdRequired,
       sclIn: t.spdImage == null ? null : busScl | input('scl_force'),
       sdaIn: t.spdImage == null ? null : busSda,
+      train: t.train,
+      trainWindow: win,
     );
+    if (win != null) {
+      addOutput('win_rdata', width: 32) <= win.rdata;
+      addOutput('win_ack') <= win.ack;
+      addOutput('win_err') <= win.err;
+    }
+    if (t.train != null) {
+      for (final n in [
+        'cal_done',
+        'cal_failed',
+        'cal_state',
+        'cal_attempts',
+        'cal_fail_code',
+        'cal_fail_lane',
+        'cal_fail_rank',
+        'cal_lane_pass',
+        'cal_lane_code',
+        'cal_lane_taps',
+        'train_refresh_debt',
+      ]) {
+        addOutput(n, width: ctrl.output(n).width) <= ctrl.output(n);
+      }
+    }
     if (t.spdImage != null) {
       busScl <= ~(ctrl.output('i2c_scl_oe') | input('scl_pull'));
       busSda <= ~(ctrl.output('i2c_sda_oe') | input('sda_pull'));
@@ -311,6 +382,12 @@ class Ddr3CoreRun {
 
   int maxDebt = 0;
 
+  /// Largest training refresh debt seen.
+  int maxTrainDebt = 0;
+
+  /// Pad timing, when the setup has one.
+  Ddr3PadModel? pads;
+
   /// Cycles the bank queues took to drain at [finish].
   int lastDrain = 0;
 
@@ -318,6 +395,9 @@ class Ddr3CoreRun {
   int checkedBeats = 0;
   int liveBeats = 0;
   int initCycle = 0;
+
+  /// Cycles from init done to the end of training.
+  int trainCycles = 0;
 
   Ddr3CoreRun._(this.t, this.s, this.bench, this.device, this.rng);
 
@@ -331,6 +411,7 @@ class Ddr3CoreRun {
     double stall = 0.3,
     bool waitInit = true,
     int initLimit = 20000,
+    void Function(Ddr3CoreRun r)? setup,
   }) async {
     final dfi = Ddr3Dfi(t.dfi);
     final top = Ddr3CoreTop(t, dfi);
@@ -343,6 +424,8 @@ class Ddr3CoreRun {
       powerUpResetCycles: 64,
       resetToCkeCycles: 64,
       sharedZq: true,
+      wlJitterPs: t.pads?.wlJitterPs ?? 0,
+      wlSeed: seed,
     )..mirrorOddRanks = t.mirror;
     final bench = Ddr3DfiDeviceBench(
       clk,
@@ -353,6 +436,16 @@ class Ddr3CoreRun {
       phyupdToggle: t.phyupdToggle,
     );
     final run = Ddr3CoreRun._(t, s, bench, device, Random(seed));
+    if (t.pads != null) {
+      run.pads = Ddr3PadModel(
+        t.dfi,
+        tCkPs: t.config.tCkPs,
+        p: t.pads!,
+        taps: t.train?.taps ?? 32,
+        seed: seed,
+      )..attach(bench, device);
+    }
+    setup?.call(run);
     if (t.spdImage != null) {
       final spd = t.config.spd!;
       final model = I2cSpdModel(
@@ -398,6 +491,15 @@ class Ddr3CoreRun {
       s.set('mirror', t.mirror ? 1 : 0);
       if (t.sclStuckHigh) s.set('scl_force', 1);
       s.set('age_cap', ageCap);
+      if (t.train != null) {
+        final td = top.output('train_refresh_debt').value;
+        if (td.isValid) {
+          for (var r = 0; r < t.config.ranks; r++) {
+            final v = td.getRange(4 * r, 4 * r + 4).toInt();
+            if (v > run.maxTrainDebt) run.maxTrainDebt = v;
+          }
+        }
+      }
       final debt = top.output('refresh_debt').value;
       if (debt.isValid) {
         for (var r = 0; r < t.config.ranks; r++) {

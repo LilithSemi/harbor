@@ -4,6 +4,7 @@ library;
 import 'package:rohd/rohd.dart';
 
 import '../../bus/port/memory_waist.dart';
+import '../../bus/port/register_waist.dart';
 import 'ddr3_config.dart';
 import 'ddr3_dfi.dart';
 import 'ddr3_front.dart';
@@ -12,12 +13,23 @@ import 'ddr3_jedec.dart';
 import 'ddr3_scheduler.dart';
 import 'ddr3_spd_reader.dart';
 import 'ddr3_timers.dart';
+import 'ddr3_train.dart';
 
 /// The controller side of a [Ddr3Dfi], with memory slave waists in front.
 ///
 /// [Ddr3Init] drives the DFI until `init_done`, then [Ddr3Scheduler] does.
 /// [Ddr3AddrMirror] sits at the command output, with `mirror` from the SPD
-/// or the board. The DFI training signals stay low.
+/// or the board. With no [train] the DFI training signals stay low.
+///
+/// With [train] given, [Ddr3Train] owns the DFI from `init_done` until it
+/// releases the bus, and the scheduler starts then. Training refreshes the
+/// ranks and answers `dfi_phyupd_req` while it runs. Its status ports are
+/// `cal_done`, `cal_failed`, `cal_state` ([Ddr3CalState]), `cal_attempts`,
+/// `cal_fail_code` ([Ddr3CalFail]), `cal_fail_lane`, `cal_fail_rank`,
+/// `cal_lane_pass`, `cal_lane_code` and `cal_lane_taps` (rank 0 lanes
+/// first), and `train_refresh_debt`. With
+/// [Ddr3TrainConfig.runtimeTrainable] the register window is the
+/// `cal_win_*` register waist.
 ///
 /// [geometry] is the address map at reset. With no SPD load it stays.
 ///
@@ -71,6 +83,7 @@ class Ddr3Controller extends Module {
   late final Ddr3Init init;
   late final Ddr3Front front;
   late final Ddr3Scheduler scheduler;
+  Ddr3Train? trainer;
 
   /// Width of `sched_err_cause`.
   static int get errWidth => Ddr3SchedErr.values.length + 1;
@@ -101,6 +114,8 @@ class Ddr3Controller extends Module {
     Logic? sdaIn,
     this.spdRequired = false,
     this.extendedTemp = false,
+    Ddr3TrainConfig? train,
+    HarborRegisterWaist? trainWindow,
     super.name = 'ddr3_controller',
   }) : dfiConfig = dfi.config,
        super(
@@ -111,7 +126,8 @@ class Ddr3Controller extends Module {
              '_r${rttWr.bits}_d${drive.bits}_${sched.tag}_${frontConfig.tag}'
              '_p${Ddr3Timers.presetTag(preset)}${load == null ? '' : '_ld'}'
              '${spd == null ? '' : '_spd${spd.i2cAddr}_${spd.muxAddr}_${spd.muxChannel}_c${spdSimClockHz}_p${spd.muxResetPin}_q${spdRequired ? 1 : 0}'}'
-             '_e${extendedTemp ? 1 : 0}',
+             '_e${extendedTemp ? 1 : 0}'
+             '${train == null ? '' : '_tr${train.tag}'}',
        ) {
     final c = dfi.config;
     clk = addInput('clk', clk);
@@ -294,10 +310,44 @@ class Ddr3Controller extends Module {
       front: frontConfig,
     );
     final odt = rttNom != Ddr3Rtt.off || rttWr != Ddr3RttWr.off;
+    if (train != null) {
+      trainer = Ddr3Train(
+        clk,
+        reset,
+        start: init.done,
+        geoRanks: timers.geo(Ddr3GeomField.ranks),
+        timers: timers,
+        rddata: d.rddata,
+        rddataValid: d.rddataValid,
+        wrlvlResp: d.wrlvlResp,
+        wrlvlRespValid: d.wrlvlRespValid,
+        rdlvlResp: d.rdlvlResp,
+        dlyAck: d.dlyAck,
+        phyupdReq: d.phyupdReq,
+        window: trainWindow == null
+            ? null
+            : (trainWindow.clone()..connectIO(
+                this,
+                trainWindow,
+                inputTags: {PairDirection.fromProvider},
+                outputTags: {PairDirection.fromConsumer},
+                uniquify: (n) => 'cal_win_$n',
+              )),
+        dfi: c,
+        train: train,
+        drive: drive,
+        rttNom: rttNom,
+        odtWrite: odt,
+      );
+    } else if (trainWindow != null) {
+      throw ArgumentError('trainWindow needs train');
+    }
+    final tr = trainer;
+    final run = tr == null ? init.done : tr.released;
     scheduler = Ddr3Scheduler(
       clk,
       reset,
-      enable: init.done,
+      enable: run,
       ageCap: ageCap,
       timers: timers,
       enqValid: front.enqValid,
@@ -311,7 +361,10 @@ class Ddr3Controller extends Module {
       wrData: front.wrData,
       wrMask: front.wrMask,
       rddata: d.rddata,
-      rddataValid: d.rddataValid,
+      // Training reads are not the scheduler's.
+      rddataValid: tr == null
+          ? d.rddataValid
+          : (d.rddataValid & run.replicate(c.ratio)).named('sched_rd_valid'),
       ctrlupdAck: d.ctrlupdAck,
       phyupdReq: d.phyupdReq,
       geoRanks: timers.geo(Ddr3GeomField.ranks),
@@ -331,27 +384,31 @@ class Ddr3Controller extends Module {
     retTag <= s.rdRetTag;
     retData <= s.rdRetData;
 
-    final run = init.done;
     Logic rep(Logic x) => [for (var p = 0; p < c.ratio; p++) x].rconcat();
     Logic phase0(Logic x, Logic idle) =>
         [x, for (var p = 1; p < c.ratio; p++) idle].rconcat();
     Const ones(int w) => Const((1 << w) - 1, width: w);
 
-    final csN = mux<Logic>(
-      run,
-      s.output('cs_n'),
+    // Before the scheduler runs: init, then training after init_done.
+    Logic pre(Logic Function(Ddr3Train t) f, Logic fromInit) =>
+        tr == null ? fromInit : mux<Logic>(init.done, f(tr), fromInit);
+    Logic cmd(String n, Logic Function(Ddr3Train t) f, Logic fromInit) =>
+        mux<Logic>(run, s.output(n), pre(f, fromInit));
+    final csN = cmd(
+      'cs_n',
+      (t) => phase0(t.csN, ones(c.ranks)),
       phase0(init.csN, ones(c.ranks)),
     ).named('cmd_cs_n');
     final m = Ddr3AddrMirror(
       csN: csN,
-      bank: mux<Logic>(
-        run,
-        s.output('bank'),
+      bank: cmd(
+        'bank',
+        (t) => phase0(t.bank, Const(0, width: c.bankWidth)),
         phase0(init.bank, Const(0, width: c.bankWidth)),
       ),
-      address: mux<Logic>(
-        run,
-        s.output('address'),
+      address: cmd(
+        'address',
+        (t) => phase0(t.address, Const(0, width: c.addressWidth)),
         phase0(init.address, Const(0, width: c.addressWidth)),
       ),
       mirror: mirrorEff,
@@ -360,33 +417,47 @@ class Ddr3Controller extends Module {
     d.resetN <= init.resetN;
     d.cke <= rep(init.cke.replicate(c.ranks));
     d.csN <= csN;
-    d.odt <= mux<Logic>(run, s.output('odt'), rep(init.odt));
-    d.rasN <= mux<Logic>(run, s.output('ras_n'), phase0(init.rasN, Const(1)));
-    d.casN <= mux<Logic>(run, s.output('cas_n'), phase0(init.casN, Const(1)));
-    d.weN <= mux<Logic>(run, s.output('we_n'), phase0(init.weN, Const(1)));
+    d.odt <= cmd('odt', (t) => rep(t.odt), rep(init.odt));
+    d.rasN <=
+        cmd(
+          'ras_n',
+          (t) => phase0(t.rasN, Const(1)),
+          phase0(init.rasN, Const(1)),
+        );
+    d.casN <=
+        cmd(
+          'cas_n',
+          (t) => phase0(t.casN, Const(1)),
+          phase0(init.casN, Const(1)),
+        );
+    d.weN <=
+        cmd('we_n', (t) => phase0(t.weN, Const(1)), phase0(init.weN, Const(1)));
     d.bank <= m.bankOut;
     d.address <= m.addressOut;
-    d.wrdataEn <= s.output('wrdata_en');
-    d.wrdata <= s.output('wrdata');
-    d.wrdataMask <= s.output('wrdata_mask');
-    d.rddataEn <= s.output('rddata_en');
-    d.rddataCs <= s.output('rddata_cs');
+    Logic data(String n) =>
+        tr == null ? s.output(n) : mux<Logic>(run, s.output(n), tr.output(n));
+    d.wrdataEn <= data('wrdata_en');
+    d.wrdata <= data('wrdata');
+    d.wrdataMask <= data('wrdata_mask');
+    d.rddataEn <= data('rddata_en');
+    d.rddataCs <= data('rddata_cs');
     d.ctrlupdReq <= s.output('ctrlupd_req');
-    d.phyupdAck <= s.output('phyupd_ack');
+    d.phyupdAck <= data('phyupd_ack');
     d.initStart <= init.initStart;
-    for (final l in [
-      d.wrlvlEn,
-      d.wrlvlStrobe,
-      d.rdlvlGateEn,
-      d.dlyReq,
-      d.dlyRank,
-      d.dlyLane,
-      d.dlyBit,
-      d.dlySel,
-      d.dlyOp,
-      d.dlyValue,
-    ]) {
-      l <= Const(0, width: l.width);
+    final trainOut = {
+      d.wrlvlEn: 'wrlvl_en',
+      d.wrlvlStrobe: 'wrlvl_strobe',
+      d.rdlvlGateEn: 'rdlvl_gate_en',
+      d.dlyReq: 'dly_req',
+      d.dlyRank: 'dly_rank',
+      d.dlyLane: 'dly_lane',
+      d.dlyBit: 'dly_bit',
+      d.dlySel: 'dly_sel',
+      d.dlyOp: 'dly_op',
+      d.dlyValue: 'dly_value',
+    };
+    for (final MapEntry(key: l, value: n) in trainOut.entries) {
+      l <= (tr == null ? Const(0, width: l.width) : tr.output(n));
     }
 
     final addrErr = Logic(name: 'addr_err_q');
@@ -411,5 +482,23 @@ class Ddr3Controller extends Module {
     addOutput('sched_err') <= cause.or();
     addOutput('mode_write') <= s.output('mode_write');
     addOutput('urgent') <= s.output('urgent');
+    if (tr != null) {
+      for (final n in [
+        'cal_done',
+        'cal_failed',
+        'cal_state',
+        'cal_attempts',
+        'cal_fail_code',
+        'cal_fail_lane',
+        'cal_fail_rank',
+        'cal_lane_pass',
+        'cal_lane_code',
+        'cal_lane_taps',
+      ]) {
+        addOutput(n, width: tr.output(n).width) <= tr.output(n);
+      }
+      addOutput('train_refresh_debt', width: tr.output('refresh_debt').width) <=
+          tr.output('refresh_debt');
+    }
   }
 }

@@ -3,6 +3,7 @@
 library;
 
 import 'dart:async';
+import 'dart:collection';
 
 import 'package:harbor/src/peripherals/ddr3/ddr3_dfi.dart';
 import 'package:rohd/rohd.dart';
@@ -109,6 +110,19 @@ class Ddr3Pins {
   }
 }
 
+/// Pad timing between the PHY and the device: it changes data that the
+/// delays put outside its eye, and gives the gate response.
+abstract class Ddr3PadHooks {
+  /// Read [beats] of [rank] as the PHY captures them.
+  List<int> read(int rank, List<int> beats);
+
+  /// Write [beats] to [rank] as the device captures them.
+  List<int> write(int rank, List<int> beats);
+
+  /// Lanes of [rank] whose read gate opens in the preamble.
+  int gate(int rank);
+}
+
 class _Read {
   final int start;
   final int rank;
@@ -179,6 +193,16 @@ class Ddr3DfiDeviceBench {
 
   Ddr3RuleViolation? violation;
 
+  /// Pad timing, or null for ideal pads.
+  Ddr3PadHooks? pads;
+
+  /// Most cycles in a row with `dfi_dly_req` high.
+  int maxDlyHold = 0;
+  int _dlyHeld = 0;
+
+  /// Ranks of the WR commands that wait for their data.
+  final Queue<int> _wrRanks = Queue();
+
   /// Commands with their slot, in order. NOP and DES are left out.
   final List<(int, Ddr3Cmd)> commands = [];
 
@@ -204,6 +228,7 @@ class Ddr3DfiDeviceBench {
 
   /// Read data to return, two beats per slot.
   final Map<int, (int, int)> _rdData = {};
+  final Map<int, int> _rdGate = {};
   int _rdLast = -1;
 
   final Map<(int, int, int, int), int> _delays = {};
@@ -420,14 +445,22 @@ class Ddr3DfiDeviceBench {
   void _command(int s, Ddr3Cmd cmd) {
     device.command(s, cmd);
     if (cmd.op != Ddr3Op.nop && cmd.op != Ddr3Op.des) commands.add((s, cmd));
+    if (cmd.isWrite) _wrRanks.add(cmd.rank);
     while (device.readData.isNotEmpty) {
       final b = device.readData.removeFirst();
-      final r = _Read(b.cycle, b.rank, b.beats);
+      final p = pads;
+      final r = _Read(
+        b.cycle,
+        b.rank,
+        p == null ? b.beats : p.read(b.rank, b.beats),
+      );
+      final gate = p == null ? 0 : p.gate(b.rank);
       final at = r.start + rdDelay;
       if (at <= _rdLast) _err(s, 'read data out of order');
       for (var k = 0; k < r.beats.length ~/ 2; k++) {
         _rdEn[r.start + k] = r.rank;
         _rdData[at + k] = (r.beats[2 * k], r.beats[2 * k + 1]);
+        _rdGate[at + k] = gate;
         _rdLast = at + k;
       }
     }
@@ -458,9 +491,11 @@ class Ddr3DfiDeviceBench {
     if (_wrBeats.length != 8 && _wrBeats.length != 4) {
       _err(s, 'dfi_wrdata_en run of ${_wrBeats.length ~/ 2} slots');
     }
+    final rank = _wrRanks.isEmpty ? 0 : _wrRanks.removeFirst();
+    final p = pads;
     device.writeData(
       _wrStart - _cfg.tphyWrlat,
-      List.of(_wrBeats),
+      p == null ? List.of(_wrBeats) : p.write(rank, List.of(_wrBeats)),
       List.of(_wrMasks),
     );
     _wrBeats.clear();
@@ -520,6 +555,8 @@ class Ddr3DfiDeviceBench {
   void _dly(int s) {
     final c = _cfg;
     final req = _bit(dfi.dlyReq);
+    _dlyHeld = req ? _dlyHeld + 1 : 0;
+    if (_dlyHeld > maxDlyHold) maxDlyHold = _dlyHeld;
     if (_dlyAckedAt == _cycle - 1) {
       if (req) _err(s, 'dfi_dly_req held after dfi_dly_ack');
       return;
@@ -615,17 +652,19 @@ class Ddr3DfiDeviceBench {
     dfi.wrlvlResp.put(wlNow ? wl.$2 : 0);
     dfi.wrlvlRespValid.put(wlNow ? 1 : 0);
     if (wlNow) _wrlvlResp = null;
-    dfi.rdlvlResp.put(0);
-
     var data = BigInt.zero;
     var valid = 0;
+    var gate = 0;
     for (var p = 0; p < c.ratio; p++) {
       final beat = _rdData.remove(n * c.ratio + p);
+      final g = _rdGate.remove(n * c.ratio + p);
       if (beat == null) continue;
+      gate = g ?? 0;
       valid |= 1 << p;
       final pair = _bits64(beat.$1, c) | _bits64(beat.$2, c) << c.dataWidth;
       data |= pair << (2 * c.dataWidth * p);
     }
+    dfi.rdlvlResp.put(gate);
     dfi.rddata.put(LogicValue.ofBigInt(data, dfi.rddata.width));
     dfi.rddataValid.put(valid);
   }
