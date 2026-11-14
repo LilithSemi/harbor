@@ -41,7 +41,7 @@ HarborSoC _soc(HarborFabricKind kind, {HarborAxi4Exclusive? exclusive}) {
       idWidth: exclusive != null ? 3 : shape.idWidth,
       exclusive: exclusive ?? shape.exclusive,
       outstanding: kind == HarborFabricKind.wishbone ? 1 : 8,
-      target: const HarborSimTarget(),
+      fastSim: true,
     ),
   );
   soc

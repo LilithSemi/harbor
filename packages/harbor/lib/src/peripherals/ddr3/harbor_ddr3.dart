@@ -13,6 +13,7 @@ import '../../soc/device_tree.dart';
 import '../../soc/svd.dart';
 import '../../soc/target.dart';
 import '../memory_waist_beats.dart';
+import '../sim_dram.dart';
 import 'ddr3_config.dart';
 import 'ddr3_controller.dart';
 import 'ddr3_dfi.dart';
@@ -50,6 +51,12 @@ export 'harbor_ddr3_board.dart';
 /// `sdram_dqs_n`. On ECP5 `sdram_ck_n` has its own ODDRX2F cell with the inverse
 /// pattern, and `sdram_dqs` is a differential pad. `sdram_ck`, `sdram_cke`, `sdram_cs_n`
 /// and `sdram_odt` have one bit per rank.
+///
+/// On a [HarborSimTarget] the controller and PHY are replaced by a
+/// [HarborSimDram] on the bus, or by the `mem_*` ports with [simExternalMem].
+/// That build has the ports `clk`, `reset`, `ddr_clk` and `ddr_reset` (the
+/// last two unused) and the status outputs `bus_error`, `init_done` (1),
+/// `init_failed` (0), `cal_done` (1) and `cal_failed` (0).
 ///
 /// With [fastSim] a [Ddr3SimDevice] takes the place of the PHY and the pads.
 /// The wrapper then has no clock tree inputs and no pads, trains nothing and
@@ -91,7 +98,7 @@ class HarborDdr3 extends BridgeModule
   /// itself is `ddr_clk`.
   final int clockHz;
 
-  /// Build target. A [HarborSimTarget] implies [fastSim].
+  /// Build target. A [HarborSimTarget] builds the host simulation memory.
   final HarborDeviceTarget? target;
 
   /// CK period in ps.
@@ -133,6 +140,12 @@ class HarborDdr3 extends BridgeModule
 
   /// Read the SPD when the memory part has an SPD source.
   final bool useSpd;
+
+  /// With a [HarborSimTarget]: the memory beats leave on `mem_stb`, `mem_we`,
+  /// `mem_adr`, `mem_dat_w` and `mem_sel` and come back on `mem_ack` and
+  /// `mem_dat_r`, for a host memory model. Otherwise a [HarborSimDram] holds
+  /// the memory.
+  final bool simExternalMem;
 
   /// Skips the power-up waits of the DRAM init. For simulation only. A
   /// [fastSim] build always does.
@@ -190,6 +203,7 @@ class HarborDdr3 extends BridgeModule
     this.phyStandIn = false,
     this.useSpd = true,
     bool fastInit = false,
+    this.simExternalMem = false,
     this.xilinxFault = Ddr3PhyXilinxFault.none,
     this.ecp5Fault = Ddr3PhyEcp5Fault.none,
     super.name = 'ddr3',
@@ -199,8 +213,8 @@ class HarborDdr3 extends BridgeModule
        busAddressWidth = busAddressWidth ?? 32,
        outstanding =
            outstanding ?? (protocol == HarborFabricKind.wishbone ? 1 : 8),
-       fastSim = fastSim || target is HarborSimTarget,
-       fastInit = fastInit || fastSim || target is HarborSimTarget,
+       fastSim = fastSim,
+       fastInit = fastInit || fastSim,
        super(
          _definitionName(
            config: _config(config, board),
@@ -215,10 +229,12 @@ class HarborDdr3 extends BridgeModule
            wishboneBurstBeats: wishboneBurstBeats,
            readChannels: readChannels,
            cdcDepth: cdcDepth,
-           fastSim: fastSim || target is HarborSimTarget,
+           fastSim: fastSim,
+           hostSim: target is HarborSimTarget,
+           simExternalMem: simExternalMem,
            phyStandIn: phyStandIn,
            useSpd: useSpd,
-           fastInit: fastInit || fastSim || target is HarborSimTarget,
+           fastInit: fastInit || fastSim,
            exclusive: exclusive,
            xilinxFault: xilinxFault,
            ecp5Fault: ecp5Fault,
@@ -272,6 +288,8 @@ class HarborDdr3 extends BridgeModule
     required int readChannels,
     required int? cdcDepth,
     required bool fastSim,
+    required bool hostSim,
+    required bool simExternalMem,
     required bool phyStandIn,
     required bool useSpd,
     required bool fastInit,
@@ -284,7 +302,9 @@ class HarborDdr3 extends BridgeModule
         : '';
     final spd = config.spd;
     return harborStableDefinitionName(
-      'HarborDdr3_${fastSim
+      'HarborDdr3_${hostSim
+          ? (simExternalMem ? 'hostext' : 'host')
+          : fastSim
           ? 'sim'
           : board.xilinx != null
           ? 'xilinx'
@@ -353,6 +373,9 @@ class HarborDdr3 extends BridgeModule
         'the board PHY is built for a CK period of ${board.tCkPs} ps',
       );
     }
+    if (simExternalMem && !_hostSim) {
+      throw ArgumentError('simExternalMem needs a HarborSimTarget');
+    }
     if (fastSim && phyStandIn) {
       throw ArgumentError('fastSim and phyStandIn exclude each other');
     }
@@ -396,7 +419,13 @@ class HarborDdr3 extends BridgeModule
         : Ddr3PhyEcp5.dfiFor(config, board.ecp5!);
   }
 
+  bool get _hostSim => target is HarborSimTarget;
+
   void _build(Logic clk, Logic reset, Logic ddrClk, Logic ddrReset) {
+    if (_hostSim) {
+      _buildHostSim(clk, reset);
+      return;
+    }
     final fabric = HarborFabricClock(clk: clk, reset: reset);
     bus = HarborMemorySlavePort.create(
       module: this,
@@ -483,6 +512,99 @@ class HarborDdr3 extends BridgeModule
       addOutput('cal_done') <= Const(1);
       addOutput('cal_failed') <= Const(0);
     }
+    _busError(clk, reset);
+  }
+
+  /// The Verilator build: the bus ports on the fabric clock, joined to one
+  /// memory beat port.
+  void _buildHostSim(Logic clk, Logic reset) {
+    bus = HarborMemorySlavePort.create(
+      module: this,
+      name: 'bus',
+      kind: protocol,
+      config: _waistConfig,
+      clk: clk,
+      reset: reset,
+      wishboneBurstBeats: wishboneBurstBeats,
+      exclusive: exclusive,
+      deviceAddressWidth: (config.size - 1).bitLength,
+    );
+    readPorts = [
+      for (var k = 1; k < readChannels; k++)
+        HarborMemorySlavePort.create(
+          module: this,
+          name: 'bus_r$k',
+          kind: protocol,
+          config: _waistConfig,
+          clk: clk,
+          reset: reset,
+          readOnly: true,
+        ),
+    ];
+    var waist = bus.waist;
+    if (readPorts.isNotEmpty) {
+      final xb = HarborWaistArbiter.indexBits(readChannels);
+      final out = HarborMemoryWaist(
+        HarborMemoryWaistConfig(
+          addressWidth: busAddressWidth,
+          dataWidth: busDataWidth,
+          idWidth: idWidth + xb,
+          outstanding: outstanding * readChannels,
+        ),
+      );
+      HarborWaistArbiter(
+        clk,
+        reset,
+        sources: [bus.waist, for (final p in readPorts) p.waist],
+        out: out,
+      );
+      waist = out;
+    }
+    final ack = Logic(name: 'mem_ack_w');
+    final datOut = Logic(name: 'mem_dat_r_w', width: busDataWidth);
+    final beats = HarborMemoryBeats(
+      clk: clk,
+      reset: reset,
+      waist: waist,
+      ack: ack,
+      dataOut: datOut,
+    );
+    if (simExternalMem) {
+      addOutput('mem_stb') <= beats.stb;
+      addOutput('mem_we') <= beats.we;
+      addOutput('mem_adr', width: beats.addr.width) <= beats.addr;
+      addOutput('mem_dat_w', width: busDataWidth) <= beats.dataIn;
+      addOutput('mem_sel', width: busDataWidth ~/ 8) <= beats.sel;
+      ack <= addInput('mem_ack', Logic());
+      datOut <=
+          addInput(
+            'mem_dat_r',
+            Logic(width: busDataWidth),
+            width: busDataWidth,
+          );
+    } else {
+      final dram = HarborSimDram(
+        addrWidth: beats.addr.width,
+        dataWidth: busDataWidth,
+        words: config.size ~/ (busDataWidth ~/ 8),
+        byteSize: config.size,
+      );
+      addSubModule(dram);
+      dram.input('clk').srcConnection! <= clk;
+      dram.input('reset').srcConnection! <= reset;
+      dram.input('stb').srcConnection! <= beats.stb;
+      dram.input('we').srcConnection! <= beats.we;
+      dram.input('adr').srcConnection! <= beats.addr;
+      dram.input('dat_w').srcConnection! <= beats.dataIn;
+      dram.input('sel').srcConnection! <= beats.sel;
+      dram.input('cti').srcConnection! <= Const(0, width: 3);
+      ack <= dram.output('ack');
+      datOut <= dram.output('dat_r');
+    }
+    addOutput('init_done') <= Const(1);
+    addOutput('init_failed') <= Const(0);
+    addOutput('cal_done') <= Const(1);
+    addOutput('cal_failed') <= Const(0);
     _busError(clk, reset);
   }
 

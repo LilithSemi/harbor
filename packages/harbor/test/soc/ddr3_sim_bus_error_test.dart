@@ -50,6 +50,44 @@ void main() {
     soc.buildFabric();
     expect(soc.exposeBusError, returnsNormally);
     expect(ddr.busError.width, 1);
-    expect(ddr.fastSim, isTrue);
+    expect(ddr.fastSim, isFalse);
   });
+
+  for (final external in [false, true]) {
+    test('a sim target build has no \$fatal and its memory ports '
+        '(external memory $external)', () async {
+      const target = HarborSimTarget(topCell: 'soc');
+      final ddr = HarborDdr3(
+        config: const HarborDdrConfig.artyS7(),
+        baseAddress: 0x40000000,
+        clockHz: 100000000,
+        ckPeriodPs: 2500,
+        protocol: HarborFabricKind.axi4,
+        readChannels: 2,
+        idWidth: 2,
+        target: target,
+        simExternalMem: external,
+      );
+      expect(ddr.output('cal_done').width, 1);
+      expect(
+        ddr.outputs.keys.contains('mem_stb'),
+        external,
+        reason: 'mem_* ports only with simExternalMem',
+      );
+      if (external) {
+        for (final p in ['mem_we', 'mem_adr', 'mem_dat_w', 'mem_sel']) {
+          expect(ddr.output(p).width, greaterThan(0));
+        }
+        expect(ddr.input('mem_ack').width, 1);
+        expect(ddr.input('mem_dat_r').width, 32);
+      }
+      await ddr.build();
+      final sv = SynthBuilder(
+        ddr,
+        SystemVerilogSynthesizer(),
+      ).getSynthFileContents().map((f) => f.contents).join('\n');
+      expect(sv, isNot(contains('\$fatal')));
+      expect(sv, contains('bus_r1_ARVALID'));
+    });
+  }
 }
