@@ -160,4 +160,60 @@ void main() {
       throwsArgumentError,
     );
   });
+
+  test('a config with a preset gets its board, an unknown one needs a board '
+      'for an FPGA target', () {
+    final kc = HarborDdr3(
+      config: const HarborDdrConfig.kc705(),
+      baseAddress: 0,
+      clockHz: 100000000,
+    );
+    expect(kc.board.xilinx!.bank, Ddr3XilinxBank.hp);
+    expect(kc.board.xilinx!.idelayLocs, hasLength(2));
+    final oc = HarborDdr3(
+      config: const HarborDdrConfig.orangeCrab(),
+      baseAddress: 0,
+      clockHz: 100000000,
+    );
+    expect(oc.board.ecp5, isNotNull);
+    expect(oc.board.ecp5!.dmRemapping, [1, 0]);
+    final arty = HarborDdr3(
+      config: const HarborDdrConfig.artyS7(),
+      baseAddress: 0,
+      clockHz: 100000000,
+    );
+    expect(arty.board.xilinx!.idelayLocs, ['IDELAYCTRL_X1Y0']);
+    const odd = HarborDdrConfig(
+      type: HarborDdrType.ddr3,
+      size: 64 * 1024 * 1024,
+      frequency: 400000000,
+      speedBin: Ddr3SpeedBin.s1600k,
+    );
+    expect(
+      () => HarborDdr3(
+        config: odd,
+        baseAddress: 0,
+        clockHz: 100000000,
+        target: const HarborFpgaTarget.artix7(
+          device: 'xc7a200t',
+          package: 'fbg484',
+        ),
+      ),
+      throwsArgumentError,
+    );
+    expect(
+      () => HarborDdr3(
+        config: const HarborDdrConfig(
+          type: HarborDdrType.ddr4,
+          size: 64 * 1024 * 1024,
+          frequency: 400000000,
+          speedBin: Ddr3SpeedBin.s1600k,
+        ),
+        baseAddress: 0,
+        clockHz: 100000000,
+        fastSim: true,
+      ),
+      throwsArgumentError,
+    );
+  });
 }

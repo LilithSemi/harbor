@@ -208,8 +208,22 @@ class HarborDdr3 extends BridgeModule
     this.ecp5Fault = Ddr3PhyEcp5Fault.none,
     super.name = 'ddr3',
   }) : config = _config(config, board),
-       ckPeriodPs = ckPeriodPs ?? board?.tCkPs ?? config!.tCkPs,
-       board = _board(config, board, target, ckPeriodPs),
+       ckPeriodPs =
+           ckPeriodPs ??
+           _board(
+             config,
+             board,
+             target,
+             null,
+             lenient: fastSim || phyStandIn,
+           ).tCkPs,
+       board = _board(
+         config,
+         board,
+         target,
+         ckPeriodPs,
+         lenient: fastSim || phyStandIn,
+       ),
        busAddressWidth = busAddressWidth ?? 32,
        outstanding =
            outstanding ?? (protocol == HarborFabricKind.wishbone ? 1 : 8),
@@ -218,7 +232,13 @@ class HarborDdr3 extends BridgeModule
        super(
          _definitionName(
            config: _config(config, board),
-           board: _board(config, board, target, ckPeriodPs),
+           board: _board(
+             config,
+             board,
+             target,
+             ckPeriodPs,
+             lenient: fastSim || phyStandIn,
+           ),
            target: target,
            protocol: protocol,
            busAddressWidth: busAddressWidth ?? 32,
@@ -262,17 +282,50 @@ class HarborDdr3 extends BridgeModule
     HarborDdrConfig? c,
     HarborDdr3Board? b,
     HarborDeviceTarget? target,
-    int? ckPeriodPs,
-  ) {
+    int? ckPeriodPs, {
+    bool lenient = false,
+  }) {
     final config = _config(c, b);
-    return b ??
-        HarborDdr3Board.generic(
-          config,
-          ecp5:
-              target is HarborFpgaTarget &&
-              target.vendor == HarborFpgaVendor.ecp5,
-          tCkPs: ckPeriodPs,
-        );
+    if (b != null) return b;
+    if (config.type != HarborDdrType.ddr3 &&
+        config.type != HarborDdrType.ddr3l) {
+      throw ArgumentError.value(config.type, 'config', 'not a DDR3 part');
+    }
+    final t = ckPeriodPs;
+    // A part with a preset gets its board, never the generic one.
+    if (identical(config, const HarborDdrConfig.kc705())) {
+      return t == null
+          ? HarborDdr3Board.kc705()
+          : HarborDdr3Board.kc705(tCkPs: t);
+    }
+    if (identical(config, const HarborDdrConfig.ax7203())) {
+      return t == null
+          ? HarborDdr3Board.ax7203()
+          : HarborDdr3Board.ax7203(tCkPs: t);
+    }
+    if (identical(config, const HarborDdrConfig.orangeCrab())) {
+      return t == null
+          ? HarborDdr3Board.orangeCrab()
+          : HarborDdr3Board.orangeCrab(tCkPs: t);
+    }
+    if (identical(config, const HarborDdrConfig.artyS7())) {
+      return t == null
+          ? HarborDdr3Board.artyS7()
+          : HarborDdr3Board.artyS7(tCkPs: t);
+    }
+    if (target is HarborFpgaTarget && !lenient) {
+      throw ArgumentError.value(
+        config,
+        'config',
+        'has no board preset, so give a board for an FPGA target',
+      );
+    }
+    return HarborDdr3Board.generic(
+      config,
+      ecp5:
+          target is HarborFpgaTarget && target.vendor == HarborFpgaVendor.ecp5,
+      tCkPs: t,
+    );
   }
 
   static String _definitionName({
