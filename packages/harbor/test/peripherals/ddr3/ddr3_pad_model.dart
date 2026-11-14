@@ -60,6 +60,10 @@ class Ddr3PadParams {
   /// per lane.
   final double? readPhase;
 
+  /// For a PHY that samples reads with CK: DQS of each lane reaches the
+  /// sampler this many ps before its DQ, less the bit skew.
+  final int dqsDqPs;
+
   const Ddr3PadParams({
     this.tapPs = 78,
     this.readEyePs = 560,
@@ -76,6 +80,7 @@ class Ddr3PadParams {
     this.flyByHiPs = 1900,
     this.wlJitterPs = 50,
     this.readPhase,
+    this.dqsDqPs = 0,
   });
 }
 

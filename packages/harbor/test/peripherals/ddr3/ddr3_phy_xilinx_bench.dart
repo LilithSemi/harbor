@@ -19,7 +19,8 @@ import 'ddr3_pad_model.dart';
 ///
 /// Reads are sampled with CK at each half tCK. Bit b of a lane reaches the
 /// sampler `rho + sigma_b + its IDELAYE2 delay` after its nominal time,
-/// with the lane round trip rho and the bit skew sigma_b around 0. A sample
+/// with the lane round trip rho and the bit skew sigma_b around 0. DQS
+/// reaches it [Ddr3PadParams.dqsDqPs] before its DQ. A sample
 /// takes the beat it falls in, so the delay moves the data by whole beats
 /// when it passes a beat edge. The bit is good when the sample is within
 /// half of [Ddr3PadParams.readEyePs] of the middle of the beat, else the
@@ -73,6 +74,10 @@ class Ddr3XilinxPadModel extends Ddr3PadModel {
     return (f - _half ~/ 2).abs() * 2 < p.readEyePs;
   }
 
+  /// Offset of DQS of [lane] with [delayPs] of IDELAYE2.
+  int dqsAt(int rank, int lane, int delayPs) =>
+      rho[rank][lane] - p.dqsDqPs + delayPs;
+
   /// Offset of DQ [bit] of [lane] with [delayPs] of IDELAYE2.
   int dqAt(int rank, int lane, int bit, int delayPs) =>
       rho[rank][lane] + sigma[rank][lane * 8 + bit] + delayPs;
@@ -100,14 +105,14 @@ class Ddr3XilinxPadModel extends Ddr3PadModel {
     var best = 0;
     var bestErr = 1 << 30;
     for (var f = 0; f < fs; f++) {
-      final ps = rho[rank][lane] + f * phy.fineTaps * phy.tapPs;
+      final ps = dqsAt(rank, lane, f * phy.fineTaps * phy.tapPs);
       final e = (ps % _half - _half ~/ 2).abs();
       if (e < bestErr) {
         bestErr = e;
         best = f;
       }
     }
-    final ps = rho[rank][lane] + best * phy.fineTaps * phy.tapPs;
+    final ps = dqsAt(rank, lane, best * phy.fineTaps * phy.tapPs);
     return fs * (beatsAt(ps) + 8 * phy.readSlack) + best;
   }
 
@@ -506,7 +511,7 @@ class Ddr3XilinxPinBench implements Ddr3BenchView {
         _in.putIfAbsent(pins[l] + j, () => _In(c.lanes)).drive |= 1 << l;
       }
       // DQS through its IDELAYE2.
-      final dqsPs = pads.rho[r.rank][l] + _tapAt(_idqs[l], at) * phy.tapPs;
+      final dqsPs = pads.dqsAt(r.rank, l, _tapAt(_idqs[l], at) * phy.tapPs);
       final dqsOk = pads.cleanAt(dqsPs);
       final kd = pads.beatsAt(dqsPs);
       for (var j = -2; j < 8; j++) {

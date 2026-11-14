@@ -38,6 +38,10 @@ void main() {
     );
     expect(bench.readLoads - rd, greaterThan(2));
     expect(bench.writeLoads - wr, greaterThan(2));
+    // The turnarounds keep their floors and come within a cycle of them.
+    final least = leastSpacing(r);
+    print('least spacing $least');
+    expectTightTurnarounds(r, least);
     // Every kind of turnaround happened.
     final kinds = <String>{};
     Ddr3Cmd? last;

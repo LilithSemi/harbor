@@ -67,7 +67,9 @@ class Ddr3PhyXilinxConfig {
   /// Words of read capture slack on each side of the nominal read window,
   /// 0 or 1, for latencies that differ from UG471 on the board. One word
   /// makes the gate range 24 half tCK, the read latency one cycle longer and
-  /// the rank and turnaround gaps larger.
+  /// the rank and turnaround gaps larger. Its 288 gate values need a delay
+  /// width of 9, and the training register window carries 8 value bits, so
+  /// firmware cannot set a gate above 255 through the window.
   final int readSlack;
 
   const Ddr3PhyXilinxConfig({
@@ -93,7 +95,7 @@ class Ddr3PhyXilinxConfig {
   /// Taps in a quarter tCK: DQ and DM go out on the 90 degree CK.
   int get quarterTaps => (tCkPs ~/ 4 + tapPs ~/ 2) ~/ tapPs;
 
-  /// Taps of one fine gate step, an eighth of a tCK.
+  /// Taps of one fine gate step, an eighth of a half tCK.
   int get fineTaps {
     final f = (halfTaps + 4) ~/ 8;
     return f < 1 ? 1 : f;
@@ -125,6 +127,15 @@ class Ddr3PhyXilinxConfig {
       throw ArgumentError.value(tCkPs, 'tCkPs', 'half tCK out of tap range');
     }
     if (rdyTimeout < 16) throw ArgumentError.value(rdyTimeout, 'rdyTimeout');
+    // The DQS IDELAYE2 takes 5 bits, so all fine steps must fit in 31 taps.
+    if ((fineSteps - 1) * fineTaps > 31) {
+      throw ArgumentError.value(
+        tCkPs,
+        'tCkPs',
+        'the fine gate steps need ${(fineSteps - 1) * fineTaps} DQS taps, '
+            'above 31',
+      );
+    }
     if (idelayBanks < 1) throw ArgumentError.value(idelayBanks, 'idelayBanks');
     if (readSlack < 0 || readSlack > 1) {
       throw ArgumentError.value(readSlack, 'readSlack', 'not 0 or 1');
@@ -203,7 +214,7 @@ class Ddr3XilinxPads {
 ///   `readDq` taps, at least 0, so the sample point follows DQS minus DQ
 ///   as the seam says.
 /// - `readGate`: g = 12 c + f. The DQS IDELAYE2 has f fine steps of an
-///   eighth of a tCK, so some f samples DQS clear of its edges whatever the
+///   eighth of a half tCK, so some f samples DQS clear of its edges whatever the
 ///   round trip phase. A read burst is captured c half tCK after its first
 ///   possible beat, and each bit moves by the whole half tCK its IDELAYE2
 ///   adds past that DQS sample point: floor((DQ taps - f steps + a quarter
@@ -723,6 +734,7 @@ class Ddr3PhyXilinx extends Module {
     // Delay port sequence: take, load, ack, wait for the request to drop.
     final dlySt = Logic(name: 'dly_st', width: 3);
     final dlyRankQ = Logic(name: 'dly_rank_q', width: rw);
+    final dlyLaneQ = Logic(name: 'dly_lane_q', width: c.laneWidth);
     final dlyRdQ = Logic(name: 'dly_rd_q');
     final dlyWrQ = Logic(name: 'dly_wr_q');
     dlyIdle <= dlySt.eq(0);
@@ -741,6 +753,7 @@ class Ddr3PhyXilinx extends Module {
         Iff(dlySt.eq(0) & d.dlyReq, [
           dlySt < 1,
           dlyRankQ < (multi ? d.dlyRank : Const(0)),
+          dlyLaneQ < d.dlyLane,
           dlyRdQ < isRdSel,
           dlyWrQ < isWrSel,
         ]),
@@ -808,17 +821,84 @@ class Ddr3PhyXilinx extends Module {
       );
     }
 
+    // Read capture codes per rank: the coarse gate step of each lane, its
+    // fine step, and per DQ the capture shift: coarse plus the whole beats
+    // its IDELAYE2 moves it past the DQS sample point,
+    // floor((dq taps - fine taps + half tCK / 2) / half tCK). One unit makes
+    // them for the lane of a read delay request in state 1, so the read
+    // path only picks a registered code.
+    final ht2 = p.halfTaps;
+    final fineMax = (fs - 1) * p.fineTaps;
+    final shW = _bits(geo.shMax + 1);
+    final fw = _bits(fs);
+    final ex0 = -geo.extraMin;
+    final fineQ = [
+      for (var i = 0; i < ranks * lanes; i++)
+        Logic(name: 'rd_fine_$i', width: fw),
+    ];
+    final coarseQ = [
+      for (var i = 0; i < ranks * lanes; i++)
+        Logic(name: 'rd_coarse_$i', width: shW),
+    ];
+    final codeQ = [
+      for (var i = 0; i < ranks * dw; i++)
+        Logic(name: 'rd_code_$i', width: shW),
+    ];
+    final ruIdx =
+        ((multi ? dlyRankQ.zeroExtend(8) * k(lanes, 8) : k(0, 8)) +
+                dlyLaneQ.zeroExtend(8))
+            .named('ru_idx');
+    final ruGate = ddr3Pick(gate, ruIdx).named('ru_gate');
+    final ruDqs = ddr3Pick(rdDqs, ruIdx).named('ru_dqs');
+    final ruCoarse = gateCoarse(ruGate).zeroExtend(shW).named('ru_coarse');
+    final ruFine = gateFine(ruGate).named('ru_fine');
+    final ruFineTaps = (ruFine.zeroExtend(7) * k(p.fineTaps, 7)).named(
+      'ru_fine_taps',
+    );
+    final ruCodes = <Logic>[];
+    for (var b = 0; b < 8; b++) {
+      final dq = ddr3Pick([
+        for (var i = 0; i < ranks * lanes; i++) rdDq[i * 8 + b],
+      ], ruIdx);
+      final t = mux<Logic>(dq.gt(ruDqs), k(0, 5), ruDqs - dq).zeroExtend(7);
+      // v = t - fine + half / 2 + the most fine taps, never below 0.
+      final v = (t + k(ht2 ~/ 2 + fineMax, 7) - ruFineTaps).named('ru_v_$b');
+      var ex = k(0, shW);
+      for (var m = geo.extraMin + 1; m <= geo.extraMax; m++) {
+        ex = ex + v.gte(m * ht2 + fineMax).zeroExtend(shW);
+      }
+      if (fault == Ddr3PhyXilinxFault.fixedGate) ex = k(ex0, shW);
+      ruCodes.add((ruCoarse + ex).named('ru_code_$b'));
+    }
+    final ruWrite = (dlySt.eq(1) & dlyRdQ).named('ru_write');
+    Sequential(
+      clk,
+      reset: reset,
+      resetValues: {for (final q in codeQ) q: ex0},
+      [
+        for (var i = 0; i < ranks * lanes; i++)
+          If(
+            ruWrite & ruIdx.eq(i),
+            then: [
+              fineQ[i] < ruFine,
+              coarseQ[i] < ruCoarse,
+              for (var b = 0; b < 8; b++) codeQ[i * 8 + b] < ruCodes[b],
+            ],
+          ),
+      ],
+    );
+
     final idlyDqCnt = <Logic>[];
     final idlyDqsCnt = <Logic>[];
     for (var l = 0; l < lanes; l++) {
       final dqs = pickR(rdDqs, 1, l, 0, rActive);
       // DQS is sampled at the fine gate step, so the gate sees a clean DQS
       // at some step whatever the round trip phase.
-      final g = pickR(gate, 1, l, 0, rActive);
       idlyDqsCnt.add(
         (fault == Ddr3PhyXilinxFault.fixedGate
                 ? dqs
-                : gateFine(g).zeroExtend(5) * k(p.fineTaps, 5))
+                : pickR(fineQ, 1, l, 0, rActive).zeroExtend(5) *
+                      k(p.fineTaps, 5))
             .named('idly_dqs_cnt_$l'),
       );
       for (var b = 0; b < 8; b++) {
@@ -1085,77 +1165,60 @@ class Ddr3PhyXilinx extends Module {
       yDqs.add(reg(yDqs.last, 'y_dqs_$i'));
     }
     final enO = enD[outCycle];
-    final csO = csD[outCycle];
     final firstO = firstD[outCycle];
-    final rankO = csAtFirstEn(enO, csO).named('rd_rank_out');
     final rdOut = <Logic>[for (var q = 0; q < 4; q++) Logic(width: 2 * dw)];
     final rdBeats = List.generate(4, (_) => List.generate(2, (_) => <Logic>[]));
     final resp = <Logic>[];
-    // Each bit is captured g / 8 beats late, plus the whole beats that its
-    // IDELAYE2 moves it past the DQS sample point of the gate:
-    // floor((dq taps - gate fine taps + half tCK / 2) / half tCK).
-    final ht2 = p.halfTaps;
-    final fine7 = (Ddr3PhyXilinxConfig.fineSteps - 1) * p.fineTaps;
-    final shW = _bits(geo.shMax + 1);
-    for (var l = 0; l < lanes; l++) {
-      final g = multi
-          ? mux<Logic>(rankO[0], gate[lanes + l], gate[l])
-          : gate[l];
-      final coarse = gateCoarse(g).zeroExtend(shW).named('rd_c_$l');
-      final fine = (gateFine(g).zeroExtend(7) * k(p.fineTaps, 7)).named(
-        'rd_f_$l',
-      );
-      final dqsO = multi
-          ? mux<Logic>(rankO[0], rdDqs[lanes + l], rdDqs[l])
-          : rdDqs[l];
-      Logic shifted(Logic z, Logic sh) {
-        var out = z;
-        for (var v = 1; v <= geo.shMax; v++) {
-          out = mux<Logic>(sh.eq(v), z >>> v, out);
-        }
-        return out;
-      }
+    // Codes of the rank of the read, picked a cycle early and registered.
+    final rankPre = csAtFirstEn(
+      enD[outCycle - 1],
+      csD[outCycle - 1],
+    ).named('rd_rank_pre');
+    Logic pickCode(List<Logic> v, int i, int per) => reg(
+      multi ? mux<Logic>(rankPre[0], v[per + i], v[i]) : v[i],
+      '${v[i].name}_sel',
+    );
+    // A one-hot of the code and an AND-OR of the shifted words.
+    Logic select(Logic z, Logic code, int base, int n) {
+      final oh = [for (var v = 0; v <= geo.shMax; v++) code.eq(v)];
+      return [
+        for (var i = 0; i < n; i++)
+          [
+            for (var v = 0; v <= geo.shMax; v++) z[base + i + v] & oh[v],
+          ].reduce((a, b) => a | b),
+      ].rconcat();
+    }
 
+    for (var l = 0; l < lanes; l++) {
       for (var bit = 0; bit < 8; bit++) {
         final pin = l * 8 + bit;
-        final dq = multi
-            ? mux<Logic>(
-                rankO[0],
-                rdDq[(lanes + l) * 8 + bit],
-                rdDq[l * 8 + bit],
-              )
-            : rdDq[l * 8 + bit];
-        final t = mux<Logic>(dq.gt(dqsO), k(0, 5), dqsO - dq).zeroExtend(7);
-        // v = t - fine + half / 2 + 7 fine steps, never below 0.
-        final v = (t + k(ht2 ~/ 2 + fine7, 7) - fine).named('rd_v_$pin');
-        var ex = k(0, shW);
-        for (var m = geo.extraMin + 1; m <= geo.extraMax; m++) {
-          ex = ex + v.gte(m * ht2 + fine7).zeroExtend(shW);
-        }
-        if (fault == Ddr3PhyXilinxFault.fixedGate) ex = k(-geo.extraMin, shW);
-        final sh = (coarse + ex).named('rd_sh_$pin');
+        final code = pickCode(codeQ, pin, dw);
         final z = [
           for (var i = hist - 1; i >= 0; i--)
             yDq[i].getRange(pin * 8, pin * 8 + 8),
         ].rconcat();
-        final sv = shifted(z, sh);
-        final base = 8 + geo.extraMin;
+        final sv = select(z, code, 8 + geo.extraMin, 8);
         for (var q = 0; q < 4; q++) {
           for (var h = 0; h < 2; h++) {
-            rdBeats[q][h].add(sv[base + 2 * q + h]);
+            rdBeats[q][h].add(sv[2 * q + h]);
           }
         }
       }
       final zs = [
         for (var i = hist - 1; i >= 0; i--) yDqs[i].getRange(l * 8, l * 8 + 8),
       ].rconcat();
-      final s = shifted(zs, coarse).named('rd_dqs_s_$l');
+      final s = select(
+        zs,
+        pickCode(coarseQ, l, lanes),
+        6,
+        10,
+      ).named('rd_dqs_s_$l');
       final ok = [
         for (var q = 0; q < 4; q++)
           ~enO[q] |
-              (s[8 + 2 * q] &
-                  ~s[9 + 2 * q] &
-                  (~firstO[q] | (~s[6 + 2 * q] & ~s[7 + 2 * q]))),
+              (s[2 + 2 * q] &
+                  ~s[3 + 2 * q] &
+                  (~firstO[q] | (~s[2 * q] & ~s[1 + 2 * q]))),
       ];
       resp.add(andAll(ok) & enO.or());
     }

@@ -219,6 +219,16 @@ void main() {
       ),
       throwsArgumentError,
     );
+    // At 300 MHz a fine step is 3 taps and 11 of them pass the 31 taps of
+    // the DQS IDELAYE2. At 333 MHz they fit.
+    expect(
+      () => const Ddr3PhyXilinxConfig(
+        bank: Ddr3XilinxBank.hp,
+        tCkPs: 3333,
+      ).validate(),
+      throwsArgumentError,
+    );
+    const Ddr3PhyXilinxConfig(bank: Ddr3XilinxBank.hr, tCkPs: 3000).validate();
     expect(good.rankGap, 17);
     expect(good.rdWrGap, 7);
     expect(good.wrRdGap, 11);
