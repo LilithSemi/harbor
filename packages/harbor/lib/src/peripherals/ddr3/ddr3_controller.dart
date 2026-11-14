@@ -1,6 +1,7 @@
 /// DDR3 controller core: timers, init, front end and scheduler on a DFI.
 library;
 
+import 'package:meta/meta.dart';
 import 'package:rohd/rohd.dart';
 
 import '../../bus/port/memory_waist.dart';
@@ -84,6 +85,12 @@ class Ddr3Controller extends Module {
   late final Ddr3Front front;
   late final Ddr3Scheduler scheduler;
   Ddr3Train? trainer;
+
+  /// Training steps to leave out. Only a test subclass changes it, and it
+  /// then gives its own definition name.
+  @protected
+  @visibleForTesting
+  Set<Ddr3CalState> get trainSkip => const {};
 
   /// Width of `sched_err_cause`.
   static int get errWidth => Ddr3SchedErr.values.length + 1;
@@ -340,6 +347,7 @@ class Ddr3Controller extends Module {
         drive: drive,
         rttNom: rttNom,
         odtWrite: odt,
+        skip: trainSkip,
       );
     } else if (trainWindow != null) {
       throw ArgumentError('trainWindow needs train');

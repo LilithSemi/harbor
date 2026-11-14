@@ -35,7 +35,10 @@ class Ddr3PadParams {
   final int writeSkewLoPs;
   final int writeSkewHiPs;
 
-  /// Most per bit write skew on top of the lane skew, plus or minus, in ps.
+  /// Per bit write skew on top of the lane skew in ps: 0 on the prime DQ,
+  /// and on the other 7 bits the steps -1, -5/7, ... 5/7, 1 of this value,
+  /// less the 1/7 step, in a random order. A write delay that is good for
+  /// the prime DQ misses the bits at plus and minus this value.
   final int writeBitPs;
 
   /// Gate taps around the gate center that open in the preamble.
@@ -55,9 +58,9 @@ class Ddr3PadParams {
     this.bitSkewPs = 400,
     this.readLoPs = 600,
     this.readHiPs = 1300,
-    this.writeSkewLoPs = 300,
-    this.writeSkewHiPs = 450,
-    this.writeBitPs = 40,
+    this.writeSkewLoPs = 0,
+    this.writeSkewHiPs = 100,
+    this.writeBitPs = 350,
     this.gateHalfTaps = 3,
     this.flyByLoPs = 250,
     this.flyByHiPs = 1900,
@@ -124,9 +127,12 @@ class Ddr3PadModel implements Ddr3PadHooks {
         final wb = rng.nextBool() ? ws : -ws;
         final steps = [for (var b = 0; b < 8; b++) p.bitSkewPs * b ~/ 7]
           ..shuffle(rng);
+        final wsteps = [
+          for (final n in [-7, -5, -3, -1, 1, 3, 7]) p.writeBitPs * n ~/ 7,
+        ]..shuffle(rng);
         for (var b = 0; b < 8; b++) {
           rd.add(rb + steps[b]);
-          wr.add(wb + between(-p.writeBitPs, p.writeBitPs));
+          wr.add(wb + (b == 0 ? 0 : wsteps[b - 1]));
         }
       }
       readSkew.add(rd);
@@ -188,7 +194,9 @@ class Ddr3PadModel implements Ddr3PadHooks {
   /// DQS to CK error of [lane] in ps, with its write latency, no wrap.
   int dqssError(int rank, int lane) {
     final d = _d(rank, lane, ddr3DlyBitDqs, Ddr3DlySel.writeDqs) * p.tapPs;
-    final lat = _d(rank, lane, 0, Ddr3DlySel.writeLat) * tCkPs;
+    final raw = _d(rank, lane, 0, Ddr3DlySel.writeLat);
+    final half = 1 << (cfg.delayWidth - 1);
+    final lat = (raw >= half ? raw - 2 * half : raw) * tCkPs;
     return d + lat - flyBy[rank][lane];
   }
 

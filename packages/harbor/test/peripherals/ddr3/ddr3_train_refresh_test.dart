@@ -25,6 +25,6 @@ void main() {
       expect(refs[0], greaterThanOrEqualTo(due - 2));
       expect(refs[1], greaterThanOrEqualTo(due - 2));
     },
-    timeout: const Timeout(Duration(minutes: 28)),
+    timeout: const Timeout(Duration(minutes: 20)),
   );
 }

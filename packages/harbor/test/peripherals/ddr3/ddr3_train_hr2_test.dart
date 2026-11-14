@@ -19,6 +19,6 @@ void main() {
         await endAndReset();
       }
     },
-    timeout: const Timeout(Duration(minutes: 28)),
+    timeout: const Timeout(Duration(minutes: 20)),
   );
 }

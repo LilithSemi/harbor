@@ -23,5 +23,5 @@ void main() {
       setup: (r) => r.bench.wlNoResp = true,
     );
     await expectFailed(r, code: Ddr3CalFail.wrlvlTimeout, lane: 0);
-  }, timeout: const Timeout(Duration(minutes: 28)));
+  }, timeout: const Timeout(Duration(minutes: 20)));
 }

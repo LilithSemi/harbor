@@ -36,6 +36,6 @@ void main() {
       );
       await expectFailed(r, code: Ddr3CalFail.deskewNoEye, lane: 1);
     },
-    timeout: const Timeout(Duration(minutes: 28)),
+    timeout: const Timeout(Duration(minutes: 20)),
   );
 }

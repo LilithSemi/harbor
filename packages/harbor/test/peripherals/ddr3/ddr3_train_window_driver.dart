@@ -230,14 +230,18 @@ class FwTrain {
       }
 
       final dqs = List.filled(lanes, 0);
+      final wr = List.filled(lanes, 0);
       if (c.writeLeveling) {
         final z = cfg.wlConfirm;
         final zeros = List.filled(lanes, 0);
         final ones = List.filled(lanes, 0);
         final found = List.filled(lanes, false);
-        for (var k = 0; k < cfg.taps; k++) {
+        const base = 0;
+        final n = (r.t.config.tCkPs + cfg.tapPs - 1) ~/ cfg.tapPs + 2 * z + 1;
+        final range = top + 1;
+        for (var k = 0; k < (n < range ? n : range); k++) {
           await load(rank, dqsT, Ddr3DlySel.writeDqs, [
-            for (final _ in dqsT) k,
+            for (final _ in dqsT) base + k,
           ]);
           await cmd(Ddr3TrainCmd.wrlvl, rank: rank);
           final resp = await w.read(Ddr3TrainReg.resp);
@@ -247,7 +251,7 @@ class FwTrain {
               if (zeros[l] < z) zeros[l]++;
               ones[l] = 0;
             } else if (zeros[l] >= z) {
-              if (ones[l] == 0) dqs[l] = k;
+              if (ones[l] == 0) dqs[l] = base + k;
               ones[l]++;
               if (ones[l] >= z) found[l] = true;
             }
@@ -312,14 +316,20 @@ class FwTrain {
             for (var i = 0; i < wT.length; i++)
               if (win[i].$2 < cfg.minEye) wT[i].$1,
           };
-          if (bad.isNotEmpty && retry < cfg.maxWriteLat) {
+          if (bad.isNotEmpty && cfg.writeLatSearch && retry < 2) {
+            // Write latency 0, then +1, then -1.
             for (final l in bad) {
-              lat[l]++;
+              lat[l] = lat[l] == 0 ? 1 : -1;
             }
-            await load(rank, laneT, Ddr3DlySel.writeLat, lat);
+            await load(rank, laneT, Ddr3DlySel.writeLat, [
+              for (final v in lat) v & top,
+            ]);
             continue;
           }
           expect(bad, isEmpty);
+          for (var l = 0; l < lanes; l++) {
+            wr[l] = sat(dqs[l] + mid(win[l * wT.length ~/ lanes]));
+          }
           await load(rank, wT, Ddr3DlySel.writeDq, [
             for (var i = 0; i < wT.length; i++)
               sat(dqs[wT[i].$1] + mid(win[i])),
@@ -327,7 +337,40 @@ class FwTrain {
           break;
         }
       }
-      await cmd(Ddr3TrainCmd.patWrite, rank: rank);
+      // The pattern in each column, at the lane write delay less, at and
+      // above the column step, then the lane delay again.
+      final cols = c.hasOdelay ? 3 : 1;
+      final step = () {
+        final q = quarter * 3 ~/ 8;
+        return q < 1 ? 1 : q;
+      }();
+      for (var j = 0; j < cols; j++) {
+        if (c.hasOdelay) {
+          await load(rank, wT, Ddr3DlySel.writeDq, [
+            for (final (l, _) in wT)
+              j == 0
+                  ? (wr[l] >= step ? wr[l] - step : 0)
+                  : j == 2
+                  ? sat(wr[l] + step)
+                  : wr[l],
+          ]);
+        }
+        await cmd(Ddr3TrainCmd.patWrite, rank: rank, value: j);
+      }
+      if (c.hasOdelay) {
+        await load(rank, wT, Ddr3DlySel.writeDq, [
+          for (final (l, _) in wT) wr[l],
+        ]);
+      }
+      Future<int> readCols() async {
+        var p = 0;
+        for (var j = 0; j < cols; j++) {
+          await cmd(Ddr3TrainCmd.patRead, rank: rank, value: j);
+          p |= await pass();
+        }
+        return p;
+      }
+
       if (c.perBitRead) {
         await load(rank, dqsT, Ddr3DlySel.readDqs, [
           for (final _ in dqsT) cfg.taps - 1,
@@ -338,8 +381,7 @@ class FwTrain {
           sel: Ddr3DlySel.readDq,
           rank: rank,
           test: () async {
-            await cmd(Ddr3TrainCmd.patRead, rank: rank);
-            final p = await pass();
+            final p = await readCols();
             return [for (final (l, b) in rT) p >> (8 * l + b) & 1 == 1];
           },
         );
@@ -380,8 +422,7 @@ class FwTrain {
         sel: Ddr3DlySel.readDqs,
         rank: rank,
         test: () async {
-          await cmd(Ddr3TrainCmd.patRead, rank: rank);
-          final p = await pass();
+          final p = await readCols();
           return [
             for (var l = 0; l < lanes; l++) (p >> (8 * l)) & 0xFF == 0xFF,
           ];
@@ -404,9 +445,9 @@ class FwTrain {
             final p = await pass();
             return [
               for (final (l, b) in wT)
-                b < 8 && pbw
-                    ? p >> (8 * l + b) & 1 == 1
-                    : (p >> (8 * l)) & 0xFF == 0xFF,
+                !pbw
+                    ? (p >> (8 * l)) & 0xFF == 0xFF
+                    : p >> (8 * l + (b < 8 ? b : 0)) & 1 == 1,
             ];
           },
         );

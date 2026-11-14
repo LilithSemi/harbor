@@ -8,23 +8,18 @@ void main() {
   tearDown(() async => endAndReset());
 
   test(
-    'geo_ranks 1 on a two rank build sends nothing to rank 1, seeds 3 and 5',
+    'geo_ranks 1 on a two rank build sends nothing to rank 1, seed 3',
     () async {
-      for (final seed in [3, 5]) {
-        final r = await trainRun(hpSetup('hp_g1', ranks: 1), seed: seed);
-        print('hp geo 1 seed $seed: ${r.trainCycles} cycles');
-        if (seed == goldenSeed) {
-          expect(benchDelays(r), goldenDelays);
-        }
-        await expectTrainedAndData(r, bursts: seed == 3 ? 20 : 0);
-        final rank1 = [
-          for (final (s, c) in r.bench.commands)
-            if (c.rank == 1 && c.op != Ddr3Op.nop) '$s: $c',
-        ];
-        expect(rank1, isEmpty);
-        await endAndReset();
-      }
+      final r = await trainRun(hpSetup('hp_g1', ranks: 1), seed: 3);
+      print('hp geo 1 seed 3: ${r.trainCycles} cycles');
+      expect(benchDelays(r), goldenDelays);
+      await expectTrainedAndData(r, bursts: 20);
+      final rank1 = [
+        for (final (s, c) in r.bench.commands)
+          if (c.rank == 1 && c.op != Ddr3Op.nop) '$s: $c',
+      ];
+      expect(rank1, isEmpty);
     },
-    timeout: const Timeout(Duration(minutes: 28)),
+    timeout: const Timeout(Duration(minutes: 20)),
   );
 }

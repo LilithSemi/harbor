@@ -168,8 +168,9 @@ class Ddr3DfiConfig {
 
 /// `dfi_dly_sel` values.
 ///
-/// `writeLat` is whole tCK of extra write latency for a lane, from 0. A PHY
-/// with no write delay acks it and does nothing.
+/// `writeLat` is whole tCK of write latency added to a lane, two's
+/// complement, so a negative value writes earlier. A PHY with no write delay
+/// acks it and does nothing.
 enum Ddr3DlySel { writeDqs, writeDq, readDqs, readDq, readGate, writeLat }
 
 /// `dfi_dly_op` values.
@@ -235,7 +236,8 @@ const int ddr3DlyBitDqs = 9;
 /// `dfi_dly_lane`, `dfi_dly_bit`, `dfi_dly_sel` ([Ddr3DlySel]), `dfi_dly_op`
 /// ([Ddr3DlyOp]) and `dfi_dly_value` until the PHY pulses `dfi_dly_ack`,
 /// then drops the request for at least one cycle. At ack the new delay is in
-/// effect. A PHY without that delay acks at once and changes nothing. Every
+/// effect. Every sel is per rank: a PHY with one delay per pin loads the
+/// delays of the rank on each rank change. A PHY without that delay acks at once and changes nothing. Every
 /// wait on an ack in the controller has a timeout.
 class Ddr3Dfi extends PairInterface {
   final Ddr3DfiConfig config;

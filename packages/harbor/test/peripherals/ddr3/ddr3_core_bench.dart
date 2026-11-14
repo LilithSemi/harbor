@@ -99,6 +99,9 @@ class Ddr3CoreSetup {
   /// Pad timing, or null for ideal pads.
   final Ddr3PadParams? pads;
 
+  /// Training steps to leave out, through [Ddr3SkipController].
+  final Set<Ddr3CalState> trainSkip;
+
   const Ddr3CoreSetup(
     this.name, {
     required this.config,
@@ -139,6 +142,7 @@ class Ddr3CoreSetup {
     this.gateTaps = 0,
     this.delayWidth = 8,
     this.pads,
+    this.trainSkip = const {},
   });
 
   bool get window => train?.runtimeTrainable ?? false;
@@ -287,7 +291,7 @@ class Ddr3CoreTop extends BridgeModule {
     }
     final busScl = Logic(name: 'bus_scl');
     final busSda = Logic(name: 'bus_sda');
-    ctrl = Ddr3Controller(
+    ctrl = (t.trainSkip.isEmpty ? Ddr3Controller.new : _skip(t.trainSkip))(
       clk,
       reset,
       start: input('start'),
@@ -367,6 +371,132 @@ class Ddr3CoreTop extends BridgeModule {
       addOutput(n, width: ctrl.output(n).width) <= ctrl.output(n);
     }
   }
+}
+
+/// [Ddr3SkipController.new] with [skip] bound.
+Ddr3Controller Function(
+  Logic clk,
+  Logic reset, {
+  required Logic start,
+  required Logic mirror,
+  required Logic ageCap,
+  required Ddr3Dfi dfi,
+  required List<HarborMemoryWaist> waists,
+  required Ddr3Clocks preset,
+  required int tCkPs,
+  required Ddr3Geometry geometry,
+  bool fastInit,
+  Ddr3Rtt rttNom,
+  Ddr3RttWr rttWr,
+  Ddr3SchedConfig sched,
+  Ddr3FrontConfig frontConfig,
+  Logic? load,
+  Logic? loadIndex,
+  Logic? loadValue,
+  Ddr3SpdSource? spd,
+  int? spdSimClockHz,
+  Logic? sclIn,
+  Logic? sdaIn,
+  bool spdRequired,
+  Ddr3TrainConfig? train,
+  HarborRegisterWaist? trainWindow,
+})
+_skip(Set<Ddr3CalState> skip) =>
+    (
+      clk,
+      reset, {
+      required start,
+      required mirror,
+      required ageCap,
+      required dfi,
+      required waists,
+      required preset,
+      required tCkPs,
+      required geometry,
+      fastInit = false,
+      rttNom = Ddr3Rtt.off,
+      rttWr = Ddr3RttWr.off,
+      sched = const Ddr3SchedConfig(),
+      frontConfig = const Ddr3FrontConfig(),
+      load,
+      loadIndex,
+      loadValue,
+      spd,
+      spdSimClockHz,
+      sclIn,
+      sdaIn,
+      spdRequired = false,
+      train,
+      trainWindow,
+    }) => Ddr3SkipController(
+      clk,
+      reset,
+      skip: skip,
+      start: start,
+      mirror: mirror,
+      ageCap: ageCap,
+      dfi: dfi,
+      waists: waists,
+      preset: preset,
+      tCkPs: tCkPs,
+      geometry: geometry,
+      fastInit: fastInit,
+      rttNom: rttNom,
+      rttWr: rttWr,
+      sched: sched,
+      frontConfig: frontConfig,
+      load: load,
+      loadIndex: loadIndex,
+      loadValue: loadValue,
+      spd: spd,
+      spdSimClockHz: spdSimClockHz,
+      sclIn: sclIn,
+      sdaIn: sdaIn,
+      spdRequired: spdRequired,
+      train: train,
+      trainWindow: trainWindow,
+    );
+
+/// A controller whose training leaves out [skip], for tests that prove a
+/// step is needed.
+class Ddr3SkipController extends Ddr3Controller {
+  final Set<Ddr3CalState> skip;
+
+  Ddr3SkipController(
+    super.clk,
+    super.reset, {
+    required this.skip,
+    required super.start,
+    required super.mirror,
+    required super.ageCap,
+    required super.dfi,
+    required super.waists,
+    required super.preset,
+    required super.tCkPs,
+    required super.geometry,
+    super.fastInit,
+    super.rttNom,
+    super.rttWr,
+    super.sched,
+    super.frontConfig,
+    super.load,
+    super.loadIndex,
+    super.loadValue,
+    super.spd,
+    super.spdSimClockHz,
+    super.sclIn,
+    super.sdaIn,
+    super.spdRequired,
+    super.train,
+    super.trainWindow,
+  });
+
+  @override
+  Set<Ddr3CalState> get trainSkip => skip;
+
+  @override
+  String get definitionName =>
+      '${super.definitionName}_s${skip.map((s) => s.index).join('_')}';
 }
 
 /// A running bench.

@@ -32,6 +32,9 @@ Ddr3CoreSetup hrSetup(
   String name, {
   Ddr3TrainConfig train = const Ddr3TrainConfig(),
   bool small = false,
+  Set<Ddr3CalState> skip = const {},
+  Set<int> phyupdAt = const {},
+  bool phyupdStuck = false,
 }) => Ddr3CoreSetup(
   name,
   config: small
@@ -41,6 +44,9 @@ Ddr3CoreSetup hrSetup(
   perBitRead: true,
   gateTaps: 32,
   pads: const Ddr3PadParams(),
+  trainSkip: skip,
+  phyupdAt: phyupdAt,
+  phyupdStuck: phyupdStuck,
 );
 
 /// HP bank PHY on a fly-by module: per bit IDELAY and ODELAY, a gate delay,
@@ -52,6 +58,9 @@ Ddr3CoreSetup hpSetup(
   Ddr3TrainConfig train = const Ddr3TrainConfig(),
   int tRefiPs = 1600000,
   int delayWidth = 8,
+  Set<Ddr3CalState> skip = const {},
+  bool perBit = true,
+  Ddr3PadParams pads = const Ddr3PadParams(),
 }) => Ddr3CoreSetup(
   name,
   config: kc705Small,
@@ -59,13 +68,14 @@ Ddr3CoreSetup hpSetup(
   train: train,
   writeLeveling: true,
   hasOdelay: true,
-  perBitRead: true,
-  perBitWrite: true,
+  perBitRead: perBit,
+  perBitWrite: perBit,
   gateTaps: 32,
   delayWidth: delayWidth,
   rttNom: Ddr3Rtt.rzq4,
   rttWr: Ddr3RttWr.rzq2,
-  pads: const Ddr3PadParams(),
+  pads: pads,
+  trainSkip: skip,
   tRefiPs: tRefiPs,
   geometry: Ddr3Geometry(
     colWidth: 10,
@@ -100,13 +110,17 @@ Future<Ddr3CoreRun> trainRun(
 /// DQS, write DQ.
 List<int> laneTaps(Ddr3CoreRun r, int rank, int lane) {
   final c = r.t.dfi;
-  final per = 4 * c.delayWidth;
-  final v = r.s.dut.output('cal_lane_taps').value;
-  final at = (rank * c.lanes + lane) * per;
-  return [
-    for (var i = 0; i < 4; i++)
-      v.getRange(at + i * c.delayWidth, at + (i + 1) * c.delayWidth).toInt(),
+  int bits(int n) => n <= 2 ? 1 : (n - 1).bitLength;
+  final widths = [
+    c.delayWidth,
+    bits(c.gateTaps < 2 ? 2 : c.gateTaps),
+    bits(r.t.train!.taps),
+    c.delayWidth,
   ];
+  final per = widths.reduce((a, b) => a + b);
+  final v = r.s.dut.output('cal_lane_taps').value;
+  var at = (rank * c.lanes + lane) * per;
+  return [for (final w in widths) v.getRange(at, at += w).toInt()];
 }
 
 /// Every delay the bench holds, by rank, lane, bit and sel.
@@ -267,16 +281,16 @@ const goldenSeed = 3;
 /// Bench delays after hardware training of `hpSetup(ranks: 1)` on
 /// [goldenSeed].
 const goldenDelays = <String, int>{
-  'r0 l0 b9 writeDqs': 11,
-  'r0 l0 b0 writeDq': 23,
-  'r0 l0 b1 writeDq': 23,
-  'r0 l0 b2 writeDq': 24,
-  'r0 l0 b3 writeDq': 23,
-  'r0 l0 b4 writeDq': 23,
-  'r0 l0 b5 writeDq': 24,
-  'r0 l0 b6 writeDq': 23,
-  'r0 l0 b7 writeDq': 24,
-  'r0 l0 b8 writeDq': 24,
+  'r0 l0 b9 writeDqs': 10,
+  'r0 l0 b0 writeDq': 19,
+  'r0 l0 b1 writeDq': 18,
+  'r0 l0 b2 writeDq': 17,
+  'r0 l0 b3 writeDq': 24,
+  'r0 l0 b4 writeDq': 20,
+  'r0 l0 b5 writeDq': 15,
+  'r0 l0 b6 writeDq': 21,
+  'r0 l0 b7 writeDq': 16,
+  'r0 l0 b8 writeDq': 19,
   'r0 l0 b9 readDqs': 14,
   'r0 l0 b0 readDq': 4,
   'r0 l0 b1 readDq': 5,
@@ -285,24 +299,24 @@ const goldenDelays = <String, int>{
   'r0 l0 b4 readDq': 2,
   'r0 l0 b5 readDq': 1,
   'r0 l0 b6 readDq': 2,
-  'r0 l0 b0 readGate': 16,
-  'r0 l1 b9 writeDqs': 17,
-  'r0 l1 b0 writeDq': 29,
-  'r0 l1 b1 writeDq': 30,
-  'r0 l1 b2 writeDq': 30,
-  'r0 l1 b3 writeDq': 29,
+  'r0 l0 b0 readGate': 18,
+  'r0 l1 b9 writeDqs': 23,
+  'r0 l1 b0 writeDq': 32,
+  'r0 l1 b1 writeDq': 29,
+  'r0 l1 b2 writeDq': 28,
+  'r0 l1 b3 writeDq': 34,
   'r0 l1 b4 writeDq': 30,
-  'r0 l1 b5 writeDq': 29,
-  'r0 l1 b6 writeDq': 29,
-  'r0 l1 b7 writeDq': 30,
-  'r0 l1 b8 writeDq': 29,
-  'r0 l1 b9 readDqs': 13,
-  'r0 l1 b0 readDq': 5,
-  'r0 l1 b1 readDq': 4,
-  'r0 l1 b2 readDq': 3,
-  'r0 l1 b3 readDq': 2,
-  'r0 l1 b4 readDq': 5,
-  'r0 l1 b6 readDq': 1,
-  'r0 l1 b7 readDq': 2,
-  'r0 l1 b0 readGate': 12,
+  'r0 l1 b5 writeDq': 32,
+  'r0 l1 b6 writeDq': 33,
+  'r0 l1 b7 writeDq': 37,
+  'r0 l1 b8 writeDq': 32,
+  'r0 l1 b9 readDqs': 20,
+  'r0 l1 b0 readDq': 1,
+  'r0 l1 b2 readDq': 4,
+  'r0 l1 b3 readDq': 5,
+  'r0 l1 b4 readDq': 2,
+  'r0 l1 b5 readDq': 2,
+  'r0 l1 b6 readDq': 3,
+  'r0 l1 b7 readDq': 5,
+  'r0 l1 b0 readGate': 6,
 };

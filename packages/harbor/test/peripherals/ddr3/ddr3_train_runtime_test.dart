@@ -35,6 +35,6 @@ void main() {
       await b.finish();
       expect(b.errors, isEmpty);
     },
-    timeout: const Timeout(Duration(minutes: 28)),
+    timeout: const Timeout(Duration(minutes: 20)),
   );
 }

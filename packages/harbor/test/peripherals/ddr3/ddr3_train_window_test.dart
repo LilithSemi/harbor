@@ -37,6 +37,13 @@ void main() {
     expect(reject(await status()), 1);
     expect(await w.read(Ddr3TrainReg.cmd), 0);
 
+    // A part word write does not set resultSel.
+    await w.write(Ddr3TrainReg.resultSel, 1, sel: 0x1);
+    expect(await w.read(Ddr3TrainReg.resultSel), 0);
+    await w.write(Ddr3TrainReg.resultSel, 1);
+    expect(await w.read(Ddr3TrainReg.resultSel), 1);
+    await w.write(Ddr3TrainReg.resultSel, 0);
+
     // A read or write of rank 1 is rejected with geo_ranks 1, a delay load
     // is not.
     await w.write(Ddr3TrainReg.cmd, cmdWord(Ddr3TrainCmd.patRead, rank: 1));
@@ -74,5 +81,5 @@ void main() {
     expect(r.bench.violation, isNull, reason: '${r.bench.violation}');
     await r.finish();
     expect(r.errors, isEmpty);
-  }, timeout: const Timeout(Duration(minutes: 28)));
+  }, timeout: const Timeout(Duration(minutes: 20)));
 }

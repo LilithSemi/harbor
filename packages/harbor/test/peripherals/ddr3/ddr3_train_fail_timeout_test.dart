@@ -27,6 +27,6 @@ void main() {
       // A read timeout fails every lane.
       expect(r.out('cal_lane_code'), Ddr3CalFail.readTimeout.index * 0x11);
     },
-    timeout: const Timeout(Duration(minutes: 28)),
+    timeout: const Timeout(Duration(minutes: 20)),
   );
 }

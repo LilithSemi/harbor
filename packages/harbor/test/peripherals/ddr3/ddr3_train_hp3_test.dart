@@ -16,6 +16,6 @@ void main() {
       );
       await expectTrainedAndData(r, bursts: 0);
     },
-    timeout: const Timeout(Duration(minutes: 28)),
+    timeout: const Timeout(Duration(minutes: 20)),
   );
 }

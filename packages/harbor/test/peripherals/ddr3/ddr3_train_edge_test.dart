@@ -19,7 +19,7 @@ void main() {
       await r.finish();
       expect(r.errors, isEmpty);
     },
-    timeout: const Timeout(Duration(minutes: 28)),
+    timeout: const Timeout(Duration(minutes: 20)),
   );
 
   test(
@@ -57,6 +57,6 @@ void main() {
       await r.finish();
       expect(r.errors, isEmpty);
     },
-    timeout: const Timeout(Duration(minutes: 28)),
+    timeout: const Timeout(Duration(minutes: 20)),
   );
 }

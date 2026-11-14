@@ -27,15 +27,13 @@ void main() {
       hrSetup(
         'hr_s',
         small: true,
-        train: const Ddr3TrainConfig(
-          maxAttempts: 1,
-          skip: {Ddr3CalState.deskew},
-        ),
+        train: const Ddr3TrainConfig(maxAttempts: 1),
+        skip: {Ddr3CalState.deskew},
       ),
       seed: 24,
     );
     await expectBroken(r);
-  }, timeout: const Timeout(Duration(minutes: 28)));
+  }, timeout: const Timeout(Duration(minutes: 20)));
 
   test(
     'the model needs write centering',
@@ -44,15 +42,13 @@ void main() {
         hpSetup(
           'hp_g1',
           ranks: 1,
-          train: const Ddr3TrainConfig(
-            maxAttempts: 1,
-            skip: {Ddr3CalState.wlane, Ddr3CalState.wcenter},
-          ),
+          train: const Ddr3TrainConfig(maxAttempts: 1),
+          skip: {Ddr3CalState.wcenter},
         ),
         seed: 25,
       );
       await expectBroken(r);
     },
-    timeout: const Timeout(Duration(minutes: 28)),
+    timeout: const Timeout(Duration(minutes: 20)),
   );
 }
