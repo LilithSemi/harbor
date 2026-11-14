@@ -1178,16 +1178,9 @@ class Ddr3PhyXilinx extends Module {
       multi ? mux<Logic>(rankPre[0], v[per + i], v[i]) : v[i],
       '${v[i].name}_sel',
     );
-    // A one-hot of the code and an AND-OR of the shifted words.
-    Logic select(Logic z, Logic code, int base, int n) {
-      final oh = [for (var v = 0; v <= geo.shMax; v++) code.eq(v)];
-      return [
-        for (var i = 0; i < n; i++)
-          [
-            for (var v = 0; v <= geo.shMax; v++) z[base + i + v] & oh[v],
-          ].reduce((a, b) => a | b),
-      ].rconcat();
-    }
+    // The code shifts the words: a barrel shifter of log2 stages.
+    Logic select(Logic z, Logic code, int base, int n) =>
+        (z >>> code).getRange(base, base + n);
 
     for (var l = 0; l < lanes; l++) {
       for (var bit = 0; bit < 8; bit++) {
