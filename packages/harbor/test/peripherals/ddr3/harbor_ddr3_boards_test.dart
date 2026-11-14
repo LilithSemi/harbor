@@ -1,0 +1,156 @@
+import 'package:harbor/harbor.dart';
+import 'package:rohd/rohd.dart';
+import 'package:rohd_bridge/rohd_bridge.dart';
+import 'package:test/test.dart';
+
+import 'harbor_ddr3_bench.dart';
+
+/// Every board preset, on the fast sim device for a memory test and with its
+/// real PHY for elaboration.
+final _boards = <String, (HarborDdr3Board, HarborFabricKind)>{
+  'arty-s7 hw': (HarborDdr3Board.artyS7(), HarborFabricKind.axi4),
+  'arty-s7 runtime': (
+    HarborDdr3Board.artyS7(runtimeTrain: true),
+    HarborFabricKind.wishbone,
+  ),
+  'ax7203': (HarborDdr3Board.ax7203(), HarborFabricKind.axi4),
+  'kc705': (HarborDdr3Board.kc705(), HarborFabricKind.tilelink),
+  'orangecrab': (HarborDdr3Board.orangeCrab(), HarborFabricKind.wishbone),
+};
+
+HarborDdr3 _ddr(
+  HarborDdr3Board board,
+  HarborFabricKind kind, {
+  bool fastSim = false,
+}) => HarborDdr3(
+  board: board,
+  baseAddress: 0x80000000,
+  clockHz: 100000000,
+  protocol: kind,
+  fastSim: fastSim,
+);
+
+void main() {
+  tearDown(Simulator.reset);
+
+  for (final e in _boards.entries) {
+    final (board, kind) = e.value;
+
+    test('${e.key}: fast sim memory test on ${kind.name}', () async {
+      final ddr = _ddr(board, kind, fastSim: true);
+      final top = Ddr3MemtestTop(ddr, bursts: 6);
+      final run = await Ddr3TopRun.start(
+        top,
+        drive: {'start': 1, 'i2c_scl_in': 1, 'i2c_sda_in': 1},
+      );
+      final done = await run.waitFabric(
+        () => run.high('memtest_done'),
+        limit: 400000,
+      );
+      final mism = run.out('memtest_mismatches');
+      final errs = run.out('memtest_bus_errors');
+      final cal = run.high('cal_done');
+      final init = run.high('init_done');
+      await run.stop();
+      expect(done, isTrue, reason: 'the memory test never ended');
+      expect(mism, 0);
+      expect(errs, 0);
+      expect(cal, isTrue);
+      expect(init, isTrue);
+    });
+
+    test(
+      '${e.key}: the real PHY elaborates with its pads and status',
+      () async {
+        final ddr = _ddr(board, kind);
+        await ddr.build();
+        final c = board.config;
+        final lanes = c.dataWidth ~/ 8;
+        expect(ddr.inOut('sdram_dq').width, c.dataWidth);
+        expect(ddr.inOut('sdram_dqs').width, lanes);
+        expect(ddr.output('sdram_dm').width, lanes);
+        expect(ddr.output('sdram_ck').width, c.ranks);
+        expect(ddr.output('sdram_ck_n').width, c.ranks);
+        expect(ddr.output('sdram_cs_n').width, c.ranks);
+        expect(ddr.output('sdram_cke').width, c.ranks);
+        expect(ddr.output('sdram_odt').width, c.ranks);
+        expect(
+          ddr.output('sdram_addr').width,
+          c.rowWidth > 13 ? c.rowWidth : 13,
+        );
+        expect(ddr.output('sdram_ba').width, 3);
+        expect(ddr.output('sdram_reset_n').width, 1);
+        final x = board.xilinx;
+        if (x != null) {
+          expect(ddr.inOut('sdram_dqs_n').width, lanes);
+          for (final n in [
+            'phy_idelay_rdy',
+            'phy_rdy_lost',
+            'phy_init_timeout',
+            'phy_rank_fifo_err',
+          ]) {
+            expect(ddr.output(n).width, 1, reason: n);
+          }
+          final sv = SynthBuilder(
+            ddr,
+            SystemVerilogSynthesizer(),
+          ).getSynthFileContents().map((f) => f.contents).join('\n');
+          for (final loc in x.idelayLocs) {
+            expect(sv, contains('(* LOC = "$loc" *)'));
+          }
+          expect(
+            RegExp(r'\(\* LOC = "IDELAYCTRL_').allMatches(sv),
+            hasLength(x.idelayBanks),
+          );
+        } else {
+          expect(ddr.output('phy_init_err').width, 2);
+          for (final n in [
+            'phy_dll_lock',
+            'phy_dll_lost',
+            'phy_pll_lost',
+            'phy_upd_timeout',
+            'phy_rd_fifo_err',
+            'phy_rd_underflow',
+          ]) {
+            expect(ddr.output(n).width, 1, reason: n);
+          }
+          expect(ddr.input('ddr_locked').width, 1);
+        }
+        for (final n in [
+          'cal_done',
+          'cal_failed',
+          'cal_fail_code',
+          'cal_lane_pass',
+          'refresh_debt',
+          'sched_err',
+          'train_refresh_debt',
+          'init_done',
+          'bus_error',
+        ]) {
+          expect(ddr.output(n).width, greaterThan(0), reason: n);
+        }
+        if (c.spd != null) {
+          expect(ddr.output('spd_status').width, greaterThan(0));
+          expect(ddr.output('mux_reset_n').width, 1);
+        }
+        if (board.train.runtimeTrainable) {
+          expect(ddr.trainBase, 0x80000000 + c.size - HarborDdr3.trainReserve);
+          expect(ddr.interface('train'), isNotNull);
+        }
+      },
+      timeout: const Timeout(Duration(minutes: 5)),
+    );
+  }
+
+  test('a board whose CK period differs from the PHY is rejected', () {
+    expect(
+      () => HarborDdr3(
+        board: HarborDdr3Board.ax7203(),
+        baseAddress: 0,
+        clockHz: 100000000,
+        ckPeriodPs: 3000,
+      ),
+      throwsArgumentError,
+    );
+  });
+}

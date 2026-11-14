@@ -110,6 +110,36 @@ class AdmaSdioMemTop extends BridgeModule {
   }
 }
 
+/// The SDIO controller with its ADMA master on the memory slave port `bus`
+/// of a [HarborDdr3]. The DDR3 controller clock is the input `ddr_clk`, and
+/// its reset is `reset`. The register port is on `bus_*`.
+class AdmaSdioDdrTop extends BridgeModule {
+  AdmaSdioDdrTop(HarborSdioController dut, HarborDdr3 ddr)
+    : super(
+        'SdioDdrTop_${dut.definitionName}_${ddr.definitionName}',
+        name: 'top',
+      ) {
+    createPort('clk', PortDirection.input);
+    createPort('reset', PortDirection.input);
+    createPort('ddr_clk', PortDirection.input);
+    addSubModule(dut);
+    addSubModule(ddr);
+    for (final m in [dut, ddr]) {
+      m.input('clk').srcConnection! <= input('clk');
+      m.input('reset').srcConnection! <= input('reset');
+    }
+    ddr.input('ddr_clk').srcConnection! <= input('ddr_clk');
+    ddr.input('ddr_reset').srcConnection! <= input('reset');
+    connectInterfaces(dut.interface('dma'), ddr.interface('bus'));
+    pullUpInterface(dut.interface('bus'), newIntfName: 'bus');
+    for (final p in [...dut.inputs.keys, ...dut.outputs.keys]) {
+      if (p == 'clk' || p == 'reset') continue;
+      if (p.startsWith('bus_') || p.startsWith('dma_')) continue;
+      pullUpPort(dut.port(p), newPortName: p);
+    }
+  }
+}
+
 /// Watches the ADMA master waist and records what crosses it.
 class AdmaProbe {
   final List<Burst> writes = [];
@@ -171,6 +201,9 @@ class AdmaBench {
   /// DAT lines on the controller and the card model, 4 or 8.
   final int busWidth;
   final int errBase;
+
+  /// A fast sim DDR3 in place of the memory slave, or null.
+  final HarborDdr3? ddr;
   late final HarborSdioController sdio;
   late final BridgeModule top;
   late final Sim sim;
@@ -194,6 +227,7 @@ class AdmaBench {
     this.errBase = admaErrBase,
     this.onFabric = false,
     this.crossed = false,
+    this.ddr,
   });
 
   /// Runs the controller on a [HarborSoC] whose `dma` channel reaches only a
@@ -238,6 +272,7 @@ class AdmaBench {
       dataWidth: dataWidth,
       outstanding: dmaOutstanding,
     );
+    final d = ddr;
     if (onFabric) {
       final soc = HarborSoC(
         name: 'adma_soc',
@@ -300,6 +335,9 @@ class AdmaBench {
         },
       );
       top = soc;
+    } else if (d != null) {
+      top = AdmaSdioDdrTop(sdio, d);
+      top.input('ddr_clk').srcConnection! <= SimpleClockGenerator(14).clk;
     } else {
       top = AdmaSdioMemTop(sdio, kind, cfg);
     }
@@ -317,7 +355,7 @@ class AdmaBench {
       e.value.srcConnection! <=
           Logic(name: 'tb_${e.key}', width: e.value.width);
     }
-    if (!onFabric) {
+    if (!onFabric && d == null) {
       mem = WaistMemory(
         sim,
         'mem',
@@ -381,11 +419,13 @@ class AdmaBench {
   }
 
   int read32(int addr) {
+    if (ddr != null) return ddr!.simDevice!.read(addr, 4);
     final lane = addr % busBytes;
     return (mem.mem.read(addr) >> (8 * lane)) & 0xFFFFFFFF;
   }
 
   void write32(int addr, int v) {
+    if (ddr != null) return ddr!.simDevice!.write(addr, v, 4);
     final lane = addr % busBytes;
     mem.mem.write(addr, v << (8 * lane), 0xF << lane);
   }
@@ -708,8 +748,8 @@ class AdmaBench {
     for (final b in [
       ...probe.writes,
       ...probe.reads,
-      ...mem.writes,
-      ...mem.reads,
+      if (ddr == null) ...mem.writes,
+      if (ddr == null) ...mem.reads,
     ]) {
       expect(
         illegalBurst(b, busBytes),

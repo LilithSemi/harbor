@@ -172,8 +172,11 @@ class Ddr3MemtestTop extends BridgeModule {
     this.ddr, {
     int bursts = 8,
     int stride = 0x1170,
+    int base = 0,
     super.name = 'top',
-  }) : super('Ddr3MemtestTop_${ddr.definitionName}_b${bursts}_s$stride') {
+  }) : super(
+         'Ddr3MemtestTop_${ddr.definitionName}_b${bursts}_s${stride}_o$base',
+       ) {
     createPort('clk', PortDirection.input);
     createPort('reset', PortDirection.input);
     createPort('start', PortDirection.input);
@@ -183,6 +186,7 @@ class Ddr3MemtestTop extends BridgeModule {
         ddr.protocol,
         bursts: bursts,
         stride: stride,
+        base: base,
         addressWidth: ddr.busAddressWidth,
         dataWidth: ddr.busDataWidth,
         idWidth: ddr.idWidth,
@@ -231,9 +235,11 @@ class Ddr3TopRun {
     int ddrPeriod = 14,
     int maxTime = 1 << 50,
     Map<String, int> drive = const {},
+    Logic? fabricClock,
+    Logic? ddrClock,
   }) async {
-    final fabricClk = SimpleClockGenerator(fabricPeriod).clk;
-    final ddrClk = SimpleClockGenerator(ddrPeriod).clk;
+    final fabricClk = fabricClock ?? SimpleClockGenerator(fabricPeriod).clk;
+    final ddrClk = ddrClock ?? SimpleClockGenerator(ddrPeriod).clk;
     for (final input in top.inputs.values) {
       if (input.name != 'clk' && input.name != 'ddr_clk') {
         input.srcConnection!.put(drive[input.name] ?? 0);
@@ -269,6 +275,15 @@ class Ddr3TopRun {
   Future<bool> waitFabric(bool Function() done, {int limit = 200000}) async {
     for (var i = 0; i < limit; i++) {
       await fabricClk.nextNegedge;
+      if (done()) return true;
+    }
+    return false;
+  }
+
+  /// Waits on the controller clock until [done], at most [limit] cycles.
+  Future<bool> waitDdr(bool Function() done, {int limit = 200000}) async {
+    for (var i = 0; i < limit; i++) {
+      await ddrClk.nextNegedge;
       if (done()) return true;
     }
     return false;
