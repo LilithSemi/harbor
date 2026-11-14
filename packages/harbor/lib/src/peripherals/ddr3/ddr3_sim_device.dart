@@ -229,20 +229,26 @@ class Ddr3SimDevice extends Module with SystemVerilog {
           config.colWidth) |
       col;
 
-  /// [bytes] bytes at byte address [addr] of the device, little endian. The
-  /// bytes must stay inside one beat.
+  /// [bytes] bytes at byte address [addr] of the device, little endian.
   int read(int addr, int bytes) {
-    final (key, shift) = _byteKey(addr);
-    final v = (_words[key] ?? BigInt.zero) >> shift;
-    return (v & ((BigInt.one << (8 * bytes)) - BigInt.one)).toInt();
+    var out = 0;
+    for (var i = 0; i < bytes; i++) {
+      final (key, shift) = _byteKey(addr + i);
+      final b = ((_words[key] ?? BigInt.zero) >> shift) & BigInt.from(0xff);
+      out |= b.toInt() << (8 * i);
+    }
+    return out;
   }
 
   /// Writes [bytes] bytes of [value] at byte address [addr].
   void write(int addr, int value, int bytes) {
-    final (key, shift) = _byteKey(addr);
-    final m = ((BigInt.one << (8 * bytes)) - BigInt.one) << shift;
-    final v = _words[key] ?? BigInt.zero;
-    _words[key] = (v & ~m) | ((BigInt.from(value) << shift) & m);
+    for (var i = 0; i < bytes; i++) {
+      final (key, shift) = _byteKey(addr + i);
+      final m = BigInt.from(0xff) << shift;
+      final v = _words[key] ?? BigInt.zero;
+      final b = BigInt.from((value >> (8 * i)) & 0xff) << shift;
+      _words[key] = (v & ~m) | b;
+    }
   }
 
   (int, int) _byteKey(int addr) {
