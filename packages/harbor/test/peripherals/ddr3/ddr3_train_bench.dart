@@ -119,11 +119,13 @@ Ddr3CoreSetup ax7203PhySetup(
 
 /// Training for [Ddr3PhyEcp5]: one sweep step is [Ddr3PhyEcp5Config.dqStep]
 /// DELAYF steps, and a delay request may wait for a long DELAYF move.
-Ddr3TrainConfig ecp5Train(Ddr3PhyEcp5Config p) => Ddr3TrainConfig(
-  taps: p.readTaps,
-  tapPs: p.stepPs,
-  dlyTimeout: Ddr3PhyEcp5.dlyAckMax(p) + 8,
-);
+Ddr3TrainConfig ecp5Train(Ddr3PhyEcp5Config p, {int maxAttempts = 2}) =>
+    Ddr3TrainConfig(
+      taps: p.readTaps,
+      tapPs: p.stepPs,
+      dlyTimeout: Ddr3PhyEcp5.dlyAckMax(p) + 8,
+      maxAttempts: maxAttempts,
+    );
 
 /// OrangeCrab on the ECP5 PHY stand-in.
 Ddr3CoreSetup orangeCrabPhySetup(
@@ -133,11 +135,12 @@ Ddr3CoreSetup orangeCrabPhySetup(
   Ddr3PadParams pads = const Ddr3PadParams(),
   double? rtTck,
   int initReadyTimeout = 1 << 24,
+  Ddr3TrainConfig? train,
 }) => Ddr3CoreSetup(
   name,
   config: const HarborDdrConfig.orangeCrab(),
   initReadyTimeout: initReadyTimeout,
-  train: ecp5Train(phy),
+  train: train ?? ecp5Train(phy),
   pads: pads,
   ecp5: phy,
   ecp5Fault: fault,

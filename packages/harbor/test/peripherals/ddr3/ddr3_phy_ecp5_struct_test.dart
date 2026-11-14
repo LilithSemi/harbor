@@ -61,6 +61,13 @@ void main() {
     expect(count(sv, 'ODDRX1F'), cmd);
     expect(count(sv, 'OSHX2A'), 1);
     expect(count(sv, 'BB'), dq + lanes);
+    // CK and CS# leave through DELAYG in DQS_CMD_CLK mode (TN-02035
+    // Figure 6.10).
+    final dg = params(sv, 'DELAYG');
+    expect(dg.length, 2);
+    for (final s in dg) {
+      expect(s, contains('.DEL_MODE("DQS_CMD_CLK")'));
+    }
     for (final s in params(sv, 'DELAYF')) {
       expect(s, contains('.DEL_MODE("USER_DEFINED")'));
       expect(s, contains('.DEL_VALUE(0)'));
@@ -130,8 +137,27 @@ void main() {
           rdWrGap: c.rdWrGap,
           wrRdGap: c.wrRdGap,
         );
-    expect(() => phy(with8(base, ratio: 8)), throwsArgumentError);
-    expect(() => phy(with8(base, ranks: 2)), throwsArgumentError);
+    Matcher says(String m) => throwsA(
+      isA<ArgumentError>().having(
+        (e) => '${e.message}',
+        'message',
+        contains(m),
+      ),
+    );
+    expect(() => phy(with8(base, ratio: 8)), says('this PHY is 4:1 only'));
+    expect(() => phy(with8(base, ranks: 2)), says('drives one rank'));
+    // A build with primitives needs the PLL lock.
+    expect(
+      () => Ddr3PhyEcp5(
+        Logic(),
+        Logic(),
+        dfi: Ddr3Dfi(base),
+        config: p,
+        clocks: Ddr3PhyEcp5Clocks(ck: Logic(), ckMhz: 400, ctrlMhz: 100),
+        pads: Ddr3Ecp5Pads(dq: LogicNet(width: 16), dqs: LogicNet(width: 2)),
+      ),
+      says('PLL lock'),
+    );
     expect(
       () => phy(Ddr3PhyEcp5.dfiFor(ddr, p, writeLeveling: true)),
       throwsA(

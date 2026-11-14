@@ -37,8 +37,19 @@ class Ddr3PhyEcp5Config {
   /// DELAYF steps per delay value on the seam.
   final int dqStep;
 
-  /// Controller cycles to wait for the PLL lock and for the DDRDLLA lock.
-  final int lockTimeout;
+  /// Controller cycles to wait for the PLL lock. Null waits tLOCK, 15 ms
+  /// (FPGA-DS-02012 sysCLOCK PLL timing), at CK / 4.
+  final int? pllLockTimeout;
+
+  /// Controller cycles to wait for the DDRDLLA lock. TN-02035 and
+  /// FPGA-DS-02012 give no DDRDLLA lock time, so this is a stated value.
+  final int dllLockTimeout;
+
+  /// Slots that the DQ, DM and DQS output cells take past the command
+  /// cells. The PHY sends the write path that much earlier. It is the
+  /// hardware knob for a cell latency that differs from this PHY's
+  /// assumption, from -1 to 3.
+  final int dqCellSlots;
 
   /// Controller cycles between DDRDLLA code updates, 0 for none. Each
   /// update asks for the bus with `dfi_phyupd_req`.
@@ -60,16 +71,25 @@ class Ddr3PhyEcp5Config {
     required this.tCkPs,
     this.maxRoundTripPs = 2500,
     this.dqStep = 2,
-    this.lockTimeout = 4096,
+    this.pllLockTimeout,
+    this.dllLockTimeout = 4096,
+    this.dqCellSlots = 0,
     this.updateCycles = 0,
     this.readSlack = 8,
     this.eclkBridge = false,
     this.dmRemapping,
   });
 
-  /// OrangeCrab: 400 MHz, DQ lanes in banks 6 and 7, crossed DM pads.
+  /// OrangeCrab: 400 MHz, DQ lanes in banks 6 and 7, crossed DM pads, and
+  /// a DDRDLLA code update every 65536 cycles (0.66 ms). TN-02035 gives no
+  /// update rate, so that is a stated value.
   const Ddr3PhyEcp5Config.orangeCrab()
-    : this(tCkPs: 2500, eclkBridge: true, dmRemapping: const [1, 0]);
+    : this(
+        tCkPs: 2500,
+        eclkBridge: true,
+        dmRemapping: const [1, 0],
+        updateCycles: 65536,
+      );
 
   /// READ and READCLKSEL values: 8 quarter tCK steps per SCLK.
   static const int gateTaps = 32;
@@ -84,11 +104,16 @@ class Ddr3PhyEcp5Config {
   /// Read delay values on the seam, from 0.
   int get readTaps => delayfSteps ~/ dqStep;
 
+  /// PLL lock wait in controller cycles.
+  int get pllCycles =>
+      pllLockTimeout ?? (15000000000 + 4 * tCkPs - 1) ~/ (4 * tCkPs);
+
   /// [maxRoundTripPs] in whole tCK, rounded up.
   int get rtMaxSlots => (maxRoundTripPs + tCkPs - 1) ~/ tCkPs;
 
   String get tag =>
-      't${tCkPs}_m${maxRoundTripPs}_q${dqStep}_l${lockTimeout}'
+      't${tCkPs}_m${maxRoundTripPs}_q${dqStep}_l${pllCycles}_${dllLockTimeout}'
+      '_c$dqCellSlots'
       '_u${updateCycles}_k${readSlack}_b${eclkBridge ? 1 : 0}'
       '${dmRemapping == null ? '' : '_dm${dmRemapping!.join()}'}';
 
@@ -113,7 +138,15 @@ class Ddr3PhyEcp5Config {
         'the gate reaches $gateTaps quarter tCK, the round trip needs $need',
       );
     }
-    if (lockTimeout < 64) throw ArgumentError.value(lockTimeout, 'lockTimeout');
+    if (pllCycles < 64) {
+      throw ArgumentError.value(pllLockTimeout, 'pllLockTimeout');
+    }
+    if (dllLockTimeout < 64) {
+      throw ArgumentError.value(dllLockTimeout, 'dllLockTimeout');
+    }
+    if (dqCellSlots < -1 || dqCellSlots > 3) {
+      throw ArgumentError.value(dqCellSlots, 'dqCellSlots', 'not -1 to 3');
+    }
     if (updateCycles != 0 && updateCycles < 256) {
       throw ArgumentError.value(updateCycles, 'updateCycles', 'not 0 or 256+');
     }
@@ -166,18 +199,20 @@ class Ddr3Ecp5Pads {
 ///
 /// Clocks: CK from the PLL goes through ECLKSYNCB to ECLK, CLKDIVF divides
 /// it by 2 to SCLK, and DDRDLLA on ECLK gives the 90 degree code to each
-/// DQSBUFM. The controller clock is CK / 4 from the same PLL. A gearbox in
-/// the SCLK domain splits each controller word into two SCLK words and
-/// joins two SCLK words of read data into one. It works for both phases of
-/// SCLK to the controller clock, so a path between them has one tCK.
+/// DQSBUFM. The controller clock is CK / 4 from the same PLL, with an
+/// unknown edge offset to SCLK. [Ddr3Ecp5Gearbox] moves words between them
+/// with no one cycle path.
 ///
-/// Pins (TN-02035 Table 8.17): CK on ODDRX2F, CS# on OSHX2A, the other
-/// command pins and RESET# on ODDRX1F, DQ and DM on ODDRX2DQA on DQSW270,
-/// DQ tristate on TSHX2DQA, DQS on ODDRX2DQSB on DQSW with TSHX2DQSA, and
-/// reads through DELAYF into IDDRX2DQA on DQSR90. The PHY assumes that each
-/// output cell and the gearbox put a controller word on the pins
-/// [outSlots] slots after the word, and that a read group shows on
-/// IDDRX2DQA [iddrSlots] slots after its last DQS edge.
+/// Pins (TN-02035 Table 8.17, Figure 6.10): CK on ODDRX2F and CS# on OSHX2A,
+/// each through DELAYG with DEL_MODE DQS_CMD_CLK, the other command pins and
+/// RESET# on ODDRX1F, DQ and DM on ODDRX2DQA on DQSW270, DQ tristate on
+/// TSHX2DQA, DQS on ODDRX2DQSB on DQSW with TSHX2DQSA, and reads through
+/// DELAYF into IDDRX2DQA on DQSR90. The PHY assumes that the gearbox and an
+/// output cell put a controller word on the pins [outSlots] slots after the
+/// word, that a read group shows on IDDRX2DQA [iddrSlots] slots after its
+/// last DQS edge, and on the controller side [inSlots] later.
+/// [Ddr3PhyEcp5Config.dqCellSlots] moves the write path for DQ cells that
+/// are slower than the command cells.
 ///
 /// Delays:
 /// - `readGate`: g = 8 c + f. READ0 and READ1 of the lane rise 2 c slots
@@ -190,32 +225,57 @@ class Ddr3Ecp5Pads {
 /// - `writeLat`: whole tCK on the lane, from -1 to 1.
 /// - `writeDqs` and `writeDq`: no delay, the PHY acks and does nothing.
 ///
-/// The DELAYF of each DQ steps toward its value with one MOVE pulse in 2
-/// cycles, so `dfi_dly_ack` comes up to [dlyAckMax] cycles after the
-/// request.
+/// A read delay request moves the DELAYFs of its lane from the old values
+/// to the new ones together, one MOVE pulse in 2 cycles, so `dfi_dly_ack`
+/// comes up to [dlyAckMax] cycles after the request.
 ///
 /// Reads: DATAVALID marks each group of 4 beats out of IDDRX2DQA (TN-02035
 /// 6.2.3). Each lane puts its valid groups into a buffer, and the PHY gives
 /// them to the seam [readLatencySlots] after `dfi_rddata_en`. When no read
-/// is in flight the buffer drops what it holds. `dfi_rdlvl_resp` is
-/// BURSTDET of the lane when the lane had the data of the read.
+/// is in flight the buffer drops what it holds. A read with no data while
+/// `dfi_rdlvl_gate_en` was low sets `phy_rd_underflow`. `dfi_rdlvl_resp`
+/// is BURSTDET of the lane when the lane had the data of the read. BURSTDET
+/// holds until the next READ (TN-02035 6.2.4), so the response is good for
+/// one read at a time, as gate training sends them.
 ///
 /// Write data of a lane is delayed by `wrdataLead + writeLat` slots. DQ
 /// drives for the slots of the burst, DQS from one slot before to one slot
 /// after.
 ///
-/// Init (the steps of MEM_SYNC, TN-02035 9.1.3): DDRDLLA reset until the
-/// PLL locks, then wait for the DDRDLLA lock, FREEZE, stop ECLK, release
-/// the reset of CLKDIVF, the DQSBUFMs and the I/O cells, start ECLK, thaw,
-/// and one code update with PAUSE. With no lock in
-/// [Ddr3PhyEcp5Config.lockTimeout] cycles `phy_init_err` is 1 (PLL) or 2
-/// (DDRDLLA) and init never completes. `phy_dll_lost` is set when the
-/// DDRDLLA lock falls after init.
+/// Init, step by step:
+/// 1. DDRDLLA RST and the I/O reset high until the PLL locks: its output is
+///    valid after tLOCK (FPGA-DS-02012 PLL timing, note 2).
+/// 2. DDRDLLA RST low, wait for LOCK, which marks a valid code (TN-02035
+///    Table 8.5).
+/// 3. FREEZE high. It turns off the DLL clock with no glitch (FPGA-DS-02012
+///    Table 2.5). No document gives this step its place: the PHY keeps it
+///    so the DLL does not see ECLK stop in the next step, as DDRDLLA runs
+///    on ECLK (TN-02035 6.2.2).
+/// 4. STOP high. ECLKO stops after the fourth falling ECLKI edge
+///    (FPGA-TN-02200 15.1).
+/// 5. Release the reset of CLKDIVF, the DQSBUFMs and the I/O cells with
+///    ECLK stopped, so they start on one edge: TN-02035 5.3, 5.6 and 5.9
+///    call for start-up logic that tolerates the skew between STOP and that
+///    reset, and CLKDIVF RST forces its output low (FPGA-TN-02200 Table
+///    13.1).
+/// 6. STOP low. ECLKO starts on the fourth rising ECLKI edge
+///    (FPGA-TN-02200 15.1).
+/// 7. FREEZE low (FPGA-DS-02012 Table 2.5).
+/// 8. A code update: PAUSE high, then UDDCNTLN low and high, then PAUSE low,
+///    each 2 cycles or more apart, as PAUSE must cover a UDDCNTLN change by
+///    4 tCK (TN-02035 6.2.4) and UDDCNTLN low updates the code
+///    (FPGA-DS-02012 Table 2.5).
+/// Each step lasts 16 cycles. With no PLL lock in
+/// [Ddr3PhyEcp5Config.pllCycles] cycles `phy_init_err` is 1, with no
+/// DDRDLLA lock in [Ddr3PhyEcp5Config.dllLockTimeout] cycles it is 2, and
+/// init never completes. `phy_pll_lost` and `phy_dll_lost` are set when a
+/// lock falls after init.
 ///
 /// Updates: with [Ddr3PhyEcp5Config.updateCycles] the PHY asks for the bus
 /// with `dfi_phyupd_req` and, after the ack, loads a new DDRDLLA code with
-/// UDDCNTLN low inside a PAUSE window. With no ack in `tPhyupdResp` cycles
-/// it drops the request and sets `phy_upd_timeout`. The PHY never acks
+/// UDDCNTLN low inside a PAUSE window, as UDDCNTLN must not be low during a
+/// read or write (TN-02035 Table 8.5). Every wait has a bound, and a wait
+/// that ends on its bound sets `phy_upd_timeout`. The PHY never acks
 /// `dfi_ctrlupd_req`.
 ///
 /// With [standIn] the primitives and the gearbox are left out: their
@@ -229,17 +289,22 @@ class Ddr3PhyEcp5 extends Module {
   /// Slots from the seam to the controller word of the command pins.
   static const int cmdSlots = 12;
 
-  /// Slots from `dfi_rddata_en` to the READ word of the lane at gate 0.
-  static const int readBaseSlots = 4;
+  /// Assumed slots from a controller word to the pins: 12 through the
+  /// gearbox and 2 through an output cell. For READ to the DQSBUFM too.
+  static const int outSlots = 14;
 
-  /// Assumed slots from a controller word to the pins, through the gearbox
-  /// and an output cell, and for READ to the DQSBUFM.
-  static const int outSlots = 4;
+  /// Slots the gearbox start may add to [outSlots].
+  static const int outSpread = 2;
 
   /// Assumed slots from the last DQS edge of a group to its IDDRX2DQA word.
   static const int iddrSlots = 4;
 
-  /// Groups of 4 beats in the read buffer of a lane.
+  /// Slots from an IDDRX2DQA word to the controller side of the gearbox.
+  static const int inSlots = 16;
+
+  /// Groups of 4 beats in the read buffer of a lane. A lane holds at most
+  /// (tphyRdlat less the earliest group arrival) / 2 + 2 groups, 14 for the
+  /// OrangeCrab build.
   static const int fifoGroups = 16;
 
   /// Read data latency in slots.
@@ -247,11 +312,12 @@ class Ddr3PhyEcp5 extends Module {
     final n =
         cmdSlots +
         outSlots +
-        1 +
+        outSpread +
         p.rtMaxSlots +
         4 +
         iddrSlots +
         2 +
+        inSlots +
         4 +
         4 +
         p.readSlack;
@@ -314,6 +380,9 @@ class Ddr3PhyEcp5 extends Module {
     _check(c);
     if (!standIn && (clocks == null || pads == null)) {
       throw ArgumentError('a PHY with primitives needs clocks and pads');
+    }
+    if (!standIn && clocks!.locked == null) {
+      throw ArgumentError('a PHY with primitives needs the PLL lock');
     }
     if (clocks != null) {
       final ckPs = 1e6 / clocks.ckMhz;
@@ -456,18 +525,20 @@ class Ddr3PhyEcp5 extends Module {
       ];
     }
 
-    // Init sequence.
+    // Init sequence, the steps of the class doc.
     const sPll = 0, sDll = 1, sFreeze = 2, sStop = 3, sRelease = 4;
     const sStart = 5, sThaw = 6, sPause = 7, sUpd = 8, sHold = 9;
     const sReady = 10, sFail = 11;
-    final pllLocked = clocks?.locked == null
-        ? Const(1)
-        : reg(reg(clocks!.locked!, 'pll_lock_s1'), 'pll_lock_s2');
+    final pllLockIn = Logic(name: 'pll_lock_in');
+    final pllLock = reg(reg(pllLockIn, 'pll_lock_s1'), 'pll_lock_s2');
     final dllLockIn = Logic(name: 'dll_lock_in');
     final dllLock = reg(reg(dllLockIn, 'dll_lock_s1'), 'dll_lock_s2');
     final ist = Logic(name: 'init_st', width: 4);
     final icnt = Logic(name: 'init_cnt', width: 4);
-    final itime = Logic(name: 'init_time', width: _bits(p.lockTimeout + 1));
+    final tMax = p.pllCycles > p.dllLockTimeout
+        ? p.pllCycles
+        : p.dllLockTimeout;
+    final itime = Logic(name: 'init_time', width: _bits(tMax + 1));
     final ierr = Logic(name: 'init_err', width: 2);
     final steps = [sFreeze, sStop, sRelease, sStart, sThaw, sPause, sUpd];
     Sequential(clk, reset: reset, [
@@ -475,7 +546,7 @@ class Ddr3PhyEcp5 extends Module {
         Iff(ist.eq(sPll), [
           itime < itime + 1,
           If(
-            pllLocked,
+            pllLock,
             then: [
               icnt < icnt + 1,
               If(icnt.eq(15), then: [ist < sDll, icnt < 0, itime < 0]),
@@ -483,7 +554,7 @@ class Ddr3PhyEcp5 extends Module {
             orElse: [icnt < 0],
           ),
           If(
-            itime.eq(p.lockTimeout) & ~(pllLocked & icnt.eq(15)),
+            itime.eq(p.pllCycles) & ~(pllLock & icnt.eq(15)),
             then: [ist < sFail, ierr < 1],
           ),
         ]),
@@ -491,7 +562,7 @@ class Ddr3PhyEcp5 extends Module {
           itime < itime + 1,
           If.block([
             Iff(dllLock, [ist < sFreeze, icnt < 0]),
-            ElseIf(itime.eq(p.lockTimeout), [ist < sFail, ierr < 2]),
+            ElseIf(itime.eq(p.dllLockTimeout), [ist < sFail, ierr < 2]),
           ]),
         ]),
         ElseIf(
@@ -513,8 +584,10 @@ class Ddr3PhyEcp5 extends Module {
     final initPause = inSt(sPause, sHold).named('init_pause');
     final ready = ist.eq(sReady).named('phy_ready');
     final dllLost = Logic(name: 'dll_lost');
+    final pllLost = Logic(name: 'pll_lost');
     Sequential(clk, reset: reset, [
       If(ready & ~dllLock, then: [dllLost < 1]),
+      If(ready & ~pllLock, then: [pllLost < 1]),
     ]);
     d.initComplete <= reg(ready & d.initStart, 'init_done');
 
@@ -603,46 +676,64 @@ class Ddr3PhyEcp5 extends Module {
       );
     });
 
-    // DELAYF of each DQ: one MOVE pulse in 2 cycles toward its value.
-    final mvPh = Logic(name: 'dlyf_phase');
-    Sequential(clk, reset: reset, [mvPh < ~mvPh]);
-    final dfCnt = <Logic>[];
-    final dfMove = <Logic>[];
-    final dfDir = <Logic>[];
-    for (var l = 0; l < lanes; l++) {
-      for (var b = 0; b < 8; b++) {
-        final i = l * 8 + b;
-        final dqs = rdDqs[l];
-        final dq = rdDq[i];
-        final diff = mux<Logic>(dq.gt(dqs), k(0, rw), dqs - dq).zeroExtend(7);
-        final tgt = (p.dqStep == 1 ? diff : diff << (p.dqStep >> 1)).named(
-          'dlyf_tgt_$i',
-        );
-        final cnt = Logic(name: 'dlyf_cnt_$i', width: 7);
-        final mv = Logic(name: 'dlyf_move_$i');
-        final dir = Logic(name: 'dlyf_dir_$i');
-        Sequential(clk, reset: reset, [
-          If(
-            ddrReset,
-            then: [cnt < 0, mv < 0, dir < 0],
-            orElse: [
-              If(
-                ~mvPh,
-                then: [mv < cnt.neq(tgt), dir < tgt.lt(cnt)],
-                orElse: [
-                  mv < 0,
-                  If(mv, then: [cnt < mux<Logic>(dir, cnt - 1, cnt + 1)]),
-                ],
-              ),
-            ],
-          ),
-        ]);
-        dfCnt.add(cnt.eq(tgt));
-        dfMove.add(mv);
-        dfDir.add(dir);
-      }
+    // Read delays: a request keeps the old DELAYF values of its lane, then
+    // the 8 DELAYFs of the lane step together to the new ones, one MOVE
+    // pulse in 2 cycles.
+    final dLane = Logic(name: 'dly_lane_q', width: c.laneWidth);
+    final laneSel = mux<Logic>(dSt.eq(0), d.dlyLane, dLane).named('dly_lane');
+    final selDqs = ddr3Pick(rdDqs, laneSel).named('dlyf_dqs');
+    final tgt = <Logic>[];
+    for (var b = 0; b < 8; b++) {
+      final dq = ddr3Pick([
+        for (var l = 0; l < lanes; l++) rdDq[l * 8 + b],
+      ], laneSel);
+      final diff = mux<Logic>(
+        dq.gt(selDqs),
+        k(0, rw),
+        selDqs - dq,
+      ).zeroExtend(7);
+      tgt.add(
+        (p.dqStep == 1 ? diff : diff << (p.dqStep >> 1)).named('dlyf_tgt_$b'),
+      );
     }
-    final converged = andAll(dfCnt).named('dlyf_done');
+    final old = [
+      for (var b = 0; b < 8; b++) Logic(name: 'dlyf_old_$b', width: 7),
+    ];
+    final dir = [
+      for (var b = 0; b < 8; b++) tgt[b].lt(old[b]).named('dlyf_dir_$b'),
+    ];
+    final delta = [
+      for (var b = 0; b < 8; b++)
+        mux<Logic>(dir[b], old[b] - tgt[b], tgt[b] - old[b]).named('dlyf_n_$b'),
+    ];
+    final step = Logic(name: 'dlyf_step', width: 7);
+    final sp = Logic(name: 'dlyf_phase');
+    final mv = Logic(name: 'dlyf_move', width: 8);
+    final stepOn = Logic(name: 'dlyf_on');
+    final moveDone = andAll([
+      for (var b = 0; b < 8; b++) step.gte(delta[b]),
+    ]).named('dlyf_done');
+    Sequential(clk, reset: reset, [
+      If.block([
+        Iff(take, [
+          dLane < d.dlyLane,
+          for (var b = 0; b < 8; b++) old[b] < tgt[b],
+          step < 0,
+          sp < 0,
+          mv < 0,
+        ]),
+        ElseIf(stepOn & ~sp, [
+          mv < [for (var b = 0; b < 8; b++) step.lt(delta[b])].rconcat(),
+          sp < 1,
+        ]),
+        ElseIf(stepOn & sp, [mv < 0, sp < 0, step < step + 1]),
+      ]),
+    ]);
+    final dfMove = [
+      for (var l = 0; l < lanes; l++)
+        for (var b = 0; b < 8; b++) mv[b] & dLane.eq(l),
+    ];
+    final dfDir = [for (var l = 0; l < lanes; l++) ...dir];
     final dfLoadn = reg(~ddrReset, 'dlyf_loadn');
 
     final gateApply = Logic(name: 'gate_apply');
@@ -662,7 +753,7 @@ class Ddr3PhyEcp5 extends Module {
               If(dCnt.eq(5), then: [dSt < 2]),
             ]),
             ElseIf(dRd, [
-              If(dCnt.gte(1) & (converged | ddrReset), then: [dSt < 2]),
+              If(dCnt.gte(1) & (moveDone & ~sp | ddrReset), then: [dSt < 2]),
             ]),
             Else([dSt < 2]),
           ]),
@@ -674,6 +765,7 @@ class Ddr3PhyEcp5 extends Module {
       ]),
     ]);
     gateApply <= dSt.eq(1) & dGate & dCnt.eq(2);
+    stepOn <= dSt.eq(1) & dRd & ~ddrReset;
     final dlyPause = fault == Ddr3PhyEcp5Fault.noPause
         ? Const(0)
         : (dSt.eq(1) & dGate).named('dly_pause');
@@ -712,6 +804,7 @@ class Ddr3PhyEcp5 extends Module {
         p.updateCycles,
         c.tPhyupdResp + 16,
         c.tUpdMax + 4,
+        dlyAckMax(p) + 9,
       ].reduce((a, b) => a > b ? a : b);
       final ust = Logic(name: 'upd_st', width: 3);
       final ut = Logic(name: 'upd_time', width: _bits(top + 1));
@@ -735,7 +828,11 @@ class Ddr3PhyEcp5 extends Module {
             ]),
           ]),
           ElseIf(ust.eq(2), [
-            If(dlyIdle, then: [ust < 3, ut < 0]),
+            ut < ut + 1,
+            If.block([
+              Iff(dlyIdle, [ust < 3, ut < 0]),
+              ElseIf(ut.eq(dlyAckMax(p) + 8), [ust < 6, ut < 0, uto < 1]),
+            ]),
           ]),
           ElseIf(ust.lt(6), [
             ut < ut + 1,
@@ -762,7 +859,7 @@ class Ddr3PhyEcp5 extends Module {
     final uddcntln = reg(~(ist.eq(sUpd) | updUdd), 'uddcntln_q', init: 1);
 
     // Write side: three words of history, out slot k is stream slot
-    // 4 + k - s, s = 1 + writeLat from 0 to 2.
+    // 4 + o + k - s, s = 1 + writeLat from 0 to 2, o = dqCellSlots.
     final shiftQ = <Logic>[];
     for (var l = 0; l < lanes; l++) {
       final sum = (k(1, 4) + wrLat[l].signExtend(4)).named('wr_shift_sum_$l');
@@ -790,13 +887,18 @@ class Ddr3PhyEcp5 extends Module {
 
     Logic pick3(Logic s, List<Logic> v) =>
         mux<Logic>(s.eq(0), v[0], mux<Logic>(s.eq(1), v[1], v[2]));
+    // dqCellSlots o moves the window o slots on: base slot 4 + o.
+    final base = 4 + p.dqCellSlots;
     Logic winSlots(Logic stream, Logic s, int per) => pick3(s, [
       for (var sh = 0; sh < 3; sh++)
-        stream.getRange((4 - sh) * per, (8 - sh) * per),
+        stream.getRange((base - sh) * per, (base + 4 - sh) * per),
     ]);
     Logic winBeats(Logic stream, Logic s, int per) => pick3(s, [
       for (var sh = 0; sh < 3; sh++)
-        stream.getRange((8 - 2 * sh) * per, (16 - 2 * sh) * per),
+        stream.getRange(
+          (2 * base - 2 * sh) * per,
+          (2 * base + 8 - 2 * sh) * per,
+        ),
     ]);
 
     final dqD = <Logic>[];
@@ -862,6 +964,11 @@ class Ddr3PhyEcp5 extends Module {
       enLine.add(reg(enLine.last, 'rd_en_d$i'));
     }
     final popEn = enLine.last;
+    // Reads sent with gate training on may find no data.
+    final gateLine = <Logic>[d.rdlvlGateEn];
+    for (var i = 1; i < lat; i++) {
+      gateLine.add(reg(gateLine.last, 'rd_gate_d$i'));
+    }
     final inflight = orAll([for (final e in enLine) e.or()]).named('rd_busy');
     final qDq = Logic(name: 'q_dq', width: dw * 8);
     final qDv = Logic(name: 'q_dv', width: lanes * 2);
@@ -877,6 +984,7 @@ class Ddr3PhyEcp5 extends Module {
     final npop = idx[4];
     final outPairs = List.generate(4, (_) => <Logic>[]);
     final laneOk = <Logic>[];
+    final under = Logic(name: 'rd_underflow');
     final errs = <Logic>[];
     for (var l = 0; l < lanes; l++) {
       // Group g of the lane: beat j in bits 8 j to 8 j + 7.
@@ -943,6 +1051,9 @@ class Ddr3PhyEcp5 extends Module {
       }
       laneOk.add(ok);
     }
+    Sequential(clk, reset: reset, [
+      If(~andAll(laneOk) & ~gateLine.last, then: [under < 1]),
+    ]);
     fifoErr <= orAll(errs);
     final rdOut = [
       for (var q = 0; q < 4; q++)
@@ -964,6 +1075,8 @@ class Ddr3PhyEcp5 extends Module {
     addOutput('phy_init_err', width: 2) <= ierr;
     addOutput('phy_dll_lock') <= dllLock;
     addOutput('phy_dll_lost') <= dllLost;
+    addOutput('phy_pll_lost') <= pllLost;
+    addOutput('phy_rd_underflow') <= under;
     addOutput('phy_upd_timeout') <= updTimeout;
     addOutput('phy_rd_fifo_err') <= fifoErr;
 
@@ -989,6 +1102,7 @@ class Ddr3PhyEcp5 extends Module {
       qDv: qDv,
       burst: burstIn,
       dllLock: dllLockIn,
+      pllLock: pllLockIn,
     );
     if (standIn) {
       _standInPorts(w);
@@ -1033,6 +1147,7 @@ class Ddr3PhyEcp5 extends Module {
         addInput('sim_rd_dv', Logic(width: c.lanes * 2), width: c.lanes * 2);
     w.burst <= addInput('sim_burstdet', Logic(width: c.lanes), width: c.lanes);
     w.dllLock <= addInput('sim_dll_lock', Logic());
+    w.pllLock <= addInput('sim_pll_locked', Logic());
   }
 
   void _primitives(
@@ -1075,6 +1190,7 @@ class Ddr3PhyEcp5 extends Module {
       name: 'ddrdll',
     );
     w.dllLock <= dll.lock;
+    w.pllLock <= clocks.locked!;
     final rst = w.ddrReset;
 
     // Controller words to the gearbox: the first half of each word goes out
@@ -1133,7 +1249,11 @@ class Ddr3PhyEcp5 extends Module {
       rst: rst,
       name: 'ck_oddr',
     ).q;
-    addOutput('ddr3_ck') <= ckQ;
+    // CK and CS# go out through DELAYG in DQS_CMD_CLK mode (TN-02035
+    // Figure 6.10, Table 8.4).
+    Logic cmdDelay(Logic a, String n) =>
+        Ecp5Delayg(a: a, delMode: 'DQS_CMD_CLK', name: n).z;
+    addOutput('ddr3_ck') <= cmdDelay(ckQ, 'ck_delayg');
 
     for (final e in w.cmdWords.entries) {
       final outs = <Logic>[];
@@ -1141,14 +1261,17 @@ class Ddr3PhyEcp5 extends Module {
         final s = out('${e.key}_$i');
         outs.add(
           e.key == 'cs_n'
-              ? Ecp5Oshx2a(
-                  d0: s[0],
-                  d1: s[1],
-                  sclk: sclk,
-                  eclk: eclk,
-                  rst: rst,
-                  name: 'cs_n_oshx2a_$i',
-                ).q
+              ? cmdDelay(
+                  Ecp5Oshx2a(
+                    d0: s[0],
+                    d1: s[1],
+                    sclk: sclk,
+                    eclk: eclk,
+                    rst: rst,
+                    name: 'cs_n_oshx2a_$i',
+                  ).q,
+                  'cs_n_delayg_$i',
+                )
               : Ecp5Oddrx1f(
                   sclk: sclk,
                   rst: rst,
@@ -1298,12 +1421,25 @@ class Ddr3PhyEcp5 extends Module {
 
 /// SCLK side of [Ddr3PhyEcp5]. A controller word of [outWide] goes out in
 /// two SCLK cycles, low half first. Two SCLK words of [inNarrow] come back
-/// as one controller word, the older low. A toggle from the controller side
-/// marks the first SCLK edge that sees a new word, so the controller edge
-/// may fall on an SCLK edge or one tCK after it.
+/// as one controller word, the older low.
+///
+/// SCLK (ECLKSYNCB and CLKDIVF) and the controller clock (PLL) have one
+/// rate ratio but an unknown edge offset, so no path goes from one clock
+/// to the other in one cycle. Each direction has 4 words of storage. The
+/// writer side sends its word count as a Gray code through two flops. The
+/// reader starts on the last word that count shows and then reads one word
+/// per controller cycle, as fast as the writer writes. So a word is read
+/// one to two controller cycles after it is written, and its entry is
+/// written again two cycles after the read. The only one cycle crossing is
+/// the Gray count into its two synchronizer flops. The `cross_s` and
+/// `cross_c` outputs show the nets that the SCLK and controller registers
+/// take from the other clock, for tests.
 class Ddr3Ecp5Gearbox extends Module {
   Logic get outNarrow => output('out_narrow');
   Logic get inWide => output('in_wide');
+
+  /// Words of storage in each direction.
+  static const int depth = 4;
 
   Ddr3Ecp5Gearbox(
     Logic clk,
@@ -1322,29 +1458,99 @@ class Ddr3Ecp5Gearbox extends Module {
     sreset = addInput('sreset', sreset);
     outWide = addInput('out_wide', outWide, width: outWide.width);
     inNarrow = addInput('in_narrow', inNarrow, width: inNarrow.width);
-    final h = outWide.width ~/ 2;
-    final tog = Logic(name: 'tog');
-    Sequential(clk, reset: reset, [tog < ~tog]);
-    final w1 = Logic(name: 'w1', width: outWide.width);
-    final t1 = Logic(name: 't1');
-    final t2 = Logic(name: 't2');
+    final cr = (reset | sreset).named('ctrl_reset');
+    final ow = outWide.width;
+    final h = ow ~/ 2;
+    final iw = inNarrow.width;
+    Logic gray(Logic b) => b ^ (b >>> 1);
+    Logic bin(Logic g) => [g[0] ^ g[1] ^ g[2], g[1] ^ g[2], g[2]].rconcat();
+
+    // Out: the controller writes, SCLK reads.
+    final ent = [
+      for (var e = 0; e < depth; e++) Logic(name: 'oe_$e', width: ow),
+    ];
+    final wp = Logic(name: 'o_wp', width: 3);
+    final wg = Logic(name: 'o_wg', width: 3);
+    Sequential(clk, reset: cr, [
+      for (var e = 0; e < depth; e++)
+        If(wp.getRange(0, 2).eq(e), then: [ent[e] < outWide]),
+      wp < wp + 1,
+      wg < gray(wp + 1),
+    ]);
+    final s1 = Logic(name: 'o_sync1', width: 3);
+    final s2 = Logic(name: 'o_sync2', width: 3);
+    final run = Logic(name: 'o_run');
+    final rp = Logic(name: 'o_rp', width: 2);
+    final half = Logic(name: 'o_half');
     final o = Logic(name: 'o', width: h);
-    final p1 = Logic(name: 'p1', width: inNarrow.width);
-    final p0 = Logic(name: 'p0', width: inNarrow.width);
+    final word = [for (var e = 0; e < depth; e++) ent[e]];
+    final cur = ddr3Pick(word, rp).named('o_cur');
+    final crossS = mux<Logic>(
+      half,
+      cur.getRange(h),
+      cur.getRange(0, h),
+    ).named('cross_s_d');
     Sequential(sclk, reset: sreset, [
-      w1 < outWide,
-      t1 < tog,
-      t2 < t1,
-      o < mux<Logic>(t1 ^ t2, w1.getRange(0, h), w1.getRange(h)),
-      p1 < inNarrow,
-      p0 < p1,
+      s1 < wg,
+      s2 < s1,
+      If.block([
+        Iff(~run & s2.neq(0), [
+          run < 1,
+          rp < (bin(s2) - 1).getRange(0, 2),
+          half < 0,
+        ]),
+        ElseIf(run, [
+          o < crossS,
+          half < ~half,
+          If(half, then: [rp < rp + 1]),
+        ]),
+      ]),
     ]);
     addOutput('out_narrow', width: h) <= o;
-    final q = Logic(name: 'q', width: 2 * inNarrow.width);
-    Sequential(clk, reset: reset, [
-      q < [p0, p1].rconcat(),
+
+    // In: SCLK writes, the controller reads.
+    final ient = [
+      for (var e = 0; e < depth; e++) Logic(name: 'ie_$e', width: 2 * iw),
+    ];
+    final lo = Logic(name: 'i_lo', width: iw);
+    final hh = Logic(name: 'i_half');
+    final iwp = Logic(name: 'i_wp', width: 3);
+    final iwg = Logic(name: 'i_wg', width: 3);
+    Sequential(sclk, reset: sreset, [
+      hh < ~hh,
+      If(
+        ~hh,
+        then: [lo < inNarrow],
+        orElse: [
+          for (var e = 0; e < depth; e++)
+            If(
+              iwp.getRange(0, 2).eq(e),
+              then: [
+                ient[e] < [lo, inNarrow].rconcat(),
+              ],
+            ),
+          iwp < iwp + 1,
+          iwg < gray(iwp + 1),
+        ],
+      ),
+    ]);
+    final c1 = Logic(name: 'i_sync1', width: 3);
+    final c2 = Logic(name: 'i_sync2', width: 3);
+    final irun = Logic(name: 'i_run');
+    final irp = Logic(name: 'i_rp', width: 2);
+    final q = Logic(name: 'q', width: 2 * iw);
+    final crossC = ddr3Pick(ient, irp).named('cross_c_d');
+    Sequential(clk, reset: cr, [
+      c1 < iwg,
+      c2 < c1,
+      If.block([
+        Iff(~irun & c2.neq(0), [irun < 1, irp < (bin(c2) - 1).getRange(0, 2)]),
+        ElseIf(irun, [q < crossC, irp < irp + 1]),
+      ]),
     ]);
     addOutput('in_wide', width: q.width) <= q;
+    addOutput('cross_s', width: h) <= crossS;
+    addOutput('cross_c', width: 2 * iw) <= crossC;
   }
 }
 
@@ -1370,6 +1576,7 @@ class _Wiring {
   final Logic qDv;
   final Logic burst;
   final Logic dllLock;
+  final Logic pllLock;
 
   _Wiring({
     required this.cmdWords,
@@ -1393,5 +1600,6 @@ class _Wiring {
     required this.qDv,
     required this.burst,
     required this.dllLock,
+    required this.pllLock,
   });
 }

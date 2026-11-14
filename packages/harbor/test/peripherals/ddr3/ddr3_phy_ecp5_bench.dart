@@ -126,8 +126,9 @@ class _Group {
 /// `sim_*` ports are the PHY ports, and plays the pins into [device].
 ///
 /// Timing: a controller word of cycle n is on the pins from slot
-/// 4 n + [Ddr3PhyEcp5.outSlots] + [phase], with [phase] 0 or 1 for the two
-/// phases of SCLK to the controller clock. READ reaches the DQSBUFM on the
+/// 4 n + [Ddr3PhyEcp5.outSlots] + [phase], with [phase] from 0 to
+/// [Ddr3PhyEcp5.outSpread] for the gearbox start, and DQ, DM and DQS
+/// [dqCellLate] slots after that. READ reaches the DQSBUFM on the
 /// same slots, and the internal READ pulse of the lane follows READ 5.5
 /// tCK later plus READCLKSEL quarter tCK (TN-02035 Table 6.3, 6.2.4). A
 /// burst is gated right when a pulse is open at its first DQS edge and
@@ -136,9 +137,10 @@ class _Group {
 /// before it with no gap. A burst gated right gives its groups with
 /// DATAVALID and raises BURSTDET after the last DQS edge, until READ rises
 /// again. Else it gives nothing. A group shows on IDDRX2DQA
-/// [Ddr3PhyEcp5.iddrSlots] after its last DQS edge, at the next SCLK edge,
-/// and on the controller side one cycle later. DELAYF steps on a falling MOVE and loads 0 with LOADN low.
-/// DDRDLLA locks 32 cycles after its reset falls.
+/// [Ddr3PhyEcp5.iddrSlots] plus [readLate] after its last DQS edge, at the
+/// next SCLK edge, and on the controller side [Ddr3PhyEcp5.inSlots] later.
+/// DELAYF steps on a falling MOVE and loads 0 with LOADN low. DDRDLLA locks
+/// 32 cycles after its reset falls, the PLL is locked from the start.
 ///
 /// The bench checks the device rules, that the PHY and the device never
 /// drive a lane at the same time, write DQS with its preamble, READCLKSEL
@@ -153,11 +155,18 @@ class Ddr3Ecp5PinBench implements Ddr3BenchView {
   final Ddr3DeviceCore device;
   late final Ddr3Ecp5PadModel pads;
 
-  /// SCLK phase to the controller clock, 0 or 1 tCK.
+  /// Gearbox start offset in slots, 0 to [Ddr3PhyEcp5.outSpread].
   int phase = 0;
 
-  /// Test knob: DDRDLLA never locks.
+  /// Slots the DQ, DM and DQS cells take past the command cells.
+  int dqCellLate = 0;
+
+  /// Slots a read group comes later than the PHY assumes.
+  int readLate = 0;
+
+  /// Test knobs: DDRDLLA never locks, and the PLL never locks.
   bool lockNever = false;
+  bool pllNever = false;
 
   @override
   Ddr3RuleViolation? violation;
@@ -295,6 +304,7 @@ class Ddr3Ecp5PinBench implements Ddr3BenchView {
     }
     final lock = !lockNever && _dllRstLow >= 0 && n - _dllRstLow >= 32;
     top.input('sim_dll_lock').srcConnection!.put(lock ? 1 : 0);
+    top.input('sim_pll_locked').srcConnection!.put(pllNever ? 0 : 1);
 
     final ddrReset = _int('sim_ddr_reset') == 1;
     if (_prevDdrReset && !ddrReset && _int('sim_stop') != 1) {
@@ -397,7 +407,7 @@ class Ddr3Ecp5PinBench implements Ddr3BenchView {
         if (_bit(dq, p * 8 + j) == 1) v |= BigInt.one << p;
       }
       o.dq = v;
-      _out[2 * (4 * n + _g) + j] = o;
+      _out[2 * (4 * n + _g + dqCellLate) + j] = o;
     }
 
     // The internal READ pulse follows READ 5.5 tCK plus READCLKSEL quarter
@@ -551,12 +561,14 @@ class Ddr3Ecp5PinBench implements Ddr3BenchView {
         final end = edge + nb * ui;
         for (var g = 0; g < nb ~/ 4; g++) {
           final done = edge + (4 * g + 4) * ui;
-          // Slots on the controller axis, up to the next SCLK edge.
-          final at = (done + Ddr3PhyEcp5.iddrSlots * _tCk + _tCk - 1) ~/ _tCk;
+          // Slots up to the next SCLK edge, then through the gearbox.
+          final at =
+              (done + (Ddr3PhyEcp5.iddrSlots + readLate) * _tCk + _tCk - 1) ~/
+              _tCk;
           var q = at;
           if ((q - phase).isOdd) q++;
-          final c = q ~/ 4 + 1;
           final h = ((q - phase) >> 1) & 1;
+          final c = (q - 2 * h + Ddr3PhyEcp5.inSlots + 3) ~/ 4;
           _groups.add(
             _Group(c, h, l, [
               for (var b = 0; b < 8; b++)

@@ -39,9 +39,11 @@ class Ddr3PhyEcp5Top extends BridgeModule {
     } else {
       createPort('clk', PortDirection.input);
       createPort('ck', PortDirection.input);
+      createPort('pll_locked', PortDirection.input);
       ctrl = input('clk');
       clocks = Ddr3PhyEcp5Clocks(
         ck: input('ck'),
+        locked: input('pll_locked'),
         ckMhz: 1e6 / p.tCkPs,
         ctrlMhz: 1e6 / p.tCkPs / 4,
       );
