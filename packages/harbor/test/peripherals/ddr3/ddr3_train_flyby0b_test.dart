@@ -24,12 +24,17 @@ void main() {
             ),
           ),
           seed: seed,
+          // CK of lane 0 at 40 ps: one 0 before the edge, so lane 0 levels
+          // one tCK late. At 80 ps tap 1 falls in the jitter band and the
+          // seed picks the tCK.
+          setup: (r) => r.pads!.setFlyBy(0, 0, 40),
         );
         print(
           'fly-by 0 seed $seed: ${r.trainCycles} cycles, '
           'fly-by ${r.pads!.flyBy[0]}, wlat ${r.out('cal_lane_wlat')}',
         );
         expectTrained(r);
+        expect(r.out('cal_lane_wlat') & 3, 3);
         await r.finish();
         expect(r.errors, isEmpty);
         await endAndReset();

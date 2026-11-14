@@ -76,7 +76,8 @@ class Ddr3DfiConfig {
     this.tPhyupdResp = 256,
   });
 
-  /// Seam for [c]. [tphyWrlat] defaults to the smallest legal value.
+  /// Seam for [c]. [tphyWrlat] defaults to the smallest legal value, and
+  /// with [writeLeveling] to at least 1 for a lane with `writeLat` -1.
   factory Ddr3DfiConfig.fromConfig(
     HarborDdrConfig c, {
     int ratio = 4,
@@ -102,7 +103,13 @@ class Ddr3DfiConfig {
     perBitRead: perBitRead,
     perBitWrite: perBitWrite,
     gateTaps: gateTaps,
-    tphyWrlat: tphyWrlat ?? (ratio > minWl ? ratio - minWl : 0),
+    tphyWrlat:
+        tphyWrlat ??
+        (ratio > minWl
+            ? ratio - minWl
+            : writeLeveling
+            ? 1
+            : 0),
     tphyRdlat: tphyRdlat,
     delayWidth: delayWidth,
     tUpdMax: tUpdMax,
@@ -228,6 +235,10 @@ const int ddr3DlyBitDqs = 9;
 /// `dfi_wrlvl_resp_valid` for one cycle with the DQ sample of each lane in
 /// `dfi_wrlvl_resp`.
 ///
+/// Write latency: on a build with write leveling the PHY holds the write
+/// data of each lane for at least one tCK (`tphyWrlat` >= 1), so a lane with
+/// `writeLat` -1 can launch one tCK early.
+///
 /// Gate training: with `dfi_rdlvl_gate_en` high the PHY opens the read gate
 /// on each read and sets `dfi_rdlvl_resp` for each lane that saw a full
 /// preamble and burst, valid with `dfi_rddata_valid`.
@@ -236,9 +247,11 @@ const int ddr3DlyBitDqs = 9;
 /// `dfi_dly_lane`, `dfi_dly_bit`, `dfi_dly_sel` ([Ddr3DlySel]), `dfi_dly_op`
 /// ([Ddr3DlyOp]) and `dfi_dly_value` until the PHY pulses `dfi_dly_ack`,
 /// then drops the request for at least one cycle. At ack the new delay is in
-/// effect. Every sel is per rank: a PHY with one delay per pin loads the
-/// delays of the rank on each rank change. A PHY without that delay acks at once and changes nothing. Every
+/// effect. A PHY without that delay acks at once and changes nothing. Every
 /// wait on an ack in the controller has a timeout.
+///
+/// Every sel is per rank: a PHY with one delay per pin loads the delays of
+/// the rank on each rank change.
 class Ddr3Dfi extends PairInterface {
   final Ddr3DfiConfig config;
 

@@ -116,8 +116,8 @@ abstract class Ddr3PadHooks {
   /// Read [beats] of [rank] as the PHY captures them.
   List<int> read(int rank, List<int> beats);
 
-  /// Write [beats] to [rank] as the device captures them.
-  List<int> write(int rank, List<int> beats);
+  /// Write [beats] with DM [masks] to [rank] as the device captures them.
+  (List<int>, List<int>) write(int rank, List<int> beats, List<int> masks);
 
   /// Lanes of [rank] whose read gate opens in the preamble.
   int gate(int rank);
@@ -519,11 +519,10 @@ class Ddr3DfiDeviceBench {
     }
     final rank = _wrRanks.isEmpty ? 0 : _wrRanks.removeFirst();
     final p = pads;
-    device.writeData(
-      _wrStart - _cfg.tphyWrlat,
-      p == null ? List.of(_wrBeats) : p.write(rank, List.of(_wrBeats)),
-      List.of(_wrMasks),
-    );
+    final (beats, masks) = p == null
+        ? (List.of(_wrBeats), List.of(_wrMasks))
+        : p.write(rank, List.of(_wrBeats), List.of(_wrMasks));
+    device.writeData(_wrStart - _cfg.tphyWrlat, beats, masks);
     _wrBeats.clear();
     _wrMasks.clear();
   }

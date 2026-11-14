@@ -1,3 +1,4 @@
+import 'package:harbor/src/peripherals/ddr3/ddr3_train.dart';
 import 'package:test/test.dart';
 
 import 'ddr3_train_bench.dart';
@@ -16,8 +17,32 @@ void main() {
       );
       print('stuck phyupd: ${r.trainCycles} cycles, debt ${r.maxTrainDebt}');
       expectTrained(r);
+      expect(r.high('cal_phyupd_ignored'), isTrue);
       await r.finish();
       expect(r.errors, isEmpty);
+    },
+    timeout: const Timeout(Duration(minutes: 20)),
+  );
+
+  test(
+    'a phyupd request that comes back after each window hits the watchdog',
+    () async {
+      // The request falls in its window and rises at once, every time, so
+      // it is never ignored and no primitive gets the bus.
+      final r = await trainRun(
+        hrSetup(
+          'hr_s',
+          small: true,
+          train: const Ddr3TrainConfig(watchdogCycles: 20000, maxAttempts: 1),
+          phyupdAt: {for (var c = 1500; c < 60000; c++) c},
+        ),
+        seed: 28,
+        limit: 60000,
+      );
+      print('phyupd storm: ${r.trainCycles} cycles, debt ${r.maxTrainDebt}');
+      expect(r.maxTrainDebt, lessThanOrEqualTo(2));
+      expect(r.high('cal_phyupd_ignored'), isFalse);
+      await expectFailed(r, code: Ddr3CalFail.watchdog, lane: 0);
     },
     timeout: const Timeout(Duration(minutes: 20)),
   );

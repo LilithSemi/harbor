@@ -41,6 +41,9 @@ class Ddr3PadParams {
   /// the prime DQ misses the bits at plus and minus this value.
   final int writeBitPs;
 
+  /// Most DM write skew from the prime DQ, plus or minus, in ps.
+  final int dmSkewPs;
+
   /// Gate taps around the gate center that open in the preamble.
   final int gateHalfTaps;
 
@@ -61,6 +64,7 @@ class Ddr3PadParams {
     this.writeSkewLoPs = 0,
     this.writeSkewHiPs = 100,
     this.writeBitPs = 350,
+    this.dmSkewPs = 40,
     this.gateHalfTaps = 3,
     this.flyByLoPs = 250,
     this.flyByHiPs = 1900,
@@ -79,10 +83,13 @@ class Ddr3PadParams {
 ///
 /// Write, with a write delay only: a lane whose DQS delay plus its write
 /// latency in tCK is more than a quarter tCK from its fly-by delay (tDQSS,
-/// with no wrap, so a whole tCK off loses the data) writes random data. A
+/// with no wrap, so a whole tCK off loses the data) writes random data, and
+/// so does a lane with write latency -1 on a PHY with tphyWrlat 0. A
 /// bit is right when its DQ delay above DQS, in ps, is less than half of
-/// [Ddr3PadParams.writeEyePs] from a quarter tCK plus its skew. A PHY with
-/// no write delay writes the data as given.
+/// [Ddr3PadParams.writeEyePs] from a quarter tCK plus its skew. DM works the
+/// same way with its own skew: a DM outside its eye that changes in the
+/// burst masks random bytes.
+/// A PHY with no write delay writes the data as given.
 class Ddr3PadModel implements Ddr3PadHooks {
   final Ddr3DfiConfig cfg;
   final Ddr3PadParams p;
@@ -97,6 +104,9 @@ class Ddr3PadModel implements Ddr3PadHooks {
 
   /// Per rank, per DQ bit write skew in ps.
   late final List<List<int>> writeSkew;
+
+  /// Per rank, per lane DM write skew in ps.
+  late final List<List<int>> dmSkew;
 
   /// Per rank, per lane gate center in taps.
   late final List<List<int>> gateCenter;
@@ -118,6 +128,7 @@ class Ddr3PadModel implements Ddr3PadHooks {
     writeSkew = [];
     gateCenter = [];
     flyBy = [];
+    dmSkew = [];
     for (var r = 0; r < cfg.ranks; r++) {
       final rd = <int>[];
       final wr = <int>[];
@@ -137,6 +148,10 @@ class Ddr3PadModel implements Ddr3PadHooks {
       }
       readSkew.add(rd);
       writeSkew.add(wr);
+      dmSkew.add([
+        for (var l = 0; l < lanes; l++)
+          wr[l * 8] + between(-p.dmSkewPs, p.dmSkewPs),
+      ]);
       gateCenter.add([
         for (var l = 0; l < lanes; l++)
           cfg.gateTaps == 0
@@ -191,22 +206,42 @@ class Ddr3PadModel implements Ddr3PadHooks {
     return (pos - readSkew[rank][lane * 8 + bit]).abs() * 2 < p.readEyePs;
   }
 
+  /// Write latency of [lane] in tCK, signed.
+  int writeLat(int rank, int lane) {
+    final raw = _d(rank, lane, 0, Ddr3DlySel.writeLat);
+    final half = 1 << (cfg.delayWidth - 1);
+    return raw >= half ? raw - 2 * half : raw;
+  }
+
   /// DQS to CK error of [lane] in ps, with its write latency, no wrap.
   int dqssError(int rank, int lane) {
     final d = _d(rank, lane, ddr3DlyBitDqs, Ddr3DlySel.writeDqs) * p.tapPs;
-    final raw = _d(rank, lane, 0, Ddr3DlySel.writeLat);
-    final half = 1 << (cfg.delayWidth - 1);
-    final lat = (raw >= half ? raw - 2 * half : raw) * tCkPs;
-    return d + lat - flyBy[rank][lane];
+    return d + writeLat(rank, lane) * tCkPs - flyBy[rank][lane];
+  }
+
+  /// The lane launches in the right tCK. A PHY with no write data slack
+  /// (tphyWrlat 0) cannot launch a tCK early.
+  bool _laneOk(int rank, int lane) =>
+      dqssError(rank, lane).abs() * 4 <= tCkPs &&
+      (writeLat(rank, lane) >= 0 || cfg.tphyWrlat >= 1);
+
+  bool _eyeOk(int rank, int lane, int bit, int skew) {
+    final dqs = _d(rank, lane, ddr3DlyBitDqs, Ddr3DlySel.writeDqs);
+    final off = (_d(rank, lane, bit, Ddr3DlySel.writeDq) - dqs) * p.tapPs;
+    return (off - (tCkPs ~/ 4 + skew)).abs() * 2 < p.writeEyePs;
   }
 
   bool writeOk(int rank, int lane, int bit) {
     if (!cfg.hasOdelay) return true;
-    if (dqssError(rank, lane).abs() * 4 > tCkPs) return false;
-    final dqs = _d(rank, lane, ddr3DlyBitDqs, Ddr3DlySel.writeDqs);
-    final off = (_d(rank, lane, bit, Ddr3DlySel.writeDq) - dqs) * p.tapPs;
-    final want = tCkPs ~/ 4 + writeSkew[rank][lane * 8 + bit];
-    return (off - want).abs() * 2 < p.writeEyePs;
+    return _laneOk(rank, lane) &&
+        _eyeOk(rank, lane, bit, writeSkew[rank][lane * 8 + bit]);
+  }
+
+  /// DM of [lane] lands in its eye.
+  bool dmOk(int rank, int lane) {
+    if (!cfg.hasOdelay) return true;
+    return _laneOk(rank, lane) &&
+        _eyeOk(rank, lane, ddr3DlyBitDm, dmSkew[rank][lane]);
   }
 
   int _badMask(int rank, bool Function(int lane, int bit) ok) {
@@ -238,8 +273,18 @@ class Ddr3PadModel implements Ddr3PadHooks {
   );
 
   @override
-  List<int> write(int rank, List<int> beats) =>
-      _garble(beats, _badMask(rank, (l, b) => writeOk(rank, l, b)));
+  (List<int>, List<int>) write(int rank, List<int> beats, List<int> masks) {
+    // A DM outside its eye still reads a level that holds for the burst.
+    var badDm = 0;
+    for (var l = 0; l < cfg.lanes; l++) {
+      final bits = {for (final m in masks) m >> l & 1};
+      if (bits.length > 1 && !dmOk(rank, l)) badDm |= 1 << l;
+    }
+    return (
+      _garble(beats, _badMask(rank, (l, b) => writeOk(rank, l, b))),
+      [for (final m in masks) (m & ~badDm) | (_noise.nextInt(256) & badDm)],
+    );
+  }
 
   @override
   int gate(int rank) {

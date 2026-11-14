@@ -329,6 +329,7 @@ class Ddr3CoreTop extends BridgeModule {
         'cal_failed',
         'cal_state',
         'cal_attempts',
+        'cal_phyupd_ignored',
         'cal_fail_code',
         'cal_fail_lane',
         'cal_fail_rank',
@@ -493,10 +494,6 @@ class Ddr3SkipController extends Ddr3Controller {
 
   @override
   Set<Ddr3CalState> get trainSkip => skip;
-
-  @override
-  String get definitionName =>
-      '${super.definitionName}_s${skip.map((s) => s.index).join('_')}';
 }
 
 /// A running bench.

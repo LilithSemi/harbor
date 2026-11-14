@@ -13,6 +13,8 @@ Ddr3Train build({
   HarborRegisterWaist? window,
   Ddr3TrainConfig train = const Ddr3TrainConfig(),
   int tPhyupdResp = 256,
+  int? tphyWrlat,
+  int delayWidth = 8,
 }) {
   final cfg = kc705Small;
   final dfi = Ddr3DfiConfig.fromConfig(
@@ -21,6 +23,8 @@ Ddr3Train build({
     hasOdelay: true,
     gateTaps: 32,
     tPhyupdResp: tPhyupdResp,
+    tphyWrlat: tphyWrlat,
+    delayWidth: delayWidth,
   );
   final clk = Logic();
   final reset = Logic();
@@ -90,6 +94,30 @@ void main() {
       () => build(train: const Ddr3TrainConfig(respTimeout: 4)),
       throwsArgumentError,
     );
+  });
+
+  test('write latency -1 needs one tCK of write data slack', () {
+    // At 1:4 the default is the one tCK the -1 needs.
+    expect(build().dfi.tphyWrlat, 1);
+    expect(
+      () => build(tphyWrlat: 0),
+      throwsA(isA<ArgumentError>().having((e) => e.name, 'name', 'tphyWrlat')),
+    );
+    build(tphyWrlat: 0, train: const Ddr3TrainConfig(writeLatSearch: false));
+  });
+
+  test('a leveling sweep past the delay range needs the opt-in', () {
+    final t = build();
+    expect(t.wlTaps, 38);
+    expect(
+      () => build(delayWidth: 5),
+      throwsA(isA<ArgumentError>().having((e) => e.name, 'name', 'delayWidth')),
+    );
+    final s = build(
+      delayWidth: 5,
+      train: const Ddr3TrainConfig(allowShortLeveling: true),
+    );
+    expect(s.wlTaps, 32);
   });
 
   test('quarter tCK in taps', () {

@@ -53,6 +53,16 @@ class Ddr3TrainConfig {
   /// `dfi_wrlvl_resp_valid`.
   final int respTimeout;
 
+  /// Lets the leveling sweep be shorter than one tCK plus the confirm taps
+  /// when the PHY has fewer delay steps. A lane whose CK edge falls in the
+  /// part of the tCK that the sweep does not reach then fails
+  /// `wrlvlNoEdge` at run time.
+  final bool allowShortLeveling;
+
+  /// Cycles the hardware sequence may run before it stops with
+  /// [Ddr3CalFail.watchdog]. Null uses a bound from the worst run.
+  final int? watchdogCycles;
+
   const Ddr3TrainConfig({
     this.taps = 32,
     this.minEye = 3,
@@ -64,6 +74,8 @@ class Ddr3TrainConfig {
     this.firmwareStart = false,
     this.dlyTimeout = 32,
     this.respTimeout = 48,
+    this.allowShortLeveling = false,
+    this.watchdogCycles,
   });
 
   /// Write DQ start above DQS in taps: a quarter of [tCkPs].
@@ -72,7 +84,8 @@ class Ddr3TrainConfig {
   String get tag =>
       't${taps}_e${minEye}_a${maxAttempts}_p${tapPs}_c${wlConfirm}'
       '_l${writeLatSearch ? 1 : 0}_w${runtimeTrainable ? 1 : 0}'
-      '_f${firmwareStart ? 1 : 0}_d${dlyTimeout}_r$respTimeout';
+      '_f${firmwareStart ? 1 : 0}_d${dlyTimeout}_r$respTimeout'
+      '_s${allowShortLeveling ? 1 : 0}_g${watchdogCycles ?? 0}';
 
   void validate(Ddr3DfiConfig dfi) {
     if (taps < 2 || taps > 1 << dfi.delayWidth) {
@@ -96,6 +109,17 @@ class Ddr3TrainConfig {
     }
     if (runtimeTrainable && dfi.delayWidth > 8) {
       throw ArgumentError.value(dfi.delayWidth, 'delayWidth', 'above 8');
+    }
+    // Write latency -1 needs one tCK of write data slack in the PHY.
+    if (dfi.writeLeveling && writeLatSearch && dfi.tphyWrlat < 1) {
+      throw ArgumentError.value(
+        dfi.tphyWrlat,
+        'tphyWrlat',
+        'below 1 with write leveling and writeLatSearch',
+      );
+    }
+    if (watchdogCycles != null && watchdogCycles! < 1) {
+      throw ArgumentError.value(watchdogCycles, 'watchdogCycles');
     }
     if (dfi.writeLeveling && !dfi.hasOdelay) {
       throw ArgumentError('write leveling needs a write delay');
@@ -124,8 +148,8 @@ enum Ddr3TrainCmd {
   /// 8 x value, PRE.
   patWrite,
 
-  /// ACT, one BL8 read of bank 0, row 0, column 8 x value, PRE. The result compares
-  /// the data with the training pattern.
+  /// ACT, one BL8 read of bank 0, row 0, column 8 x value, PRE. The result
+  /// compares the data with the training pattern.
   patRead,
 
   /// Write leveling of one rank: the other rank to Qoff, MR1 A7 on, ODT
@@ -138,6 +162,12 @@ enum Ddr3TrainCmd {
 
   /// Pays the refresh debt and gives the bus to the scheduler.
   release,
+
+  /// As patWrite, with the inverse pattern and the odd beats masked. After
+  /// a patWrite, the column holds the inverse pattern on the even beats and
+  /// the pattern on the odd beats when DM works. A patRead with gate enable
+  /// expects that.
+  patMask,
 }
 
 /// Values on `cal_state`.
@@ -160,6 +190,10 @@ enum Ddr3CalState {
   deskew,
   center,
   wcenter,
+
+  /// A pattern write, a masked write of the inverse pattern, and a read
+  /// that must give the pattern.
+  dmCheck,
   done,
   failed,
 
@@ -195,6 +229,12 @@ enum Ddr3CalFail {
 
   /// No `dfi_wrlvl_resp_valid` in time.
   wrlvlTimeout,
+
+  /// A masked write changed the column, so DM is outside its eye.
+  dmNoEye,
+
+  /// The hardware sequence ran past its cycle bound.
+  watchdog,
 }
 
 /// Window registers, by word offset.
@@ -333,6 +373,14 @@ endmodule''';
 /// 9. `wcenter` (PHY with a write delay): sweep the write DQ delay above
 ///    DQS, per bit and DM when the PHY has per bit write delays. DM, which
 ///    no read shows, takes the window of the prime DQ.
+/// 10. `dmCheck` (PHY with a write delay): write the pattern to column 24,
+///    write the inverse pattern there with the odd beats masked, and read
+///    back. A lane whose odd beats changed or even beats did not fails with
+///    `dmNoEye`.
+///
+/// A watchdog stops the hardware sequence with [Ddr3CalFail.watchdog]
+/// after [watchdogBound] cycles, or [Ddr3TrainConfig.watchdogCycles]. It
+/// then ignores phyupd requests, so the bus is released.
 ///
 /// A write sweep stops at the top tap. A step fails a lane when its run is
 /// shorter than [Ddr3TrainConfig.minEye]. A failed run starts again from
@@ -344,7 +392,8 @@ endmodule''';
 /// training changes those bursts.
 ///
 /// Register window, 32-bit words at byte offset 4 x [Ddr3TrainReg] index:
-/// - `cmd` (0x00): write [3:0] [Ddr3TrainCmd], [4] gate enable, [7:5] sel,
+/// - `cmd` (0x00): write [3:0] [Ddr3TrainCmd], [4] gate enable (on patRead:
+///   expect the patMask data), [7:5] sel,
 ///   [9:8] op, [13:10] bit, [19:14] lane, [20] rank, [31:24] value. Only a
 ///   full word write starts a command. It sets reject when SEL is not all
 ///   ones, a command waits, the hardware sequence runs, the bus is
@@ -352,9 +401,11 @@ endmodule''';
 ///   `geo_ranks`. For patWrite and patRead, value bits 1:0 select column
 ///   8 x value. A read gives the last command.
 /// - `status` (0x04): [0] busy, [1] released, [2] `cal_done`, [3]
-///   `cal_failed`, [4] reject, [11:8] [Ddr3CalFail] of the last window
-///   command, [15:12] `cal_state`, [19:16] `cal_attempts`, [23:20]
-///   `cal_fail_code`, [26:24] `cal_fail_lane`, [27] `cal_fail_rank`.
+///   `cal_failed`, [4] reject, [5] a phyupd request was held past its
+///   window (sticky, also on `cal_phyupd_ignored`), [11:8] [Ddr3CalFail]
+///   of the last window command, [15:12] `cal_state`, [19:16]
+///   `cal_attempts`, [23:20] `cal_fail_code`, [26:24] `cal_fail_lane`, [27]
+///   `cal_fail_rank`.
 /// - `resp` (0x08): lane response of the last primitive, the gate response
 ///   over the whole read or the leveling sample.
 /// - `pass0` and `pass1` (0x0C, 0x10): pass per DQ bit of the last read,
@@ -417,11 +468,13 @@ class Ddr3Train extends Module {
   /// its 0s and 1s in the sweep. A PHY with fewer delay steps sweeps all of
   /// them, and a lane with CK just past tap 0 may then not level.
   int get wlTaps {
-    final n =
-        (tCkPs + train.tapPs - 1) ~/ train.tapPs + 2 * train.wlConfirm + 1;
     final range = 1 << dfi.delayWidth;
-    return n < range ? n : range;
+    return wlTapsWanted < range ? wlTapsWanted : range;
   }
+
+  /// [wlTaps] before the delay range limit.
+  int get wlTapsWanted =>
+      (tCkPs + train.tapPs - 1) ~/ train.tapPs + 2 * train.wlConfirm + 1;
 
   /// Steps of one rank in order for this PHY.
   List<Ddr3CalState> get steps => [
@@ -435,6 +488,7 @@ class Ddr3Train extends Module {
       if (dfi.perBitRead) Ddr3CalState.deskew,
       Ddr3CalState.center,
       if (dfi.hasOdelay) Ddr3CalState.wcenter,
+      if (dfi.hasOdelay) Ddr3CalState.dmCheck,
     ])
       if (!skip.contains(s)) s,
   ];
@@ -481,6 +535,40 @@ class Ddr3Train extends Module {
     // A REF, also the one before the release, holds the bus for tRFC.
     final ref = (c.tRfc + dfi.ratio - 1) ~/ dfi.ratio + 4;
     return prim > ref ? prim : ref;
+  }
+
+  /// Cycles of a run that times out on every primitive and waits a REF
+  /// before each, for every attempt, with timings [preset].
+  int watchdogBound(Ddr3Clocks? preset) {
+    final c = dfi;
+    final t = train;
+    final w = preset == null
+        ? 2 * (t.respTimeout > t.dlyTimeout ? t.respTimeout : t.dlyTimeout) +
+              256
+        : worstPrimitive(c, t, preset) +
+              (preset.tRfc + c.ratio - 1) ~/ c.ratio +
+              8;
+    final l = c.lanes;
+    final pbw = c.hasOdelay && c.perBitWrite;
+    final wb = pbw ? 9 : 1;
+    final rb = c.perBitRead ? 8 : 1;
+    final od = c.hasOdelay;
+    final base = c.ranks * l * (od ? 3 + wb : 0) + c.ranks * l * (2 + rb);
+    final rank =
+        (c.writeLeveling ? wlTaps * (l + 1) : 0) +
+        (od ? l * wb : 0) +
+        (c.gateTaps > 0 ? c.gateTaps * (l + 1) : 0) +
+        t.taps * (l + 1) +
+        (od ? 3 * t.taps * (l * wb + 2) + 2 * l : 0) +
+        (od ? 4 * (l * wb + 1) : 1) +
+        (c.perBitRead ? l + t.taps * (l * 8 + 3) + l * 8 : 0) +
+        t.taps * (l + 3) +
+        l +
+        (od ? t.taps * (l * wb + 2) + l * wb + 3 : 0);
+    // The sequencer steps one target a cycle three times per tap.
+    final steps = 8 * (wlTaps > t.taps ? wlTaps : t.taps) * l * wb * 3;
+    return t.maxAttempts * ((base + c.ranks * rank) * w + c.ranks * steps) +
+        1024;
   }
 
   Ddr3Train(
@@ -545,6 +633,16 @@ class Ddr3Train extends Module {
       if (train.respTimeout < rl) {
         throw ArgumentError.value(train.respTimeout, 'respTimeout', 'below RL');
       }
+    }
+    if (dfi.writeLeveling &&
+        wlTapsWanted > 1 << dfi.delayWidth &&
+        !train.allowShortLeveling) {
+      throw ArgumentError.value(
+        dfi.delayWidth,
+        'delayWidth',
+        'leveling needs $wlTapsWanted taps, set allowShortLeveling to '
+            'sweep fewer',
+      );
     }
     final quarter = train.quarterTaps(tCkPs);
     if (quarter >= 1 << dfi.delayWidth) {
@@ -662,6 +760,10 @@ class Ddr3Train extends Module {
     final phyIgnore = Logic(name: 'phyupd_ignore');
     // An update window ended since the last REF.
     final updServed = Logic(name: 'phyupd_served');
+    // Sticky: a request was held past its window.
+    final phyIgnSeen = Logic(name: 'phyupd_ignored');
+    // The watchdog ended training: updates wait for the scheduler.
+    final quit = Logic(name: 'train_quit');
     final refDone = Logic(name: 'ref_done', width: ranks);
 
     final active = (start & ~relQ).named('train_active');
@@ -720,7 +822,7 @@ class Ddr3Train extends Module {
 
     final idleNow = isE(_E.idle) & active;
     // One update window may go before a REF that is due, never two.
-    final updWant = (phyupdReq & ~phyIgnore).named('phyupd_want');
+    final updWant = (phyupdReq & ~phyIgnore & ~quit).named('phyupd_want');
     final updGo = (updWant & ~(owed & updServed) & ~refresh.refForce.or())
         .named('phyupd_go');
     final accept = (idleNow & ~owed & ~updWant & ~relReq & inValid).named(
@@ -800,6 +902,8 @@ class Ddr3Train extends Module {
     final mprPair = Const(ones << dw, width: 2 * dw);
     final enPh = <Logic>[];
     final dataPh = <Logic>[];
+    final maskPh = <Logic>[];
+    final maskMode = cmdIs(eCmd, Ddr3TrainCmd.patMask).named('mask_mode');
     final renPh = <Logic>[];
     final rcsPh = <Logic>[];
     for (var p = 0; p < ratio; p++) {
@@ -807,7 +911,15 @@ class Ddr3Train extends Module {
       final wk = (k0(p + 4, yw) - wrY).getRange(0, 2);
       enPh.add(wIn);
       dataPh.add(
-        harborBitMux(wIn, ddr3Pick(patPairs, wk), Const(0, width: 2 * dw)),
+        harborBitMux(
+          wIn,
+          ddr3Pick(patPairs, wk) ^ maskMode.replicate(2 * dw),
+          Const(0, width: 2 * dw),
+        ),
+      );
+      // Odd beats masked, so DM toggles in the burst.
+      maskPh.add(
+        [Const(0, width: lanes), (wIn & maskMode).replicate(lanes)].rconcat(),
       );
       final rIn = (rdY.gt(p) & rdY.lte(p + 4)).named('rd_in$p');
       renPh.add(rIn);
@@ -820,6 +932,12 @@ class Ddr3Train extends Module {
     final mism = Logic(name: 'rd_mismatch', width: dw);
     final gAnd = Logic(name: 'rd_gate_and', width: lanes);
     final mprMode = cmdIs(eCmd, Ddr3TrainCmd.mprRead).named('mpr_mode');
+    // A patRead with gate enable expects the even beats inverted, as a
+    // patMask leaves them.
+    final dmExpect = [
+      (cmdIs(eCmd, Ddr3TrainCmd.patRead) & eGate).replicate(dw),
+      Const(0, width: dw),
+    ].rconcat().named('dm_expect');
     var pos = rdPos;
     var mm = mism;
     var ga = gAnd;
@@ -829,7 +947,7 @@ class Ddr3Train extends Module {
       final expect = harborBitMux(
         mprMode,
         mprPair,
-        ddr3Pick(patPairs, pos.getRange(0, 2)),
+        ddr3Pick(patPairs, pos.getRange(0, 2)) ^ dmExpect,
       );
       final x = xp ^ expect;
       mm = harborBitMux(vp, mm | x.getRange(0, dw) | x.getRange(dw), mm);
@@ -887,6 +1005,7 @@ class Ddr3Train extends Module {
           updAckQ < 0,
           phyIgnore < 0,
           updServed < 0,
+          phyIgnSeen < 0,
           refDone < 0,
           wrY < 0,
           rdY < 0,
@@ -953,6 +1072,7 @@ class Ddr3Train extends Module {
                     ]),
                     ElseIf(
                       cmdIs(inCmd, Ddr3TrainCmd.patWrite) |
+                          cmdIs(inCmd, Ddr3TrainCmd.patMask) |
                           cmdIs(inCmd, Ddr3TrainCmd.patRead),
                       [
                         ...rowCmd(inRank, act: true),
@@ -996,7 +1116,7 @@ class Ddr3Train extends Module {
                 then: [
                   updAckQ < 0,
                   updServed < 1,
-                  If(phyupdReq, then: [phyIgnore < 1]),
+                  If(phyupdReq, then: [phyIgnore < 1, phyIgnSeen < 1]),
                   eSt < es(_E.idle),
                 ],
                 orElse: [cnt < cnt + 1],
@@ -1121,7 +1241,7 @@ class Ddr3Train extends Module {
             CaseItem(es(_E.actWait), [
               after([
                 If(
-                  cmdIs(eCmd, Ddr3TrainCmd.patWrite),
+                  cmdIs(eCmd, Ddr3TrainCmd.patWrite) | maskMode,
                   then: [
                     ...casCmd(eRank, write: true),
                     wrY < wrYInit,
@@ -1467,7 +1587,7 @@ class Ddr3Train extends Module {
       k0(ddr3DlyBitDqs, 4),
       mux<Logic>(stepBplM1.eq(0), k0(0, 4), bi),
     ).named('hw_bit_step');
-    final testCmd = byStep(
+    final testStep = byStep(
       (s) => k0(
         switch (s) {
           Ddr3CalState.wrlvl => Ddr3TrainCmd.wrlvl,
@@ -1480,6 +1600,20 @@ class Ddr3Train extends Module {
         cmdWidth,
       ),
       k0(0, cmdWidth),
+    ).named('hw_test_step');
+    final dmCmd = mux<Logic>(
+      k.eq(0),
+      k0(Ddr3TrainCmd.patWrite.index, cmdWidth),
+      mux<Logic>(
+        k.eq(1),
+        k0(Ddr3TrainCmd.patMask.index, cmdWidth),
+        k0(Ddr3TrainCmd.patRead.index, cmdWidth),
+      ),
+    );
+    final testCmd = mux<Logic>(
+      isS(Ddr3CalState.dmCheck),
+      dmCmd,
+      testStep,
     ).named('hw_test_cmd');
 
     hwValid <=
@@ -1545,7 +1679,7 @@ class Ddr3Train extends Module {
             ),
           ),
         );
-    hwGate <= isS(Ddr3CalState.gate);
+    hwGate <= isS(Ddr3CalState.gate) | isS(Ddr3CalState.dmCheck);
 
     final stepCode = byStep(
       (s) => k0(
@@ -1554,6 +1688,7 @@ class Ddr3Train extends Module {
           Ddr3CalState.gate => Ddr3CalFail.gateNoWindow,
           Ddr3CalState.deskew => Ddr3CalFail.deskewNoEye,
           Ddr3CalState.wlane || Ddr3CalState.wcenter => Ddr3CalFail.writeNoEye,
+          Ddr3CalState.dmCheck => Ddr3CalFail.dmNoEye,
           _ => Ddr3CalFail.readNoEye,
         }.index,
         fw,
@@ -1567,6 +1702,7 @@ class Ddr3Train extends Module {
     // The done bits set at the eval of the last step.
     if (steps.last == Ddr3CalState.wrInit ||
         steps.last == Ddr3CalState.patInit) {
+      // dmCheck sets them in its own decide.
       throw ArgumentError('the last step must sweep');
     }
 
@@ -1594,12 +1730,12 @@ class Ddr3Train extends Module {
       bi < 0,
       k < 0,
       if (s == Ddr3CalState.wlane) wlRetry < 0,
-      col < 0,
+      col < (s == Ddr3CalState.dmCheck ? 3 : 0),
       passAcc < 0,
       if (s == Ddr3CalState.wrInit ||
           (s == Ddr3CalState.patInit && c.hasOdelay))
         sub < hs(_H.fin)
-      else if (s == Ddr3CalState.patInit)
+      else if (s == Ddr3CalState.patInit || s == Ddr3CalState.dmCheck)
         sub < hs(_H.test)
       else if (s == Ddr3CalState.deskew)
         sub < hs(_H.pre)
@@ -1691,6 +1827,11 @@ class Ddr3Train extends Module {
     ];
     final lastStep = isS(steps.last);
 
+    // Watchdog: a bound on the whole run, from the primitive count of a run
+    // that times out on every primitive, for every attempt.
+    final wdBound = train.watchdogCycles ?? watchdogBound(preset);
+    final wd = Logic(name: 'hw_watchdog', width: wdBound.bitLength);
+
     Sequential(clk, [
       If(
         reset,
@@ -1711,6 +1852,8 @@ class Ddr3Train extends Module {
           failLane < 0,
           failRank < 0,
           relReq < 0,
+          wd < 0,
+          quit < 0,
           wlRetry < 0,
           col < 0,
           passAcc < 0,
@@ -1736,7 +1879,7 @@ class Ddr3Train extends Module {
                     isH(_H.idle) &
                     isS(Ddr3CalState.idle) &
                     Const(train.firmwareStart ? 0 : 1),
-            then: [hwOn < 1, attempts < 1, ...startRun()],
+            then: [hwOn < 1, attempts < 1, wd < 0, ...startRun()],
           ),
           If(hwOn & accept, then: [hwWait < 1]),
           If(
@@ -1794,7 +1937,19 @@ class Ddr3Train extends Module {
                     then: [passAcc < passAcc | pass],
                   ),
                   If.block([
-                    Iff(isS(Ddr3CalState.patInit), [
+                    Iff(isS(Ddr3CalState.dmCheck), [
+                      If(
+                        k.lt(2),
+                        then: [k < k + 1],
+                        orElse: [
+                          for (var l = 0; l < lanes; l++)
+                            laneFail[l] <
+                                ~pass.getRange(8 * l, 8 * l + 8).and(),
+                          sub < hs(_H.decide),
+                        ],
+                      ),
+                    ]),
+                    ElseIf(isS(Ddr3CalState.patInit), [
                       col < col + 1,
                       If(
                         Const(c.hasOdelay ? 1 : 0),
@@ -1935,7 +2090,11 @@ class Ddr3Train extends Module {
                 Else([
                   li < 0,
                   bi < 0,
-                  sub < hs(_H.fin),
+                  If(
+                    isS(Ddr3CalState.dmCheck),
+                    then: [advance()],
+                    orElse: [sub < hs(_H.fin)],
+                  ),
                   for (var r = 0; r < ranks; r++)
                     for (var l = 0; l < lanes; l++)
                       If(
@@ -1944,6 +2103,18 @@ class Ddr3Train extends Module {
                       ),
                 ]),
               ]),
+            ],
+          ),
+          If(hwOn, then: [wd < wd + 1]),
+          If(
+            hwOn & wd.eq(Const(wdBound - 1, width: wd.width)),
+            then: [
+              failCode < k0(Ddr3CalFail.watchdog.index, fw),
+              for (final x in rCode) x < k0(Ddr3CalFail.watchdog.index, fw),
+              failLane < 0,
+              failRank < rank,
+              quit < 1,
+              ...finishHw(false),
             ],
           ),
         ],
@@ -2007,7 +2178,8 @@ class Ddr3Train extends Module {
       final isDly = newCmd.eq(Ddr3TrainCmd.dly.index);
       final isPrim =
           newCmd.gte(Ddr3TrainCmd.dly.index) &
-          newCmd.lte(Ddr3TrainCmd.wrlvl.index);
+              newCmd.lte(Ddr3TrainCmd.wrlvl.index) |
+          newCmd.eq(Ddr3TrainCmd.patMask.index);
       final isRun = newCmd.eq(Ddr3TrainCmd.runHw.index);
       final isRel = newCmd.eq(Ddr3TrainCmd.release.index);
       final rankOk = (isDly | ~newRank | twoRanks).named('win_rank_ok');
@@ -2030,7 +2202,8 @@ class Ddr3Train extends Module {
         calDone,
         calFailed,
         rejQ,
-        Const(0, width: 3),
+        phyIgnSeen,
+        Const(0, width: 2),
         lastErr.zeroExtend(4),
         calState.zeroExtend(4),
         attempts,
@@ -2125,8 +2298,7 @@ class Ddr3Train extends Module {
     addOutput('odt', width: ranks) <= odtQ;
     addOutput('wrdata_en', width: ratio) <= enPh.rconcat();
     addOutput('wrdata', width: 2 * dw * ratio) <= dataPh.rconcat();
-    addOutput('wrdata_mask', width: 2 * lanes * ratio) <=
-        Const(0, width: 2 * lanes * ratio);
+    addOutput('wrdata_mask', width: 2 * lanes * ratio) <= maskPh.rconcat();
     addOutput('rddata_en', width: ratio) <= renPh.rconcat();
     addOutput('rddata_cs', width: rw * ratio) <= rcsPh.rconcat();
     addOutput('wrlvl_en') <= wlEnQ;
@@ -2145,6 +2317,7 @@ class Ddr3Train extends Module {
     addOutput('cal_failed') <= calFailed;
     addOutput('cal_state', width: sw) <= calState;
     addOutput('cal_attempts', width: 4) <= attempts;
+    addOutput('cal_phyupd_ignored') <= phyIgnSeen;
     addOutput('cal_fail_code', width: fw) <= failCode;
     addOutput('cal_fail_lane', width: lw) <= failLane;
     addOutput('cal_fail_rank', width: rw) <= failRank;

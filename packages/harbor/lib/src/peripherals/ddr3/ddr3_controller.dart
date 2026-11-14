@@ -26,7 +26,8 @@ import 'ddr3_train.dart';
 /// releases the bus, and the scheduler starts then. Training refreshes the
 /// ranks and answers `dfi_phyupd_req` while it runs. Its status ports are
 /// `cal_done`, `cal_failed`, `cal_state` ([Ddr3CalState]), `cal_attempts`,
-/// `cal_fail_code` ([Ddr3CalFail]), `cal_fail_lane`, `cal_fail_rank`,
+/// `cal_phyupd_ignored`, `cal_fail_code` ([Ddr3CalFail]), `cal_fail_lane`,
+/// `cal_fail_rank`,
 /// `cal_lane_pass`, `cal_lane_done`, `cal_lane_code`, `cal_lane_wlat` and
 /// `cal_lane_taps` (rank 0 lanes first), and `train_refresh_debt`. With
 /// [Ddr3TrainConfig.runtimeTrainable] the register window is the
@@ -86,11 +87,18 @@ class Ddr3Controller extends Module {
   late final Ddr3Scheduler scheduler;
   Ddr3Train? trainer;
 
-  /// Training steps to leave out. Only a test subclass changes it, and it
-  /// then gives its own definition name.
+  /// Training steps to leave out. Only a test subclass changes it.
   @protected
   @visibleForTesting
   Set<Ddr3CalState> get trainSkip => const {};
+
+  @override
+  String get definitionName {
+    final skip = trainSkip;
+    return skip.isEmpty
+        ? super.definitionName
+        : '${super.definitionName}_s${skip.map((s) => s.index).join('_')}';
+  }
 
   /// Width of `sched_err_cause`.
   static int get errWidth => Ddr3SchedErr.values.length + 1;
@@ -498,6 +506,7 @@ class Ddr3Controller extends Module {
         'cal_failed',
         'cal_state',
         'cal_attempts',
+        'cal_phyupd_ignored',
         'cal_fail_code',
         'cal_fail_lane',
         'cal_fail_rank',

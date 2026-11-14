@@ -18,7 +18,11 @@ void main() {
           'hp_d5',
           ranks: 1,
           delayWidth: 5,
-          train: const Ddr3TrainConfig(maxAttempts: 1, taps: 26),
+          train: const Ddr3TrainConfig(
+            maxAttempts: 1,
+            taps: 26,
+            allowShortLeveling: true,
+          ),
         ),
         seed: 19,
         setup: (r) {
