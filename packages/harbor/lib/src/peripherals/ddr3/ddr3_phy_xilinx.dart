@@ -1,0 +1,1281 @@
+/// DDR3 PHY for 7-series HR and HP banks behind the DFI seam.
+library;
+
+import 'package:rohd/rohd.dart';
+
+import '../../blackbox/xilinx/xilinx.dart';
+import 'ddr3_bank_machine.dart' show ddr3Pick;
+import 'ddr3_config.dart';
+import 'ddr3_dfi.dart';
+
+int _bits(int n) => n <= 2 ? 1 : (n - 1).bitLength;
+
+/// I/O bank kind. HR banks have IDELAYE2 only, HP banks also ODELAYE2.
+enum Ddr3XilinxBank { hr, hp }
+
+/// Faults for tests that prove a part of the PHY is needed.
+enum Ddr3PhyXilinxFault {
+  none,
+
+  /// Write data goes out with no write data lead delay.
+  noLead,
+
+  /// The delays of a rank load only on a delay request, never on a rank
+  /// change.
+  noRankReload,
+}
+
+/// Build options of [Ddr3PhyXilinx].
+class Ddr3PhyXilinxConfig {
+  final Ddr3XilinxBank bank;
+
+  /// CK period in ps.
+  final int tCkPs;
+
+  /// IDELAYCTRL reference in MHz. It sets the tap size.
+  final int refClkMhz;
+
+  /// Cycles to wait for IDELAYCTRL RDY before `dfi_init_complete` sets
+  /// anyway, with `phy_init_timeout` set.
+  final int rdyTimeout;
+
+  const Ddr3PhyXilinxConfig({
+    required this.bank,
+    required this.tCkPs,
+    this.refClkMhz = 200,
+    this.rdyTimeout = 4096,
+  });
+
+  bool get hasOdelay => bank == Ddr3XilinxBank.hp;
+
+  /// Tap size in ps: 1 / (64 x REFCLK) (UG471, IDELAYE2).
+  int get tapPs => (1000000 / (64 * refClkMhz)).round();
+
+  /// Taps in half a tCK, the step of the coarse write DQS shift.
+  int get halfTaps => (tCkPs / 2 / tapPs).round();
+
+  /// Taps in a quarter tCK: DQ and DM go out on the 90 degree CK.
+  int get quarterTaps => (tCkPs ~/ 4 + tapPs ~/ 2) ~/ tapPs;
+
+  /// Half tCK beats that a full 31 tap delay line spans.
+  int get lineBeats => (31 * tapPs + tCkPs ~/ 2 - 1) ~/ (tCkPs ~/ 2);
+
+  /// tWLO in slots, 9 ns at most (JESD79-3F Table 68).
+  int get tWloSlots => (9000 + tCkPs - 1) ~/ tCkPs;
+
+  String get tag => '${bank.name}_t${tCkPs}_r${refClkMhz}_y$rdyTimeout';
+
+  void validate() {
+    if (refClkMhz != 200) {
+      throw ArgumentError.value(refClkMhz, 'refClkMhz', 'not 200');
+    }
+    if (halfTaps < 4 || 16 + halfTaps ~/ 2 > 31) {
+      throw ArgumentError.value(tCkPs, 'tCkPs', 'half tCK out of tap range');
+    }
+    if (rdyTimeout < 16) throw ArgumentError.value(rdyTimeout, 'rdyTimeout');
+  }
+}
+
+/// Clocks of [Ddr3PhyXilinx] from [buildXilinxDdr3ClockTree]. The PHY
+/// clock is the controller clock (CK/4).
+class Ddr3PhyXilinxClocks {
+  /// DDR CK: CK, command and DQS OSERDESE2 CLK, ISERDESE2 CLK.
+  final Logic ck;
+
+  /// CK at 90 degrees: DQ and DM OSERDESE2 CLK.
+  final Logic ck90;
+
+  /// IDELAYCTRL reference.
+  final Logic ref;
+
+  final double refMhz;
+  final double ckMhz;
+
+  const Ddr3PhyXilinxClocks({
+    required this.ck,
+    required this.ck90,
+    required this.ref,
+    required this.refMhz,
+    required this.ckMhz,
+  });
+
+  factory Ddr3PhyXilinxClocks.fromTree(XilinxDdr3Clocks t) =>
+      Ddr3PhyXilinxClocks(
+        ck: t.ddrCk,
+        ck90: t.ddrCk90,
+        ref: t.idelayRef,
+        refMhz: t.idelayRefMhz,
+        ckMhz: t.ddrCkMhz,
+      );
+}
+
+/// Bidirectional pads of [Ddr3PhyXilinx].
+class Ddr3XilinxPads {
+  final LogicNet dq;
+  final LogicNet dqsP;
+  final LogicNet dqsN;
+
+  const Ddr3XilinxPads({
+    required this.dq,
+    required this.dqsP,
+    required this.dqsN,
+  });
+}
+
+/// DDR3 PHY on 7-series OSERDESE2, ISERDESE2, IDELAYE2 and, on HP banks,
+/// ODELAYE2, at DFI ratio 4.
+///
+/// Pins: CK is an OSERDESE2 pattern on CK that rises in the middle of each
+/// slot. The command group and RESET# go through 4:1 SDR OSERDESE2 on CK,
+/// so commands change between CK rising edges. DQS goes out on CK, DQ and
+/// DM on the 90 degree CK through 8:1 DDR OSERDESE2, so DQ is a quarter tCK
+/// after DQS. The SDR serializer is one CLK faster than the DDR one
+/// (UG471 Table 3-11), so the fabric puts commands one slot later. Commands
+/// and write data reach the pins 4 cycles after the seam. Reads come back
+/// through IDELAYE2 and an 8:1 NETWORKING ISERDESE2 on CK.
+///
+/// Delays, each sel per rank with one copy per rank in fabric:
+/// - `readDq` and `readDqs`: the IDELAYE2 of DQ bit b has `readDqs` less
+///   `readDq` taps, at least 0, so the sample point follows DQS minus DQ
+///   as the seam says. The DQS IDELAYE2 has `readDqs` taps.
+/// - `readGate`: a value g puts the read burst of the lane g / 4 half tCK
+///   after its first possible beat. The low two bits do not change the
+///   capture, so a good gate is a run of four values.
+/// - `writeDqs` (HP): taps of DQS. Above the range of one ODELAYE2 the lane
+///   moves by whole half tCK and the ODELAYE2 takes the rest.
+/// - `writeDq` (HP): taps of DQ bit b and DM (bit 8) on the same scale, so a
+///   quarter tCK above `writeDqs` is the 90 degree launch with 0 taps more.
+/// - `writeLat` (HP): whole tCK on the lane, two's complement.
+///
+/// Write data of a lane is delayed by `2 x (wrdataLead + writeLat)` half
+/// tCK plus the coarse DQS shift, from 0 to 7. DQS has a one tCK preamble
+/// and a half tCK postamble. The tristate of DQ and DQS changes per cycle
+/// (TRISTATE_WIDTH 1, UG471 Table 3-8), so a lane drives for the whole
+/// cycles that hold its burst.
+///
+/// Rank change: the IDELAYE2 load the read delays of a rank 3 cycles after
+/// the seam asks for a read of it, before its data reaches the pins. The
+/// ODELAYE2 of a lane load the write delays of a rank in the cycle before
+/// the first beat of its burst, 2 to 4 cycles after the burst comes in on
+/// the seam. A load waits for nothing, so the burst before it must have
+/// gone through the delay line: [rankGapSlots] gives the slots a CAS needs
+/// from a CAS of the other rank for that, with lane shifts of the two ranks
+/// at most one tCK apart. While `dfi_wrlvl_en` is high the write delays of
+/// the rank of the last `writeDqs` request are in effect.
+///
+/// A delay request changes the copy of its rank and, for the rank in
+/// effect, loads the delay lines in the next cycle. `dfi_dly_ack` comes 3
+/// cycles after the request.
+///
+/// Read data comes back [readLatencySlots] after `dfi_rddata_en`.
+/// `dfi_rdlvl_resp` is high for a lane when DQS showed its preamble and
+/// toggled through the burst. Write leveling samples DQ0 of each lane a
+/// fixed time after the strobe. The PHY never asks for an update and never
+/// acks `dfi_ctrlupd_req`.
+///
+/// With [standIn] the primitives are left out: their inputs go to `sim_*`
+/// outputs and the ISERDESE2 data comes in on `sim_*` inputs, so a bench
+/// can model the primitives and the pads.
+class Ddr3PhyXilinx extends Module {
+  final Ddr3DfiConfig dfiConfig;
+  final Ddr3PhyXilinxConfig config;
+  final bool standIn;
+  final Ddr3PhyXilinxFault fault;
+
+  /// Cycles from the seam to the pins, commands and write data.
+  static const int pinCycles = 4;
+
+  /// ISERDESE2 latency in cycles in NETWORKING mode (UG471).
+  static const int iserdesCycles = 2;
+
+  /// Read data latency in slots for [gateTaps].
+  static int readLatencySlots(int gateTaps) =>
+      4 * (pinCycles + _extraWords(gateTaps) + iserdesCycles + 1);
+
+  static int _rtMax(int gateTaps) => gateTaps ~/ 4 - 1;
+  static int _extraWords(int gateTaps) => (7 + _rtMax(gateTaps)) ~/ 8;
+
+  /// Fewest slots from a CAS to a CAS of the other rank, so that the delay
+  /// lines load between the bursts.
+  static int rankGapSlots(Ddr3PhyXilinxConfig p, int gateTaps) {
+    final rd = (14 + _rtMax(gateTaps) + p.lineBeats + 1) ~/ 2;
+    final wr = (19 + p.lineBeats + 1) ~/ 2;
+    final g = rd > wr ? rd : wr;
+    return g < 6 ? 6 : g;
+  }
+
+  /// The seam this PHY implements for [c].
+  static Ddr3DfiConfig dfiFor(
+    HarborDdrConfig c,
+    Ddr3PhyXilinxConfig p, {
+    bool writeLeveling = true,
+    int gateTaps = 32,
+    int? wrdataLead,
+  }) {
+    final wl = writeLeveling && p.hasOdelay;
+    return Ddr3DfiConfig.fromConfig(
+      c,
+      writeLeveling: wl,
+      hasOdelay: p.hasOdelay,
+      perBitRead: true,
+      perBitWrite: p.hasOdelay,
+      gateTaps: gateTaps,
+      wrdataLead: wrdataLead,
+      tphyRdlat: readLatencySlots(gateTaps),
+      rankGap: c.ranks > 1 ? rankGapSlots(p, gateTaps) : 6,
+    );
+  }
+
+  Ddr3PhyXilinx(
+    Logic clk,
+    Logic reset, {
+    required Ddr3Dfi dfi,
+    required this.config,
+    Ddr3PhyXilinxClocks? clocks,
+    Ddr3XilinxPads? pads,
+    this.standIn = false,
+    this.fault = Ddr3PhyXilinxFault.none,
+    super.name = 'ddr3_phy_xilinx',
+  }) : dfiConfig = dfi.config,
+       super(
+         definitionName:
+             'Ddr3PhyXilinx_${dfi.config.tag}_${config.tag}'
+             '_${standIn ? 's' : 'p'}${fault.index}',
+       ) {
+    final c = dfiConfig;
+    config.validate();
+    _check(c);
+    if (!standIn && (clocks == null || pads == null)) {
+      throw ArgumentError('a PHY with primitives needs clocks and pads');
+    }
+    if (clocks != null) {
+      if ((clocks.refMhz - config.refClkMhz).abs() > 2) {
+        throw ArgumentError.value(clocks.refMhz, 'refMhz', 'not REFCLK');
+      }
+      final ckPs = 1e6 / clocks.ckMhz;
+      if ((ckPs - config.tCkPs).abs() > config.tCkPs * 0.02) {
+        throw ArgumentError.value(clocks.ckMhz, 'ckMhz', 'not tCK');
+      }
+    }
+    clk = addInput('clk', clk);
+    reset = addInput('reset', reset);
+    final ck = clocks == null
+        ? null
+        : Ddr3PhyXilinxClocks(
+            ck: addInput('ck', clocks.ck),
+            ck90: addInput('ck90', clocks.ck90),
+            ref: addInput('ref_clk', clocks.ref),
+            refMhz: clocks.refMhz,
+            ckMhz: clocks.ckMhz,
+          );
+    final d = Ddr3Dfi(c)
+      ..connectIO(
+        this,
+        dfi,
+        inputTags: {PairDirection.fromConsumer},
+        outputTags: {PairDirection.fromProvider},
+      );
+    _build(clk, reset, d, ck, pads);
+  }
+
+  void _check(Ddr3DfiConfig c) {
+    if (c.ratio != 4) {
+      throw ArgumentError.value(
+        c.ratio,
+        'ratio',
+        'this PHY is 4:1 only: 1:8 needs 16 beats per cycle, above the 8:1 '
+            'OSERDESE2 and ISERDESE2',
+      );
+    }
+    if (c.hasOdelay != config.hasOdelay) {
+      throw ArgumentError('hasOdelay must match the bank kind');
+    }
+    if (c.writeLeveling && !config.hasOdelay) {
+      throw ArgumentError('write leveling needs ODELAYE2 (HP bank)');
+    }
+    if (!c.perBitRead || c.perBitWrite != config.hasOdelay) {
+      throw ArgumentError('perBitRead must be set, perBitWrite on HP only');
+    }
+    if (c.gateTaps < 8 || c.gateTaps > 64 || c.gateTaps % 4 != 0) {
+      throw ArgumentError.value(c.gateTaps, 'gateTaps', 'not 8 to 64 by 4');
+    }
+    if (c.tphyWrlat != 0) {
+      throw ArgumentError.value(
+        c.tphyWrlat,
+        'tphyWrlat',
+        'commands and write data share one pipeline here',
+      );
+    }
+    if (c.tphyRdlat < readLatencySlots(c.gateTaps)) {
+      throw ArgumentError.value(
+        c.tphyRdlat,
+        'tphyRdlat',
+        'below ${readLatencySlots(c.gateTaps)}',
+      );
+    }
+    if (c.delayWidth < 6) {
+      throw ArgumentError.value(c.delayWidth, 'delayWidth', 'below 6');
+    }
+    if (c.ranks > 1 && c.rankGap < rankGapSlots(config, c.gateTaps)) {
+      throw ArgumentError.value(
+        c.rankGap,
+        'rankGap',
+        'below ${rankGapSlots(config, c.gateTaps)}: the delay lines of a '
+            'rank load between bursts',
+      );
+    }
+  }
+
+  void _build(
+    Logic clk,
+    Logic reset,
+    Ddr3Dfi d,
+    Ddr3PhyXilinxClocks? clocks,
+    Ddr3XilinxPads? pads,
+  ) {
+    final c = dfiConfig;
+    final p = config;
+    final ranks = c.ranks;
+    final lanes = c.lanes;
+    final dw = c.dataWidth;
+    final rw = c.rankWidth;
+    final hp = p.hasOdelay;
+    final multi = ranks > 1;
+    final gw = _bits(c.gateTaps);
+    final rtMax = _rtMax(c.gateTaps);
+    final rtW = _bits(rtMax + 1);
+    final extra = _extraWords(c.gateTaps);
+    final hist = extra + 2;
+    final outCycle = pinCycles + extra + iserdesCycles;
+
+    Logic reg(Logic v, String n, {int init = 0}) {
+      final q = Logic(name: n, width: v.width);
+      Sequential(clk, reset: reset, resetValues: {q: init}, [q < v]);
+      return q;
+    }
+
+    Logic k(int v, int w) => Const(v, width: w);
+    Logic orAll(List<Logic> l) =>
+        l.isEmpty ? Const(0) : l.reduce((a, b) => a | b);
+    Logic andAll(List<Logic> l) =>
+        l.isEmpty ? Const(1) : l.reduce((a, b) => a & b);
+
+    // Command group: a register, then each slot one later, so slot 3 of a
+    // cycle goes out in slot 0 of the next.
+    final cmdPins = <(String, Logic, int, bool)>[
+      ('reset_n', [for (var s = 0; s < 4; s++) d.resetN].rconcat(), 1, false),
+      ('cke', d.cke, ranks, false),
+      ('cs_n', d.csN, ranks, true),
+      ('odt', d.odt, ranks, false),
+      ('ras_n', d.rasN, 1, true),
+      ('cas_n', d.casN, 1, true),
+      ('we_n', d.weN, 1, true),
+      ('ba', d.bank, c.bankWidth, false),
+      ('addr', d.address, c.addressWidth, false),
+    ];
+    final cmdWords = <String, List<Logic>>{};
+    for (final (n, bus, w, high) in cmdPins) {
+      final ones = high ? (1 << (4 * w)) - 1 : 0;
+      final c1 = reg(bus, 'cmd_${n}_c1', init: ones);
+      final c2 = reg(c1, 'cmd_${n}_c2', init: ones);
+      final shifted = [
+        c2.getRange(3 * w, 4 * w),
+        c1.getRange(0, 3 * w),
+      ].rconcat();
+      final q = reg(shifted, 'cmd_${n}_d', init: ones);
+      cmdWords[n] = [
+        for (var i = 0; i < w; i++)
+          [for (var s = 0; s < 4; s++) q[s * w + i]].rconcat(),
+      ];
+    }
+
+    // Delay port and per rank copies.
+    final dlyIdle = Logic(name: 'dly_idle');
+    final dlyTake = (d.dlyReq & dlyIdle).named('dly_take');
+    final sel = d.dlySel;
+    Logic selIs(Ddr3DlySel s) => sel.eq(s.index);
+    final op = d.dlyOp;
+    final val = d.dlyValue;
+    final dlyRank = multi ? d.dlyRank : Const(0);
+    final dlyLane = d.dlyLane;
+    final dlyBit = d.dlyBit;
+
+    Logic satLoad(int w, int max) {
+      final big = val.gt(max);
+      return mux<Logic>(big, k(max, w), val.getRange(0, w));
+    }
+
+    Logic nextVal(Logic old, int w, int max) => mux<Logic>(
+      op.eq(Ddr3DlyOp.load.index),
+      satLoad(w, max),
+      mux<Logic>(
+        op.eq(Ddr3DlyOp.stepUp.index),
+        mux<Logic>(old.eq(max), old, old + 1),
+        mux<Logic>(old.eq(0), old, old - 1),
+      ),
+    );
+
+    // Copies indexed (rank, lane[, bit]) with one update unit per sel.
+    List<Logic> shadow(
+      String n,
+      int perLane,
+      int w,
+      Logic hit,
+      Logic Function(Logic old) next,
+    ) {
+      final regs = [
+        for (var i = 0; i < ranks * lanes * perLane; i++)
+          Logic(name: '${n}_$i', width: w),
+      ];
+      const iw = 12;
+      // Sums of shifts, so a constant product needs no multiplier.
+      Logic times(Logic x, int m) {
+        var acc = k(0, iw);
+        for (var b = 0; m >> b != 0; b++) {
+          if (m >> b & 1 == 1) acc = acc + (x << b);
+        }
+        return acc;
+      }
+
+      final rankBase = multi ? times(dlyRank.zeroExtend(iw), lanes) : k(0, iw);
+      final idx =
+          (times(rankBase + dlyLane.zeroExtend(iw), perLane) +
+                  (perLane == 1 ? k(0, iw) : dlyBit.zeroExtend(iw)))
+              .named('${n}_idx');
+      final old = ddr3Pick(regs, idx).named('${n}_old');
+      final nv = next(old).named('${n}_next');
+      final we = (dlyTake & hit).named('${n}_we');
+      for (var i = 0; i < regs.length; i++) {
+        Sequential(clk, reset: reset, [
+          If(we & idx.eq(i), then: [regs[i] < nv]),
+        ]);
+      }
+      return regs;
+    }
+
+    final bitDq = dlyBit.lt(8);
+    final rdDqs = shadow(
+      'sh_rd_dqs',
+      1,
+      5,
+      selIs(Ddr3DlySel.readDqs),
+      (o) => nextVal(o, 5, 31),
+    );
+    final rdDq = shadow(
+      'sh_rd_dq',
+      8,
+      5,
+      selIs(Ddr3DlySel.readDq) & bitDq,
+      (o) => nextVal(o, 5, 31),
+    );
+    final gate = shadow(
+      'sh_gate',
+      1,
+      gw,
+      selIs(Ddr3DlySel.readGate),
+      (o) => nextVal(o, gw, c.gateTaps - 1),
+    );
+    List<Logic> wrDqs = const [];
+    List<Logic> wrDq = const [];
+    List<Logic> wrLat = const [];
+    if (hp) {
+      wrDqs = shadow(
+        'sh_wr_dqs',
+        1,
+        6,
+        selIs(Ddr3DlySel.writeDqs),
+        (o) => nextVal(o, 6, 63),
+      );
+      wrDq = shadow(
+        'sh_wr_dq',
+        9,
+        6,
+        selIs(Ddr3DlySel.writeDq) & dlyBit.lte(8),
+        (o) => nextVal(o, 6, 63),
+      );
+      wrLat = shadow('sh_wr_lat', 1, 3, selIs(Ddr3DlySel.writeLat), (o) {
+        // Two's complement, -4 to 3.
+        final neg = val[c.delayWidth - 1];
+        final load = mux<Logic>(
+          neg,
+          mux<Logic>(val.lt((1 << c.delayWidth) - 4), k(4, 3), val.slice(2, 0)),
+          mux<Logic>(val.gt(3), k(3, 3), val.slice(2, 0)),
+        );
+        return mux<Logic>(
+          op.eq(Ddr3DlyOp.load.index),
+          load,
+          mux<Logic>(
+            op.eq(Ddr3DlyOp.stepUp.index),
+            mux<Logic>(o.eq(3), o, o + 1),
+            mux<Logic>(o.eq(4), o, o - 1),
+          ),
+        );
+      });
+    }
+
+    // Write side per rank and lane: coarse half tCK shift of DQS, its fine
+    // taps, and the lane shift in half tCK.
+    final ht = p.halfTaps;
+    final lead = fault == Ddr3PhyXilinxFault.noLead ? 0 : c.wrdataLead;
+    Logic coarse(Logic dqs6) {
+      var cc = k(0, 2);
+      for (var t = 1; t <= 3; t++) {
+        final th = 16 + (2 * t - 1) * ht ~/ 2;
+        if (th > 63) break;
+        cc = mux<Logic>(dqs6.gte(th), k(t, 2), cc);
+      }
+      return cc;
+    }
+
+    Logic satFineDyn(Logic v6, Logic sub8) {
+      final v = v6.zeroExtend(8);
+      return mux<Logic>(
+        v.lt(sub8),
+        k(0, 5),
+        mux<Logic>((v - sub8).gt(31), k(31, 5), (v - sub8).getRange(0, 5)),
+      );
+    }
+
+    final coarseOf = <Logic>[];
+    final shiftOf = <Logic>[];
+    for (var i = 0; i < ranks * lanes; i++) {
+      if (!hp) {
+        coarseOf.add(k(0, 2));
+        shiftOf.add(k(2 * lead, 3));
+        continue;
+      }
+      final cc = coarse(wrDqs[i]).named('coarse_$i');
+      coarseOf.add(cc);
+      // 2 x (lead + lat) + coarse, from 0 to 7.
+      final lat = wrLat[i].signExtend(6);
+      final sum = (k(2 * lead, 6) + (lat << 1) + cc.zeroExtend(6)).named(
+        'shift_sum_$i',
+      );
+      shiftOf.add(
+        mux<Logic>(
+          sum[5],
+          k(0, 3),
+          mux<Logic>(sum.gt(7), k(7, 3), sum.getRange(0, 3)),
+        ).named('shift_$i'),
+      );
+    }
+
+    // Delay port sequence: take, load, ack, wait for the request to drop.
+    final dlySt = Logic(name: 'dly_st', width: 2);
+    final dlyRankQ = Logic(name: 'dly_rank_q', width: rw);
+    final dlyRdQ = Logic(name: 'dly_rd_q');
+    final dlyWrQ = Logic(name: 'dly_wr_q');
+    dlyIdle <= dlySt.eq(0);
+    final isRdSel =
+        selIs(Ddr3DlySel.readDqs) |
+        selIs(Ddr3DlySel.readDq) |
+        selIs(Ddr3DlySel.readGate);
+    final isWrSel =
+        selIs(Ddr3DlySel.writeDqs) |
+        selIs(Ddr3DlySel.writeDq) |
+        selIs(Ddr3DlySel.writeLat);
+    final dlyAck = Logic(name: 'dly_ack_q');
+    Sequential(clk, reset: reset, [
+      dlyAck < 0,
+      If.block([
+        Iff(dlySt.eq(0) & d.dlyReq, [
+          dlySt < 1,
+          dlyRankQ < (multi ? d.dlyRank : Const(0)),
+          dlyRdQ < isRdSel,
+          dlyWrQ < isWrSel,
+        ]),
+        ElseIf(dlySt.eq(1), [dlySt < 2]),
+        ElseIf(dlySt.eq(2), [dlySt < 3, dlyAck < 1]),
+        ElseIf(dlySt.eq(3) & ~d.dlyReq, [dlySt < 0]),
+      ]),
+    ]);
+    d.dlyAck <= dlyAck;
+    final dlyLoadNow = dlySt.eq(1);
+    final noReload = fault == Ddr3PhyXilinxFault.noRankReload;
+
+    // Read rank in effect at the IDELAYE2, from dfi_rddata_cs 2 cycles late.
+    final en0 = d.rddataEn;
+    final enPrev = Logic(name: 'rd_en_prev');
+    Sequential(clk, reset: reset, [enPrev < en0[3]]);
+    final first = [
+      for (var q = 0; q < 4; q++) en0[q] & ~(q == 0 ? enPrev : en0[q - 1]),
+    ].rconcat().named('rd_first');
+    Logic csAtFirstEn(Logic en, Logic cs) {
+      if (!multi) return Const(0);
+      var r = cs.getRange(3 * rw, 4 * rw);
+      for (var q = 2; q >= 0; q--) {
+        r = mux<Logic>(en[q], cs.getRange(q * rw, (q + 1) * rw), r);
+      }
+      return r;
+    }
+
+    final enD = <Logic>[en0];
+    final csD = <Logic>[d.rddataCs];
+    final firstD = <Logic>[first];
+    for (var i = 1; i <= outCycle; i++) {
+      enD.add(reg(enD.last, 'rd_en_d$i'));
+      csD.add(reg(csD.last, 'rd_cs_d$i'));
+      firstD.add(reg(firstD.last, 'rd_first_d$i'));
+    }
+    final rActive = Logic(name: 'rd_rank', width: rw);
+    final rLd = Logic(name: 'rd_ld');
+    final rdNew = csAtFirstEn(enD[2], csD[2]).named('rd_rank_new');
+    final rdSwitch = noReload || !multi
+        ? Const(0)
+        : (enD[2].or() & rdNew.neq(rActive)).named('rd_switch');
+    Sequential(clk, reset: reset, [
+      If(rdSwitch, then: [rActive < rdNew]),
+      rLd <
+          rdSwitch |
+              (dlyLoadNow & dlyRdQ & (multi ? dlyRankQ.eq(rActive) : Const(1))),
+    ]);
+
+    // IDELAYE2 values of the rank in effect.
+    Logic pickR(List<Logic> l, int perLane, int lane, int bit, Logic rank) {
+      if (!multi) return l[lane * perLane + bit];
+      return mux<Logic>(
+        rank[0],
+        l[(lanes + lane) * perLane + bit],
+        l[lane * perLane + bit],
+      );
+    }
+
+    final idlyDqCnt = <Logic>[];
+    final idlyDqsCnt = <Logic>[];
+    for (var l = 0; l < lanes; l++) {
+      final dqs = pickR(rdDqs, 1, l, 0, rActive);
+      idlyDqsCnt.add(dqs.named('idly_dqs_cnt_$l'));
+      for (var b = 0; b < 8; b++) {
+        final dq = pickR(rdDq, 8, l, b, rActive);
+        idlyDqCnt.add(
+          mux<Logic>(dq.gt(dqs), k(0, 5), dqs - dq).named('idly_dq_cnt_$l$b'),
+        );
+      }
+    }
+
+    // Write stream: the seam word now, then two words back. Beat j of a word
+    // is phase j / 2, half j % 2.
+    final wlEn = d.wrlvlEn;
+    final wlStb = d.wrlvlStrobe;
+    final enBeats = [for (var j = 0; j < 8; j++) d.wrdataEn[j >> 1]].rconcat();
+    final stbBeats = [
+      for (var j = 0; j < 8; j++) j == 1 ? wlStb & wlEn : Const(0),
+    ].rconcat();
+    final dqBeats = <Logic>[];
+    final dmBeats = <Logic>[];
+    for (var l = 0; l < lanes; l++) {
+      dqBeats.add(
+        [
+          for (var j = 0; j < 8; j++)
+            d.wrdata.getRange(
+              (j >> 1) * 2 * dw + (j & 1) * dw + l * 8,
+              (j >> 1) * 2 * dw + (j & 1) * dw + l * 8 + 8,
+            ),
+        ].rconcat(),
+      );
+      dmBeats.add(
+        [
+          for (var j = 0; j < 8; j++)
+            d.wrdataMask[(j >> 1) * 2 * lanes + (j & 1) * lanes + l],
+        ].rconcat(),
+      );
+    }
+    final en1 = reg(enBeats, 'w_en_1');
+    final en2 = reg(en1, 'w_en_2');
+    // Leveling drives DQS for whole cycles with no lane shift, so DQS turns
+    // on and off with the commands.
+    final lvl1 = reg(wlEn, 'w_lvl_1');
+    final stb1 = reg(stbBeats, 'w_stb_1');
+    final stb2 = reg(stb1, 'w_stb_2');
+    final enS = [en2, en1, enBeats].rconcat().named('w_en_s');
+    final stbS = [stb2, stb1, stbBeats].rconcat().named('w_stb_s');
+    final dqsOeS = [
+      for (var j = 0; j < 24; j++)
+        enS[j] |
+            (j < 23 ? enS[j + 1] : Const(0)) |
+            (j > 0 ? enS[j - 1] : Const(0)),
+    ].rconcat().named('w_dqs_oe_s');
+    final dqsValS = [
+      for (var j = 0; j < 24; j++) (j.isOdd ? enS[j] : Const(0)) | stbS[j],
+    ].rconcat().named('w_dqs_val_s');
+
+    // Burst starts and the rank of each write burst, from the WR commands.
+    final enCnt = Logic(name: 'w_en_cnt', width: 2);
+    var cb = enCnt;
+    final starts = <Logic>[];
+    for (var q = 0; q < 4; q++) {
+      starts.add(d.wrdataEn[q] & cb.eq(0));
+      cb = mux<Logic>(d.wrdataEn[q], cb + 1, k(0, 2));
+    }
+    Sequential(clk, reset: reset, [enCnt < cb]);
+    final startAny = orAll(starts).named('w_start');
+    // Phase of the burst start, 0 to 3.
+    var startPh = k(3, 2);
+    for (var q = 2; q >= 0; q--) {
+      startPh = mux<Logic>(starts[q], k(q, 2), startPh);
+    }
+    startPh = startPh.named('w_start_phase');
+
+    final fifoErr = Logic(name: 'w_fifo_err');
+    Logic popRank = Const(0, width: rw);
+    if (multi) {
+      final wrCmd = [
+        for (var q = 0; q < 4; q++)
+          d.rasN[q] &
+              ~d.casN[q] &
+              ~d.weN[q] &
+              ~d.csN.getRange(2 * q, 2 * q + 2).and(),
+      ];
+      final push = orAll(wrCmd).named('w_push');
+      final pushRank = orAll([
+        for (var q = 0; q < 4; q++) wrCmd[q] & d.csN[2 * q],
+      ]).named('w_push_rank');
+      final fq = [for (var i = 0; i < 4; i++) Logic(name: 'w_fifo_$i')];
+      final wp = Logic(name: 'w_fifo_wp', width: 2);
+      final rp = Logic(name: 'w_fifo_rp', width: 2);
+      final cnt = Logic(name: 'w_fifo_n', width: 3);
+      popRank = ddr3Pick(fq, rp).named('w_pop_rank');
+      final pop = startAny;
+      Sequential(clk, reset: reset, [
+        If(
+          push,
+          then: [
+            for (var i = 0; i < 4; i++) If(wp.eq(i), then: [fq[i] < pushRank]),
+            wp < wp + 1,
+          ],
+        ),
+        If(pop, then: [rp < rp + 1]),
+        cnt <
+            cnt +
+                mux<Logic>(push, k(1, 3), k(0, 3)) -
+                mux<Logic>(pop, k(1, 3), k(0, 3)),
+        If(
+          (pop & cnt.eq(0) & ~push) | (push & ~pop & cnt.eq(4)),
+          then: [fifoErr < 1],
+        ),
+      ]);
+    } else {
+      Sequential(clk, reset: reset, [fifoErr < 0]);
+    }
+
+    // Last writeDqs rank, for write leveling.
+    final wlRank = Logic(name: 'wl_rank', width: rw);
+    Sequential(clk, reset: reset, [
+      If(dlyTake & selIs(Ddr3DlySel.writeDqs), then: [wlRank < dlyRank]),
+    ]);
+
+    // Per lane: the rank whose shift the output uses, and the rank whose
+    // ODELAYE2 values are in effect, 2 cycles later.
+    final dqD = <Logic>[];
+    final dmD = <Logic>[];
+    final dqsD = <Logic>[];
+    final dqT = <Logic>[];
+    final dqsT = <Logic>[];
+    final odlyLd = <Logic>[];
+    final odlyDqCnt = <Logic>[];
+    final odlyDmCnt = <Logic>[];
+    final odlyDqsCnt = <Logic>[];
+    for (var l = 0; l < lanes; l++) {
+      final dqx1 = reg(dqBeats[l], 'w_dq_1_$l');
+      final dqx2 = reg(dqx1, 'w_dq_2_$l');
+      final dmx1 = reg(dmBeats[l], 'w_dm_1_$l');
+      final dmx2 = reg(dmx1, 'w_dm_2_$l');
+      final dqS = [dqx2, dqx1, dqBeats[l]].rconcat();
+      final dmS = [dmx2, dmx1, dmBeats[l]].rconcat();
+
+      Logic shiftOfRank(Logic r) =>
+          multi ? mux<Logic>(r[0], shiftOf[lanes + l], shiftOf[l]) : shiftOf[l];
+
+      final sRank = Logic(name: 'w_srank_$l', width: rw);
+      final wActive = Logic(name: 'w_arank_$l', width: rw);
+      final pend = Logic(name: 'w_pend_$l');
+      final pRank = Logic(name: 'w_prank_$l', width: rw);
+      final pCnt = Logic(name: 'w_pcnt_$l', width: 2);
+      final ldT = Logic(name: 'w_ldt_$l');
+      final ldQ = Logic(name: 'w_ld_$l');
+      Logic sNow;
+      if (multi && hp) {
+        // The new burst's first DQS beat is beat 2 x phase - 1 + shift of
+        // the word now: f = -1, 0 or 1 words on.
+        final bNew = shiftOfRank(popRank);
+        final x = (startPh.zeroExtend(5) << 1) + bNew.zeroExtend(5);
+        final fNeg = x.eq(0);
+        final fOne = x.gte(9);
+        final cur = mux<Logic>(pend, pRank, sRank);
+        final want = noReload
+            ? Const(0)
+            : (startAny & popRank.neq(cur)).named('w_want_$l');
+        final lvlWant = noReload
+            ? Const(0)
+            : (wlEn & ~pend & ~startAny & wlRank.neq(sRank)).named(
+                'w_lvl_want_$l',
+              );
+        final now = (want & fNeg) | (pend & pCnt.eq(0)) | lvlWant;
+        final nowRank = mux<Logic>(
+          want & fNeg,
+          popRank,
+          mux<Logic>(lvlWant, wlRank, pRank),
+        );
+        sNow = mux<Logic>(now, nowRank, sRank).named('w_srank_now_$l');
+        Sequential(clk, reset: reset, [
+          If.block([
+            Iff(want & ~fNeg, [
+              pend < 1,
+              pRank < popRank,
+              pCnt < mux<Logic>(fOne, k(1, 2), k(0, 2)),
+            ]),
+            ElseIf(pend & pCnt.eq(0), [pend < 0]),
+            ElseIf(pend, [pCnt < pCnt - 1]),
+          ]),
+          sRank < sNow,
+          ldT < now,
+          If(ldT, then: [wActive < sRank]),
+          ldQ < ldT | (dlyLoadNow & dlyWrQ & dlyRankQ.eq(wActive)),
+        ]);
+      } else {
+        sNow = Const(0, width: rw);
+        Sequential(clk, reset: reset, [
+          sRank < 0,
+          wActive < 0,
+          pend < 0,
+          pRank < 0,
+          pCnt < 0,
+          ldT < 0,
+          ldQ < (hp ? dlyLoadNow & dlyWrQ : Const(0)),
+        ]);
+      }
+      odlyLd.add(ldQ);
+
+      // Output word: beat i is stream beat 8 + i - shift.
+      final b = shiftOfRank(sNow).named('w_shift_now_$l');
+      Logic window(Logic s, int bpb) {
+        var out = s.getRange(8 * bpb, 16 * bpb);
+        for (var v = 1; v < 8; v++) {
+          out = mux<Logic>(
+            b.eq(v),
+            s.getRange((8 - v) * bpb, (16 - v) * bpb),
+            out,
+          );
+        }
+        return out;
+      }
+
+      final enW = window(enS, 1).named('w_en_win_$l');
+      final dqW = window(dqS, 8);
+      final dmW = window(dmS, 1);
+      final dqsOeW = window(dqsOeS, 1);
+      final dqsValW = window(dqsValS, 1);
+      final dqOut = [
+        for (var j = 0; j < 8; j++)
+          mux<Logic>(enW[j], dqW.getRange(8 * j, 8 * j + 8), k(0, 8)),
+      ].rconcat();
+      dqD.add(reg(dqOut, 'dq_d_$l'));
+      dmD.add(reg(dmW & enW, 'dm_d_$l'));
+      dqsD.add(reg(dqsValW, 'dqs_d_$l'));
+      dqT.add(reg(~enW.or(), 'dq_t_$l', init: 1));
+      dqsT.add(reg(~(dqsOeW.or() | lvl1), 'dqs_t_$l', init: 1));
+
+      if (hp) {
+        final i0 = l;
+        final i1 = lanes + l;
+        Logic pickW(List<Logic> v, int per, int bit) => multi
+            ? mux<Logic>(wActive[0], v[i1 * per + bit], v[i0 * per + bit])
+            : v[i0 * per + bit];
+        final cc = multi
+            ? mux<Logic>(wActive[0], coarseOf[i1], coarseOf[i0])
+            : coarseOf[i0];
+        final sub = mux<Logic>(
+          cc[1],
+          mux<Logic>(cc[0], k(3 * ht, 8), k(2 * ht, 8)),
+          mux<Logic>(cc[0], k(ht, 8), k(0, 8)),
+        ).named('w_csub_$l');
+        odlyDqsCnt.add(
+          satFineDyn(pickW(wrDqs, 1, 0), sub).named('odly_dqs_cnt_$l'),
+        );
+        final subQ = (sub + k(p.quarterTaps, 8)).named('w_qsub_$l');
+        for (var bit = 0; bit < 8; bit++) {
+          odlyDqCnt.add(
+            satFineDyn(pickW(wrDq, 9, bit), subQ).named('odly_dq_cnt_$l$bit'),
+          );
+        }
+        odlyDmCnt.add(satFineDyn(pickW(wrDq, 9, 8), subQ).named('odly_dm_$l'));
+      }
+    }
+
+    // Read data: words of the ISERDESE2, the newest first in [qDq].
+    final qDq = Logic(name: 'q_dq', width: dw * 8);
+    final qDqs = Logic(name: 'q_dqs', width: lanes * 8);
+    final yDq = <Logic>[qDq];
+    final yDqs = <Logic>[qDqs];
+    for (var i = 1; i < hist; i++) {
+      yDq.add(reg(yDq.last, 'y_dq_$i'));
+      yDqs.add(reg(yDqs.last, 'y_dqs_$i'));
+    }
+    final enO = enD[outCycle];
+    final csO = csD[outCycle];
+    final firstO = firstD[outCycle];
+    final rankO = csAtFirstEn(enO, csO).named('rd_rank_out');
+    final rdOut = <Logic>[for (var q = 0; q < 4; q++) Logic(width: 2 * dw)];
+    final rdBeats = List.generate(4, (_) => List.generate(2, (_) => <Logic>[]));
+    final resp = <Logic>[];
+    for (var l = 0; l < lanes; l++) {
+      final g = multi
+          ? mux<Logic>(rankO[0], gate[lanes + l], gate[l])
+          : gate[l];
+      final rt = g.getRange(2, gw).zeroExtend(rtW).named('rd_rt_$l');
+      Logic shifted(Logic z) {
+        var out = z;
+        for (var v = 1; v <= rtMax; v++) {
+          out = mux<Logic>(rt.eq(v), z >>> v, out);
+        }
+        return out;
+      }
+
+      for (var bit = 0; bit < 8; bit++) {
+        final pin = l * 8 + bit;
+        final z = [
+          for (var i = hist - 1; i >= 0; i--)
+            yDq[i].getRange(pin * 8, pin * 8 + 8),
+        ].rconcat();
+        final s = shifted(z);
+        for (var q = 0; q < 4; q++) {
+          for (var h = 0; h < 2; h++) {
+            rdBeats[q][h].add(s[8 + 2 * q + h]);
+          }
+        }
+      }
+      final zs = [
+        for (var i = hist - 1; i >= 0; i--) yDqs[i].getRange(l * 8, l * 8 + 8),
+      ].rconcat();
+      final s = shifted(zs).named('rd_dqs_s_$l');
+      final ok = [
+        for (var q = 0; q < 4; q++)
+          ~enO[q] |
+              (s[8 + 2 * q] &
+                  ~s[9 + 2 * q] &
+                  (~firstO[q] | (~s[6 + 2 * q] & ~s[7 + 2 * q]))),
+      ];
+      resp.add(andAll(ok) & enO.or());
+    }
+    for (var q = 0; q < 4; q++) {
+      rdOut[q] <= [rdBeats[q][0].rconcat(), rdBeats[q][1].rconcat()].rconcat();
+    }
+    d.rddata <= reg(rdOut.rconcat(), 'rd_data_q');
+    d.rddataValid <= reg(enO, 'rd_valid_q');
+    d.rdlvlResp <= reg(resp.rconcat(), 'rd_resp_q');
+
+    // Write leveling: sample DQ0 of each lane a fixed time after the
+    // strobe.
+    final wlWait = 8 + (3 + p.tWloSlots + 3) ~/ 4;
+    final wlCnt = Logic(name: 'wl_cnt', width: _bits(wlWait + 1));
+    final wlValid = Logic(name: 'wl_valid_q');
+    final wlResp = Logic(name: 'wl_resp_q', width: lanes);
+    final wlSample = [
+      for (var l = 0; l < lanes; l++) qDq[l * 64 + 7],
+    ].rconcat();
+    Sequential(clk, reset: reset, [
+      wlValid < 0,
+      If.block([
+        Iff(wlCnt.eq(0) & wlStb & wlEn, [wlCnt < wlWait]),
+        ElseIf(wlCnt.eq(1), [wlCnt < 0, wlValid < 1, wlResp < wlSample]),
+        ElseIf(wlCnt.neq(0), [wlCnt < wlCnt - 1]),
+      ]),
+    ]);
+    d.wrlvlResp <= wlResp;
+    d.wrlvlRespValid <= wlValid;
+    d.ctrlupdAck <= Const(0);
+    d.phyupdReq <= Const(0);
+
+    // Init: IDELAYCTRL RDY through two flops, or a timeout.
+    final rdy = Logic(name: 'idelay_rdy');
+    final rdy1 = reg(rdy, 'rdy_s1');
+    final rdy2 = reg(rdy1, 'rdy_s2');
+    final initT = Logic(name: 'init_count', width: _bits(p.rdyTimeout + 1));
+    final timeout = Logic(name: 'init_timeout');
+    final initDone = Logic(name: 'init_done');
+    Sequential(clk, reset: reset, [
+      If(
+        d.initStart & ~rdy2 & ~timeout,
+        then: [
+          If(
+            initT.eq(p.rdyTimeout),
+            then: [timeout < 1],
+            orElse: [initT < initT + 1],
+          ),
+        ],
+      ),
+      initDone < d.initStart & (rdy2 | timeout),
+    ]);
+    d.initComplete <= initDone;
+    addOutput('phy_init_timeout') <= timeout;
+    addOutput('phy_rank_fifo_err') <= fifoErr;
+
+    final wire = _Wiring(
+      cmdWords: cmdWords,
+      dqD: dqD,
+      dmD: dmD,
+      dqsD: dqsD,
+      dqT: dqT,
+      dqsT: dqsT,
+      idlyLd: rLd,
+      idlyDqCnt: idlyDqCnt,
+      idlyDqsCnt: idlyDqsCnt,
+      odlyLd: odlyLd,
+      odlyDqCnt: odlyDqCnt,
+      odlyDmCnt: odlyDmCnt,
+      odlyDqsCnt: odlyDqsCnt,
+      qDq: qDq,
+      qDqs: qDqs,
+      rdy: rdy,
+    );
+    if (standIn) {
+      _standInPorts(wire);
+    } else {
+      _primitives(clk, reset, wire, clocks!, pads!);
+    }
+  }
+
+  void _standInPorts(_Wiring w) {
+    final c = dfiConfig;
+    for (final e in w.cmdWords.entries) {
+      addOutput('sim_${e.key}', width: 4 * e.value.length) <= e.value.rconcat();
+    }
+    addOutput('sim_dq_d', width: c.dataWidth * 8) <=
+        [
+          for (var l = 0; l < c.lanes; l++)
+            for (var b = 0; b < 8; b++)
+              [for (var j = 0; j < 8; j++) w.dqD[l][8 * j + b]].rconcat(),
+        ].rconcat();
+    addOutput('sim_dm_d', width: c.lanes * 8) <= w.dmD.rconcat();
+    addOutput('sim_dqs_d', width: c.lanes * 8) <= w.dqsD.rconcat();
+    addOutput('sim_dq_t', width: c.lanes) <= w.dqT.rconcat();
+    addOutput('sim_dqs_t', width: c.lanes) <= w.dqsT.rconcat();
+    addOutput('sim_idelay_ld') <= w.idlyLd;
+    addOutput('sim_idelay_dq_cnt', width: c.dataWidth * 5) <=
+        w.idlyDqCnt.rconcat();
+    addOutput('sim_idelay_dqs_cnt', width: c.lanes * 5) <=
+        w.idlyDqsCnt.rconcat();
+    if (config.hasOdelay) {
+      addOutput('sim_odelay_ld', width: c.lanes) <= w.odlyLd.rconcat();
+      addOutput('sim_odelay_dq_cnt', width: c.dataWidth * 5) <=
+          w.odlyDqCnt.rconcat();
+      addOutput('sim_odelay_dm_cnt', width: c.lanes * 5) <=
+          w.odlyDmCnt.rconcat();
+      addOutput('sim_odelay_dqs_cnt', width: c.lanes * 5) <=
+          w.odlyDqsCnt.rconcat();
+    }
+    w.qDq <=
+        addInput(
+          'sim_dq_q',
+          Logic(width: c.dataWidth * 8),
+          width: c.dataWidth * 8,
+        );
+    w.qDqs <=
+        addInput('sim_dqs_q', Logic(width: c.lanes * 8), width: c.lanes * 8);
+    w.rdy <= addInput('sim_idelay_rdy', Logic());
+  }
+
+  void _primitives(
+    Logic clk,
+    Logic reset,
+    _Wiring w,
+    Ddr3PhyXilinxClocks clocks,
+    Ddr3XilinxPads pads,
+  ) {
+    final c = dfiConfig;
+    final hp = config.hasOdelay;
+    final ref = config.refClkMhz.toDouble();
+    final dqIo = addInOut('ddr3_dq', pads.dq, width: c.dataWidth);
+    final dqsPIo = addInOut('ddr3_dqs_p', pads.dqsP, width: c.lanes);
+    final dqsNIo = addInOut('ddr3_dqs_n', pads.dqsN, width: c.lanes);
+
+    final ckSer = XilinxOserdese2(
+      clk: clocks.ck,
+      clkdiv: clk,
+      d: [for (var j = 0; j < 8; j++) Const(j & 1)],
+      hasTristate: false,
+      rst: reset,
+      name: 'ck_oserdes',
+    );
+    final ckBuf = XilinxObufds(i: ckSer.oq, name: 'ck_obufds');
+    addOutput('ddr3_ck_p') <= ckBuf.o;
+    addOutput('ddr3_ck_n') <= ckBuf.ob;
+
+    const high = {'cs_n', 'ras_n', 'cas_n', 'we_n'};
+    for (final e in w.cmdWords.entries) {
+      final outs = <Logic>[];
+      for (var i = 0; i < e.value.length; i++) {
+        final word = e.value[i];
+        final ser = XilinxOserdese2(
+          clk: clocks.ck,
+          clkdiv: clk,
+          d: [for (var s = 0; s < 4; s++) word[s]],
+          dataRateOq: 'SDR',
+          dataWidth: 4,
+          hasTristate: false,
+          initOq: high.contains(e.key) ? "1'b1" : "1'b0",
+          rst: reset,
+          name: '${e.key}_oserdes_$i',
+        );
+        outs.add(XilinxObuf(i: ser.oq, name: '${e.key}_obuf_$i').o);
+      }
+      addOutput('ddr3_${e.key}', width: outs.length) <= outs.rconcat();
+    }
+
+    Logic odelay(
+      Logic v,
+      Logic ld,
+      Logic cnt,
+      String n, {
+      bool clock = false,
+    }) => XilinxOdelaye2(
+      odatain: v,
+      odelayType: 'VAR_LOAD',
+      c: clk,
+      ld: ld,
+      cntValueIn: cnt,
+      refClkFrequency: ref,
+      signalPattern: clock ? 'CLOCK' : 'DATA',
+      name: n,
+    ).dataout;
+
+    List<Logic> capture(Logic pad, Logic cnt, String n, {bool clock = false}) {
+      final idl = XilinxIdelaye2(
+        idatain: pad,
+        idelayType: 'VAR_LOAD',
+        c: clk,
+        ld: w.idlyLd,
+        cntValueIn: cnt,
+        refClkFrequency: ref,
+        signalPattern: clock ? 'CLOCK' : 'DATA',
+        name: '${n}_idelay',
+      );
+      final ser = XilinxIserdese2(
+        clk: clocks.ck,
+        clkb: clocks.ck,
+        clkdiv: clk,
+        ddly: idl.dataout,
+        bitslip: Const(0),
+        rst: reset,
+        dataWidth: 8,
+        name: '${n}_iserdes',
+      );
+      // Q8 is the first beat (UG471, ISERDESE2 bit order).
+      return [for (var j = 0; j < 8; j++) ser.output('Q${8 - j}')];
+    }
+
+    final qDq = <Logic>[];
+    final qDqs = <Logic>[];
+    final dm = <Logic>[];
+    for (var l = 0; l < c.lanes; l++) {
+      for (var b = 0; b < 8; b++) {
+        final pin = l * 8 + b;
+        final ser = XilinxOserdese2(
+          clk: clocks.ck90,
+          clkdiv: clk,
+          d: [for (var j = 0; j < 8; j++) w.dqD[l][8 * j + b]],
+          t1: w.dqT[l],
+          dataRateTq: 'SDR',
+          rst: reset,
+          name: 'dq_oserdes_$pin',
+        );
+        final out = hp
+            ? odelay(ser.oq, w.odlyLd[l], w.odlyDqCnt[pin], 'dq_odelay_$pin')
+            : ser.oq;
+        final iob = XilinxIobuf(
+          i: out,
+          t: ser.tq,
+          io: dqIo[pin],
+          name: 'dq_iobuf_$pin',
+        );
+        qDq.addAll(capture(iob.o, w.idlyDqCnt[pin], 'dq_$pin'));
+      }
+      final sDqs = XilinxOserdese2(
+        clk: clocks.ck,
+        clkdiv: clk,
+        d: [for (var j = 0; j < 8; j++) w.dqsD[l][j]],
+        t1: w.dqsT[l],
+        dataRateTq: 'SDR',
+        rst: reset,
+        name: 'dqs_oserdes_$l',
+      );
+      final dqsOut = hp
+          ? odelay(
+              sDqs.oq,
+              w.odlyLd[l],
+              w.odlyDqsCnt[l],
+              'dqs_odelay_$l',
+              clock: true,
+            )
+          : sDqs.oq;
+      final iobds = XilinxIobufds(
+        i: dqsOut,
+        t: sDqs.tq,
+        io: dqsPIo[l],
+        iob: dqsNIo[l],
+        name: 'dqs_iobufds_$l',
+      );
+      qDqs.addAll(capture(iobds.o, w.idlyDqsCnt[l], 'dqs_$l', clock: true));
+
+      final sDm = XilinxOserdese2(
+        clk: clocks.ck90,
+        clkdiv: clk,
+        d: [for (var j = 0; j < 8; j++) w.dmD[l][j]],
+        hasTristate: false,
+        rst: reset,
+        name: 'dm_oserdes_$l',
+      );
+      final dmOut = hp
+          ? odelay(sDm.oq, w.odlyLd[l], w.odlyDmCnt[l], 'dm_odelay_$l')
+          : sDm.oq;
+      dm.add(XilinxObuf(i: dmOut, name: 'dm_obuf_$l').o);
+    }
+    addOutput('ddr3_dm', width: c.lanes) <= dm.rconcat();
+    w.qDq <= qDq.rconcat();
+    w.qDqs <= qDqs.rconcat();
+    w.rdy <=
+        XilinxIdelayctrl(
+          refclk: clocks.ref,
+          rst: reset,
+          name: 'idelayctrl',
+        ).rdy;
+  }
+}
+
+class _Wiring {
+  final Map<String, List<Logic>> cmdWords;
+  final List<Logic> dqD;
+  final List<Logic> dmD;
+  final List<Logic> dqsD;
+  final List<Logic> dqT;
+  final List<Logic> dqsT;
+  final Logic idlyLd;
+  final List<Logic> idlyDqCnt;
+  final List<Logic> idlyDqsCnt;
+  final List<Logic> odlyLd;
+  final List<Logic> odlyDqCnt;
+  final List<Logic> odlyDmCnt;
+  final List<Logic> odlyDqsCnt;
+  final Logic qDq;
+  final Logic qDqs;
+  final Logic rdy;
+
+  _Wiring({
+    required this.cmdWords,
+    required this.dqD,
+    required this.dmD,
+    required this.dqsD,
+    required this.dqT,
+    required this.dqsT,
+    required this.idlyLd,
+    required this.idlyDqCnt,
+    required this.idlyDqsCnt,
+    required this.odlyLd,
+    required this.odlyDqCnt,
+    required this.odlyDmCnt,
+    required this.odlyDqsCnt,
+    required this.qDq,
+    required this.qDqs,
+    required this.rdy,
+  });
+}

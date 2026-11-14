@@ -1565,6 +1565,8 @@ class XilinxOserdese2 extends BridgeModule {
     // instead of a separate CLKOUT4 net whose insertion-delay skew pushes DQS
     // off tDQSS.
     bool clkInverted = false,
+    // 3-state rate. UG471 Table 3-8 lists SDR for DDR data widths above 4.
+    String dataRateTq = 'BUF',
     super.name = 'oserdes',
   }) : super('OSERDESE2', isSystemVerilogLeaf: true) {
     if (d.length != dataWidth) {
@@ -1576,7 +1578,7 @@ class XilinxOserdese2 extends BridgeModule {
     // Always BUF for the tristate rate (matches the oracle's DM OSERDESE2 too,
     // which uses DATA_RATE_TQ("BUF") with TCE=0 and TQ open). BUF keeps the
     // in-site ODDR_TDDR when the tristate is used and is harmless when it is not.
-    createParameter('DATA_RATE_TQ', '"BUF"');
+    createParameter('DATA_RATE_TQ', '"$dataRateTq"');
     createParameter('DATA_WIDTH', '$dataWidth');
     createParameter('TRISTATE_WIDTH', '1');
     createParameter('SERDES_MODE', '"MASTER"');

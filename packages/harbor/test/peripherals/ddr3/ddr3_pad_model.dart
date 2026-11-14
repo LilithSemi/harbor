@@ -97,7 +97,7 @@ class Ddr3PadModel implements Ddr3PadHooks {
   final int tCkPs;
   final int taps;
   final Random _noise;
-  late final Ddr3DfiDeviceBench bench;
+  late final Ddr3BenchView bench;
   Ddr3DeviceCore? _device;
 
   /// Per rank, per DQ bit read skew in ps.
@@ -175,8 +175,13 @@ class Ddr3PadModel implements Ddr3PadHooks {
   /// Puts the fly-by delays into [device] and binds to [b].
   void attach(Ddr3DfiDeviceBench b, Ddr3DeviceCore device) {
     bench = b;
-    _device = device;
     b.pads = this;
+    bindDevice(device);
+  }
+
+  /// Puts the fly-by delays into [device].
+  void bindDevice(Ddr3DeviceCore device) {
+    _device = device;
     device.mprPrimeOnly = true;
     for (var r = 0; r < cfg.ranks; r++) {
       for (var l = 0; l < cfg.lanes; l++) {
@@ -199,13 +204,16 @@ class Ddr3PadModel implements Ddr3PadHooks {
       (_d(rank, lane, 0, Ddr3DlySel.readGate) - gateCenter[rank][lane]).abs() <
           p.gateHalfTaps;
 
-  bool readOk(int rank, int lane, int bit) {
-    final pos =
-        (_d(rank, lane, ddr3DlyBitDqs, Ddr3DlySel.readDqs) -
-            _d(rank, lane, bit, Ddr3DlySel.readDq)) *
-        p.tapPs;
-    return (pos - readSkew[rank][lane * 8 + bit]).abs() * 2 < p.readEyePs;
-  }
+  /// Read sample point of [bit] in ps: read DQS less read DQ.
+  int readPointPs(int rank, int lane, int bit) =>
+      (_d(rank, lane, ddr3DlyBitDqs, Ddr3DlySel.readDqs) -
+          _d(rank, lane, bit, Ddr3DlySel.readDq)) *
+      p.tapPs;
+
+  bool readOk(int rank, int lane, int bit) =>
+      (readPointPs(rank, lane, bit) - readSkew[rank][lane * 8 + bit]).abs() *
+          2 <
+      p.readEyePs;
 
   /// Write latency of [lane] in tCK, signed.
   int writeLat(int rank, int lane) {
@@ -222,18 +230,24 @@ class Ddr3PadModel implements Ddr3PadHooks {
   }
 
   /// DQS to CK error of [lane] in ps, with its write latency, no wrap.
-  int dqssError(int rank, int lane) {
-    final d = _d(rank, lane, ddr3DlyBitDqs, Ddr3DlySel.writeDqs) * p.tapPs;
-    return d + launchLat(rank, lane) * tCkPs - flyBy[rank][lane];
-  }
+  int dqssError(int rank, int lane) =>
+      dqsLaunchPs(rank, lane) - flyBy[rank][lane];
+
+  /// DQS launch of [lane] in ps after its CK edge, with its write latency.
+  int dqsLaunchPs(int rank, int lane) =>
+      _d(rank, lane, ddr3DlyBitDqs, Ddr3DlySel.writeDqs) * p.tapPs +
+      launchLat(rank, lane) * tCkPs;
+
+  /// Launch of DQ or DM [bit] above DQS in ps.
+  int dqAboveDqsPs(int rank, int lane, int bit) =>
+      (_d(rank, lane, bit, Ddr3DlySel.writeDq) -
+          _d(rank, lane, ddr3DlyBitDqs, Ddr3DlySel.writeDqs)) *
+      p.tapPs;
 
   bool _laneOk(int rank, int lane) => dqssError(rank, lane).abs() * 4 <= tCkPs;
 
-  int _eyeError(int rank, int lane, int bit, int skew) {
-    final dqs = _d(rank, lane, ddr3DlyBitDqs, Ddr3DlySel.writeDqs);
-    final off = (_d(rank, lane, bit, Ddr3DlySel.writeDq) - dqs) * p.tapPs;
-    return off - (tCkPs ~/ 4 + skew);
-  }
+  int _eyeError(int rank, int lane, int bit, int skew) =>
+      dqAboveDqsPs(rank, lane, bit) - (tCkPs ~/ 4 + skew);
 
   bool _eyeOk(int rank, int lane, int bit, int skew) =>
       _eyeError(rank, lane, bit, skew).abs() * 2 < p.writeEyePs;

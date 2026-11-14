@@ -47,7 +47,7 @@ void main() {
                 cleared = benchDelays(r);
               }
             }
-            r.bench.dlyDead = dead;
+            r.dfiBench.dlyDead = dead;
           });
         },
       );

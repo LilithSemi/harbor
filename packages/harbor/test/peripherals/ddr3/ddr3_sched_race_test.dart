@@ -176,7 +176,7 @@ void main() {
             r.out('sched_err_cause') & (1 << Ddr3SchedErr.phyupdLate.index) !=
             0;
         final rule = r.errors.any((e) => e.contains('no dfi_phyupd_ack'));
-        final d = r.bench.phyupdAckDelay ?? -1;
+        final d = r.dfiBench.phyupdAckDelay ?? -1;
         await endAndReset();
         return (d, late, rule);
       }

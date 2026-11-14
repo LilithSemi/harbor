@@ -293,7 +293,7 @@ class Ddr3Scheduler extends Module {
       'k_wr_other',
       kc(mux<Logic>((x(cwl) + cx(6)).gt(x(cl)), x(cwl) + cx(6) - x(cl), cx(0))),
     );
-    final kOther = Const((6 + ratio - 1) >> shift, width: kw);
+    final kOther = Const((c.rankGap + ratio - 1) >> shift, width: kw);
     final one = Const(1, width: kw);
     final rdLat = x(cl);
     final wrLat = x(cwl) + cx(c.tphyWrlat);
@@ -783,7 +783,7 @@ class Ddr3Scheduler extends Module {
     final kWrSameLe1 = reg('k_wr_same_le1', le1(kWrSame));
     final kWrOtherLe1 = reg('k_wr_other_le1', le1(kWrOther));
     final kRwLe1 = reg('k_rw_le1', le1(kRw));
-    final kOtherLe1 = Const(((6 + ratio - 1) >> shift) <= 1 ? 1 : 0);
+    final kOtherLe1 = Const(((c.rankGap + ratio - 1) >> shift) <= 1 ? 1 : 0);
     final rankNext = <Conditional>[];
     for (var r = 0; r < ranks; r++) {
       final actHere = actPend[r];

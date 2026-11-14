@@ -65,6 +65,10 @@ class Ddr3DfiConfig {
   /// Most controller cycles from `dfi_phyupd_req` to `dfi_phyupd_ack`.
   final int tPhyupdResp;
 
+  /// Fewest slots from a RD or WR to a RD or WR of the other rank. A PHY
+  /// that loads the delays of a rank between bursts can ask for more.
+  final int rankGap;
+
   const Ddr3DfiConfig({
     this.ratio = 4,
     this.ranks = 1,
@@ -83,6 +87,7 @@ class Ddr3DfiConfig {
     this.delayWidth = 8,
     this.tUpdMax = 64,
     this.tPhyupdResp = 256,
+    this.rankGap = 6,
   });
 
   /// Seam for [c]. [wrdataLead] defaults to 1 with [writeLeveling], else 0.
@@ -102,6 +107,7 @@ class Ddr3DfiConfig {
     int delayWidth = 8,
     int tUpdMax = 64,
     int tPhyupdResp = 256,
+    int rankGap = 6,
   }) => Ddr3DfiConfig(
     ratio: ratio,
     ranks: c.ranks,
@@ -122,6 +128,7 @@ class Ddr3DfiConfig {
     delayWidth: delayWidth,
     tUpdMax: tUpdMax,
     tPhyupdResp: tPhyupdResp,
+    rankGap: rankGap,
   );
 
   /// Smallest write latency, CWL 5 with AL 0.
@@ -155,7 +162,7 @@ class Ddr3DfiConfig {
       '_d${dataWidth}_wl${writeLeveling ? 1 : 0}_od${hasOdelay ? 1 : 0}'
       '_pr${perBitRead ? 1 : 0}_pw${perBitWrite ? 1 : 0}_g$gateTaps'
       '_tw${tphyWrlat}_wd${wrdataLead}_tr${tphyRdlat}_dl${delayWidth}'
-      '_u${tUpdMax}_p$tPhyupdResp';
+      '_u${tUpdMax}_p${tPhyupdResp}_k$rankGap';
 
   void validate() {
     if (ratio != 4 && ratio != 8) {
@@ -184,6 +191,9 @@ class Ddr3DfiConfig {
     // Read data comes back in a later cycle than its read enable.
     if (tphyRdlat < ratio) {
       throw ArgumentError.value(tphyRdlat, 'tphyRdlat', 'below $ratio');
+    }
+    if (rankGap < 6) {
+      throw ArgumentError.value(rankGap, 'rankGap', 'below tCCD plus 2');
     }
     if (tUpdMax < 1 || tPhyupdResp < 1) {
       throw ArgumentError('update windows must be at least 1 cycle');

@@ -110,6 +110,30 @@ class Ddr3Pins {
   }
 }
 
+/// What the core bench and the pad model read from a bench.
+abstract interface class Ddr3BenchView {
+  /// Controller cycles sampled so far.
+  int get cycle;
+
+  /// First slot of the next cycle.
+  int get slot;
+
+  /// The first rule break, or null.
+  Ddr3RuleViolation? get violation;
+
+  /// Commands with their slot, in order. NOP and DES are left out.
+  List<(int, Ddr3Cmd)> get commands;
+
+  int? get resetReleaseSlot;
+  int? get ckeSlot;
+
+  /// Delay of [sel] for one bit of [lane].
+  int delay(int rank, int lane, int bit, Ddr3DlySel sel);
+
+  /// Ends the run: checks the model at the current slot.
+  void finish();
+}
+
 /// Pad timing between the PHY and the device: it changes data that the
 /// delays put outside its eye, and gives the gate response.
 abstract class Ddr3PadHooks {
@@ -152,7 +176,7 @@ class _Read {
 ///
 /// Read data comes back [rdDelay] slots after the first read enable slot.
 /// The first rule break stops the bench and is kept in [violation].
-class Ddr3DfiDeviceBench {
+class Ddr3DfiDeviceBench implements Ddr3BenchView {
   final Ddr3Dfi dfi;
   final Ddr3DeviceCore device;
 

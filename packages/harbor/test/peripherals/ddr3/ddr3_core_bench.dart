@@ -20,6 +20,7 @@ import 'package:harbor/src/peripherals/ddr3/ddr3_jedec.dart';
 import 'package:harbor/src/peripherals/ddr3/ddr3_controller.dart';
 import 'package:harbor/src/peripherals/ddr3/ddr3_dfi.dart';
 import 'package:harbor/src/peripherals/ddr3/ddr3_front.dart';
+import 'package:harbor/src/peripherals/ddr3/ddr3_phy_xilinx.dart';
 import 'package:harbor/src/peripherals/ddr3/ddr3_scheduler.dart';
 import 'package:harbor/src/peripherals/ddr3/ddr3_timers.dart';
 import 'package:harbor/src/peripherals/ddr3/ddr3_train.dart';
@@ -29,6 +30,7 @@ import 'package:rohd_bridge/rohd_bridge.dart';
 import 'ddr3_device_core.dart';
 import 'ddr3_dfi_bench.dart';
 import 'ddr3_pad_model.dart';
+import 'ddr3_phy_xilinx_bench.dart';
 import 'ddr3_waist_driver.dart';
 import 'i2c_spd_model.dart';
 
@@ -109,6 +111,11 @@ class Ddr3CoreSetup {
   /// Write data lead on the DFI. Null uses the default.
   final int? wrdataLead;
 
+  /// A 7-series PHY stand-in between the controller and the pads, or null
+  /// for the DFI bench.
+  final Ddr3PhyXilinxConfig? xilinx;
+  final Ddr3PhyXilinxFault phyFault;
+
   const Ddr3CoreSetup(
     this.name, {
     required this.config,
@@ -152,6 +159,8 @@ class Ddr3CoreSetup {
     this.trainSkip = const {},
     this.trainLeadCheck = true,
     this.wrdataLead,
+    this.xilinx,
+    this.phyFault = Ddr3PhyXilinxFault.none,
   });
 
   bool get window => train?.runtimeTrainable ?? false;
@@ -170,18 +179,26 @@ class Ddr3CoreSetup {
 
   Ddr3Timings get timings => config.timings.copyWith(tRefi: tRefiPs);
 
-  Ddr3DfiConfig get dfi => Ddr3DfiConfig.fromConfig(
-    config,
-    ratio: ratio,
-    tPhyupdResp: tPhyupdResp,
-    writeLeveling: writeLeveling,
-    hasOdelay: hasOdelay,
-    perBitRead: perBitRead,
-    perBitWrite: perBitWrite,
-    gateTaps: gateTaps,
-    delayWidth: delayWidth,
-    wrdataLead: wrdataLead,
-  );
+  Ddr3DfiConfig get dfi => xilinx != null
+      ? Ddr3PhyXilinx.dfiFor(
+          config,
+          xilinx!,
+          writeLeveling: writeLeveling,
+          gateTaps: gateTaps,
+          wrdataLead: wrdataLead,
+        )
+      : Ddr3DfiConfig.fromConfig(
+          config,
+          ratio: ratio,
+          tPhyupdResp: tPhyupdResp,
+          writeLeveling: writeLeveling,
+          hasOdelay: hasOdelay,
+          perBitRead: perBitRead,
+          perBitWrite: perBitWrite,
+          gateTaps: gateTaps,
+          delayWidth: delayWidth,
+          wrdataLead: wrdataLead,
+        );
 
   HarborMemoryWaistConfig get waist => HarborMemoryWaistConfig(
     addressWidth: size.bitLength,
@@ -278,13 +295,37 @@ class Ddr3CoreTop extends BridgeModule {
       exposeWaist(this, up, 'up$k', PairRole.consumer);
       downs.add(down);
     }
-    final d = dfi.clone()
-      ..connectIO(
-        this,
-        dfi,
-        inputTags: {PairDirection.fromProvider},
-        outputTags: {PairDirection.fromConsumer},
+    final Ddr3Dfi d;
+    if (t.xilinx == null) {
+      d = dfi.clone()
+        ..connectIO(
+          this,
+          dfi,
+          inputTags: {PairDirection.fromProvider},
+          outputTags: {PairDirection.fromConsumer},
+        );
+    } else {
+      d = Ddr3Dfi(dfi.config);
+      final phy = Ddr3PhyXilinx(
+        clk,
+        reset,
+        dfi: d,
+        config: t.xilinx!,
+        standIn: true,
+        fault: t.phyFault,
       );
+      for (final i in phy.inputs.values) {
+        if (!i.name.startsWith('sim_')) continue;
+        createPort(i.name, PortDirection.input, width: i.width);
+        i.srcConnection! <= input(i.name);
+      }
+      for (final o in phy.outputs.values) {
+        if (!o.name.startsWith('sim_') && !o.name.startsWith('phy_')) {
+          continue;
+        }
+        addOutput(o.name, width: o.width) <= o;
+      }
+    }
     HarborRegisterWaist? win;
     if (t.window) {
       win = HarborRegisterWaist(addressWidth: 6, dataWidth: 32);
@@ -519,7 +560,10 @@ class Ddr3SkipController extends Ddr3Controller {
 class Ddr3CoreRun {
   final Ddr3CoreSetup t;
   final Sim s;
-  final Ddr3DfiDeviceBench bench;
+  final Ddr3BenchView bench;
+
+  /// The DFI bench of a run without a PHY.
+  Ddr3DfiDeviceBench get dfiBench => bench as Ddr3DfiDeviceBench;
   final Ddr3DeviceCore device;
   final Random rng;
   final List<String> errors = [];
@@ -578,23 +622,36 @@ class Ddr3CoreRun {
       wlJitterPs: t.pads?.wlJitterPs ?? 0,
       wlSeed: seed,
     )..mirrorOddRanks = t.mirror;
-    final bench = Ddr3DfiDeviceBench(
-      clk,
-      dfi,
-      device,
-      phyupdAt: t.phyupdAt,
-      phyupdStuck: t.phyupdStuck,
-      phyupdToggle: t.phyupdToggle,
-    );
+    final xilinx = t.xilinx;
+    final Ddr3BenchView bench = xilinx == null
+        ? Ddr3DfiDeviceBench(
+            clk,
+            dfi,
+            device,
+            phyupdAt: t.phyupdAt,
+            phyupdStuck: t.phyupdStuck,
+            phyupdToggle: t.phyupdToggle,
+          )
+        : Ddr3XilinxPinBench(clk, top, t.dfi, xilinx, device);
     final run = Ddr3CoreRun._(t, s, bench, device, Random(seed));
-    if (t.pads != null) {
+    if (bench is Ddr3XilinxPinBench) {
+      final pads = Ddr3XilinxPadModel(
+        t.dfi,
+        tCkPs: t.config.tCkPs,
+        p: t.pads ?? const Ddr3PadParams(),
+        taps: t.train?.taps ?? 32,
+        seed: seed,
+      )..bindDevice(device);
+      bench.pads = pads;
+      run.pads = pads;
+    } else if (t.pads != null) {
       run.pads = Ddr3PadModel(
         t.dfi,
         tCkPs: t.config.tCkPs,
         p: t.pads!,
         taps: t.train?.taps ?? 32,
         seed: seed,
-      )..attach(bench, device);
+      )..attach(bench as Ddr3DfiDeviceBench, device);
     }
     setup?.call(run);
     if (t.spdImage != null) {

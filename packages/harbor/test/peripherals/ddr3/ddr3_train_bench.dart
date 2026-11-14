@@ -4,6 +4,7 @@ library;
 import 'package:harbor/src/peripherals/ddr3/ddr3_config.dart';
 import 'package:harbor/src/peripherals/ddr3/ddr3_dfi.dart';
 import 'package:harbor/src/peripherals/ddr3/ddr3_jedec.dart';
+import 'package:harbor/src/peripherals/ddr3/ddr3_phy_xilinx.dart';
 import 'package:harbor/src/peripherals/ddr3/ddr3_timers.dart';
 import 'package:harbor/src/peripherals/ddr3/ddr3_train.dart';
 import 'package:test/test.dart';
@@ -81,6 +82,62 @@ Ddr3CoreSetup hpSetup(
   wrdataLead: wrdataLead,
   trainLeadCheck: leadCheck,
   tRefiPs: tRefiPs,
+  geometry: Ddr3Geometry(
+    colWidth: 10,
+    rowWidth: 14,
+    ranks: ranks,
+    sizeMb: 256 * ranks,
+  ),
+);
+
+/// AX7203 on the 7-series HR PHY stand-in.
+Ddr3CoreSetup ax7203PhySetup(
+  String name, {
+  Ddr3PhyXilinxFault fault = Ddr3PhyXilinxFault.none,
+}) => Ddr3CoreSetup(
+  name,
+  config: const HarborDdrConfig.ax7203(),
+  train: const Ddr3TrainConfig(),
+  perBitRead: true,
+  gateTaps: 32,
+  pads: const Ddr3PadParams(),
+  xilinx: const Ddr3PhyXilinxConfig(bank: Ddr3XilinxBank.hr, tCkPs: 2500),
+  phyFault: fault,
+);
+
+/// Fly-by of 0 to 150 ps. With CK of lane 0 set to 40 ps, lane 0 levels
+/// one tCK late and needs write latency -1, which only the write data lead
+/// can give.
+const flyBy0Pads = Ddr3PadParams(
+  flyByLoPs: 0,
+  flyByHiPs: 150,
+  bitSkewPs: 100,
+  writeBitPs: 70,
+);
+
+/// A small KC705 module on the 7-series HP PHY stand-in: fly-by, write
+/// leveling, [ranks] ranks.
+Ddr3CoreSetup kc705PhySetup(
+  String name, {
+  int ranks = 2,
+  Ddr3PadParams pads = const Ddr3PadParams(),
+  Ddr3TrainConfig train = const Ddr3TrainConfig(),
+  Ddr3PhyXilinxFault fault = Ddr3PhyXilinxFault.none,
+}) => Ddr3CoreSetup(
+  name,
+  config: kc705Small,
+  mirror: true,
+  train: train,
+  writeLeveling: true,
+  hasOdelay: true,
+  perBitRead: true,
+  perBitWrite: true,
+  gateTaps: 32,
+  rttNom: Ddr3Rtt.rzq4,
+  rttWr: Ddr3RttWr.rzq2,
+  pads: pads,
+  xilinx: const Ddr3PhyXilinxConfig(bank: Ddr3XilinxBank.hp, tCkPs: 2500),
+  phyFault: fault,
   geometry: Ddr3Geometry(
     colWidth: 10,
     rowWidth: 14,

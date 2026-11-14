@@ -13,7 +13,7 @@ void main() {
       var r = await trainRun(
         hrSetup('hr_s', small: true),
         seed: 14,
-        setup: (r) => r.bench.dlyDeadLane = 1,
+        setup: (r) => r.dfiBench.dlyDeadLane = 1,
       );
       await expectFailed(r, code: Ddr3CalFail.dlyTimeout, lane: 1);
       await endAndReset();
@@ -21,7 +21,7 @@ void main() {
       r = await trainRun(
         hrSetup('hr_s', small: true),
         seed: 15,
-        setup: (r) => r.bench.rdDrop = true,
+        setup: (r) => r.dfiBench.rdDrop = true,
       );
       await expectFailed(r, code: Ddr3CalFail.readTimeout, lane: 0);
       // A read timeout fails every lane.

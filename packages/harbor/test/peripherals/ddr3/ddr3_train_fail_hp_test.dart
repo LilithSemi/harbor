@@ -12,7 +12,7 @@ void main() {
     var r = await trainRun(
       hpSetup('hp_g1', ranks: 1),
       seed: 16,
-      setup: (r) => r.bench.wlForce[1] = 1,
+      setup: (r) => r.dfiBench.wlForce[1] = 1,
     );
     await expectFailed(r, code: Ddr3CalFail.wrlvlNoEdge, lane: 1);
     await endAndReset();
@@ -20,7 +20,7 @@ void main() {
     r = await trainRun(
       hpSetup('hp_g1', ranks: 1),
       seed: 17,
-      setup: (r) => r.bench.wlNoResp = true,
+      setup: (r) => r.dfiBench.wlNoResp = true,
     );
     await expectFailed(r, code: Ddr3CalFail.wrlvlTimeout, lane: 0);
   }, timeout: const Timeout(Duration(minutes: 20)));
