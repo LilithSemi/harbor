@@ -43,6 +43,30 @@ class HarborDdr3Board {
     this.rttWr = Ddr3RttWr.off,
   }) : assert((xilinx == null) != (ecp5 == null));
 
+  /// A board with the given options. Give [xilinx] or [ecp5], not both.
+  factory HarborDdr3Board.custom({
+    required String name,
+    required HarborDdrConfig config,
+    Ddr3PhyXilinxConfig? xilinx,
+    Ddr3PhyEcp5Config? ecp5,
+    Ddr3TrainConfig train = const Ddr3TrainConfig(),
+    Ddr3Rtt rttNom = Ddr3Rtt.off,
+    Ddr3RttWr rttWr = Ddr3RttWr.off,
+  }) {
+    if ((xilinx == null) == (ecp5 == null)) {
+      throw ArgumentError('give a 7-series or an ECP5 PHY');
+    }
+    return HarborDdr3Board._(
+      name: name,
+      config: config,
+      xilinx: xilinx,
+      ecp5: ecp5,
+      train: train,
+      rttNom: rttNom,
+      rttWr: rttWr,
+    );
+  }
+
   /// CK period in ps.
   int get tCkPs => (xilinx?.tCkPs ?? ecp5!.tCkPs);
 

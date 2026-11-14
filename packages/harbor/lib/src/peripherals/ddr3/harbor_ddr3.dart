@@ -134,6 +134,10 @@ class HarborDdr3 extends BridgeModule
   /// Read the SPD when the memory part has an SPD source.
   final bool useSpd;
 
+  /// Skips the power-up waits of the DRAM init. For simulation only. A
+  /// [fastSim] build always does.
+  final bool fastInit;
+
   /// A test fault of the 7-series PHY.
   @visibleForTesting
   final Ddr3PhyXilinxFault xilinxFault;
@@ -185,6 +189,7 @@ class HarborDdr3 extends BridgeModule
     bool fastSim = false,
     this.phyStandIn = false,
     this.useSpd = true,
+    bool fastInit = false,
     this.xilinxFault = Ddr3PhyXilinxFault.none,
     this.ecp5Fault = Ddr3PhyEcp5Fault.none,
     super.name = 'ddr3',
@@ -195,6 +200,7 @@ class HarborDdr3 extends BridgeModule
        outstanding =
            outstanding ?? (protocol == HarborFabricKind.wishbone ? 1 : 8),
        fastSim = fastSim || target is HarborSimTarget,
+       fastInit = fastInit || fastSim || target is HarborSimTarget,
        super(
          _definitionName(
            config: _config(config, board),
@@ -212,6 +218,7 @@ class HarborDdr3 extends BridgeModule
            fastSim: fastSim || target is HarborSimTarget,
            phyStandIn: phyStandIn,
            useSpd: useSpd,
+           fastInit: fastInit || fastSim || target is HarborSimTarget,
            exclusive: exclusive,
            xilinxFault: xilinxFault,
            ecp5Fault: ecp5Fault,
@@ -267,6 +274,7 @@ class HarborDdr3 extends BridgeModule
     required bool fastSim,
     required bool phyStandIn,
     required bool useSpd,
+    required bool fastInit,
     required HarborAxi4Exclusive? exclusive,
     required Ddr3PhyXilinxFault xilinxFault,
     required Ddr3PhyEcp5Fault ecp5Fault,
@@ -302,6 +310,7 @@ class HarborDdr3 extends BridgeModule
         if (fastSim) 't${board.tCkPs}',
         if (cdcDepth != null) 'q$cdcDepth',
         if (phyStandIn) 'stand',
+        if (fastInit && !fastSim) 'fi',
         if (xilinxFault != Ddr3PhyXilinxFault.none) 'xf${xilinxFault.index}',
         if (ecp5Fault != Ddr3PhyEcp5Fault.none) 'ef${ecp5Fault.index}',
         ?exclusive?.tag,
@@ -445,7 +454,7 @@ class HarborDdr3 extends BridgeModule
       ).clocks(ckPeriodPs),
       tCkPs: ckPeriodPs,
       geometry: Ddr3Geometry.fromConfig(config),
-      fastInit: fastSim,
+      fastInit: fastInit,
       rttNom: board.rttNom,
       rttWr: board.rttWr,
       drive: board.drive,
