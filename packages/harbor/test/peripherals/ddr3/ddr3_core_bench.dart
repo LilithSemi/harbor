@@ -116,6 +116,11 @@ class Ddr3CoreSetup {
   final Ddr3PhyXilinxConfig? xilinx;
   final Ddr3PhyXilinxFault phyFault;
 
+  /// Seam spacing for the DFI bench: rank change and turnarounds.
+  final int rankGap;
+  final int rdWrGap;
+  final int wrRdGap;
+
   const Ddr3CoreSetup(
     this.name, {
     required this.config,
@@ -161,6 +166,9 @@ class Ddr3CoreSetup {
     this.wrdataLead,
     this.xilinx,
     this.phyFault = Ddr3PhyXilinxFault.none,
+    this.rankGap = 6,
+    this.rdWrGap = 0,
+    this.wrRdGap = 0,
   });
 
   bool get window => train?.runtimeTrainable ?? false;
@@ -198,6 +206,9 @@ class Ddr3CoreSetup {
           gateTaps: gateTaps,
           delayWidth: delayWidth,
           wrdataLead: wrdataLead,
+          rankGap: rankGap,
+          rdWrGap: rdWrGap,
+          wrRdGap: wrRdGap,
         );
 
   HarborMemoryWaistConfig get waist => HarborMemoryWaistConfig(

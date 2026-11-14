@@ -123,9 +123,11 @@ Ddr3CoreSetup kc705PhySetup(
   Ddr3PadParams pads = const Ddr3PadParams(),
   Ddr3TrainConfig train = const Ddr3TrainConfig(),
   Ddr3PhyXilinxFault fault = Ddr3PhyXilinxFault.none,
+  Set<Ddr3CalState> skip = const {},
 }) => Ddr3CoreSetup(
   name,
   config: kc705Small,
+  trainSkip: skip,
   mirror: true,
   train: train,
   writeLeveling: true,
