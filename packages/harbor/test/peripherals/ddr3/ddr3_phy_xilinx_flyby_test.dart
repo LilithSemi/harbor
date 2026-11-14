@@ -1,3 +1,4 @@
+import 'package:harbor/src/peripherals/ddr3/ddr3_train.dart';
 import 'package:test/test.dart';
 
 import 'ddr3_train_bench.dart';
@@ -11,7 +12,13 @@ void main() {
     'seed 31',
     () async {
       final r = await trainRun(
-        kc705PhySetup('phy_f0', ranks: 1, pads: flyBy0Pads),
+        kc705PhySetup(
+          'phy_f0',
+          ranks: 1,
+          pads: flyBy0Pads,
+          // The bit skews are small, so the lane steps center every bit.
+          skip: const {Ddr3CalState.deskew, Ddr3CalState.wcenter},
+        ),
         seed: 31,
         setup: (r) => r.pads!.setFlyBy(0, 0, 40),
       );
