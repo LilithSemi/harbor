@@ -136,7 +136,7 @@ void main() {
       hasOdelay: true,
       perBitRead: true,
       perBitWrite: true,
-      gateTaps: 64,
+      gateTaps: 96,
       tphyRdlat: 64,
       rankGap: good.rankGap,
       rdWrGap: good.rdWrGap,
@@ -158,7 +158,7 @@ void main() {
           hasOdelay: true,
           perBitRead: true,
           perBitWrite: true,
-          gateTaps: 64,
+          gateTaps: 96,
           tphyRdlat: good.tphyRdlat,
           rdWrGap: good.rdWrGap,
           wrRdGap: good.wrRdGap,
@@ -174,7 +174,7 @@ void main() {
           hasOdelay: true,
           perBitRead: true,
           perBitWrite: true,
-          gateTaps: 64,
+          gateTaps: 96,
           rankGap: good.rankGap,
           rdWrGap: good.rdWrGap,
           wrRdGap: good.wrRdGap,
@@ -193,7 +193,7 @@ void main() {
       hasOdelay: true,
       perBitRead: true,
       perBitWrite: true,
-      gateTaps: 64,
+      gateTaps: 96,
       tphyRdlat: good.tphyRdlat,
       rankGap: good.rankGap,
       rdWrGap: rw,
@@ -232,7 +232,7 @@ void main() {
       readSlack: 1,
     );
     final s1 = Ddr3PhyXilinx.dfiFor(kc, slack);
-    expect(s1.gateTaps, 192);
+    expect(s1.gateTaps, 288);
     expect(s1.tphyRdlat, 40);
     expect(s1.rdWrGap, 11);
     expect(s1.wrRdGap, 15);

@@ -99,9 +99,13 @@ class Ddr3PhyXilinxConfig {
     return f < 1 ? 1 : f;
   }
 
-  /// Gate taps this PHY wants: 8 fine steps per half tCK over 8 half tCK,
+  /// Fine gate steps per coarse step. They span 1.4 half tCK, so a whole
+  /// clean DQS window always fits in the steps of one coarse step.
+  static const int fineSteps = 12;
+
+  /// Gate taps this PHY wants: [fineSteps] per half tCK over 8 half tCK,
   /// plus 8 on each side with read slack.
-  int get gateTaps => 8 * (8 + 16 * readSlack);
+  int get gateTaps => fineSteps * (8 + 16 * readSlack);
 
   /// Half tCK beats that a full 31 tap delay line spans.
   int get lineBeats => (31 * tapPs + tCkPs ~/ 2 - 1) ~/ (tCkPs ~/ 2);
@@ -197,10 +201,13 @@ class Ddr3XilinxPads {
 /// Delays, each sel per rank with one copy per rank in fabric:
 /// - `readDq` and `readDqs`: the IDELAYE2 of DQ bit b has `readDqs` less
 ///   `readDq` taps, at least 0, so the sample point follows DQS minus DQ
-///   as the seam says. The DQS IDELAYE2 has `readDqs` taps.
-/// - `readGate`: a value g puts the read burst of the lane g / 4 half tCK
-///   after its first possible beat. The low two bits do not change the
-///   capture, so a good gate is a run of four values.
+///   as the seam says.
+/// - `readGate`: g = 12 c + f. The DQS IDELAYE2 has f fine steps of an
+///   eighth of a tCK, so some f samples DQS clear of its edges whatever the
+///   round trip phase. A read burst is captured c half tCK after its first
+///   possible beat, and each bit moves by the whole half tCK its IDELAYE2
+///   adds past that DQS sample point: floor((DQ taps - f steps + a quarter
+///   tCK) / half tCK). A good gate is a run of fine steps.
 /// - `writeDqs` (HP): taps of DQS. Above the range of one ODELAYE2 the lane
 ///   moves by whole half tCK and the ODELAYE2 takes the rest.
 /// - `writeDq` (HP): taps of DQ bit b and DM (bit 8) on the same scale, so a
@@ -324,6 +331,8 @@ class Ddr3PhyXilinx extends Module {
       perBitRead: true,
       perBitWrite: p.hasOdelay,
       gateTaps: gt,
+      // A delay value must hold every gate value.
+      delayWidth: gt > 256 ? 9 : 8,
       wrdataLead: wrdataLead ?? 1,
       tphyRdlat: readLatencySlots(p, gt),
       rankGap: c.ranks > 1 ? rankGapSlots(p, gt) : 6,
@@ -405,13 +414,14 @@ class Ddr3PhyXilinx extends Module {
     if (!c.perBitRead || c.perBitWrite != config.hasOdelay) {
       throw ArgumentError('perBitRead must be set, perBitWrite on HP only');
     }
-    if (c.gateTaps % 8 != 0 ||
-        c.gateTaps ~/ 8 - 16 * config.readSlack < 4 ||
+    const fs = Ddr3PhyXilinxConfig.fineSteps;
+    if (c.gateTaps % fs != 0 ||
+        c.gateTaps ~/ fs - 16 * config.readSlack < 4 ||
         c.gateTaps > 1 << c.delayWidth) {
       throw ArgumentError.value(
         c.gateTaps,
         'gateTaps',
-        'not 8 fine steps per half tCK over at least 4 half tCK',
+        'not $fs fine steps per half tCK over at least 4 half tCK',
       );
     }
     if (c.tphyWrlat != 0) {
@@ -428,7 +438,7 @@ class Ddr3PhyXilinx extends Module {
     // The coarse gate range must hold the round trip and the fine step.
     final half = config.tCkPs ~/ 2;
     final reach = (config.maxRoundTripPs + half - 1) ~/ half + 1;
-    final range = c.gateTaps ~/ 8 - 16 * config.readSlack;
+    final range = c.gateTaps ~/ fs - 16 * config.readSlack;
     if (reach > range) {
       throw ArgumentError.value(
         c.gateTaps,
@@ -476,6 +486,23 @@ class Ddr3PhyXilinx extends Module {
     final multi = ranks > 1;
     final gw = _bits(c.gateTaps);
     final geo = _ReadGeo(p, c.gateTaps);
+    const fs = Ddr3PhyXilinxConfig.fineSteps;
+    final cw = _bits(c.gateTaps ~/ fs);
+    // g / 12 and g % 12 with compares, no divider.
+    Logic gateCoarse(Logic g) {
+      Logic cc = Const(0, width: cw);
+      for (var i = 1; i < c.gateTaps ~/ fs; i++) {
+        cc = cc + g.gte(i * fs).zeroExtend(cw);
+      }
+      return cc;
+    }
+
+    Logic gateFine(Logic g) {
+      final cc = gateCoarse(g).zeroExtend(gw);
+      final twelve = (cc << 3) + (cc << 2);
+      return (g - twelve).getRange(0, 4);
+    }
+
     final hist = geo.hist;
     final outCycle = geo.outCycle;
 
@@ -791,7 +818,7 @@ class Ddr3PhyXilinx extends Module {
       idlyDqsCnt.add(
         (fault == Ddr3PhyXilinxFault.fixedGate
                 ? dqs
-                : g.getRange(0, 3).zeroExtend(5) * k(p.fineTaps, 5))
+                : gateFine(g).zeroExtend(5) * k(p.fineTaps, 5))
             .named('idly_dqs_cnt_$l'),
       );
       for (var b = 0; b < 8; b++) {
@@ -1068,14 +1095,14 @@ class Ddr3PhyXilinx extends Module {
     // IDELAYE2 moves it past the DQS sample point of the gate:
     // floor((dq taps - gate fine taps + half tCK / 2) / half tCK).
     final ht2 = p.halfTaps;
-    final fine7 = 7 * p.fineTaps;
+    final fine7 = (Ddr3PhyXilinxConfig.fineSteps - 1) * p.fineTaps;
     final shW = _bits(geo.shMax + 1);
     for (var l = 0; l < lanes; l++) {
       final g = multi
           ? mux<Logic>(rankO[0], gate[lanes + l], gate[l])
           : gate[l];
-      final coarse = g.getRange(3, gw).zeroExtend(shW).named('rd_c_$l');
-      final fine = (g.getRange(0, 3).zeroExtend(7) * k(p.fineTaps, 7)).named(
+      final coarse = gateCoarse(g).zeroExtend(shW).named('rd_c_$l');
+      final fine = (gateFine(g).zeroExtend(7) * k(p.fineTaps, 7)).named(
         'rd_f_$l',
       );
       final dqsO = multi
@@ -1456,8 +1483,8 @@ class Ddr3PhyXilinx extends Module {
 }
 
 /// Read capture geometry. Beats count from the nominal first beat of a
-/// burst at the pins. The gate value g is 8 fine steps per half tCK: the
-/// coarse part c = g / 8 delays the capture by c beats, less 8 per slack
+/// burst at the pins. The gate value g is 12 fine steps per coarse step:
+/// c = g / 12 delays the capture by c beats, less 8 per slack
 /// word, and each bit moves by extra beats for its IDELAYE2.
 class _ReadGeo {
   final int extraMin;
@@ -1471,8 +1498,9 @@ class _ReadGeo {
   factory _ReadGeo(Ddr3PhyXilinxConfig p, int gateTaps) {
     final s = p.readSlack;
     final ht = p.halfTaps;
-    final cMax = gateTaps ~/ 8 - 1;
-    final exMin = ((ht ~/ 2 - 7 * p.fineTaps) / ht).floor();
+    const fs = Ddr3PhyXilinxConfig.fineSteps;
+    final cMax = gateTaps ~/ fs - 1;
+    final exMin = ((ht ~/ 2 - (fs - 1) * p.fineTaps) / ht).floor();
     final exMax = ((31 + ht ~/ 2) / ht).floor();
     final shMax = cMax + exMax - exMin;
     // Words from the one before the nominal word, less the slack word, to

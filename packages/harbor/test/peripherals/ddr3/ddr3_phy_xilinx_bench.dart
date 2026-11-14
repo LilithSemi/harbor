@@ -96,9 +96,10 @@ class Ddr3XilinxPadModel extends Ddr3PadModel {
   /// A gate value for [lane]: the fine step with DQS nearest the middle of
   /// a beat, and the coarse beats that come with it.
   int gateFor(int rank, int lane, Ddr3PhyXilinxConfig phy) {
+    const fs = Ddr3PhyXilinxConfig.fineSteps;
     var best = 0;
     var bestErr = 1 << 30;
-    for (var f = 0; f < 8; f++) {
+    for (var f = 0; f < fs; f++) {
       final ps = rho[rank][lane] + f * phy.fineTaps * phy.tapPs;
       final e = (ps % _half - _half ~/ 2).abs();
       if (e < bestErr) {
@@ -107,7 +108,7 @@ class Ddr3XilinxPadModel extends Ddr3PadModel {
       }
     }
     final ps = rho[rank][lane] + best * phy.fineTaps * phy.tapPs;
-    return 8 * (beatsAt(ps) + 8 * phy.readSlack) + best;
+    return fs * (beatsAt(ps) + 8 * phy.readSlack) + best;
   }
 
   /// IDELAYE2 taps that put DQ [bit] nearest the middle of a beat.

@@ -18,7 +18,7 @@ void main() {
         'phy slack: ${r.trainCycles} cycles, gateTaps ${c.gateTaps}, '
         'tphyRdlat ${c.tphyRdlat}, gaps ${c.rdWrGap} ${c.wrRdGap}',
       );
-      expect(c.gateTaps, 192);
+      expect(c.gateTaps, 288);
       await expectTrainedAndData(r, bursts: 24);
     },
     timeout: const Timeout(Duration(minutes: 20)),
