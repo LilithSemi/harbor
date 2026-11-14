@@ -94,6 +94,14 @@ void main() {
             ddr,
             SystemVerilogSynthesizer(),
           ).getSynthFileContents().map((f) => f.contents).join('\n');
+          // One CK serializer and one OBUFDS for each rank.
+          expect(RegExp(r'\bOBUFDS\b').allMatches(sv).length, greaterThan(0));
+          expect(RegExp(r' ck_obufds(_\d)?\(').allMatches(sv).length, c.ranks);
+          if (c.ranks > 1) {
+            expect(sv, contains(' ck_obufds_0('));
+            expect(sv, contains(' ck_obufds_1('));
+            expect(sv, contains(' ck_oserdes_1('));
+          }
           for (final loc in x.idelayLocs) {
             expect(sv, contains('(* LOC = "$loc" *)'));
           }

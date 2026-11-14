@@ -205,7 +205,8 @@ class Ddr3Ecp5Pads {
 /// unknown edge offset to SCLK. [Ddr3Ecp5Gearbox] moves words between them
 /// with no one cycle path.
 ///
-/// Pins (TN-02035 Table 8.17, Figure 6.10): CK on ODDRX2F and CS# on OSHX2A,
+/// Pins (TN-02035 Table 8.17, Figure 6.10): CK and CK# each on an ODDRX2F
+/// with the inverse pattern, and CS# on OSHX2A,
 /// each through DELAYG with DEL_MODE DQS_CMD_CLK, the other command pins and
 /// RESET# on ODDRX1F, DQ and DM on ODDRX2DQA on DQSW270, DQ tristate on
 /// TSHX2DQA, DQS on ODDRX2DQSB on DQSW with TSHX2DQSA, and reads through
@@ -1304,11 +1305,24 @@ class Ddr3PhyEcp5 extends Module {
       rst: rst,
       name: 'ck_oddr',
     ).q;
+    // CK# is its own ODDRX2F with the inverse pattern and its own DELAYG, so
+    // both pads see the same cell delays.
+    final ckNQ = Ecp5Oddrx2f(
+      d0: Const(1),
+      d1: Const(0),
+      d2: Const(1),
+      d3: Const(0),
+      sclk: sclk,
+      eclk: eclk,
+      rst: rst,
+      name: 'ckn_oddr',
+    ).q;
     // CK and CS# go out through DELAYG in DQS_CMD_CLK mode (TN-02035
     // Figure 6.10, Table 8.4).
     Logic cmdDelay(Logic a, String n) =>
         Ecp5Delayg(a: a, delMode: 'DQS_CMD_CLK', name: n).z;
     addOutput('ddr3_ck') <= cmdDelay(ckQ, 'ck_delayg');
+    addOutput('ddr3_ck_n') <= cmdDelay(ckNQ, 'ckn_delayg');
 
     for (final e in w.cmdWords.entries) {
       final outs = <Logic>[];

@@ -57,14 +57,17 @@ void main() {
     expect(count(sv, 'TSHX2DQA'), dq);
     expect(count(sv, 'ODDRX2DQSB'), lanes);
     expect(count(sv, 'TSHX2DQSA'), lanes);
-    expect(count(sv, 'ODDRX2F'), 1);
+    // CK and CK# each have an ODDRX2F.
+    expect(count(sv, 'ODDRX2F'), 2);
+    expect(sv, contains('ck_oddr'));
+    expect(sv, contains('ckn_oddr'));
     expect(count(sv, 'ODDRX1F'), cmd);
     expect(count(sv, 'OSHX2A'), 1);
     expect(count(sv, 'BB'), dq + lanes);
-    // CK and CS# leave through DELAYG in DQS_CMD_CLK mode (TN-02035
+    // CK, CK# and CS# leave through DELAYG in DQS_CMD_CLK mode (TN-02035
     // Figure 6.10).
     final dg = params(sv, 'DELAYG');
-    expect(dg.length, 2);
+    expect(dg.length, 3);
     for (final s in dg) {
       expect(s, contains('.DEL_MODE("DQS_CMD_CLK")'));
     }
@@ -83,6 +86,7 @@ void main() {
     expect(phy.output('ddr3_cs_n').width, 1);
     expect(phy.output('ddr3_dm').width, lanes);
     expect(phy.output('ddr3_ck').width, 1);
+    expect(phy.output('ddr3_ck_n').width, 1);
     expect(phy.inOut('ddr3_dq').width, dq);
     expect(phy.inOut('ddr3_dqs').width, lanes);
     expect(phy.input('dfi_wrdata').width, 2 * dq * 4);

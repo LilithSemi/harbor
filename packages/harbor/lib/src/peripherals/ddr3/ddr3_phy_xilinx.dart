@@ -217,7 +217,7 @@ class Ddr3XilinxPads {
 /// ODELAYE2, at DFI ratio 4.
 ///
 /// Pins: CK is an OSERDESE2 pattern on CK that rises in the middle of each
-/// slot. The command group and RESET# go through 4:1 SDR OSERDESE2 on CK,
+/// slot, with one serializer and one OBUFDS for each rank. The command group and RESET# go through 4:1 SDR OSERDESE2 on CK,
 /// so commands change between CK rising edges. DQS goes out on CK, DQ and
 /// DM on the 90 degree CK through 8:1 DDR OSERDESE2, so DQ is a quarter tCK
 /// after DQS. The SDR serializer is one CLK faster than the DDR one
@@ -1404,17 +1404,26 @@ class Ddr3PhyXilinx extends Module {
     final dqsPIo = addInOut('ddr3_dqs_p', pads.dqsP, width: c.lanes);
     final dqsNIo = addInOut('ddr3_dqs_n', pads.dqsN, width: c.lanes);
 
-    final ckSer = XilinxOserdese2(
-      clk: clocks.ck,
-      clkdiv: clk,
-      d: [for (var j = 0; j < 8; j++) Const(j & 1)],
-      hasTristate: false,
-      rst: reset,
-      name: 'ck_oserdes',
-    );
-    final ckBuf = XilinxObufds(i: ckSer.oq, name: 'ck_obufds');
-    addOutput('ddr3_ck_p') <= ckBuf.o;
-    addOutput('ddr3_ck_n') <= ckBuf.ob;
+    // One CK serializer and one OBUFDS per rank, as a SODIMM has a CK pair
+    // for each rank.
+    final ckP = <Logic>[];
+    final ckN = <Logic>[];
+    for (var r = 0; r < c.ranks; r++) {
+      final sfx = c.ranks == 1 ? '' : '_$r';
+      final ckSer = XilinxOserdese2(
+        clk: clocks.ck,
+        clkdiv: clk,
+        d: [for (var j = 0; j < 8; j++) Const(j & 1)],
+        hasTristate: false,
+        rst: reset,
+        name: 'ck_oserdes$sfx',
+      );
+      final ckBuf = XilinxObufds(i: ckSer.oq, name: 'ck_obufds$sfx');
+      ckP.add(ckBuf.o);
+      ckN.add(ckBuf.ob);
+    }
+    addOutput('ddr3_ck_p', width: c.ranks) <= ckP.rconcat();
+    addOutput('ddr3_ck_n', width: c.ranks) <= ckN.rconcat();
 
     const high = {'cs_n', 'ras_n', 'cas_n', 'we_n'};
     for (final e in w.cmdWords.entries) {

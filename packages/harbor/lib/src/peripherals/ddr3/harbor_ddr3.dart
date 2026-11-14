@@ -47,8 +47,8 @@ export 'harbor_ddr3_board.dart';
 /// `sdram_ck_n`, `sdram_cke`, `sdram_cs_n`, `sdram_ras_n`, `sdram_cas_n`,
 /// `sdram_we_n`, `sdram_ba`, `sdram_addr`, `sdram_dm`, `sdram_dq`,
 /// `sdram_dqs`, `sdram_odt` and `sdram_reset_n`, and on a 7-series board
-/// `sdram_dqs_n`. On ECP5 `sdram_ck_n` is the inverse of `sdram_ck` and
-/// `sdram_dqs` is a differential pad. `sdram_ck`, `sdram_cke`, `sdram_cs_n`
+/// `sdram_dqs_n`. On ECP5 `sdram_ck_n` has its own ODDRX2F cell with the inverse
+/// pattern, and `sdram_dqs` is a differential pad. `sdram_ck`, `sdram_cke`, `sdram_cs_n`
 /// and `sdram_odt` have one bit per rank.
 ///
 /// With [fastSim] a [Ddr3SimDevice] takes the place of the PHY and the pads.
@@ -644,8 +644,7 @@ class HarborDdr3 extends BridgeModule
       _simPorts(phy);
       return;
     }
-    final ck = phy.output('ddr3_ck');
-    _padOutputs(phy, ck: ck, ckN: ~ck);
+    _padOutputs(phy, ck: phy.output('ddr3_ck'), ckN: phy.output('ddr3_ck_n'));
   }
 
   /// The `sim_*` ports of a stand-in [phy] on this module.
@@ -664,7 +663,7 @@ class HarborDdr3 extends BridgeModule
   /// The command and mask pads from the PHY outputs.
   void _padOutputs(Module phy, {required Logic ck, required Logic ckN}) {
     final ranks = config.ranks;
-    Logic rep(Logic l) => l.replicate(ranks);
+    Logic rep(Logic l) => l.width == ranks ? l : l.replicate(ranks);
     addOutput('sdram_ck', width: ranks) <= rep(ck);
     addOutput('sdram_ck_n', width: ranks) <= rep(ckN);
     const map = {
