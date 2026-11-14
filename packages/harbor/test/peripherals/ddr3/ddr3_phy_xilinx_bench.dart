@@ -88,7 +88,8 @@ class _Wr {
 /// that loads it, an 8:1 DDR one 4 CK after (UG471 Table 3-11). The tristate
 /// covers the 8 beats of its word. An ISERDESE2 word comes out 2 cycles
 /// after the cycle its beats are on the pin. A delay load in a cycle is in
-/// effect from the next cycle. IDELAYCTRL RDY rises after 16 cycles.
+/// effect from the next cycle. IDELAYCTRL RDY rises 16 cycles after RST
+/// falls.
 ///
 /// Read data comes back on the pins after RL plus the round trip of the
 /// lane from the pad model, with a one tCK preamble on DQS. Taps act
@@ -116,6 +117,9 @@ class Ddr3XilinxPinBench implements Ddr3BenchView {
 
   @override
   int? ckeSlot;
+
+  // Last cycle with IDELAYCTRL RST high.
+  int? _rstLow;
 
   /// Test knob: IDELAYCTRL RDY never rises.
   bool rdyNever = false;
@@ -394,10 +398,10 @@ class Ddr3XilinxPinBench implements Ddr3BenchView {
         .input('sim_dqs_q')
         .srcConnection!
         .put(LogicValue.ofBigInt(dqs, c.lanes * 8));
-    top
-        .input('sim_idelay_rdy')
-        .srcConnection!
-        .put(n >= 16 && !rdyNever ? 1 : 0);
+    if (_v('sim_idelay_rst') == LogicValue.one) _rstLow = n;
+    final rst = _rstLow;
+    final rdy = !rdyNever && rst != null && n - rst >= 16;
+    top.input('sim_idelay_rdy').srcConnection!.put(rdy ? 1 : 0);
   }
 
   /// Puts read burst [r] on the pins, through the taps at its first beat.

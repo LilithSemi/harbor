@@ -40,11 +40,25 @@ class Ddr3PhyXilinxConfig {
   /// and `dfi_init_complete` stays low.
   final int rdyTimeout;
 
+  /// I/O banks with delay lines. Each needs its own IDELAYCTRL (UG471,
+  /// IDELAYCTRL Locations). The board pins give it.
+  final int idelayBanks;
+
+  /// IODELAY_GROUP of the IDELAYCTRLs and every delay line.
+  final String iodelayGroup;
+
+  /// Controller cycles the IDELAYCTRL RST stays high after reset or after
+  /// the reference clock loses lock. It must cover TIDELAYCTRL_RPW.
+  final int idelayRstCycles;
+
   const Ddr3PhyXilinxConfig({
     required this.bank,
     required this.tCkPs,
     this.refClkMhz = 200,
     this.rdyTimeout = 4096,
+    this.idelayBanks = 1,
+    this.iodelayGroup = 'ddr3_iodelay',
+    this.idelayRstCycles = 16,
   });
 
   bool get hasOdelay => bank == Ddr3XilinxBank.hp;
@@ -64,7 +78,9 @@ class Ddr3PhyXilinxConfig {
   /// tWLO in slots, 9 ns at most (JESD79-3F Table 68).
   int get tWloSlots => (9000 + tCkPs - 1) ~/ tCkPs;
 
-  String get tag => '${bank.name}_t${tCkPs}_r${refClkMhz}_y$rdyTimeout';
+  String get tag =>
+      '${bank.name}_t${tCkPs}_r${refClkMhz}_y${rdyTimeout}_b${idelayBanks}'
+      '_s${idelayRstCycles}_$iodelayGroup';
 
   void validate() {
     if (refClkMhz != 200) {
@@ -74,6 +90,10 @@ class Ddr3PhyXilinxConfig {
       throw ArgumentError.value(tCkPs, 'tCkPs', 'half tCK out of tap range');
     }
     if (rdyTimeout < 16) throw ArgumentError.value(rdyTimeout, 'rdyTimeout');
+    if (idelayBanks < 1) throw ArgumentError.value(idelayBanks, 'idelayBanks');
+    if (idelayRstCycles < 4) {
+      throw ArgumentError.value(idelayRstCycles, 'idelayRstCycles');
+    }
   }
 }
 
@@ -92,12 +112,16 @@ class Ddr3PhyXilinxClocks {
   final double refMhz;
   final double ckMhz;
 
+  /// The clock tree is locked, so the reference clock is stable.
+  final Logic? locked;
+
   const Ddr3PhyXilinxClocks({
     required this.ck,
     required this.ck90,
     required this.ref,
     required this.refMhz,
     required this.ckMhz,
+    this.locked,
   });
 
   factory Ddr3PhyXilinxClocks.fromTree(XilinxDdr3Clocks t) =>
@@ -107,6 +131,7 @@ class Ddr3PhyXilinxClocks {
         ref: t.idelayRef,
         refMhz: t.idelayRefMhz,
         ckMhz: t.ddrCkMhz,
+        locked: t.locked,
       );
 }
 
@@ -295,6 +320,9 @@ class Ddr3PhyXilinx extends Module {
             ref: addInput('ref_clk', clocks.ref),
             refMhz: clocks.refMhz,
             ckMhz: clocks.ckMhz,
+            locked: clocks.locked == null
+                ? null
+                : addInput('ref_locked', clocks.locked!),
           );
     final d = Ddr3Dfi(c)
       ..connectIO(
@@ -1031,6 +1059,25 @@ class Ddr3PhyXilinx extends Module {
 
     // Init: IDELAYCTRL RDY through two flops. With no RDY in time the PHY
     // flags it and never completes init, so the controller init times out.
+    // IDELAYCTRL RST: high in reset and while the reference is not locked,
+    // then for idelayRstCycles more.
+    final locked = clocks?.locked ?? Const(1);
+    final rstW = _bits(p.idelayRstCycles + 1);
+    final rstCnt = Logic(name: 'idelay_rst_cnt', width: rstW);
+    Sequential(
+      clk,
+      reset: reset,
+      resetValues: {rstCnt: p.idelayRstCycles},
+      [
+        rstCnt <
+            mux<Logic>(
+              ~locked,
+              Const(p.idelayRstCycles, width: rstW),
+              mux<Logic>(rstCnt.eq(0), rstCnt, rstCnt - 1),
+            ),
+      ],
+    );
+    final idelayRst = (reset | rstCnt.neq(0)).named('idelay_rst');
     final rdy = Logic(name: 'idelay_rdy');
     final rdy1 = reg(rdy, 'rdy_s1');
     final rdy2 = reg(rdy1, 'rdy_s2');
@@ -1077,6 +1124,7 @@ class Ddr3PhyXilinx extends Module {
       qDq: qDq,
       qDqs: qDqs,
       rdy: rdy,
+      idelayRst: idelayRst,
     );
     if (standIn) {
       _standInPorts(wire);
@@ -1123,6 +1171,7 @@ class Ddr3PhyXilinx extends Module {
     w.qDqs <=
         addInput('sim_dqs_q', Logic(width: c.lanes * 8), width: c.lanes * 8);
     w.rdy <= addInput('sim_idelay_rdy', Logic());
+    addOutput('sim_idelay_rst') <= w.idelayRst;
   }
 
   void _primitives(
@@ -1185,6 +1234,7 @@ class Ddr3PhyXilinx extends Module {
       ld: ld,
       cntValueIn: cnt,
       refClkFrequency: ref,
+      iodelayGroup: config.iodelayGroup,
       signalPattern: clock ? 'CLOCK' : 'DATA',
       name: n,
     ).dataout;
@@ -1197,6 +1247,7 @@ class Ddr3PhyXilinx extends Module {
         ld: w.idlyLd,
         cntValueIn: cnt,
         refClkFrequency: ref,
+        iodelayGroup: config.iodelayGroup,
         signalPattern: clock ? 'CLOCK' : 'DATA',
         name: '${n}_idelay',
       );
@@ -1284,11 +1335,15 @@ class Ddr3PhyXilinx extends Module {
     w.qDq <= qDq.rconcat();
     w.qDqs <= qDqs.rconcat();
     w.rdy <=
-        XilinxIdelayctrl(
-          refclk: clocks.ref,
-          rst: reset,
-          name: 'idelayctrl',
-        ).rdy;
+        [
+          for (var b = 0; b < config.idelayBanks; b++)
+            XilinxIdelayctrl(
+              refclk: clocks.ref,
+              rst: w.idelayRst,
+              iodelayGroup: config.iodelayGroup,
+              name: 'idelayctrl_$b',
+            ).rdy,
+        ].reduce((a, b) => a & b);
   }
 }
 
@@ -1309,6 +1364,7 @@ class _Wiring {
   final Logic qDq;
   final Logic qDqs;
   final Logic rdy;
+  final Logic idelayRst;
 
   _Wiring({
     required this.cmdWords,
@@ -1327,5 +1383,6 @@ class _Wiring {
     required this.qDq,
     required this.qDqs,
     required this.rdy,
+    required this.idelayRst,
   });
 }

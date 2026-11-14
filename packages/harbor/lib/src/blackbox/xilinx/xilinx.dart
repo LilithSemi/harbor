@@ -1634,6 +1634,20 @@ class XilinxOserdese2 extends BridgeModule {
 /// emits byte-identical SystemVerilog. Every IDELAYE2 needs an
 /// [XilinxIdelayctrl] in the design.
 class XilinxIdelaye2 extends BridgeModule {
+  /// IODELAY_GROUP attribute of this instance, or null for none.
+  final String? iodelayGroup;
+
+  @override
+  String instantiationVerilog(
+    String instanceType,
+    String instanceName,
+    Map<String, String> ports,
+  ) {
+    final v = super.instantiationVerilog(instanceType, instanceName, ports);
+    final g = iodelayGroup;
+    return g == null ? v : '(* IODELAY_GROUP = "$g" *)\n$v';
+  }
+
   Logic get dataout => output('DATAOUT');
   Logic get cntValueOut => output('CNTVALUEOUT');
 
@@ -1653,6 +1667,7 @@ class XilinxIdelaye2 extends BridgeModule {
     // needs the CLOCK pattern for the IDELAY to track it correctly (per UberDDR3,
     // the DQS read IDELAY uses SIGNAL_PATTERN=CLOCK).
     String signalPattern = 'DATA',
+    this.iodelayGroup,
     super.name = 'idelay',
   }) : super('IDELAYE2', isSystemVerilogLeaf: true) {
     createParameter('IDELAY_TYPE', '"$idelayType"');
@@ -1687,6 +1702,20 @@ class XilinxIdelaye2 extends BridgeModule {
 /// the Arty S7 (HR bank). Shares the DDR3-GROUP IODELAY calibration with
 /// IDELAYCTRL. Kept for multi-FPGA (HP-bank) support.
 class XilinxOdelaye2 extends BridgeModule {
+  /// IODELAY_GROUP attribute of this instance, or null for none.
+  final String? iodelayGroup;
+
+  @override
+  String instantiationVerilog(
+    String instanceType,
+    String instanceName,
+    Map<String, String> ports,
+  ) {
+    final v = super.instantiationVerilog(instanceType, instanceName, ports);
+    final g = iodelayGroup;
+    return g == null ? v : '(* IODELAY_GROUP = "$g" *)\n$v';
+  }
+
   Logic get dataout => output('DATAOUT');
   Logic get cntValueOut => output('CNTVALUEOUT');
 
@@ -1701,6 +1730,7 @@ class XilinxOdelaye2 extends BridgeModule {
     Logic? ld,
     Logic? cntValueIn,
     String signalPattern = 'DATA',
+    this.iodelayGroup,
     super.name = 'odelay',
   }) : super('ODELAYE2', isSystemVerilogLeaf: true) {
     createParameter('ODELAY_TYPE', '"$odelayType"');
@@ -1733,11 +1763,26 @@ class XilinxOdelaye2 extends BridgeModule {
 /// dedicated MMCM output (the bring-up build wires the system clock here, which
 /// the calibration step on real hardware must correct).
 class XilinxIdelayctrl extends BridgeModule {
+  /// IODELAY_GROUP attribute of this instance, or null for none.
+  final String? iodelayGroup;
+
+  @override
+  String instantiationVerilog(
+    String instanceType,
+    String instanceName,
+    Map<String, String> ports,
+  ) {
+    final v = super.instantiationVerilog(instanceType, instanceName, ports);
+    final g = iodelayGroup;
+    return g == null ? v : '(* IODELAY_GROUP = "$g" *)\n$v';
+  }
+
   Logic get rdy => output('RDY');
 
   XilinxIdelayctrl({
     required Logic refclk,
     required Logic rst,
+    this.iodelayGroup,
     super.name = 'idelayctrl',
   }) : super('IDELAYCTRL', isSystemVerilogLeaf: true) {
     addInput('REFCLK', refclk);

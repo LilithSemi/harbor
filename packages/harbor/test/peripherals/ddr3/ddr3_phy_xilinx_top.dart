@@ -12,8 +12,12 @@ import 'package:rohd_bridge/rohd_bridge.dart';
 /// AX7203: HR bank, 32-bit, one rank.
 const ax7203Phy = Ddr3PhyXilinxConfig(bank: Ddr3XilinxBank.hr, tCkPs: 2500);
 
-/// KC705: HP bank, 64-bit, two ranks.
-const kc705Phy = Ddr3PhyXilinxConfig(bank: Ddr3XilinxBank.hp, tCkPs: 2500);
+/// KC705: HP bank, 64-bit, two ranks, on three banks (UG810).
+const kc705Phy = Ddr3PhyXilinxConfig(
+  bank: Ddr3XilinxBank.hp,
+  tCkPs: 2500,
+  idelayBanks: 3,
+);
 
 /// The PHY with the clock tree from a 200 MHz oscillator.
 class Ddr3PhyXilinxTop extends BridgeModule {

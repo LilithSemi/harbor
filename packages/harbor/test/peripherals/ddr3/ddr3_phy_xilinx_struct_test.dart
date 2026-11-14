@@ -11,6 +11,10 @@ int count(String sv, String prim) => RegExp(
   multiLine: true,
 ).allMatches(sv).length;
 
+/// Instances with the IODELAY_GROUP of the PHY.
+int groups(String sv) =>
+    RegExp(r'\(\* IODELAY_GROUP = "ddr3_iodelay" \*\)').allMatches(sv).length;
+
 /// Parameter blocks of every [prim] instance.
 List<String> params(String sv, String prim) => [
   for (final m in RegExp(
@@ -36,6 +40,7 @@ void main() {
     expect(count(sv, 'ISERDESE2'), dq + lanes);
     expect(count(sv, 'OSERDESE2'), dq + 2 * lanes + cmd);
     expect(count(sv, 'IDELAYCTRL'), 1);
+    expect(groups(sv), dq + lanes + 1);
     expect(count(sv, 'IOBUF'), dq);
     expect(count(sv, 'IOBUFDS'), lanes);
     expect(count(sv, 'OBUFDS'), 1);
@@ -81,7 +86,8 @@ void main() {
       expect(count(sv, 'ODELAYE2'), dq + 2 * lanes);
       expect(count(sv, 'ISERDESE2'), dq + lanes);
       expect(count(sv, 'OSERDESE2'), dq + 2 * lanes + cmd);
-      expect(count(sv, 'IDELAYCTRL'), 1);
+      expect(count(sv, 'IDELAYCTRL'), 3);
+      expect(groups(sv), dq + lanes + dq + 2 * lanes + 3);
       for (final p in params(sv, 'ODELAYE2')) {
         expect(p, contains('.ODELAY_TYPE("VAR_LOAD")'));
         expect(p, contains('.REFCLK_FREQUENCY(200.0)'));
