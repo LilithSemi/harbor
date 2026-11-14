@@ -689,7 +689,10 @@ class Ddr3Front extends Module {
     final wrResets = <Conditional>[];
     Logic wrStep = Const(0);
     Logic wrClose = Const(0);
-    final wrLast = left.eq(0);
+    // The last beat of a write is a flop, so the take of a beat does not
+    // wait for a compare of the beat count.
+    final wrLast = n('wr_last_q');
+    wrResets.add(wrLast < 0);
     Logic wrSlot = Const(0, width: iw);
     final wrespPush = n('wresp_push');
     final wrespFifo = HarborRegFifo(
@@ -1121,6 +1124,7 @@ class Ddr3Front extends Module {
               id < w.reqId,
               cur < w.reqAddr,
               left < w.reqLen.zeroExtend(9),
+              wrLast < w.reqLen.eq(0),
               size < w.reqSize,
               burst < w.reqBurst,
               wmask < reqWrap,
@@ -1139,6 +1143,7 @@ class Ddr3Front extends Module {
             ElseIf(wrStep, [
               cur < advance(Const(1, width: 1)),
               left < left - 1,
+              wrLast < left.eq(1),
               errAcc < errAcc | bad,
               If(wrLast, then: [busy < 0]),
             ]),
