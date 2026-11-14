@@ -63,10 +63,6 @@ class Ddr3TrainConfig {
   /// [Ddr3CalFail.watchdog]. Null uses a bound from the worst run.
   final int? watchdogCycles;
 
-  /// The module and board drive DM. False leaves out `dmCheck`, for DM tied
-  /// low.
-  final bool hasDm;
-
   const Ddr3TrainConfig({
     this.taps = 32,
     this.minEye = 3,
@@ -80,7 +76,6 @@ class Ddr3TrainConfig {
     this.respTimeout = 48,
     this.allowShortLeveling = false,
     this.watchdogCycles,
-    this.hasDm = true,
   });
 
   /// Write DQ start above DQS in taps: a quarter of [tCkPs].
@@ -90,8 +85,7 @@ class Ddr3TrainConfig {
       't${taps}_e${minEye}_a${maxAttempts}_p${tapPs}_c${wlConfirm}'
       '_l${writeLatSearch ? 1 : 0}_w${runtimeTrainable ? 1 : 0}'
       '_f${firmwareStart ? 1 : 0}_d${dlyTimeout}_r$respTimeout'
-      '_s${allowShortLeveling ? 1 : 0}_g${watchdogCycles ?? 0}'
-      '_m${hasDm ? 1 : 0}';
+      '_s${allowShortLeveling ? 1 : 0}_g${watchdogCycles ?? 0}';
 
   void validate(Ddr3DfiConfig dfi) {
     if (taps < 2 || taps > 1 << dfi.delayWidth) {
@@ -371,7 +365,7 @@ endmodule''';
 /// 9. `wcenter` (PHY with a write delay): sweep the write DQ delay above
 ///    DQS, per bit and DM when the PHY has per bit write delays. DM, which
 ///    no read shows, takes the window of the prime DQ.
-/// 10. `dmCheck` (PHY with a write delay and [Ddr3TrainConfig.hasDm]):
+/// 10. `dmCheck` (PHY with a write delay):
 ///    write the pattern to column 24, write the inverse pattern there with
 ///    beats 1, 2, 4 and 7 masked, and read back. A lane whose masked beats
 ///    changed or other beats did not fails with `dmNoEye`.
@@ -486,7 +480,7 @@ class Ddr3Train extends Module {
       if (dfi.perBitRead) Ddr3CalState.deskew,
       Ddr3CalState.center,
       if (dfi.hasOdelay) Ddr3CalState.wcenter,
-      if (dfi.hasOdelay && train.hasDm) Ddr3CalState.dmCheck,
+      if (dfi.hasOdelay) Ddr3CalState.dmCheck,
     ])
       if (!skip.contains(s)) s,
   ];

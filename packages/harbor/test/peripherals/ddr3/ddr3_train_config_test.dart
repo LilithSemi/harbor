@@ -108,11 +108,22 @@ void main() {
     build(wrdataLead: 0, train: const Ddr3TrainConfig(writeLatSearch: false));
   });
 
-  test('hasDm false leaves out the DM check', () {
-    expect(build().steps.last, Ddr3CalState.dmCheck);
+  test('a WR on phase 0 gets write data in a later cycle', () {
+    final c = Ddr3DfiConfig.fromConfig(
+      kc705Small,
+      ratio: 8,
+      writeLeveling: true,
+    );
+    expect(c.wrdataLead, 1);
+    expect(c.tphyWrlat, 4);
     expect(
-      build(train: const Ddr3TrainConfig(hasDm: false)).steps,
-      isNot(contains(Ddr3CalState.dmCheck)),
+      () => Ddr3DfiConfig.fromConfig(
+        kc705Small,
+        ratio: 8,
+        writeLeveling: true,
+        tphyWrlat: 3,
+      ).validate(),
+      throwsA(isA<ArgumentError>().having((e) => e.name, 'name', 'tphyWrlat')),
     );
   });
 

@@ -47,8 +47,9 @@ class Ddr3DfiConfig {
   /// Slots, 0 or 1, that write data, `dfi_wrdata_en` and the mask come on
   /// the seam before the slot [tphyWrlat] gives. The PHY delays the write
   /// data of each lane by `wrdataLead + writeLat` slots, so with a lead of
-  /// 1 a lane with `writeLat` -1 launches one tCK early. Commands do not
-  /// move.
+  /// 1 a lane with `writeLat` -1 launches one tCK early. The controller
+  /// never sets a `writeLat` that makes `wrdataLead + writeLat` below 0.
+  /// Commands do not move.
   final int wrdataLead;
 
   /// Most phases from the first `dfi_rddata_en` phase of a read to its first
@@ -84,8 +85,9 @@ class Ddr3DfiConfig {
     this.tPhyupdResp = 256,
   });
 
-  /// Seam for [c]. [tphyWrlat] defaults to the smallest legal value.
-  /// [wrdataLead] defaults to 1 with [writeLeveling], else 0.
+  /// Seam for [c]. [wrdataLead] defaults to 1 with [writeLeveling], else 0.
+  /// [tphyWrlat] defaults to the smallest legal value for that lead: 0 at
+  /// 1:4, and at 1:8 3 plus the lead.
   factory Ddr3DfiConfig.fromConfig(
     HarborDdrConfig c, {
     int ratio = 4,
@@ -112,7 +114,9 @@ class Ddr3DfiConfig {
     perBitRead: perBitRead,
     perBitWrite: perBitWrite,
     gateTaps: gateTaps,
-    tphyWrlat: tphyWrlat ?? (ratio > minWl ? ratio - minWl : 0),
+    tphyWrlat:
+        tphyWrlat ??
+        _minTphyWrlat(ratio, wrdataLead ?? (writeLeveling ? 1 : 0)),
     wrdataLead: wrdataLead ?? (writeLeveling ? 1 : 0),
     tphyRdlat: tphyRdlat,
     delayWidth: delayWidth,
@@ -122,6 +126,11 @@ class Ddr3DfiConfig {
 
   /// Smallest write latency, CWL 5 with AL 0.
   static const int minWl = 5;
+
+  static int _minTphyWrlat(int ratio, int lead) {
+    final t = ratio + lead - minWl;
+    return t > 0 ? t : 0;
+  }
 
   /// Byte lanes, one DQS each.
   int get lanes => dataWidth ~/ 8;
@@ -159,24 +168,17 @@ class Ddr3DfiConfig {
       throw ArgumentError.value(ranks, 'ranks', 'not 1 or 2');
     }
     if (colWidth > 12) throw ArgumentError.value(colWidth, 'colWidth');
-    // Write data starts in a later cycle than its WR.
-    if (minWl + tphyWrlat < ratio) {
-      throw ArgumentError.value(
-        tphyWrlat,
-        'tphyWrlat',
-        'below ${ratio - minWl} at 1:$ratio',
-      );
-    }
     if (wrdataLead < 0 || wrdataLead > 1) {
       throw ArgumentError.value(wrdataLead, 'wrdataLead', 'not 0 or 1');
     }
-    // With the lead, write data of a WR on the CAS phase still starts in a
-    // later cycle than the WR.
-    if (ratio ~/ 2 + minWl + tphyWrlat - wrdataLead < ratio) {
+    // Write data starts in a later cycle than its WR, also for a WR on
+    // phase 0 as training sends it.
+    if (minWl + tphyWrlat - wrdataLead < ratio) {
       throw ArgumentError.value(
-        wrdataLead,
-        'wrdataLead',
-        'puts write data in the cycle of its WR at 1:$ratio',
+        tphyWrlat,
+        'tphyWrlat',
+        'below ${ratio + wrdataLead - minWl} at 1:$ratio with write data '
+            'lead $wrdataLead',
       );
     }
     // Read data comes back in a later cycle than its read enable.
