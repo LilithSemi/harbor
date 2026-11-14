@@ -19,17 +19,8 @@ import '../ram_sim_group.dart';
 // needed (IOLOGIC RST is pulsed while ECLK is stopped). The models need SCLK
 // to change after the ECLK rising edge and before the falling one.
 //
-// Latency: TN-02035 gives no cell latencies, so these come from litedram's
-// hardware-validated ECP5DDRPHY, which drives the command ODDRX2F, the write
-// data ODDRX2DQA, and the DQSBUFM READ pulse at fixed SCLK offsets:
-//  - Write: litedram puts the data on ODDRX2DQA 4 SCLK after the command on
-//    ODDRX2F, and the DRAM wants it CWL (5 CK) after the command. That holds
-//    only if ODDRX2F is 1 SCLK slower than ODDRX2DQA.
-//  - Read: litedram raises READ 4 SCLK after the command. TN-02035 Table 6.3
-//    wants READ about 5.5T before the preamble (no round trip), which puts
-//    ODDRX2F at 4 SCLK of latency, so ODDRX2DQA (and DQSB/TSH) at 3.
-//  - IDDRX2DQA at 3 SCLK puts litedram's read data at its read_latency
-//    (cl_sys_latency + 10) with bitslip 0..3.
+// Latency: TN-02035 gives no cell latencies. These models use 2 SCLK for
+// every cell. That is an assumption, not a measured value.
 // Output cells: D is taken on the SCLK rising edge, delayed through SCLK
 // registers, and sent out on ECLK edges, so Q only changes on an ECLK edge.
 // [latency] counts SCLK groups from the fabric cycle that holds D to the
@@ -71,13 +62,13 @@ Logic _x2Out(Logic eclk, Logic sclk, List<Logic> d, int latency, String name) {
 }
 
 /// SCLK groups of latency for ODDRX2F (command and CK pads).
-const int _oddrx2fLatency = 4;
+const int _oddrx2fLatency = 2;
 
 /// SCLK groups of latency for ODDRX2DQA, ODDRX2DQSB, TSHX2DQA, TSHX2DQSA.
-const int _oddrx2dqaLatency = 3;
+const int _oddrx2dqaLatency = 2;
 
 /// SCLK groups from a DQ sample to its IDDRX2DQA Q output.
-const int _iddrx2dqaLatency = 3;
+const int _iddrx2dqaLatency = 2;
 
 /// ECP5 EHXPLLL: Primary PLL.
 class Ecp5Ehxplll extends BridgeModule {
@@ -1144,11 +1135,9 @@ class Ecp5Delayg extends BridgeModule {
   Ecp5Delayg({
     required Logic a,
     int delValue = 0,
-    // DEL_MODE selects the delay primitive's calibration mode. Default
-    // "USER_DEFINED" (raw tap count) for static/non-DQS delays. The DQ READ
-    // delays feeding an IDDRX2DQA DQS gearbox use "DQS_ALIGNED_X2" so the delay
-    // tracks the DQS-aligned x2 read window (Lattice TN-02035 / litedram DQ
-    // read DELAYF), which centers the captured beat in the DQS eye.
+    // DEL_MODE (TN-02035 Table 8.4): USER_DEFINED uses DEL_VALUE taps.
+    // DQS_ALIGNED_X2 is for DDR memory input, DQS_CMD_CLK for DDR memory
+    // command and clock output.
     String delMode = 'USER_DEFINED',
     super.name = 'delayg',
   }) : super('DELAYG', isSystemVerilogLeaf: true) {
@@ -1531,7 +1520,7 @@ class Ecp5Dqsbufm extends BridgeModule {
 /// the DQS eye). This is the x2 write counterpart of [Ecp5Iddrx2dqa] and the
 /// replacement for the x1 [Ecp5Oddrx1f] on DQ/DM pads (an ECP5 DQ pad's input
 /// and output IOLOGIC must share gearing, so a MIDDRX read forces a MODDRX
-/// write). Port names + order match yosys cells_bb.v / litex ECP5DDRPHY.
+/// write). Port names and order match yosys cells_bb.v.
 class Ecp5Oddrx2dqa extends BridgeModule {
   Logic get q => output('Q');
 
@@ -1564,7 +1553,7 @@ class Ecp5Oddrx2dqa extends BridgeModule {
 /// gearing as [Ecp5Oddrx2dqa] but aligned to [dqsw] (DQSBUFM's DQSW, the
 /// 0/90-degree write strobe clock) so the launched DQS is edge-aligned to the
 /// write data window. Driven with the toggling pattern D = 0b1010 (D0=0, D1=1,
-/// D2=0, D3=1) per litex to emit the strobe. Replaces the x1 DQS ODDRX1F.
+/// D2=0, D3=1) to toggle the strobe. Replaces the x1 DQS ODDRX1F.
 class Ecp5Oddrx2dqsb extends BridgeModule {
   Logic get q => output('Q');
 
@@ -1624,8 +1613,7 @@ class Ecp5Tshx2dqa extends BridgeModule {
 
 /// ECP5 TSHX2DQSA: 1:4 gearing tristate (output enable) shift for the DQS
 /// strobe pad. Like [Ecp5Tshx2dqa] but aligned to [dqsw] (matches the DQS
-/// ODDRX2DQSB). [t0]/[t1] are active-low. litex drives them with the
-/// preamble/postamble-extended write-enable window.
+/// ODDRX2DQSB). [t0]/[t1] are active-low (TN-02035 Table 8.23).
 class Ecp5Tshx2dqsa extends BridgeModule {
   Logic get q => output('Q');
 
@@ -1679,7 +1667,7 @@ class Ecp5Iddrx2dqa extends BridgeModule {
     // When the IDDRX2DQA packs with the DQ pad's ODDRX2DQA/TSHX2DQA into a single
     // merged MIDDRX_MODDRX DQ-IOLOGIC bel, nextpnr requires the bel's write
     // pointer (WRPNTR0..2) to be driven from the byte lane's DQSBUFM, exactly as
-    // RDPNTR is. litex ECP5DDRPHY wires both pointers onto this read cell.
+    // RDPNTR is (TN-02035 Figure 6.8 and Table 8.18).
     addInput('WRPNTR0', wrpntr.getRange(0, 1));
     addInput('WRPNTR1', wrpntr.getRange(1, 2));
     addInput('WRPNTR2', wrpntr.getRange(2, 3));
@@ -1738,14 +1726,11 @@ class Ecp5Iddrx2dqa extends BridgeModule {
 ///     CK phase.
 ///   - [ddrdel]/[lock] from a DDRDLLA on eclk: the 90-degree delay code the
 ///     DQSBUFM read path consumes. UDDCNTLN (active-low), FREEZE, the ECLKSYNCB
-///     STOP and an ECLK-domain reset are now DRIVEN INPUTS so the DDR PHY's init
-///     FSM (litedram ECP5DDRPHYInit) can run the DDRDEL-load handshake: it
-///     freezes the DLL, stops + resets the ECLK domain, then pulses UDDCNTLN low
-///     once (inside a DQSBUFM PAUSE window) to latch the calibrated DDRDEL code
-///     into the DQSBUFMs. The DLL never detected a read burst without this load
-///     even though it locked (the on-silicon DLL=1/BURSTDET=0 signature). All
-///     four inputs default to the previous hard-tied constants when unconnected,
-///     so non-DDR clock-tree users are unaffected.
+///     STOP and an ECLK-domain reset are driven inputs for a PHY init
+///     sequence. UDDCNTLN low updates the DDRDLLA code (FPGA-DS-02012 Table
+///     2.5), inside a DQSBUFM PAUSE window (TN-02035 6.2.4). All four inputs
+///     default to constants when unconnected, so non-DDR clock-tree users are
+///     unaffected.
 ///
 /// [ddrdel]/[lock] are exposed so a later milestone can route them and so the
 /// elaborator does not prune the DDRDLLA.
@@ -1787,29 +1772,16 @@ class Ecp5DdrClockTree extends Module with SystemVerilog {
   Ecp5DdrClockTree(
     Logic clkSource,
     Logic reset, {
-    // Lattice DDR PHY init handshake inputs (litedram ECP5DDRPHYInit). All four
-    // default to today's hard-tied constants when left unconnected, so non-DDR
-    // and pre-init-FSM users of this clock tree are unaffected.
-    //   - [uddcntln]: DDRDLLA UDDCNTLN, ACTIVE-LOW. Idles HIGH. The init FSM
-    //     pulses it LOW once to latch the calibrated DDRDEL code into the
-    //     DQSBUFMs. Default 1 (no update, = the old hard-tie at 1'b0 inverted...
-    //     note the OLD code tied UDDCNTLN to 1'b0 = continuous update. The new
-    //     default is 1 = idle/no-update, the litedram idle state. The FSM, when
-    //     wired, drives the single low pulse).
+    // PHY init inputs. All default to constants when left unconnected, so
+    // non-DDR users of this clock tree are unaffected.
+    //   - [uddcntln]: DDRDLLA UDDCNTLN, active low. Default 1, no update.
     //   - [freeze]: DDRDLLA FREEZE. Default 0 (DLL free-running).
     //   - [eclkStop]: ECLKSYNCB STOP. Default 0 (edge clock runs).
     //   - [eclkReset]: ECLK-domain reset pulsed during the DLL update. Default
     //     0 (no extra reset). The CLKDIVF still takes the module [reset].
-    //   - [alignwd]: CLKDIVF.ALIGNWD word-align control. Each rising edge slips
-    //     the eclk->sclk divide-by-2 word boundary by one eclk cycle. Default 0
-    //     (back-compat hard-tie). The DDR PHY init FSM PULSES it high during the
-    //     ECLK stop/reset window so the divider re-aligns its word phase
-    //     DETERMINISTICALLY on every config instead of powering up on an
-    //     arbitrary CK phase (the silicon-only 2-beat-repeat root cause: cosim
-    //     CLKDIVF always resets to phase 0, so sim never showed it). litedram
-    //     ECP5DDRPHYInit drives the equivalent word-align step (ecp5ddrphy.py
-    //     L93-96). No behavioral effect in the sim model (the divide is modelled
-    //     as a phase-0 generated clock). It is a synth-leaf control.
+    //   - [alignwd]: CLKDIVF ALIGNWD. It slips the output one cycle relative
+    //     to the input clock (FPGA-TN-02200 Table 13.1). Default 0. No effect
+    //     in the sim model.
     Logic? uddcntln,
     Logic? freeze,
     Logic? eclkStop,
@@ -1946,8 +1918,7 @@ class Ecp5DdrClockTree extends Module with SystemVerilog {
     // Real Lattice edge-clock tree for synthesis (nextpnr-verified leaves):
     //   ECLKSYNCB(src, STOP=eclkStop) -> eclk, CLKDIVF(eclk, DIV "2.0") -> sclk,
     //   DDRDLLA(eclk, UDDCNTLN=uddcntln, FREEZE=freeze) -> ddrdel/lock. The
-    // init FSM (litedram ECP5DDRPHYInit) drives STOP/UDDCNTLN/FREEZE plus the
-    // ECLK-domain reset to load the calibrated DDRDEL code into the DQSBUFMs.
+    // PHY init drives STOP, UDDCNTLN, FREEZE and the ECLK-domain reset.
     // The CLKDIVF reset is OR-ed with the FSM's eclkReset so the divider is
     // re-aligned during the ECLK-domain reset step. Matches the blackbox port
     // names used elsewhere in this file.
