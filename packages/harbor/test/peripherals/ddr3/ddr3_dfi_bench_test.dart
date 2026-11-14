@@ -359,7 +359,8 @@ void main() {
       value: 20,
     );
     final strobe = wl + 40 ~/ 4 + 2;
-    s.wrlvlEn.addAll({for (var i = wl; i < strobe + 20; i++) i});
+    // DQS starts tWLDQSEN (25 nCK) after the MRS.
+    s.wrlvlEn.addAll({for (var i = wl + 7; i < strobe + 20; i++) i});
     s.wrlvlStrobe.add(strobe);
     final bench = Ddr3DfiDeviceBench(b.clk, b.dfi, b.device);
     await runUntil(
