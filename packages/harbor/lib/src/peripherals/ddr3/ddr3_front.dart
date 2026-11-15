@@ -596,12 +596,14 @@ class Ddr3Front extends Module {
       );
     }
 
+    // A request takes the span of an INCR or FIXED burst at once. A WRAP
+    // request leaves the span to the step after it, from the flops.
     final spanReq = spanOf(
       w.reqAddr,
-      reqWrapEarly,
+      Const(0, width: aw),
       w.reqBurst.eq(0),
       w.reqSize.gte(lw),
-      w.reqBurst.eq(2),
+      Const(0),
     ).named('${p}_span_req');
     final spanCur = spanOf(
       cur,
@@ -719,109 +721,49 @@ class Ddr3Front extends Module {
       final free = [for (var i = 0; i < sN; i++) n('slot_free$i')];
       final open = n('wr_open');
       final slot = n('wr_slot', sw);
-      final used = n('wr_used', m.burstBytes);
       final (anyFree, freeIdx) = ddr3First(free);
-      // Bytes of the burst a beat at [a] covers.
-      // Burst geometry on the low address bits only.
-      final lbw = max(lb, 1) + 1;
-      // Bytes of the burst a beat at [low] covers.
-      Logic bytesAt(Logic low, Logic sz) {
-        final lanes = harborLaneMask(low, sz, wBytes);
-        final wIdx = words == 1 ? Const(0) : (low >>> lw).getRange(0, mw);
-        return [
-          for (var j = 0; j < words; j++)
-            lanes &
-                (words == 1 ? Const(1) : wIdx.eq(Const(j, width: mw)))
-                    .replicate(wBytes),
-        ].rconcat();
-      }
-
-      // The next beat after [low], and whether it stays in this burst: for
-      // FIXED, for WRAP inside one burst, or when the low bits do not carry.
-      (Logic, Logic) stepLow(
-        Logic low,
-        Logic sz,
-        Logic fx,
-        Logic wr,
-        Logic wm,
-      ) {
-        final l = low.zeroExtend(lbw);
-        final by = (Const(1, width: 8) << sz).getRange(0, lbw);
-        final wmL = wm.getRange(0, lb).zeroExtend(lbw);
-        final inc = (l & ~(by - 1)) + by;
-        final wrapped = (l & ~wmL) | ((l + by) & wmL);
-        final next = mux<Logic>(
+      // Beats a whole burst takes, and the beats of the first burst of a
+      // request. A beat that would write a byte twice starts a new burst:
+      // FIXED has one beat in a burst, a WRAP inside one burst has the beats
+      // of its window, and INCR or a wider WRAP has the beats to the burst
+      // end.
+      final sw2 = lb + 1;
+      (Logic, Logic) spans(Logic low, Logic sz, Logic fx, Logic wr, Logic wm) {
+        final whole = (Const(m.burstBytes, width: sw2) >>> sz).named(
+          '${p}_span_whole',
+        );
+        final inWin =
+            wr &
+            wm
+                .zeroExtend(max(wm.width, sw2))
+                .lt(Const(m.burstBytes, width: max(wm.width, sw2)));
+        final win = ((wm.getRange(0, sw2) + Const(1, width: sw2)) >>> sz);
+        final fullN = mux<Logic>(
           fx,
-          l,
-          mux<Logic>(wr, wrapped, inc),
-        ).getRange(0, lb);
-        final inBurst = wm
-            .zeroExtend(max(wm.width, lb + 1))
-            .lt(Const(m.burstBytes, width: max(wm.width, lb + 1)));
-        return (next, fx | (wr & inBurst) | ~inc[lb]);
+          Const(1, width: sw2),
+          mux<Logic>(inWin, win, whole),
+        );
+        final firstN = mux<Logic>(
+          fx | inWin,
+          fullN,
+          whole - (low.zeroExtend(sw2) >>> sz),
+        );
+        return (fullN, firstN);
       }
 
-      // Whether the beat at [low] closes its burst, given the bytes [used]
-      // before it.
-      Logic closeOf(
-        Logic low,
-        Logic used,
-        Logic sz,
-        Logic fx,
-        Logic wr,
-        Logic wm,
-      ) {
-        final (n1, same) = stepLow(low, sz, fx, wr, wm);
-        return ~same | (bytesAt(n1, sz) & (used | bytesAt(low, sz))).or();
-      }
-
-      // The close of the current beat is a flop, set ahead from flops: from
-      // the request when it is taken, and for the next beat when a beat is
-      // taken.
+      // Beats left in the open burst, this one included, and the close of
+      // the current beat. Both are flops, so a take does not wait for a
+      // compare.
       final closeQ = n('close_q');
-      final curLow = cur.getRange(0, lb);
-      final usedNow =
-          (mux<Logic>(open, used, Const(0, width: m.burstBytes)) |
-                  bytesAt(curLow, size))
-              .named('${p}_used_now');
-      // The close of the next beat, from the beat after it, with both
-      // computed from cur side by side.
-      final l2w = lb + 2;
-      final cl = curLow.zeroExtend(l2w);
-      final by1 = (Const(1, width: 8) << size).getRange(0, l2w);
-      final by2 = (Const(2, width: 9) << size).getRange(0, l2w);
-      final wm2 = wmask.getRange(0, lb).zeroExtend(l2w);
-      final al = cl & ~(by1 - 1);
-      final inc1 = al + by1;
-      final inc2 = al + by2;
-      Logic lowOf(Logic inc, Logic by) => mux<Logic>(
-        fixed,
-        cl,
-        mux<Logic>(wrap, (cl & ~wm2) | ((cl + by) & wm2), inc),
-      ).getRange(0, lb);
-      final n1 = lowOf(inc1, by1);
-      final n2 = lowOf(inc2, by2);
-      final inBurst = wmask
-          .zeroExtend(max(aw, lb + 1))
-          .lt(Const(m.burstBytes, width: max(aw, lb + 1)));
-      final same12 =
-          fixed | (wrap & inBurst) | inc1.getRange(lb).eq(inc2.getRange(lb));
-      final usedAfter = mux<Logic>(
-        closeQ,
-        Const(0, width: m.burstBytes),
-        usedNow,
-      );
-      final closeNext =
-          (~same12 | (bytesAt(n2, size) & (usedAfter | bytesAt(n1, size))).or())
-              .named('${p}_close_next');
-      final closeReq = closeOf(
+      final beatsLeft = n('beats_left', sw2);
+      final beatsFull = n('beats_full', sw2);
+      final (reqFull, reqFirst) = spans(
         w.reqAddr.getRange(0, lb),
-        Const(0, width: m.burstBytes),
         w.reqSize,
         w.reqBurst.eq(0),
         w.reqBurst.eq(2),
         reqWrapEarly,
-      ).named('${p}_close_req');
+      );
       wrClose = (wrLast | closeQ).named('${p}_wr_close');
       final useSlot = mux<Logic>(open, slot, freeIdx).named('${p}_use_slot');
       final wready =
@@ -836,11 +778,21 @@ class Ddr3Front extends Module {
       wrStep = (wready & w.wdataValid).named('${p}_wr_step');
       wrConds.add(
         If.block([
-          Iff(reqFireEarly, [closeQ < closeReq]),
-          ElseIf(wrStep, [closeQ < closeNext]),
+          Iff(reqFireEarly, [
+            beatsFull < reqFull,
+            beatsLeft < reqFirst,
+            closeQ < reqFirst.eq(1),
+          ]),
+          ElseIf(wrStep, [
+            If(
+              closeQ,
+              then: [beatsLeft < beatsFull, closeQ < beatsFull.eq(1)],
+              orElse: [beatsLeft < beatsLeft - 1, closeQ < beatsLeft.eq(2)],
+            ),
+          ]),
         ]),
       );
-      wrResets.add(closeQ < 0);
+      wrResets.addAll([closeQ < 0, beatsLeft < 0, beatsFull < 0]);
       wrSlot = useSlot.zeroExtend(iw);
       // A beat lands in its slot one cycle after it is taken, from these
       // registers, so the take does not fan out to every slot bit. The
@@ -886,12 +838,11 @@ class Ddr3Front extends Module {
           wrStep,
           then: [
             open < ~wrClose,
-            used < usedNow,
             If(~open, then: [slot < freeIdx]),
           ],
         ),
       ]);
-      wrResets.addAll([open < 0, slot < 0, used < 0]);
+      wrResets.addAll([open < 0, slot < 0]);
       // The slots are LUT RAM, one data and one mask RAM for each word of the
       // burst, with an enable for each byte. A beat lands one cycle after it
       // is taken, from the beat registers. The first beat of a burst sets
@@ -996,8 +947,14 @@ class Ddr3Front extends Module {
 
     final mAddr = [for (var i = 0; i < robN; i++) n('rob_addr$i', ax)];
     final mStale = [for (var i = 0; i < robN; i++) n('rob_stale$i')];
-    Logic invHits(Logic a) =>
-        inv.map((e) => e.$1 & e.$2.eq(a)).reduce((x, y) => x | y);
+    // A write drops kept data and marks reads out too old. Only the low
+    // burst address bits are compared. A hit on other bits drops data that
+    // was fine, and never keeps data that was not.
+    const invBits = 12;
+    final ib = min(ax, invBits);
+    Logic invHits(Logic a) => inv
+        .map((e) => e.$1 & e.$2.getRange(0, ib).eq(a.getRange(0, ib)))
+        .reduce((x, y) => x | y);
     final leadFill = (retMine & retIdx.eq(lIdx)).named('${p}_lead_fill');
     final retOh = ddr3Decode(retIdx, robN);
     final retSlot = ddr3AndOr(retOh, src);
@@ -1212,7 +1169,7 @@ class Ddr3Front extends Module {
           If.block([
             Iff(reqFire, [
               spanQ < spanReq,
-              spanV < 1,
+              spanV < ~w.reqBurst.eq(2),
               lastRd < w.reqLen.zeroExtend(xw).lt(spanReq.zeroExtend(xw)),
             ]),
             ElseIf(rdStep & ~lastRd, [spanV < 0]),

@@ -277,6 +277,49 @@ void main() {
     expect(wr, n);
   });
 
+  test('write bursts group by FIXED, WRAP and INCR rules', () async {
+    final r = await Ddr3CoreRun.start(
+      const Ddr3CoreSetup('groups', config: _arty),
+    );
+    // Value of the beat at [a], placed in its byte lanes.
+    Burst wr(int addr, int len, int size, int burst, int seed) {
+      final addrs = beatAddrs(addr, len, size, burst);
+      return Burst(
+        id: 0,
+        write: true,
+        addr: addr,
+        len: len,
+        size: size,
+        burst: burst,
+        data: [
+          for (final (i, a) in addrs.indexed)
+            ((seed + i + 1) & ((1 << (8 << size)) - 1)) << (8 * (a % 4)),
+        ],
+        strb: [for (final a in addrs) ((1 << (1 << size)) - 1) << (a % 4)],
+      );
+    }
+
+    // The DRAM write bursts each makes: INCR in one burst, FIXED a burst for
+    // each beat, WRAP inside a burst, WRAP over bursts, and a byte WRAP window
+    // of four bytes. In all 1 + 4 + 1 + 3 + 1 + 1.
+    final cases = [
+      (wr(0x400, 3, 2, 1, 10), 1),
+      (wr(0x440, 3, 2, 0, 20), 4),
+      (wr(0x488, 3, 2, 2, 30), 1),
+      (wr(0x518, 7, 2, 2, 40), 3),
+      (wr(0x4c4, 1, 2, 2, 50), 1),
+      (wr(0x4d2, 3, 0, 2, 60), 1),
+    ];
+    await r.drive([for (final (b, _) in cases) (0, b)]);
+    await r.drive([
+      for (final a in [0x400, 0x440, 0x488, 0x4c0, 0x4d0, 0x500, 0x510])
+        (0, _rd(a, len: 3)),
+    ]);
+    await r.finish();
+    expect(r.opCounts()[Ddr3Op.wr] ?? 0, 11);
+    expect(r.errors, isEmpty);
+  });
+
   test(
     'a robDepth that is not a power of two reads and writes right',
     () async {
