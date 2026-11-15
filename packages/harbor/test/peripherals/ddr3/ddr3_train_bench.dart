@@ -168,8 +168,10 @@ Ddr3CoreSetup kc705PhySetup(
   Ddr3TrainConfig train = const Ddr3TrainConfig(),
   Ddr3PhyXilinxFault fault = Ddr3PhyXilinxFault.none,
   Set<Ddr3CalState> skip = const {},
+  int? roundTripCapPs,
 }) => Ddr3CoreSetup(
   name,
+  padRoundTripCapPs: roundTripCapPs,
   config: kc705Small,
   trainSkip: skip,
   mirror: true,

@@ -118,6 +118,10 @@ class Ddr3CoreSetup {
   final Ddr3PhyXilinxConfig? xilinx;
   final Ddr3PhyXilinxFault phyFault;
 
+  /// Largest lane read round trip of the 7-series pad model in ps, or null
+  /// for its wide spread.
+  final int? padRoundTripCapPs;
+
   /// An ECP5 PHY stand-in between the controller and the pads, or null.
   final Ddr3PhyEcp5Config? ecp5;
   final Ddr3PhyEcp5Fault ecp5Fault;
@@ -179,6 +183,7 @@ class Ddr3CoreSetup {
     this.wrdataLead,
     this.xilinx,
     this.phyFault = Ddr3PhyXilinxFault.none,
+    this.padRoundTripCapPs,
     this.ecp5,
     this.ecp5Fault = Ddr3PhyEcp5Fault.none,
     this.ecp5RtTck,
@@ -733,6 +738,7 @@ class Ddr3CoreRun {
         p: t.pads ?? const Ddr3PadParams(),
         taps: t.train?.taps ?? 32,
         seed: seed,
+        roundTripCapPs: t.padRoundTripCapPs,
       )..bindDevice(device);
       bench.pads = pads;
       run.pads = pads;

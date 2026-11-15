@@ -26,6 +26,9 @@ import 'ddr3_pad_model.dart';
 /// half of [Ddr3PadParams.readEyePs] of the middle of the beat, else the
 /// sample is random. DQS works the same way through its own IDELAYE2 with
 /// no skew. The PHY captures the read gate itself, so [gateOpen] is true.
+///
+/// With [roundTripCapPs] set, the lane round trips are scaled to stay at or
+/// below it. Null keeps the spread of up to 4.5 half tCK.
 class Ddr3XilinxPadModel extends Ddr3PadModel {
   Ddr3XilinxPadModel(
     super.cfg, {
@@ -33,6 +36,7 @@ class Ddr3XilinxPadModel extends Ddr3PadModel {
     super.p,
     super.taps,
     int seed = 1,
+    this.roundTripCapPs,
   }) : super(seed: seed) {
     final rng = Random(seed * 131 + 17);
     final half = tCkPs ~/ 2;
@@ -41,7 +45,14 @@ class Ddr3XilinxPadModel extends Ddr3PadModel {
       final sg = <int>[];
       for (var l = 0; l < cfg.lanes; l++) {
         final ph = p.readPhase ?? rng.nextDouble();
-        lane.add(((rng.nextInt(4) + 0.5 + ph) * half).round());
+        final wide = ((rng.nextInt(4) + 0.5 + ph) * half).round();
+        final cap = roundTripCapPs;
+        lane.add(
+          cap == null
+              ? wide
+              : half ~/ 2 +
+                    (wide - half ~/ 2) * (cap - half ~/ 2) ~/ (4 * half),
+        );
         final skew = readSkew[r].sublist(l * 8, l * 8 + 8);
         final mid = (skew.reduce(min) + skew.reduce(max)) ~/ 2;
         sg.addAll([for (final k in skew) k - mid]);
@@ -50,6 +61,9 @@ class Ddr3XilinxPadModel extends Ddr3PadModel {
       sigma.add(sg);
     }
   }
+
+  /// Largest lane read round trip in ps, or null for no cap.
+  final int? roundTripCapPs;
 
   static const int _far = 1 << 30;
   final Map<(int, int), int> launchPs = {};
