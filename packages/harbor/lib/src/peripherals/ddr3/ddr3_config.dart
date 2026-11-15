@@ -49,6 +49,17 @@ class Ddr3SpdSource {
     this.muxChannel,
     this.muxResetPin,
   }) : assert((muxAddr == null) == (muxChannel == null));
+
+  @override
+  bool operator ==(Object other) =>
+      other is Ddr3SpdSource &&
+      other.i2cAddr == i2cAddr &&
+      other.muxAddr == muxAddr &&
+      other.muxChannel == muxChannel &&
+      other.muxResetPin == muxResetPin;
+
+  @override
+  int get hashCode => Object.hash(i2cAddr, muxAddr, muxChannel, muxResetPin);
 }
 
 /// SDRAM memory configuration.
@@ -236,6 +247,55 @@ class HarborDdrConfig with HarborPrettyString {
           muxResetPin: 'P23',
         ),
       );
+
+  @override
+  bool operator ==(Object other) =>
+      other is HarborDdrConfig &&
+      other.type == type &&
+      other.size == size &&
+      other.dataWidth == dataWidth &&
+      other.frequency == frequency &&
+      other.ranks == ranks &&
+      other.banks == banks &&
+      other.rowWidth == rowWidth &&
+      other.colWidth == colWidth &&
+      other.casLatency == casLatency &&
+      other.density == density &&
+      _sameList(other.dmRemapping, dmRemapping) &&
+      other.spd == spd &&
+      other.speedBin == speedBin &&
+      other.deviceWidth == deviceWidth &&
+      other.extendedTemp == extendedTemp &&
+      other.rank1Mirrored == rank1Mirrored;
+
+  @override
+  int get hashCode => Object.hash(
+    type,
+    size,
+    dataWidth,
+    frequency,
+    ranks,
+    banks,
+    rowWidth,
+    colWidth,
+    casLatency,
+    density,
+    Object.hashAll(dmRemapping ?? const []),
+    spd,
+    speedBin,
+    deviceWidth,
+    extendedTemp,
+    rank1Mirrored,
+  );
+
+  static bool _sameList(List<int>? a, List<int>? b) {
+    if (a == null || b == null) return a == b;
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
+  }
 
   /// Build-time timings of the parts at [tCkPs].
   Ddr3Timings get timings => Ddr3Timings.forPart(

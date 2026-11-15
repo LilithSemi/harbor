@@ -183,6 +183,67 @@ void main() {
       clockHz: 100000000,
     );
     expect(arty.board.xilinx!.idelayLocs, ['IDELAYCTRL_X1Y0']);
+    // Presets match by value, so a copy that is not a const still matches.
+    final fresh = [
+      HarborDdrConfig.kc705(),
+      HarborDdrConfig.artyS7(),
+      HarborDdrConfig.ax7203(),
+      HarborDdrConfig.orangeCrab(),
+    ];
+    expect(fresh[0], const HarborDdrConfig.kc705());
+    expect(fresh[0].hashCode, const HarborDdrConfig.kc705().hashCode);
+    expect(fresh[0], isNot(fresh[1]));
+    final kc2 = HarborDdr3(
+      config: fresh[0],
+      baseAddress: 0,
+      clockHz: 100000000,
+      target: const HarborFpgaTarget.artix7(
+        device: 'xc7k325t',
+        package: 'ffg900',
+      ),
+    );
+    expect(kc2.board.xilinx!.idelayLocs, hasLength(2));
+    final arty2 = HarborDdr3(
+      config: fresh[1],
+      baseAddress: 0,
+      clockHz: 100000000,
+      target: const HarborFpgaTarget.artix7(
+        device: 'xc7s50',
+        package: 'csga324',
+      ),
+    );
+    expect(arty2.board.xilinx!.idelayLocs, ['IDELAYCTRL_X1Y0']);
+    // A kc705 part with another size is not the preset.
+    const kcOther = HarborDdrConfig(
+      type: HarborDdrType.ddr3,
+      size: 512 * 1024 * 1024,
+      dataWidth: 64,
+      frequency: 400000000,
+      ranks: 2,
+      rowWidth: 16,
+      colWidth: 11,
+      density: DdrDensity.gb8,
+      deviceWidth: 8,
+      speedBin: Ddr3SpeedBin.s1600k,
+    );
+    expect(
+      () => HarborDdr3(
+        config: kcOther,
+        baseAddress: 0,
+        clockHz: 100000000,
+        target: const HarborFpgaTarget.artix7(
+          device: 'xc7k325t',
+          package: 'ffg900',
+        ),
+      ),
+      throwsA(
+        isA<ArgumentError>().having(
+          (e) => e.toString(),
+          'message',
+          contains('Pass a board'),
+        ),
+      ),
+    );
     const odd = HarborDdrConfig(
       type: HarborDdrType.ddr3,
       size: 64 * 1024 * 1024,

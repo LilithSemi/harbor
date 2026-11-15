@@ -295,22 +295,22 @@ class HarborDdr3 extends BridgeModule
     }
     final t = ckPeriodPs;
     // A part with a preset gets its board, never the generic one.
-    if (identical(config, const HarborDdrConfig.kc705())) {
+    if (config == const HarborDdrConfig.kc705()) {
       return t == null
           ? HarborDdr3Board.kc705()
           : HarborDdr3Board.kc705(tCkPs: t);
     }
-    if (identical(config, const HarborDdrConfig.ax7203())) {
+    if (config == const HarborDdrConfig.ax7203()) {
       return t == null
           ? HarborDdr3Board.ax7203()
           : HarborDdr3Board.ax7203(tCkPs: t);
     }
-    if (identical(config, const HarborDdrConfig.orangeCrab())) {
+    if (config == const HarborDdrConfig.orangeCrab()) {
       return t == null
           ? HarborDdr3Board.orangeCrab()
           : HarborDdr3Board.orangeCrab(tCkPs: t);
     }
-    if (identical(config, const HarborDdrConfig.artyS7())) {
+    if (config == const HarborDdrConfig.artyS7()) {
       return t == null
           ? HarborDdr3Board.artyS7()
           : HarborDdr3Board.artyS7(tCkPs: t);
@@ -319,7 +319,8 @@ class HarborDdr3 extends BridgeModule
       throw ArgumentError.value(
         config,
         'config',
-        'has no board preset, so give a board for an FPGA target',
+        'does not equal a board preset. Pass a board (HarborDdr3Board) for an '
+            'FPGA target',
       );
     }
     return HarborDdr3Board.generic(
