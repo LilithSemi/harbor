@@ -3,7 +3,7 @@
 /// body, so the ports and the module they must match live in one place.
 library;
 
-import 'package:rohd/rohd.dart' show LogicValue, Simulator;
+import 'package:rohd/rohd.dart' show LogicValue;
 import 'package:rohd_bridge/rohd_bridge.dart';
 
 import '../soc/target.dart';
@@ -144,25 +144,23 @@ class HarborSimDram extends BridgeModule with HarborSimLeaf {
     var busy = false;
     var burst = false;
     var left = 0;
-    var reset = LogicValue.zero;
-    var stb = LogicValue.zero;
-    var we = LogicValue.zero;
-    var adr = LogicValue.zero;
-    var datW = LogicValue.zero;
-    var sel = LogicValue.zero;
-    var cti = LogicValue.zero;
+    final idxMask = (1 << (words - 1).bitLength) - 1;
+    // The value a flop would sample: before any change in this tick.
+    LogicValue before(String n) {
+      final l = input(n);
+      return l.previousValue ?? l.value;
+    }
+
     ack.put(0);
     datR.put(0);
-    Simulator.preTick.listen((_) {
-      reset = input('reset').value;
-      stb = input('stb').value;
-      we = input('we').value;
-      adr = input('adr').value;
-      datW = input('dat_w').value;
-      sel = input('sel').value;
-      cti = input('cti').value;
-    });
     input('clk').posedge.listen((_) {
+      final reset = before('reset');
+      final stb = before('stb');
+      final we = before('we');
+      final adr = before('adr');
+      final datW = before('dat_w');
+      final sel = before('sel');
+      final cti = before('cti');
       if (reset == LogicValue.one) {
         busy = false;
         burst = false;
@@ -172,7 +170,7 @@ class HarborSimDram extends BridgeModule with HarborSimLeaf {
       final s = stb == LogicValue.one;
       final w = we == LogicValue.one;
       final isBurst = cti.isValid && cti.toInt() == 2;
-      final idx = adr.isValid ? (adr.toInt() >> byteBits) : 0;
+      final idx = adr.isValid ? (adr.toInt() >> byteBits) & idxMask : 0;
       final ackNow = ack.value == LogicValue.one;
       final lat = w ? writeLatency : readLatency;
       final wasBurst = burst;
@@ -194,15 +192,16 @@ class HarborSimDram extends BridgeModule with HarborSimLeaf {
           }
         }
       }
+      final oldWord = _mem[idx] ?? zero;
       if (w && (wasBurst ? s : fire) && sel.isValid && datW.isValid) {
-        final old = _mem[idx] ?? zero;
+        final old = oldWord;
         _mem[idx] = LogicValue.ofIterable([
           for (var i = 0; i < dataWidth; i++)
             (sel[i ~/ 8] == LogicValue.one ? datW : old)[i],
         ]);
       }
       ack.put(wasBurst ? s : fire);
-      datR.put(_mem[idx] ?? zero);
+      datR.put(oldWord);
     });
   }
 
