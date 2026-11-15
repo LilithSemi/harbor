@@ -2,6 +2,7 @@ import 'package:harbor/src/peripherals/ddr3/ddr3_config.dart';
 import 'package:harbor/src/peripherals/ddr3/ddr3_front.dart';
 import 'package:harbor/src/peripherals/ddr3/ddr3_scheduler.dart';
 import 'package:harbor/src/peripherals/ddr3/ddr3_timers.dart';
+import 'package:rohd/rohd.dart' show Module;
 import 'package:test/test.dart';
 
 import 'ddr3_core_bench.dart';
@@ -316,6 +317,21 @@ void main() {
       expect(r.errors, isEmpty);
     }
 
+    int holdSlot(Ddr3CoreRun r) {
+      int? v;
+      void walk(Module m) {
+        for (final sg in m.signals) {
+          if (sg.name.endsWith('_hold_slot') && !sg.name.startsWith('_')) {
+            v = sg.value.toInt();
+          }
+        }
+        m.subModules.forEach(walk);
+      }
+
+      walk(r.s.dut);
+      return v!;
+    }
+
     int dramReads(Ddr3CoreRun r) => r.opCounts()[Ddr3Op.rd] ?? 0;
 
     test('a hit with a miss between keeps the data of the hold', () async {
@@ -363,13 +379,18 @@ void main() {
     });
 
     test('robN misses and the hold fill every slot', () async {
-      const robN = 3;
+      const robN = 4;
       final (r, a) = await prepare(robDepth: robN);
       final w = r.req[0];
-      // The hold moves to slot 1, so slot 0 is free like the others. The
-      // misses go to one bank with a row change each, so the first data
+      // The hold must not sit in slot 0, the slot a full search falls back
+      // to. Read more bursts until it moves.
+      for (var k = 1; holdSlot(r) == 0 && k < 4; k++) {
+        await r.drive([(0, _rd(a[k]))]);
+        await r.s.cycles(5);
+      }
+      expect(holdSlot(r), isNot(0));
+      // The misses go to one bank with a row change each, so the first data
       // returns after every miss has its slot.
-      await r.drive([(0, _rd(a[1]))]);
       final rows = [for (var k = 0; k < robN; k++) r.at(0, 0, 10 + k, 0)];
       await r.drive([
         for (var k = 0; k < robN; k++) (0, _wr(rows[k], [0x2000 + 0x111 * k])),
