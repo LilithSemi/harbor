@@ -275,4 +275,103 @@ void main() {
     expect(r.errors, isEmpty);
     expect(wr, n);
   });
+
+  group('read slot reuse', () {
+    // A is read and retired, so its data only lives in the hold. Later
+    // misses must not take the slot of the hold while a hit can still use it.
+    Future<(Ddr3CoreRun, List<int>)> prepare() async {
+      final r = await Ddr3CoreRun.start(
+        const Ddr3CoreSetup(
+          'slots',
+          config: _arty,
+          readChannels: 1,
+          outstanding: 8,
+          sched: Ddr3SchedConfig(queueDepth: 2, drainHigh: 2),
+        ),
+        idle: 0,
+        stall: 0,
+      );
+      final addrs = [for (var k = 0; k < 9; k++) r.at(0, k % 8, 1 + k ~/ 8, 0)];
+      await r.drive([
+        for (var k = 0; k < addrs.length; k++)
+          (0, _wr(addrs[k], [0x1000 + 0x111 * k])),
+      ]);
+      await r.s.cycles(200);
+      // Slot 0 holds the data of addrs[0] after this read retires.
+      await r.drive([(0, _rd(addrs[0]))]);
+      return (r, addrs);
+    }
+
+    Future<void> release(Ddr3CoreRun r, int total) async {
+      r.req[0].holdRead = false;
+      await waitUntil(
+        r.s,
+        () =>
+            r.req[0].readResp.length == total &&
+            r.req[0].readResp.every((b) => b.isNotEmpty && b.last.$4 == 1),
+        limit: 20000,
+      );
+      await r.finish();
+      expect(r.errors, isEmpty);
+    }
+
+    int dramReads(Ddr3CoreRun r) => r.opCounts()[Ddr3Op.rd] ?? 0;
+
+    test('a hit with a miss between keeps the data of the hold', () async {
+      final (r, a) = await prepare();
+      final w = r.req[0];
+      final before = dramReads(r);
+      w.holdRead = true;
+      w.send(_rd(a[1]));
+      w.send(_rd(a[0]));
+      w.send(_rd(a[2]));
+      await r.s.cycles(300);
+      expect(w.readResp.skip(1).every((b) => b.isEmpty), isTrue);
+      await release(r, 4);
+      final got = [for (final b in w.readResp.skip(1)) b.single.$2];
+      expect(got, [0x1000 + 0x111, 0x1000, 0x1000 + 0x222]);
+      expect(dramReads(r) - before, 2);
+    });
+
+    test('a follower of a lead and a hit on the hold both get data', () async {
+      final (r, a) = await prepare();
+      final w = r.req[0];
+      w.holdRead = true;
+      w.send(_rd(a[3]));
+      w.send(_rd(a[3]));
+      w.send(_rd(a[0]));
+      w.send(_rd(a[4]));
+      await r.s.cycles(300);
+      await release(r, 5);
+      final got = [for (final b in w.readResp.skip(1)) b.single.$2];
+      expect(got, [0x1000 + 0x333, 0x1000 + 0x333, 0x1000, 0x1000 + 0x444]);
+    });
+
+    test('seven misses and a hit on the hold keep every beat', () async {
+      final (r, a) = await prepare();
+      final w = r.req[0];
+      w.holdRead = true;
+      for (var k = 1; k <= 7; k++) {
+        w.send(_rd(a[k]));
+      }
+      w.send(_rd(a[0]));
+      await r.s.cycles(400);
+      await release(r, 9);
+      final got = [for (final b in w.readResp.skip(1)) b.single.$2];
+      expect(got, [for (var k = 1; k <= 7; k++) 0x1000 + 0x111 * k, 0x1000]);
+    });
+
+    test('robN misses and the hold fill every slot', () async {
+      final (r, a) = await prepare();
+      final w = r.req[0];
+      w.holdRead = true;
+      for (var k = 1; k <= 8; k++) {
+        w.send(_rd(a[k]));
+      }
+      await r.s.cycles(400);
+      await release(r, 9);
+      final got = [for (final b in w.readResp.skip(1)) b.single.$2];
+      expect(got, [for (var k = 1; k <= 8; k++) 0x1000 + 0x111 * k]);
+    });
+  });
 }

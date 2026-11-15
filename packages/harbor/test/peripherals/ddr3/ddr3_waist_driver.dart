@@ -313,6 +313,9 @@ class WaistRequester {
   late final Sink rdata;
   late final Sink wresp;
   final bool earlyData;
+
+  /// Keeps RDATA_READY low while set.
+  bool holdRead = false;
   final List<Burst> reads = [];
   final List<Burst> writes = [];
 
@@ -367,7 +370,7 @@ class WaistRequester {
       rng,
       _onRdata,
       stall: stall,
-      gate: () => _readsOut > 0,
+      gate: () => _readsOut > 0 && !holdRead,
     );
     wresp = Sink(
       s,
