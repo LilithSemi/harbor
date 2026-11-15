@@ -300,9 +300,13 @@ class Ddr3Timers extends Module {
       if (geo != null)
         for (final g in Ddr3GeomField.values) g.portName,
     ];
+    // With no load port the values never change, so they are constants.
+    final fixed = load == null;
     final regs = [
       for (var i = 0; i < entries.length; i++)
-        Logic(name: '${names[i]}_q', width: entries[i].$2),
+        fixed
+            ? Const(entries[i].$3, width: entries[i].$2)
+            : Logic(name: '${names[i]}_q', width: entries[i].$2),
     ];
     for (var i = 0; i < entries.length; i++) {
       addOutput(names[i], width: entries[i].$2) <= regs[i];
@@ -325,13 +329,12 @@ class Ddr3Timers extends Module {
     addOutput('geo_ok') <= geoOkNow;
 
     final presetAll = [
-      for (var i = 0; i < entries.length; i++)
-        regs[i] < Const(entries[i].$3, width: entries[i].$2),
+      if (!fixed)
+        for (var i = 0; i < entries.length; i++)
+          regs[i] < Const(entries[i].$3, width: entries[i].$2),
     ];
     if (load == null) {
-      Sequential(clk, [
-        If(reset, then: [...presetAll, err < 0]),
-      ]);
+      err <= Const(0);
       return;
     }
     final st = addInput('start', start!);

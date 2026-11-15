@@ -74,6 +74,16 @@ void main() {
     await Simulator.reset();
   });
 
+  test('with no load port every field is the preset with no clock', () async {
+    final t = Ddr3Timers(Logic(), Logic(), preset: _preset);
+    await t.build();
+    for (final f in Ddr3TimerField.values) {
+      expect(t.field(f).value.toInt(), f.of(_preset), reason: f.name);
+    }
+    expect(t.loadErr.value.toInt(), 0);
+    expect(t.geoOk.value.toInt(), 1);
+  });
+
   test('geometry presets at reset and loads in range before start', () async {
     final b = _Bench();
     await b.boot(
