@@ -94,12 +94,18 @@ void main() {
   });
 
   test(
-    'training reads with no data: phy_rd_underflow',
+    'reads of the memory test with no data: phy_rd_underflow',
     () async {
-      final run = await _start(const Ddr3PhyEcp5Config(tCkPs: 2500));
+      // The memory test starts only with `start` high. Calibration fails with
+      // no data, the bus is released, and the reads find no data.
+      final run = await _start(
+        const Ddr3PhyEcp5Config(tCkPs: 2500),
+        drive: {'start': 1},
+        fastInit: true,
+      );
       final hit = await run.waitDdr(
         () => run.high('phy_rd_underflow'),
-        limit: 400000,
+        limit: 20000,
       );
       await run.stop();
       expect(hit, isTrue);

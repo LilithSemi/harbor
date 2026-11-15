@@ -281,7 +281,15 @@ void main() {
     final r = await Ddr3CoreRun.start(
       const Ddr3CoreSetup('groups', config: _arty),
     );
-    // Value of the beat at [a], placed in its byte lanes.
+    // A write of [len] + 1 beats. Each beat holds a value from [seed] in the
+    // byte lanes of its address, and its strobes cover the bytes from the
+    // address to the end of its size.
+    int strobe(int a, int size) {
+      final lo = a % 4;
+      final hi = ((a % 4) & ~((1 << size) - 1)) + (1 << size);
+      return ((1 << hi) - 1) & ~((1 << lo) - 1);
+    }
+
     Burst wr(int addr, int len, int size, int burst, int seed) {
       final addrs = beatAddrs(addr, len, size, burst);
       return Burst(
@@ -295,13 +303,14 @@ void main() {
           for (final (i, a) in addrs.indexed)
             ((seed + i + 1) & ((1 << (8 << size)) - 1)) << (8 * (a % 4)),
         ],
-        strb: [for (final a in addrs) ((1 << (1 << size)) - 1) << (a % 4)],
+        strb: [for (final a in addrs) strobe(a, size)],
       );
     }
 
     // The DRAM write bursts each makes: INCR in one burst, FIXED a burst for
     // each beat, WRAP inside a burst, WRAP over bursts, and a byte WRAP window
-    // of four bytes. In all 1 + 4 + 1 + 3 + 1 + 1.
+    // of four bytes. Then an INCR that starts inside a word, and a byte INCR
+    // of 32 beats over two bursts. In all 1 + 4 + 1 + 3 + 1 + 1 + 1 + 2.
     final cases = [
       (wr(0x400, 3, 2, 1, 10), 1),
       (wr(0x440, 3, 2, 0, 20), 4),
@@ -309,14 +318,27 @@ void main() {
       (wr(0x518, 7, 2, 2, 40), 3),
       (wr(0x4c4, 1, 2, 2, 50), 1),
       (wr(0x4d2, 3, 0, 2, 60), 1),
+      (wr(0x5a2, 3, 2, 1, 70), 1),
+      (wr(0x6f0, 31, 0, 1, 80), 2),
     ];
     await r.drive([for (final (b, _) in cases) (0, b)]);
     await r.drive([
-      for (final a in [0x400, 0x440, 0x488, 0x4c0, 0x4d0, 0x500, 0x510])
+      for (final a in [
+        0x400,
+        0x440,
+        0x488,
+        0x4c0,
+        0x4d0,
+        0x500,
+        0x510,
+        0x5a0,
+        0x6f0,
+        0x700,
+      ])
         (0, _rd(a, len: 3)),
     ]);
     await r.finish();
-    expect(r.opCounts()[Ddr3Op.wr] ?? 0, 11);
+    expect(r.opCounts()[Ddr3Op.wr] ?? 0, 14);
     expect(r.errors, isEmpty);
   });
 
