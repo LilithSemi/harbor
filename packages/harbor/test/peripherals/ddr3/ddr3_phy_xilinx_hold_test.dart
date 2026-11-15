@@ -45,9 +45,10 @@ class _Top extends BridgeModule {
 
 /// Cycles of the last read data, the ack of a read delay request made while
 /// the read is in flight, and the IDELAYE2 loads after the request.
-Future<({int lastValid, int ack, List<int> loads})> _run(
-  Ddr3PhyXilinxFault fault,
-) async {
+Future<({int lastValid, int ack, List<int> loads, int overlap})> _run(
+  Ddr3PhyXilinxFault fault, {
+  bool together = false,
+}) async {
   final top = _Top(fault);
   final s = Sim(top);
   await s.start();
@@ -76,6 +77,11 @@ Future<({int lastValid, int ack, List<int> loads})> _run(
   await s.cycles(80);
   expect(top.output('dfi_init_complete').value.toInt(), 1);
   s.set('dfi_rddata_en', 0xF);
+  if (together) {
+    // The read starts in the cycle of the request.
+    s.set('dfi_dly_req', 1);
+    s.set('dfi_dly_sel', Ddr3DlySel.readDq.index);
+  }
   await s.cycles(1);
   s.set('dfi_rddata_en', 0);
   s.set('dfi_dly_req', 1);
@@ -85,7 +91,8 @@ Future<({int lastValid, int ack, List<int> loads})> _run(
   reqAt = cycle;
   await s.cycles(60);
   await s.stop();
-  return (lastValid: lastValid, ack: ack, loads: loads);
+  final overlap = top.output('phy_dly_overlap').value.toInt();
+  return (lastValid: lastValid, ack: ack, loads: loads, overlap: overlap);
 }
 
 void main() {
@@ -101,6 +108,7 @@ void main() {
     expect(r.loads, hasLength(1));
     expect(r.loads.first, greaterThanOrEqualTo(r.lastValid - 1));
     expect(r.ack - r.loads.first, inInclusiveRange(1, 5));
+    expect(r.overlap, 0, reason: 'the request came after the read started');
   });
 
   test('without the hold the request is answered while the read is in '
@@ -109,4 +117,12 @@ void main() {
     expect(r.ack, greaterThan(0));
     expect(r.ack, lessThan(r.lastValid));
   });
+
+  test(
+    'a read that starts with a read delay request sets phy_dly_overlap',
+    () async {
+      final r = await _run(Ddr3PhyXilinxFault.none, together: true);
+      expect(r.overlap, 1);
+    },
+  );
 }

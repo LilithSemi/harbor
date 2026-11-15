@@ -63,12 +63,14 @@ void main() {
       );
       final calDone = run.high('cal_done');
       final calFailed = run.high('cal_failed');
+    final overlap = run.high('phy_dly_overlap');
       final mism = run.out('memtest_mismatches');
       final errs = run.out('memtest_bus_errors');
       bench.finish();
       await run.stop();
       expect(bench.violation, isNull, reason: '${bench.violation}');
       expect(calFailed, isFalse);
+    expect(overlap, isFalse, reason: 'training sends no read with a delay');
       expect(calDone, isTrue);
       expect(done, isTrue);
       expect(mism, 0);

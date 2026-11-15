@@ -770,6 +770,7 @@ class HarborDdr3 extends BridgeModule
       'phy_rdy_lost',
       'phy_init_timeout',
       'phy_rank_fifo_err',
+      'phy_dly_overlap',
     ]) {
       addOutput(n) <= phy.output(n);
     }

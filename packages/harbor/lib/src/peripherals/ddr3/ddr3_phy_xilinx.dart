@@ -277,7 +277,8 @@ class Ddr3XilinxPads {
 /// [Ddr3PhyXilinxConfig.rdyTimeout] cycles `phy_init_timeout` sets and init
 /// never completes, so the controller ends with its init timeout.
 /// `phy_idelay_rdy` is RDY now, `phy_rdy_lost` is set when RDY fell after
-/// it was high.
+/// it was high. `phy_dly_overlap` is set, and stays, when a read starts while
+/// a read delay request is pending.
 ///
 /// Read data comes back [readLatencySlots] after `dfi_rddata_en`.
 /// `dfi_rdlvl_resp` is high for a lane when DQS showed its preamble and
@@ -1326,6 +1327,15 @@ class Ddr3PhyXilinx extends Module {
     addOutput('phy_idelay_rdy') <= rdy2;
     addOutput('phy_rdy_lost') <= rdyLost;
     addOutput('phy_rank_fifo_err') <= fifoErr;
+    // Sticky: a read started while a read delay request was pending.
+    final overlap = Logic(name: 'dly_overlap');
+    Sequential(clk, reset: reset, [
+      If(
+        first.or() & ((dlySt.neq(0) & dlyRdQ) | (d.dlyReq & isRdSel)),
+        then: [overlap < 1],
+      ),
+    ]);
+    addOutput('phy_dly_overlap') <= overlap;
 
     final wire = _Wiring(
       cmdWords: cmdWords,
