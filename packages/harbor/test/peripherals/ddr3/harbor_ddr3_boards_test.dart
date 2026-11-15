@@ -107,7 +107,7 @@ void main() {
           }
           expect(
             RegExp(r'\(\* LOC = "IDELAYCTRL_').allMatches(sv),
-            hasLength(x.idelayBanks),
+            hasLength(x.idelayLocs.length),
           );
         } else {
           expect(ddr.output('phy_init_err').width, 2);
@@ -140,7 +140,7 @@ void main() {
         // each is driven by the inner module output of its name, so a tie
         // off fails.
         final inner = <String, Logic>{
-          ...ddr.controller.outputs,
+          ...ddr.controller.statusOutputs,
           for (final e in ddr.phyModule!.outputs.entries)
             if (e.key.startsWith('phy_')) e.key: e.value,
         };
@@ -171,6 +171,10 @@ void main() {
           }
         }
         expect(ddr.outputs.containsKey('spd_bus_err'), c.spd != null);
+        for (final n in [...ddr.outputs.keys, ...ddr.inputs.keys]) {
+          expect(n.startsWith('dfi_'), isFalse, reason: n);
+          expect(RegExp(r'^w\d+_').hasMatch(n), isFalse, reason: n);
+        }
         for (final n in inner.keys) {
           expect(ddr.outputs.containsKey(n), isTrue, reason: n);
           expect(
@@ -192,6 +196,24 @@ void main() {
     );
   }
 
+  test('a fixed write shift with a training window is rejected', () {
+    final base = HarborDdr3Board.artyS7();
+    final board = HarborDdr3Board.custom(
+      name: 'fixed-window',
+      config: base.config,
+      xilinx: Ddr3PhyXilinxConfig(
+        bank: Ddr3XilinxBank.hr,
+        tCkPs: 3000,
+        fixedWriteShift: true,
+      ),
+      train: const Ddr3TrainConfig(runtimeTrainable: true, firmwareStart: true),
+    );
+    expect(
+      () => HarborDdr3(board: board, baseAddress: 0, clockHz: 100000000),
+      throwsArgumentError,
+    );
+  });
+
   test('a board whose CK period differs from the PHY is rejected', () {
     expect(
       () => HarborDdr3(
@@ -212,7 +234,8 @@ void main() {
       clockHz: 100000000,
     );
     expect(kc.board.xilinx!.bank, Ddr3XilinxBank.hp);
-    expect(kc.board.xilinx!.idelayLocs, hasLength(2));
+    expect(kc.board.xilinx!.idelayBanks, 1);
+    expect(kc.board.xilinx!.idelayLocs, isEmpty);
     final oc = HarborDdr3(
       config: const HarborDdrConfig.orangeCrab(),
       baseAddress: 0,
@@ -245,7 +268,7 @@ void main() {
         package: 'ffg900',
       ),
     );
-    expect(kc2.board.xilinx!.idelayLocs, hasLength(2));
+    expect(kc2.board.xilinx!.idelayBanks, 1);
     final arty2 = HarborDdr3(
       config: fresh[1],
       baseAddress: 0,

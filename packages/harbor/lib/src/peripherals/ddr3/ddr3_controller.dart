@@ -109,6 +109,14 @@ class Ddr3Controller extends Module {
   /// Width of `sched_err_cause`.
   static int get errWidth => Ddr3SchedErr.values.length + 1;
 
+  /// The status outputs: every output that is not a DFI seam signal
+  /// (`dfi_*`) or a waist signal (`w<k>_*`).
+  Map<String, Logic> get statusOutputs => {
+    for (final e in outputs.entries)
+      if (!e.key.startsWith('dfi_') && !RegExp(r'^w\d+_').hasMatch(e.key))
+        e.key: e.value,
+  };
+
   Ddr3Controller(
     Logic clk,
     Logic reset, {

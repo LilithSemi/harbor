@@ -394,6 +394,13 @@ class HarborDdr3 extends BridgeModule
   }
 
   void _validate() {
+    final x = board.xilinx;
+    if (x != null && x.fixedWriteShift && board.train.runtimeTrainable) {
+      throw ArgumentError(
+        'a fixed write shift ignores write latency requests, which firmware '
+        'can send through the training window',
+      );
+    }
     if (outstanding < 1) {
       throw ArgumentError.value(outstanding, 'outstanding', 'must be >= 1');
     }
@@ -563,7 +570,7 @@ class HarborDdr3 extends BridgeModule
       _ecp5Phy(ddrClk, dfi);
     }
 
-    for (final e in controller.outputs.entries) {
+    for (final e in controller.statusOutputs.entries) {
       addOutput(e.key, width: e.value.width) <= e.value;
     }
     if (!trained) {
@@ -676,24 +683,26 @@ class HarborDdr3 extends BridgeModule
     HarborFabricClock fabric,
   ) {
     if (!_hasWindow) return null;
+    // The port has the widths of the bus so a fabric can join it. The
+    // window itself has 6 address bits and 32 data bits.
     final port = _trainPort = BusSlavePort.create(
       module: this,
       name: 'train',
       kind: protocol,
-      addressWidth: 6,
-      dataWidth: 32,
+      addressWidth: busAddressWidth,
+      dataWidth: busDataWidth,
       clk: ddrClk,
       reset: ddrReset,
       useErr: true,
       fabricClock: fabric,
     );
     final w = HarborRegisterWaist(addressWidth: 6, dataWidth: 32);
-    w.addr <= port.addr;
-    w.wdata <= port.dataIn;
+    w.addr <= port.addr.getRange(0, 6);
+    w.wdata <= port.dataIn.getRange(0, 32);
     w.stb <= port.stb;
     w.we <= port.we;
-    w.sel <= port.sel;
-    port.dataOut <= w.rdata;
+    w.sel <= port.sel.getRange(0, 4);
+    port.dataOut <= w.rdata.zeroExtend(busDataWidth);
     port.ack <= w.ack;
     port.err! <= w.err;
     return w;

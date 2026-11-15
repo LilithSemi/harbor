@@ -111,11 +111,13 @@ class HarborDdr3Board {
     );
   }
 
-  /// Arty S7-50: one x16 part on an HR bank, bank 34 of the xc7s50. With
+  /// Arty S7-50: one x16 part on an HR bank, bank 34 of the xc7s50. CK is
+  /// 333.33 MHz: DS189 Table 16 gives 667 Mb/s for DDR3L at speed grade -1.
+  /// With
   /// [runtimeTrain] the training register window is built and the hardware
   /// sequence waits for firmware.
   factory HarborDdr3Board.artyS7({
-    int tCkPs = 2500,
+    int tCkPs = 3000,
     bool runtimeTrain = false,
     HarborDdrConfig config = const HarborDdrConfig.artyS7(),
   }) => HarborDdr3Board._(
@@ -158,8 +160,10 @@ class HarborDdr3Board {
       bank: Ddr3XilinxBank.hp,
       tCkPs: tCkPs,
       maxRoundTripPs: 3500,
-      idelayBanks: 2,
-      idelayLocs: const ['IDELAYCTRL_X1Y0', 'IDELAYCTRL_X1Y2'],
+      // One IDELAYCTRL with no LOC. nextpnr-xilinx takes one and copies it
+      // into every clock region with delay cells, and Vivado does the same
+      // for an IDELAYCTRL with an IODELAY_GROUP and no LOC.
+      idelayBanks: 1,
     ),
     train: _xilinxTrain(runtimeTrain),
     sched: _sched,

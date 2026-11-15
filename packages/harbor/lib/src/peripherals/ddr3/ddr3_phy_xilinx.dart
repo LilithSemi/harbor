@@ -50,9 +50,10 @@ class Ddr3PhyXilinxConfig {
   /// and `dfi_init_complete` stays low.
   final int rdyTimeout;
 
-  /// I/O banks with delay lines. Each needs its own IDELAYCTRL (UG471,
-  /// IDELAYCTRL Locations). The board pins give it, and each IDELAYCTRL
-  /// needs a LOC in its bank from the board pins, or a placement check.
+  /// IDELAYCTRL cells. A bank with delay lines needs one in its clock region
+  /// (UG471, IDELAYCTRL Locations). With one cell and no LOC, nextpnr-xilinx
+  /// and Vivado copy it into every region that has delay cells.
+  /// `phy_idelay_rdy` is the AND of the RDY of all cells.
   final int idelayBanks;
 
   /// IODELAY_GROUP of the IDELAYCTRLs and every delay line.
