@@ -219,9 +219,14 @@ class Ddr3Scheduler extends Module {
     final pc = casPhase;
     const kw = 12;
     // The longest bank timer is tRAS or tRC at the fastest tCK, in cycles.
-    if ((Ddr3TimerField.tRc.maxValue + ratio - 1) ~/ ratio >
-        1 << Ddr3BankMachine.kWidth) {
-      throw StateError('a bank timer does not fit in kWidth bits');
+    // It is 137 at ratio 4, so this holds for every supported ratio.
+    final longestBank = (Ddr3TimerField.tRc.maxValue + ratio - 1) ~/ ratio;
+    if (longestBank > 1 << Ddr3BankMachine.kWidth) {
+      throw ArgumentError.value(
+        longestBank,
+        'ratio',
+        'a bank timer needs more than ${Ddr3BankMachine.kWidth} bits',
+      );
     }
 
     clk = addInput('clk', clk);
@@ -499,9 +504,11 @@ class Ddr3Scheduler extends Module {
     final actOk = [for (var r = 0; r < ranks; r++) Logic(name: 'act_ok$r')];
     final rdOk = [for (var r = 0; r < ranks; r++) Logic(name: 'rd_ok$r')];
     final wrOk = [for (var r = 0; r < ranks; r++) Logic(name: 'wr_ok$r')];
+    // CAS allowed for the rank in the current direction, with no direction
+    // change in the last cycle. It is a flop, made from the next values.
+    final casOk = [for (var r = 0; r < ranks; r++) Logic(name: 'cas_ok$r')];
     // A bank granted last cycle offers stale commands, so it sits out one
     // cycle. CAS offers also sit out the cycle after a direction change.
-    final modeQ = Logic(name: 'mode_q');
     final rowReq = [
       for (var i = 0; i < nb; i++)
         ((bm[i].actValid & actOk[i ~/ banks] & ~actPend[i ~/ banks]) |
@@ -523,8 +530,7 @@ class Ddr3Scheduler extends Module {
             ~mBlock[i ~/ banks] &
             ~lastG[i] &
             ~pendBank[i] &
-            ~(mode ^ modeQ) &
-            mux<Logic>(mode, wrOk[i ~/ banks], rdOk[i ~/ banks]),
+            casOk[i ~/ banks],
     ];
     final casPtr = Logic(name: 'cas_mask', width: nb);
     final (casAny, casIdx, casOh) = _rr(casReq, casPtr);
@@ -802,6 +808,7 @@ class Ddr3Scheduler extends Module {
     final kWrOtherLe1 = reg('k_wr_other_le1', le1(kWrOther));
     final kRwLe1 = reg('k_rw_le1', le1(kRw));
     final kOtherLe1 = Const(((c.rankGap + ratio - 1) >> shift) <= 1 ? 1 : 0);
+    final modeNext = mux<Logic>(mode, ~toRead, toWrite).named('mode_next');
     final rankNext = <Conditional>[];
     for (var r = 0; r < ranks; r++) {
       final actHere = actPend[r];
@@ -823,6 +830,22 @@ class Ddr3Scheduler extends Module {
       );
       final wrSame = mux<Logic>(mode, up(blkWr[r], one), up(blkWr[r], kRw));
       final wrOther = mux<Logic>(mode, up(blkWr[r], kOther), up(blkWr[r], kRw));
+      final rdOkNext =
+          le1(blkRd[r]) &
+          (~(casHere | casOther) |
+              mux<Logic>(
+                casHere,
+                mux<Logic>(mode, kWrSameLe1, Const(1)),
+                mux<Logic>(mode, kWrOtherLe1, kOtherLe1),
+              ));
+      final wrOkNext =
+          le1(blkWr[r]) &
+          (~(casHere | casOther) |
+              mux<Logic>(
+                casHere,
+                mux<Logic>(mode, Const(1), kRwLe1),
+                mux<Logic>(mode, kOtherLe1, kRwLe1),
+              ));
       rankNext.addAll([
         rrd[r] < mux<Logic>(actHere, ddr3Dec(kRrd), ddr3Dec(rrd[r])),
         If(
@@ -841,22 +864,10 @@ class Ddr3Scheduler extends Module {
         actOk[r] <
             mux<Logic>(actHere, kRrdLe1, le1(rrd[r])) &
                 mux<Logic>(actHere, le1(faw[r][2]), le1(faw[r][3])),
-        rdOk[r] <
-            le1(blkRd[r]) &
-                (~(casHere | casOther) |
-                    mux<Logic>(
-                      casHere,
-                      mux<Logic>(mode, kWrSameLe1, Const(1)),
-                      mux<Logic>(mode, kWrOtherLe1, kOtherLe1),
-                    )),
-        wrOk[r] <
-            le1(blkWr[r]) &
-                (~(casHere | casOther) |
-                    mux<Logic>(
-                      casHere,
-                      mux<Logic>(mode, Const(1), kRwLe1),
-                      mux<Logic>(mode, kOtherLe1, kRwLe1),
-                    )),
+        rdOk[r] < rdOkNext,
+        wrOk[r] < wrOkNext,
+        casOk[r] <
+            mux<Logic>(modeNext, wrOkNext, rdOkNext) & ~(modeNext ^ mode),
         mPreaQ[r] < mPrea[r],
         mRefQ[r] < mRef[r],
         mZqQ[r] < mZq[r],
@@ -878,7 +889,6 @@ class Ddr3Scheduler extends Module {
         reset,
         then: [
           mode < 0,
-          modeQ < 0,
           served < 0,
           phyIgnore < 0,
           phyWait < 0,
@@ -895,6 +905,7 @@ class Ddr3Scheduler extends Module {
             actOk[r] < 1,
             rdOk[r] < 1,
             wrOk[r] < 1,
+            casOk[r] < 1,
             mPreaQ[r] < 0,
             mRefQ[r] < 0,
             mZqQ[r] < 0,
@@ -919,8 +930,7 @@ class Ddr3Scheduler extends Module {
           ],
         ],
         orElse: [
-          mode < mux<Logic>(mode, ~toRead, toWrite),
-          modeQ < mode,
+          mode < modeNext,
           served <
               mux<Logic>(
                 mux<Logic>(mode, toRead, toWrite),
