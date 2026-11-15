@@ -16,6 +16,7 @@ import '../memory_waist_beats.dart';
 import '../sim_dram.dart';
 import 'ddr3_config.dart';
 import 'ddr3_controller.dart';
+import 'ddr3_dram_store.dart';
 import 'ddr3_dfi.dart';
 import 'ddr3_jedec.dart';
 import 'ddr3_phy_ecp5.dart';
@@ -84,7 +85,8 @@ class HarborDdr3 extends BridgeModule
         HarborSystemMemoryProvider,
         HarborAcpiDeviceProvider,
         HarborSvdPeripheralProvider,
-        HarborBusErrorSource {
+        HarborBusErrorSource,
+        HarborSimModelProvider {
   /// The memory part.
   final HarborDdrConfig config;
 
@@ -885,6 +887,46 @@ class HarborDdr3 extends BridgeModule
       'harbor,training-size': trainWindowSize,
     },
   };
+
+  @override
+  List<HarborSimModel> simModels(HarborSimModelContext ctx) {
+    // Only with `simExternalMem`, when the memory bus is on the top ports.
+    final ports = [
+      for (final n in const [
+        'mem_stb',
+        'mem_we',
+        'mem_adr',
+        'mem_dat_w',
+        'mem_sel',
+        'mem_ack',
+        'mem_dat_r',
+      ])
+        ctx.topPort(n),
+    ];
+    if (ports.any((p) => p == null)) return const [];
+    final [stb, we, adr, datW, sel, ack, datR] = ports.cast<String>();
+    final lanes = busDataWidth ~/ 8;
+    final inst = '${name}_store';
+    return [
+      HarborSimModel(
+        className: 'DramStore',
+        // The model advances once per bus clock edge, so it gets the clock
+        // of the bus and ticks on the primary clock.
+        clockPort: ctx.primaryClockPort,
+        header: harborDramStoreHeader,
+        declaration:
+            'static DramStore $inst("$name", ${config.size}ull, '
+            '$lanes);',
+        tick:
+            '$inst.tick(top->${ctx.peripheralClockPort}, top->$stb, '
+            'top->$we, top->$adr, top->$datW, top->$sel); '
+            'top->$ack = $inst.ack; top->$datR = $inst.dat_r;',
+        cliOption:
+            'else if (!strncmp(argv[a], "--dram-image=", 13))\n'
+            '      $inst.open_image(argv[a] + 13);',
+      ),
+    ];
+  }
 
   @override
   HarborDeviceTreeNode get dtNode => HarborDeviceTreeNode(
