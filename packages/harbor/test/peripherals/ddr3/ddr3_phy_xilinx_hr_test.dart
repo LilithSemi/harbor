@@ -18,4 +18,16 @@ void main() {
     },
     timeout: const Timeout(Duration(minutes: 20)),
   );
+
+  test(
+    'HR PHY stand-in with a fixed write shift trains and moves data',
+    () async {
+      final r = await trainRun(
+        ax7203PhySetup('phy_hr_fixed', fixedWriteShift: true),
+        seed: 2,
+      );
+      await expectTrainedAndData(r, bursts: 40);
+    },
+    timeout: const Timeout(Duration(minutes: 20)),
+  );
 }

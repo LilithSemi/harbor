@@ -100,6 +100,7 @@ Ddr3CoreSetup ax7203PhySetup(
   Ddr3PadParams pads = const Ddr3PadParams(),
   Ddr3TrainConfig train = const Ddr3TrainConfig(),
   int readSlack = 0,
+  bool fixedWriteShift = false,
   int initReadyTimeout = 1 << 24,
 }) => Ddr3CoreSetup(
   name,
@@ -113,6 +114,7 @@ Ddr3CoreSetup ax7203PhySetup(
     bank: Ddr3XilinxBank.hr,
     tCkPs: 2500,
     readSlack: readSlack,
+    fixedWriteShift: fixedWriteShift,
   ),
   phyFault: fault,
 );

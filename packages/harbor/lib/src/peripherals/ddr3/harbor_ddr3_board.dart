@@ -2,9 +2,11 @@
 library;
 
 import 'ddr3_config.dart';
+import 'ddr3_front.dart';
 import 'ddr3_jedec.dart';
 import 'ddr3_phy_ecp5.dart';
 import 'ddr3_phy_xilinx.dart';
+import 'ddr3_scheduler.dart';
 import 'ddr3_train.dart';
 
 /// What a board adds to the memory part in [HarborDdrConfig]: the PHY build
@@ -28,6 +30,12 @@ class HarborDdr3Board {
   /// Training options.
   final Ddr3TrainConfig train;
 
+  /// Bank queue and scheduler options.
+  final Ddr3SchedConfig sched;
+
+  /// Read reorder and write slot depths of the front end.
+  final Ddr3FrontConfig front;
+
   /// MR1 Rtt_Nom, MR2 Rtt_WR and the output drive.
   final Ddr3Rtt rttNom;
   final Ddr3RttWr rttWr;
@@ -39,6 +47,8 @@ class HarborDdr3Board {
     this.xilinx,
     this.ecp5,
     this.train = const Ddr3TrainConfig(),
+    this.sched = const Ddr3SchedConfig(),
+    this.front = const Ddr3FrontConfig(),
     this.rttNom = Ddr3Rtt.off,
     this.rttWr = Ddr3RttWr.off,
   }) : assert((xilinx == null) != (ecp5 == null));
@@ -50,6 +60,8 @@ class HarborDdr3Board {
     Ddr3PhyXilinxConfig? xilinx,
     Ddr3PhyEcp5Config? ecp5,
     Ddr3TrainConfig train = const Ddr3TrainConfig(),
+    Ddr3SchedConfig sched = const Ddr3SchedConfig(),
+    Ddr3FrontConfig front = const Ddr3FrontConfig(),
     Ddr3Rtt rttNom = Ddr3Rtt.off,
     Ddr3RttWr rttWr = Ddr3RttWr.off,
   }) {
@@ -62,6 +74,8 @@ class HarborDdr3Board {
       xilinx: xilinx,
       ecp5: ecp5,
       train: train,
+      sched: sched,
+      front: front,
       rttNom: rttNom,
       rttWr: rttWr,
     );
@@ -112,8 +126,10 @@ class HarborDdr3Board {
       tCkPs: tCkPs,
       maxRoundTripPs: 2000,
       idelayLocs: const ['IDELAYCTRL_X1Y0'],
+      fixedWriteShift: !runtimeTrain,
     ),
     train: _xilinxTrain(runtimeTrain),
+    sched: _sched,
   );
 
   /// AX7203: two x16 parts on a 32-bit HR bus, bank 35 of the xc7a200t.
@@ -125,7 +141,9 @@ class HarborDdr3Board {
       tCkPs: tCkPs,
       maxRoundTripPs: 2500,
       idelayLocs: const ['IDELAYCTRL_X1Y3'],
+      fixedWriteShift: true,
     ),
+    sched: _sched,
   );
 
   /// KC705: a 64-bit SODIMM with two ranks on HP banks 32 and 34 of the
@@ -144,6 +162,7 @@ class HarborDdr3Board {
       idelayLocs: const ['IDELAYCTRL_X1Y0', 'IDELAYCTRL_X1Y2'],
     ),
     train: _xilinxTrain(runtimeTrain),
+    sched: _sched,
     rttNom: Ddr3Rtt.rzq4,
     rttWr: Ddr3RttWr.rzq2,
   );
@@ -164,8 +183,14 @@ class HarborDdr3Board {
       config: const HarborDdrConfig.orangeCrab(),
       ecp5: p,
       train: _ecp5Train(p, runtimeTrain),
+      sched: _sched,
     );
   }
+
+  /// Two entries in each bank queue. A deeper queue gave the same cycles on
+  /// random and streaming traffic, and costs about 110 LUT for each bank and
+  /// entry.
+  static const Ddr3SchedConfig _sched = Ddr3SchedConfig(queueDepth: 2);
 
   /// A window build waits for firmware to start training.
   static Ddr3TrainConfig _xilinxTrain(bool runtime) =>
@@ -184,6 +209,7 @@ class HarborDdr3Board {
 
   /// Short text with every field, for definition names.
   String get tag =>
-      '${xilinx?.tag ?? ecp5!.tag}_${train.tag}_n${rttNom.bits}'
+      '${xilinx?.tag ?? ecp5!.tag}_${train.tag}_${sched.tag}_${front.tag}'
+      '_n${rttNom.bits}'
       '_r${rttWr.bits}_d${drive.bits}';
 }

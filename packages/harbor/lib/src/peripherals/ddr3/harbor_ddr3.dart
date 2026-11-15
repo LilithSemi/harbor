@@ -21,7 +21,6 @@ import 'ddr3_dfi.dart';
 import 'ddr3_jedec.dart';
 import 'ddr3_phy_ecp5.dart';
 import 'ddr3_phy_xilinx.dart';
-import 'ddr3_scheduler.dart';
 import 'ddr3_sim_device.dart';
 import 'ddr3_timers.dart';
 import 'harbor_ddr3_board.dart';
@@ -522,7 +521,7 @@ class HarborDdr3 extends BridgeModule
       sclIn = addInput('i2c_scl_in', Logic());
       sdaIn = addInput('i2c_sda_in', Logic());
     }
-    final sched = const Ddr3SchedConfig();
+    final sched = board.sched;
     final trained = !fastSim;
     controller = Ddr3Controller(
       ddrClk,
@@ -546,6 +545,7 @@ class HarborDdr3 extends BridgeModule
       rttWr: board.rttWr,
       drive: board.drive,
       sched: sched,
+      frontConfig: board.front,
       spd: spd,
       spdSimClockHz: fastSim && spd != null ? 200000 : null,
       sclIn: sclIn,

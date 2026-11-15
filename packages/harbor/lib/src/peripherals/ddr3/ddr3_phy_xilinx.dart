@@ -79,6 +79,13 @@ class Ddr3PhyXilinxConfig {
   /// firmware cannot set a gate above 255 through the window.
   final int readSlack;
 
+  /// An HR build whose write shift is the fixed lead and never changes.
+  /// Hardware training of an HR bank does not move the write latency, so
+  /// a write latency request is acked and has no effect. This takes the
+  /// write latency registers and the write shift selection out. It needs an
+  /// HR bank, and a board with no training window.
+  final bool fixedWriteShift;
+
   const Ddr3PhyXilinxConfig({
     required this.bank,
     required this.tCkPs,
@@ -90,6 +97,7 @@ class Ddr3PhyXilinxConfig {
     this.idelayRstCycles = 16,
     this.maxRoundTripPs = 2500,
     this.readSlack = 0,
+    this.fixedWriteShift = false,
   });
 
   bool get hasOdelay => bank == Ddr3XilinxBank.hp;
@@ -125,7 +133,8 @@ class Ddr3PhyXilinxConfig {
 
   String get tag =>
       '${bank.name}_t${tCkPs}_r${refClkMhz}_y${rdyTimeout}_b${idelayBanks}'
-      '_s${idelayRstCycles}_m${maxRoundTripPs}_k${readSlack}_$iodelayGroup'
+      '_s${idelayRstCycles}_m${maxRoundTripPs}_k${readSlack}'
+      '_f${fixedWriteShift ? 1 : 0}_$iodelayGroup'
       '${idelayLocs.isEmpty ? '' : '_${idelayLocs.join('_')}'}';
 
   void validate() {
@@ -152,6 +161,9 @@ class Ddr3PhyXilinxConfig {
         'idelayLocs',
         'one LOC for each of the $idelayBanks banks',
       );
+    }
+    if (fixedWriteShift && hasOdelay) {
+      throw ArgumentError('a fixed write shift needs an HR bank');
     }
     if (readSlack < 0 || readSlack > 1) {
       throw ArgumentError.value(readSlack, 'readSlack', 'not 0 or 1');
@@ -688,24 +700,31 @@ class Ddr3PhyXilinx extends Module {
       );
     }
 
-    wrLat = shadow('sh_wr_lat', 1, 3, selIs(Ddr3DlySel.writeLat), (o) {
-      // Two's complement, -4 to 3.
-      final neg = val[c.delayWidth - 1];
-      final load = mux<Logic>(
-        neg,
-        mux<Logic>(val.lt((1 << c.delayWidth) - 4), k(4, 3), val.slice(2, 0)),
-        mux<Logic>(val.gt(3), k(3, 3), val.slice(2, 0)),
-      );
-      return mux<Logic>(
-        op.eq(Ddr3DlyOp.load.index),
-        load,
-        mux<Logic>(
-          op.eq(Ddr3DlyOp.stepUp.index),
-          mux<Logic>(o.eq(3), o, o + 1),
-          mux<Logic>(o.eq(4), o, o - 1),
-        ),
-      );
-    });
+    final fixedShift = p.fixedWriteShift;
+    wrLat = fixedShift
+        ? [for (var i = 0; i < ranks * lanes; i++) k(0, 3)]
+        : shadow('sh_wr_lat', 1, 3, selIs(Ddr3DlySel.writeLat), (o) {
+            // Two's complement, -4 to 3.
+            final neg = val[c.delayWidth - 1];
+            final load = mux<Logic>(
+              neg,
+              mux<Logic>(
+                val.lt((1 << c.delayWidth) - 4),
+                k(4, 3),
+                val.slice(2, 0),
+              ),
+              mux<Logic>(val.gt(3), k(3, 3), val.slice(2, 0)),
+            );
+            return mux<Logic>(
+              op.eq(Ddr3DlyOp.load.index),
+              load,
+              mux<Logic>(
+                op.eq(Ddr3DlyOp.stepUp.index),
+                mux<Logic>(o.eq(3), o, o + 1),
+                mux<Logic>(o.eq(4), o, o - 1),
+              ),
+            );
+          });
 
     // Write side per rank and lane: coarse half tCK shift of DQS, its fine
     // taps, and the lane shift in half tCK.
@@ -749,10 +768,9 @@ class Ddr3PhyXilinx extends Module {
         mux<Logic>(sum.gt(7), k(7, 3), sum.getRange(0, 3)),
       );
       // Registered, binary for the burst timing and one-hot for the window.
-      shiftOf.add(reg(sh, 'shift_$i'));
-      shiftOh.add(
-        reg([for (var v = 0; v < 8; v++) sh.eq(v)].rconcat(), 'shift_oh_$i'),
-      );
+      final ohNow = [for (var v = 0; v < 8; v++) sh.eq(v)].rconcat();
+      shiftOf.add(fixedShift ? sh : reg(sh, 'shift_$i'));
+      shiftOh.add(fixedShift ? ohNow : reg(ohNow, 'shift_oh_$i'));
     }
 
     // Delay port sequence: take, load, ack, wait for the request to drop.
