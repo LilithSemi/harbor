@@ -3,6 +3,7 @@
 /// body, so the ports and the module they must match live in one place.
 library;
 
+import 'package:rohd/rohd.dart' show LogicValue, Simulator;
 import 'package:rohd_bridge/rohd_bridge.dart';
 
 import '../soc/target.dart';
@@ -22,6 +23,9 @@ import '../soc/target.dart';
 /// [writeLatency]; every later beat acks one cycle after its own strobe,
 /// until a beat tagged `3'b111` is acked. `3'b000` (classic, the default)
 /// keeps the per access latency with no burst.
+///
+/// A ROHD simulation runs the bus port with the timing of the generated
+/// SystemVerilog. The scanout ports have no ROHD body.
 ///
 /// [scanoutPorts] adds read ports as on [HarborSdram], on `scan_clk`
 /// (`clk` on this leaf). Each gives one 16-bit word a cycle, from the same
@@ -123,6 +127,83 @@ class HarborSimDram extends BridgeModule with HarborSimLeaf {
       addOutput('scan${i}_rd_valid');
       addOutput('scan${i}_rd_data', width: 16);
     }
+    _simulateBus();
+  }
+
+  // Words by index. A word that was never written reads as 0.
+  final Map<int, LogicValue> _mem = {};
+
+  /// Runs the bus port in a ROHD simulation, with the same ack timing as
+  /// [simRtl]. The scanout ports have no ROHD body.
+  void _simulateBus() {
+    final ack = output('ack');
+    final datR = output('dat_r');
+    final lanes = dataWidth ~/ 8;
+    final byteBits = (lanes - 1).bitLength;
+    final zero = LogicValue.ofInt(0, dataWidth);
+    var busy = false;
+    var burst = false;
+    var left = 0;
+    var reset = LogicValue.zero;
+    var stb = LogicValue.zero;
+    var we = LogicValue.zero;
+    var adr = LogicValue.zero;
+    var datW = LogicValue.zero;
+    var sel = LogicValue.zero;
+    var cti = LogicValue.zero;
+    ack.put(0);
+    datR.put(0);
+    Simulator.preTick.listen((_) {
+      reset = input('reset').value;
+      stb = input('stb').value;
+      we = input('we').value;
+      adr = input('adr').value;
+      datW = input('dat_w').value;
+      sel = input('sel').value;
+      cti = input('cti').value;
+    });
+    input('clk').posedge.listen((_) {
+      if (reset == LogicValue.one) {
+        busy = false;
+        burst = false;
+        ack.put(0);
+        return;
+      }
+      final s = stb == LogicValue.one;
+      final w = we == LogicValue.one;
+      final isBurst = cti.isValid && cti.toInt() == 2;
+      final idx = adr.isValid ? (adr.toInt() >> byteBits) : 0;
+      final ackNow = ack.value == LogicValue.one;
+      final lat = w ? writeLatency : readLatency;
+      final wasBurst = burst;
+      var fire = false;
+      if (wasBurst) {
+        if (s) burst = isBurst;
+      } else {
+        final start = s && !ackNow && !busy;
+        fire = start ? lat == 1 : busy && s && left == 0;
+        if (fire) burst = isBurst;
+        if (start && !fire) {
+          busy = true;
+          left = lat - 2;
+        } else if (busy) {
+          if (fire || !s) {
+            busy = false;
+          } else {
+            left--;
+          }
+        }
+      }
+      if (w && (wasBurst ? s : fire) && sel.isValid && datW.isValid) {
+        final old = _mem[idx] ?? zero;
+        _mem[idx] = LogicValue.ofIterable([
+          for (var i = 0; i < dataWidth; i++)
+            (sel[i ~/ 8] == LogicValue.one ? datW : old)[i],
+        ]);
+      }
+      ack.put(wasBurst ? s : fire);
+      datR.put(_mem[idx] ?? zero);
+    });
   }
 
   int get _scanAddrWidth => (byteSize - 1).bitLength - 1;
