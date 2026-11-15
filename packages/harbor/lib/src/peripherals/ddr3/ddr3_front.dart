@@ -10,6 +10,7 @@ import '../../bus/port/reg_fifo.dart';
 import 'ddr3_bank_machine.dart';
 import 'ddr3_dfi.dart';
 import 'ddr3_lane_ram.dart';
+import 'ddr3_train.dart' show Ddr3TrainRam;
 import 'ddr3_timers.dart';
 
 int _w(int n) => n <= 2 ? 1 : (n - 1).bitLength;
@@ -547,7 +548,14 @@ class Ddr3Front extends Module {
     final mEnd = [for (var i = 0; i < robN; i++) n('rob_end$i')];
     final mErr = [for (var i = 0; i < robN; i++) n('rob_err$i')];
     final mId = [for (var i = 0; i < robN; i++) n('rob_id$i', wc.idWidth)];
-    final rData = [for (var i = 0; i < robN; i++) n('rob_data$i', burstBits)];
+    // Read data sits in LUT RAM slots, one more than the entries. An entry
+    // keeps the slot of its data, a follower the slot of its leader and a hit
+    // on the hold the slot of the hold.
+    final slotN = robN + 1;
+    final slw = _w(slotN);
+    final src = [for (var i = 0; i < robN; i++) n('rob_src$i', slw)];
+    final occ = [for (var i = 0; i < robN; i++) n('rob_occ$i')];
+    final holdSlot = n('hold_slot', slw);
     final robFree = cnt.lt(robN);
 
     final room = (Const(words, width: mw + 1) - wi.zeroExtend(mw + 1)).named(
@@ -628,7 +636,6 @@ class Ddr3Front extends Module {
     // The last burst this waist read. A read of it needs no DRAM command.
     final hValid = n('hold_valid');
     final hAddr = n('hold_addr', ax);
-    final hData = n('hold_data', burstBits);
     // The last read sent to DRAM. A read of the same burst while it is out
     // follows it and takes its data.
     final lValid = n('lead_valid');
@@ -660,7 +667,8 @@ class Ddr3Front extends Module {
     final hEnd = ddr3AndOr(headOh, mEnd);
     final hErr = ddr3AndOr(headOh, mErr);
     final hId = ddr3AndOr(headOh, mId);
-    final headData = ddr3AndOr(headOh, rData);
+    final headSrc = ddr3AndOr(headOh, src);
+    final headData = n('head_data', burstBits);
     final wordsOf = [
       for (var j = 0; j < words; j++)
         headData.getRange(j * wBits, (j + 1) * wBits),
@@ -988,14 +996,23 @@ class Ddr3Front extends Module {
 
     final mAddr = [for (var i = 0; i < robN; i++) n('rob_addr$i', ax)];
     final mStale = [for (var i = 0; i < robN; i++) n('rob_stale$i')];
-    final mFol = [for (var i = 0; i < robN; i++) n('rob_follow$i')];
-    final mLead = [for (var i = 0; i < robN; i++) n('rob_lead$i', rw)];
     Logic invHits(Logic a) =>
         inv.map((e) => e.$1 & e.$2.eq(a)).reduce((x, y) => x | y);
     final leadFill = (retMine & retIdx.eq(lIdx)).named('${p}_lead_fill');
     final retOh = ddr3Decode(retIdx, robN);
-    Logic fills(int i) =>
-        retMine & (retOh[i] | (mFol[i] & ~done[i] & mLead[i].eq(retIdx)));
+    final retSlot = ddr3AndOr(retOh, src);
+    headData <=
+        Ddr3TrainRam(
+          clk,
+          width: burstBits,
+          depth: slotN,
+          wrEn: retMine,
+          wrAddr: retSlot,
+          wrData: rdRetData,
+          rdAddr: headSrc,
+          name: '${p}_rob_ram',
+        ).rdData;
+    Logic fills(int i) => retMine & occ[i] & ~done[i] & src[i].eq(retSlot);
     // A reorder entry is written one cycle after its step, from these
     // registers, so the step does not fan out to every entry.
     final aOh = ddr3Decode(aIdx, robN);
@@ -1004,6 +1021,22 @@ class Ddr3Front extends Module {
     final follow = (aV & lValid & lAddr.eq(aAddr) & ~aBad & ~hit & ~leadFill)
         .named('${p}_follow');
     toDram <= aV & ~aBad & ~hit & ~follow;
+    // The slot a new entry takes: the first slot that no entry and not the
+    // hold uses, the slot of the leader it follows, or the slot of the hold.
+    final live = [
+      for (var sl = 0; sl < slotN; sl++)
+        [
+          for (var i = 0; i < robN; i++) occ[i] & src[i].eq(sl),
+          holdSlot.eq(sl),
+        ].reduce((a, b) => a | b),
+    ];
+    final (_, freeSlot) = ddr3First([for (final l in live) ~l]);
+    final leadSlot = ddr3AndOr(ddr3Decode(lIdx, robN), src);
+    final srcNew = mux<Logic>(
+      hit,
+      holdSlot,
+      mux<Logic>(follow, leadSlot, freeSlot),
+    ).named('${p}_src_new');
     final rdNext = <Conditional>[
       aV < rdStep,
       If(
@@ -1023,6 +1056,12 @@ class Ddr3Front extends Module {
     for (var i = 0; i < robN; i++) {
       // A write to the burst while its read is out makes the read data
       // too old to keep. Allocation below wins.
+      rdNext.add(
+        If.block([
+          Iff(aV & aOh[i], [occ[i] < 1]),
+          ElseIf(retire & headOh[i], [occ[i] < 0]),
+        ]),
+      );
       rdNext.add(If(invHits(mAddr[i]), then: [mStale[i] < 1]));
       rdNext.add(
         If.block([
@@ -1030,16 +1069,15 @@ class Ddr3Front extends Module {
             done[i] < aBad | hit,
             mAddr[i] < aAddr,
             mStale[i] < aStale | invHits(aAddr),
-            mFol[i] < follow,
-            mLead[i] < lIdx,
+            src[i] < srcNew,
             mFirst[i] < aFirst,
             mLast[i] < aLast,
             mEnd[i] < aEnd,
             mErr[i] < aBad,
             mId[i] < aId,
           ]),
-          ElseIf(fills(i), [done[i] < 1, mFol[i] < 0]),
-          ElseIf(retire & headOh[i], [done[i] < 0, mFol[i] < 0]),
+          ElseIf(fills(i), [done[i] < 1]),
+          ElseIf(retire & headOh[i], [done[i] < 0]),
         ]),
       );
     }
@@ -1048,7 +1086,7 @@ class Ddr3Front extends Module {
     rdNext.add(
       If.block([
         Iff(retMine, [
-          hData < rdRetData,
+          holdSlot < retSlot,
           hAddr < retAddr,
           hValid < ~retStale & ~invHits(retAddr),
         ]),
@@ -1076,14 +1114,6 @@ class Ddr3Front extends Module {
     );
     final nextWordOh = ddr3Decode((firstNext + bkNext).getRange(0, mw), words);
     Sequential(clk, [
-      for (var i = 0; i < robN; i++)
-        If.block([
-          Iff(fills(i), [rData[i] < rdRetData]),
-          ElseIf(hit & aOh[i], [rData[i] < hData]),
-        ]),
-    ]);
-
-    Sequential(clk, [
       If(
         reset,
         then: [
@@ -1102,8 +1132,9 @@ class Ddr3Front extends Module {
           hAddr < 0,
           for (final a in mAddr) a < 0,
           for (final x in mStale) x < 0,
-          for (final x in mFol) x < 0,
-          for (final x in mLead) x < 0,
+          for (final x in src) x < 0,
+          for (final x in occ) x < 0,
+          holdSlot < 0,
           lValid < 0,
           lAddr < 0,
           lIdx < 0,
