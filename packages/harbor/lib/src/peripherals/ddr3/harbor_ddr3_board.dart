@@ -113,8 +113,7 @@ class HarborDdr3Board {
 
   /// Arty S7-50: one x16 part on an HR bank, bank 34 of the xc7s50. CK is
   /// 333.33 MHz: DS189 Table 16 gives 667 Mb/s for DDR3L at speed grade -1.
-  /// With
-  /// [runtimeTrain] the training register window is built and the hardware
+  /// With [runtimeTrain] the training register window is built and the hardware
   /// sequence waits for firmware.
   factory HarborDdr3Board.artyS7({
     int tCkPs = 3000,
@@ -192,8 +191,8 @@ class HarborDdr3Board {
   }
 
   /// Two entries in each bank queue. A deeper queue gave the same cycles on
-  /// random and streaming traffic, and costs about 110 LUT for each bank and
-  /// entry.
+  /// random and streaming traffic. Each extra entry costs about 110 LUT for
+  /// each bank in the whole design. The bank machine alone grows by about 159.
   static const Ddr3SchedConfig _sched = Ddr3SchedConfig(queueDepth: 2);
 
   /// A window build waits for firmware to start training.
