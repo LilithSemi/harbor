@@ -134,9 +134,19 @@ class RegBus {
     final s = sel ?? _allSel;
     return await switch (kind) {
       HarborFabricKind.wishbone => _wishbone(addr, d, s, write),
-      HarborFabricKind.axi4 => _axi4(addr, d, s, write),
-      HarborFabricKind.tilelink => _tileLink(addr, d, s, write),
+      HarborFabricKind.axi4 => _onEdge(() => _axi4(addr, d, s, write)),
+      HarborFabricKind.tilelink => _onEdge(() => _tileLink(addr, d, s, write)),
     };
+  }
+
+  /// Starts an access just after a rising edge. A VALID that goes up at a
+  /// falling edge would be sampled by the port one edge later than the READY
+  /// check of the access, which then repeats the access.
+  Future<({BigInt data, bool err})> _onEdge(
+    Future<({BigInt data, bool err})> Function() run,
+  ) async {
+    await clk.nextPosedge;
+    return run();
   }
 
   Future<void> _wait(bool Function() done) async {

@@ -136,6 +136,49 @@ void main() {
         ]) {
           expect(ddr.output(n).width, greaterThan(0), reason: n);
         }
+        // The named status ports each exist where the board has them, and
+        // each is driven by the inner module output of its name, so a tie
+        // off fails.
+        final inner = <String, Logic>{
+          ...ddr.controller.outputs,
+          for (final e in ddr.phyModule!.outputs.entries)
+            if (e.key.startsWith('phy_')) e.key: e.value,
+        };
+        for (final n in [
+          'phy_rank_fifo_err',
+          'phy_rd_fifo_err',
+          'spd_bus_err',
+          'cal_phyupd_ignored',
+          'cal_done',
+          'cal_failed',
+          'cal_fail_code',
+          'cal_fail_lane',
+          'cal_lane_pass',
+          'refresh_debt',
+          'train_refresh_debt',
+          'sched_err',
+          'init_failed',
+          'init_done',
+        ]) {
+          final has = ddr.outputs.containsKey(n);
+          expect(has, inner.containsKey(n), reason: '$n wrapper and inner');
+          if (has) {
+            expect(
+              identical(ddr.output(n).srcConnection, inner[n]),
+              isTrue,
+              reason: '$n is not driven by the inner module output',
+            );
+          }
+        }
+        expect(ddr.outputs.containsKey('spd_bus_err'), c.spd != null);
+        for (final n in inner.keys) {
+          expect(ddr.outputs.containsKey(n), isTrue, reason: n);
+          expect(
+            identical(ddr.output(n).srcConnection, inner[n]),
+            isTrue,
+            reason: '$n is not the inner output',
+          );
+        }
         if (c.spd != null) {
           expect(ddr.output('spd_status').width, greaterThan(0));
           expect(ddr.output('mux_reset_n').width, 1);

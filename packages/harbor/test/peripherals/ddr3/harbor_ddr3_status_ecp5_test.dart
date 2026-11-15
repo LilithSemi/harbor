@@ -93,17 +93,6 @@ void main() {
     expect(hit, isTrue);
   });
 
-  // The overflow of the read buffer needs a stream of data groups that
-  // the PHY alone drives, see ddr3_phy_ecp5_flags_test. Here the port shows
-  // the flag low and valid.
-  test('no data groups: phy_rd_fifo_err stays low', () async {
-    final run = await _start(const Ddr3PhyEcp5Config(tCkPs: 2500));
-    await run.waitDdr(() => false, limit: 3000);
-    final v = run.top.output('phy_rd_fifo_err').value;
-    await run.stop();
-    expect(v, LogicValue.zero);
-  });
-
   test(
     'training reads with no data: phy_rd_underflow',
     () async {

@@ -48,12 +48,7 @@ Future<void> check(HarborFabricKind kind) async {
     bit: 9,
     value: 3,
   );
-  // The window shows the last command once the engine has taken it.
-  var last = await bus.read(4 * Ddr3TrainReg.cmd.index);
-  for (var i = 0; i < 400 && last != want; i++) {
-    last = await bus.read(4 * Ddr3TrainReg.cmd.index);
-  }
-  expect(last, want);
+  expect(await bus.read(4 * Ddr3TrainReg.cmd.index), want);
   var st = await status();
   for (var i = 0; i < 400 && bit(st, 0) == 1; i++) {
     st = await status();
@@ -69,14 +64,8 @@ Future<void> check(HarborFabricKind kind) async {
   );
   expect(bit(await status(), 4), 1, reason: 'reject sets');
 
-  // An address past the window answers with ERR, and bus_error follows. An
-  // AXI4-Lite read answers one access late through this crossing, so AXI4
-  // checks a write there.
-  final bad = await bus.access(
-    0x24,
-    write: kind == HarborFabricKind.axi4,
-    data: 0,
-  );
+  // An address past the window answers with ERR, and bus_error follows.
+  final bad = await bus.access(0x24, write: false);
   expect(bad.err, isTrue);
   await run.waitFabric(() => run.high('bus_error'), limit: 20);
   final busErr = run.high('bus_error');

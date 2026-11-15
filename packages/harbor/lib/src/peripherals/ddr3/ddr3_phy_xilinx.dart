@@ -217,9 +217,9 @@ class Ddr3XilinxPads {
 /// ODELAYE2, at DFI ratio 4.
 ///
 /// Pins: CK is an OSERDESE2 pattern on CK that rises in the middle of each
-/// slot, with one serializer and one OBUFDS for each rank. The command group and RESET# go through 4:1 SDR OSERDESE2 on CK,
-/// so commands change between CK rising edges. DQS goes out on CK, DQ and
-/// DM on the 90 degree CK through 8:1 DDR OSERDESE2, so DQ is a quarter tCK
+/// slot, with one serializer and one OBUFDS for each rank. The command group
+/// and RESET# go through 4:1 SDR OSERDESE2 on CK, so commands change between
+/// CK rising edges. DQS goes out on CK, DQ and DM on the 90 degree CK through 8:1 DDR OSERDESE2, so DQ is a quarter tCK
 /// after DQS. The SDR serializer is one CLK faster than the DDR one
 /// (UG471 Table 3-11), so the fabric puts commands one slot later. Commands
 /// and write data reach the pins 4 cycles after the seam. Reads come back

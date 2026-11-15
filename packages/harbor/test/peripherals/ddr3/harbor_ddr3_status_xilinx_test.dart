@@ -84,7 +84,6 @@ void main() {
       await run.stop();
       expect(failed, isTrue);
       expect(maxTrainDebt, greaterThan(0), reason: 'train_refresh_debt');
-      expect(maxTrainDebt, greaterThan(0), reason: 'train_refresh_debt');
       expect(done, isFalse);
       expect(code, isNot(Ddr3CalFail.none.index));
       expect(state, Ddr3CalState.failed.index);

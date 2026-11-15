@@ -49,9 +49,9 @@ export 'harbor_ddr3_board.dart';
 /// `sdram_ck_n`, `sdram_cke`, `sdram_cs_n`, `sdram_ras_n`, `sdram_cas_n`,
 /// `sdram_we_n`, `sdram_ba`, `sdram_addr`, `sdram_dm`, `sdram_dq`,
 /// `sdram_dqs`, `sdram_odt` and `sdram_reset_n`, and on a 7-series board
-/// `sdram_dqs_n`. On ECP5 `sdram_ck_n` has its own ODDRX2F cell with the inverse
-/// pattern, and `sdram_dqs` is a differential pad. `sdram_ck`, `sdram_cke`, `sdram_cs_n`
-/// and `sdram_odt` have one bit per rank.
+/// `sdram_dqs_n`. On ECP5 `sdram_ck_n` has its own ODDRX2F cell with the
+/// inverse pattern, and `sdram_dqs` is a differential pad. `sdram_ck`,
+/// `sdram_cke`, `sdram_cs_n` and `sdram_odt` have one bit per rank.
 ///
 /// On a [HarborSimTarget] the controller and PHY are replaced by a
 /// [HarborSimDram] on the bus, or by the `mem_*` ports with [simExternalMem].
