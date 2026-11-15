@@ -67,10 +67,12 @@ void main() {
     'training with no read data fails with a code, a lane and a state',
     () async {
       final run = await _start(drive: {'sim_idelay_rdy': 1});
-      final failed = await run.waitDdr(
-        () => run.high('cal_failed'),
-        limit: 600000,
-      );
+      var maxTrainDebt = 0;
+      final failed = await run.waitDdr(() {
+        final d = run.top.output('train_refresh_debt').value;
+        if (d.isValid && d.toInt() > maxTrainDebt) maxTrainDebt = d.toInt();
+        return run.high('cal_failed');
+      }, limit: 600000);
       final done = run.high('cal_done');
       final code = run.out('cal_fail_code');
       final state = run.out('cal_state');
@@ -81,6 +83,8 @@ void main() {
       final debt = run.top.output('train_refresh_debt').value.isValid;
       await run.stop();
       expect(failed, isTrue);
+      expect(maxTrainDebt, greaterThan(0), reason: 'train_refresh_debt');
+      expect(maxTrainDebt, greaterThan(0), reason: 'train_refresh_debt');
       expect(done, isFalse);
       expect(code, isNot(Ddr3CalFail.none.index));
       expect(state, Ddr3CalState.failed.index);

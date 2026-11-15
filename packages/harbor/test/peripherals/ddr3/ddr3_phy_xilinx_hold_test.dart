@@ -96,7 +96,11 @@ void main() {
     expect(r.lastValid, greaterThan(0));
     expect(r.ack, greaterThan(r.lastValid));
     expect(r.loads, isNotEmpty);
-    expect(r.loads.first, greaterThan(r.lastValid - 2));
+    // The IDELAYE2 load is one pulse, after the pipeline holds no read and
+    // before the ack.
+    expect(r.loads, hasLength(1));
+    expect(r.loads.first, greaterThanOrEqualTo(r.lastValid - 1));
+    expect(r.ack - r.loads.first, inInclusiveRange(1, 5));
   });
 
   test('without the hold the request is answered while the read is in '

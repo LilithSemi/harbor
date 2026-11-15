@@ -9,6 +9,7 @@ import '../../bus/port/memory_waist.dart';
 import '../../bus/port/reg_fifo.dart';
 import 'ddr3_bank_machine.dart';
 import 'ddr3_dfi.dart';
+import 'ddr3_lane_ram.dart';
 import 'ddr3_timers.dart';
 
 int _w(int n) => n <= 2 ? 1 : (n - 1).bitLength;
@@ -601,10 +602,9 @@ class Ddr3Front extends Module {
       full,
       wrap,
     ).named('${p}_span_cur');
-    final lastRd = left
-        .zeroExtend(xw)
-        .lt(spanQ.zeroExtend(xw))
-        .named('${p}_rd_last');
+    // Whether the burst of [spanQ] ends the request is a flop, set with the
+    // span, so the request ready and the output pop wait for no compare.
+    final lastRd = n('rd_last_q');
     final nrSmall = mux<Logic>(
       lastRd,
       (left.zeroExtend(xw) + 1).getRange(0, mw + 1),
@@ -713,14 +713,6 @@ class Ddr3Front extends Module {
       final slot = n('wr_slot', sw);
       final used = n('wr_used', m.burstBytes);
       final (anyFree, freeIdx) = ddr3First(free);
-      final sData = [
-        for (var i = 0; i < sN; i++)
-          [for (var j = 0; j < words; j++) n('slot${i}_w$j', wBits)],
-      ];
-      final sMask = [
-        for (var i = 0; i < sN; i++)
-          [for (var j = 0; j < words; j++) n('slot${i}_m$j', wBytes)],
-      ];
       // Bytes of the burst a beat at [a] covers.
       // Burst geometry on the low address bits only.
       final lbw = max(lb, 1) + 1;
@@ -866,36 +858,11 @@ class Ddr3Front extends Module {
         ),
       ]);
       wrResets.add(bV < 0);
-      final strbBits = [
-        for (var b = 0; b < wBytes; b++) bStrb[b].replicate(8),
-      ].rconcat();
       final fetchIdx = wrFetchTag.getRange(0, sw);
       final freeIdx2 = wrFreeTag.getRange(0, sw);
       final nullIdx = nullSlot.getRange(0, sw);
       for (var i = 0; i < sN; i++) {
         final ic = Const(i, width: sw);
-        final here = bV & bSlot.eq(ic);
-        for (var j = 0; j < words; j++) {
-          final jc = Const(j, width: mw);
-          final hitWord = words == 1 ? Const(1) : bWi.eq(jc);
-          wrConds.add(
-            If.block([
-              Iff(here & hitWord, [
-                sData[i][j] < (sData[i][j] & ~strbBits) | (bData & strbBits),
-                sMask[i][j] <
-                    mux<Logic>(
-                          bOpen,
-                          sMask[i][j],
-                          Const(1, width: wBytes, fill: true),
-                        ) &
-                        ~bStrb,
-              ]),
-              ElseIf(here & ~bOpen, [
-                sMask[i][j] < Const(1, width: wBytes, fill: true),
-              ]),
-            ]),
-          );
-        }
         wrConds.add(
           If.block([
             Iff(wrStep & ~open & freeIdx.eq(ic), [free[i] < 0]),
@@ -917,11 +884,53 @@ class Ddr3Front extends Module {
         ),
       ]);
       wrResets.addAll([open < 0, slot < 0, used < 0]);
-      final slotData = [for (var i = 0; i < sN; i++) sData[i].rconcat()];
-      final slotMask = [for (var i = 0; i < sN; i++) sMask[i].rconcat()];
-      final fetchOh = ddr3Decode(fetchIdx, sN);
-      final md = ddr3AndOr(fetchOh, slotMask);
-      final dd = ddr3AndOr(fetchOh, slotData);
+      // The slots are LUT RAM, one data and one mask RAM for each word of the
+      // burst, with an enable for each byte. A beat lands one cycle after it
+      // is taken, from the beat registers. The first beat of a burst sets
+      // the mask of every byte, a later beat clears the mask of its bytes.
+      final dataWords = <Logic>[];
+      final maskWords = <Logic>[];
+      for (var j = 0; j < words; j++) {
+        final hitWord = words == 1 ? Const(1) : bWi.eq(Const(j, width: mw));
+        final dEn = [
+          for (var l = 0; l < wBytes; l++) bV & hitWord & bStrb[l],
+        ].rconcat();
+        final mEn = [
+          for (var l = 0; l < wBytes; l++)
+            bV & mux<Logic>(hitWord, ~bOpen | bStrb[l], ~bOpen),
+        ].rconcat();
+        final mData = [
+          for (var l = 0; l < wBytes; l++) ~(hitWord & bStrb[l]),
+        ].rconcat();
+        dataWords.add(
+          Ddr3LaneRam(
+            clk,
+            laneWidth: 8,
+            lanes: wBytes,
+            depth: sN,
+            wrEn: dEn,
+            wrAddr: bSlot,
+            wrData: bData,
+            rdAddr: fetchIdx,
+            name: '${p}_slot_data$j',
+          ).rdData,
+        );
+        maskWords.add(
+          Ddr3LaneRam(
+            clk,
+            laneWidth: 1,
+            lanes: wBytes,
+            depth: sN,
+            wrEn: mEn,
+            wrAddr: bSlot,
+            wrData: mData,
+            rdAddr: fetchIdx,
+            name: '${p}_slot_mask$j',
+          ).rdData,
+        );
+      }
+      final md = maskWords.rconcat();
+      final dd = dataWords.rconcat();
       final keepBits = [
         for (var b = 0; b < m.burstBytes; b++) (~md[b]).replicate(8),
       ].rconcat();
@@ -1155,12 +1164,20 @@ class Ddr3Front extends Module {
     Sequential(clk, [
       If(
         reset,
-        then: [spanV < 0, spanQ < 1],
+        then: [spanV < 0, spanQ < 1, lastRd < 0],
         orElse: [
           If.block([
-            Iff(reqFire, [spanQ < spanReq, spanV < 1]),
+            Iff(reqFire, [
+              spanQ < spanReq,
+              spanV < 1,
+              lastRd < w.reqLen.zeroExtend(xw).lt(spanReq.zeroExtend(xw)),
+            ]),
             ElseIf(rdStep & ~lastRd, [spanV < 0]),
-            ElseIf(~spanV, [spanQ < spanCur, spanV < 1]),
+            ElseIf(~spanV, [
+              spanQ < spanCur,
+              spanV < 1,
+              lastRd < left.zeroExtend(xw).lt(spanCur.zeroExtend(xw)),
+            ]),
           ]),
         ],
       ),

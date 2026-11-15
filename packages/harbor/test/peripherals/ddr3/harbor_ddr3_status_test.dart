@@ -91,11 +91,18 @@ void main() {
         if (q.isValid && q.toInt() > maxQueue) maxQueue = q.toInt();
         return run.high('memtest_done');
       }, limit: 200000);
+      // Refresh goes on after the traffic, so sample the debt on the
+      // controller clock for a few refresh intervals.
+      await run.waitDdr(() {
+        final d = top.output('refresh_debt').value;
+        if (d.isValid && d.toInt() > maxDebt) maxDebt = d.toInt();
+        return false;
+      }, limit: 4000);
       final calDone = run.high('cal_done');
       final calFailed = run.high('cal_failed');
       await run.stop();
       expect(maxQueue, greaterThan(0));
-      expect(maxDebt, lessThanOrEqualTo(8));
+      expect(maxDebt, inInclusiveRange(1, 8));
       expect(calDone, isTrue);
       expect(calFailed, isFalse);
     },

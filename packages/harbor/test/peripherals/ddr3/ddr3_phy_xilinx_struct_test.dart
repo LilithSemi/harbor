@@ -80,13 +80,15 @@ void main() {
       await top.build();
       final sv = top.dumpSystemVerilog();
       const dq = 64, lanes = 8;
-      // CK, RESET#, CKE 2, CS# 2, ODT 2, RAS#, CAS#, WE#, BA 3, A 16.
-      const cmd = 1 + 1 + 2 + 2 + 2 + 3 + 3 + 16;
+      // CK 2, RESET#, CKE 2, CS# 2, ODT 2, RAS#, CAS#, WE#, BA 3, A 16.
+      const cmd = 2 + 1 + 2 + 2 + 2 + 3 + 3 + 16;
       expect(count(sv, 'IDELAYE2'), dq + lanes);
       expect(count(sv, 'ODELAYE2'), dq + 2 * lanes);
       expect(count(sv, 'ISERDESE2'), dq + lanes);
       expect(count(sv, 'OSERDESE2'), dq + 2 * lanes + cmd);
       expect(count(sv, 'IDELAYCTRL'), 3);
+      expect(count(sv, 'OBUFDS'), 2, reason: 'one CK pair for each rank');
+      expect(top.phy.output('ddr3_ck_p').width, 2);
       expect(groups(sv), dq + lanes + dq + 2 * lanes + 3);
       for (final p in params(sv, 'ODELAYE2')) {
         expect(p, contains('.ODELAY_TYPE("VAR_LOAD")'));
