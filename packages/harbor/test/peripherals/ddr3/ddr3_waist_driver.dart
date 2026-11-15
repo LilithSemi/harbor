@@ -127,10 +127,17 @@ class Sim {
   /// Drives input [port]. Call it from an edge callback.
   void set(String port, int value) {
     final l = dut.input(port).srcConnection!;
-    l.inject(
-      LogicValue.ofBigInt(BigInt.from(value).toUnsigned(l.width), l.width),
+    final v = LogicValue.ofBigInt(
+      BigInt.from(value).toUnsigned(l.width),
+      l.width,
     );
+    // An inject that changes nothing still costs one extra simulator tick.
+    if (_last[port] == v && l.value == v) return;
+    _last[port] = v;
+    l.inject(v);
   }
+
+  final Map<String, LogicValue> _last = {};
 
   /// Value of [port] (input or output) just before the current edge.
   int pre(String port) {
