@@ -277,6 +277,36 @@ void main() {
     expect(wr, n);
   });
 
+  test(
+    'a robDepth that is not a power of two reads and writes right',
+    () async {
+      final r = await Ddr3CoreRun.start(
+        Ddr3CoreSetup(
+          'rob3',
+          config: _arty,
+          readChannels: 1,
+          outstanding: 8,
+          front: const Ddr3FrontConfig(robDepth: 3),
+        ),
+        idle: 0,
+        stall: 0.3,
+      );
+      final items = <(int, Burst)>[];
+      for (var k = 0; k < 24; k++) {
+        final a = r.at(0, k % 8, 1 + k ~/ 8, 0);
+        items.add((0, _wr(a, [0x100 + k, 0x200 + k], size: 2)));
+      }
+      for (var k = 0; k < 24; k++) {
+        final a = r.at(0, (k * 3) % 8, 1 + ((k * 3) % 24) ~/ 8, 0);
+        items.add((0, _rd(a, len: k % 2)));
+      }
+      await r.drive(items);
+      await r.finish();
+      expect(r.errors, isEmpty);
+      expect(r.req[0].readResp.length, 24);
+    },
+  );
+
   group('read slot reuse', () {
     // A is read and retired, so its data only lives in the hold. Later
     // misses must not take the slot of the hold while a hit can still use it.

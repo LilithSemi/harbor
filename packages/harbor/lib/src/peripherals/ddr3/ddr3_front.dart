@@ -1145,8 +1145,20 @@ class Ddr3Front extends Module {
         orElse: [
           ...rdNext,
           ...wrConds,
-          If(rdStep, then: [tail < tail + 1]),
-          If(retire, then: [head < head + 1]),
+          If(
+            rdStep,
+            then: [
+              tail <
+                  mux<Logic>(tail.eq(robN - 1), Const(0, width: rw), tail + 1),
+            ],
+          ),
+          If(
+            retire,
+            then: [
+              head <
+                  mux<Logic>(head.eq(robN - 1), Const(0, width: rw), head + 1),
+            ],
+          ),
           for (var i = 0; i < robN; i++) headOh[i] < nextHeadOh[i],
           if (words > 1)
             for (var j = 0; j < words; j++) wordOh[j] < nextWordOh[j],
