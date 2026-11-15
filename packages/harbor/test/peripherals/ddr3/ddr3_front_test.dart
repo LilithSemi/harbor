@@ -279,14 +279,15 @@ void main() {
   group('read slot reuse', () {
     // A is read and retired, so its data only lives in the hold. Later
     // misses must not take the slot of the hold while a hit can still use it.
-    Future<(Ddr3CoreRun, List<int>)> prepare() async {
+    Future<(Ddr3CoreRun, List<int>)> prepare({int robDepth = 8}) async {
       final r = await Ddr3CoreRun.start(
-        const Ddr3CoreSetup(
+        Ddr3CoreSetup(
           'slots',
           config: _arty,
           readChannels: 1,
           outstanding: 8,
-          sched: Ddr3SchedConfig(queueDepth: 2, drainHigh: 2),
+          sched: const Ddr3SchedConfig(queueDepth: 2, drainHigh: 2),
+          front: Ddr3FrontConfig(robDepth: robDepth),
         ),
         idle: 0,
         stall: 0,
@@ -362,16 +363,27 @@ void main() {
     });
 
     test('robN misses and the hold fill every slot', () async {
-      final (r, a) = await prepare();
+      const robN = 3;
+      final (r, a) = await prepare(robDepth: robN);
       final w = r.req[0];
+      // The hold moves to slot 1, so slot 0 is free like the others. The
+      // misses go to one bank with a row change each, so the first data
+      // returns after every miss has its slot.
+      await r.drive([(0, _rd(a[1]))]);
+      final rows = [for (var k = 0; k < robN; k++) r.at(0, 0, 10 + k, 0)];
+      await r.drive([
+        for (var k = 0; k < robN; k++) (0, _wr(rows[k], [0x2000 + 0x111 * k])),
+      ]);
+      await r.s.cycles(200);
+      final before = w.readResp.length;
       w.holdRead = true;
-      for (var k = 1; k <= 8; k++) {
-        w.send(_rd(a[k]));
+      for (final x in rows) {
+        w.send(_rd(x));
       }
-      await r.s.cycles(400);
-      await release(r, 9);
-      final got = [for (final b in w.readResp.skip(1)) b.single.$2];
-      expect(got, [for (var k = 1; k <= 8; k++) 0x1000 + 0x111 * k]);
+      await r.s.cycles(600);
+      await release(r, before + robN);
+      final got = [for (final b in w.readResp.skip(before)) b.single.$2];
+      expect(got, [for (var k = 0; k < robN; k++) 0x2000 + 0x111 * k]);
     });
   });
 }
