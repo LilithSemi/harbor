@@ -5,31 +5,33 @@ import 'package:rohd/rohd.dart';
 /// The real OSERDESE2 is an unmodelled SystemVerilog leaf (no ROHD co-sim). The
 /// fabric write gearbox / command serializer that feeds D1..D[dataWidth] is
 /// verified against THIS flop model at the same serialize contract, per the
-/// fpga-synthesis-fit "keep a flop fallback at the same latency" rule (the write
-/// mirror of [IserdesE2SimModel]).
+/// fpga-synthesis-fit "keep a flop fallback at the same latency" rule (the
+/// write mirror of [IserdesE2SimModel]).
 ///
 /// Two configurations are modelled, matching the two [XilinxOserdese2] uses:
-///   * DATA_RATE_OQ="DDR", DATA_WIDTH=8: the BL8 data/DQS/DM path: 8 beats shift
-///     out two-per-[clk] (DDR), D1 first .. D8 last, over one [clkdiv] cycle.
+///   * DATA_RATE_OQ="DDR", DATA_WIDTH=8: the BL8 data/DQS/DM path: 8 beats
+///     shift out two-per-[clk] (DDR), D1 first .. D8 last, over one [clkdiv]
+///     cycle.
 ///   * DATA_RATE_OQ="SDR", DATA_WIDTH=4: the command serializer: 4 beats
 ///     shift out one-per-[clk] (SDR), D1 first .. D4 last, over one [clkdiv]
-///     cycle. This is the CK-aligned command/address/control path that places a command onto exactly one of
-///     the 4 CK slots per controller tick.
+///     cycle. This is the CK-aligned command/address/control path that
+///     places a command onto exactly one of the 4 CK slots per controller
+///     tick.
 ///
 /// Contract of the primitive: the [dataWidth] parallel
 /// beats are captured once per [clkdiv] cycle and shifted out onto [oq], D1
 /// FIRST (D1 is the first serialized beat, D[dataWidth] last). The in-site
-/// tristate is a pure BUF: [tq] follows [t1] combinationally (TQ = T1), which is
-/// what `DATA_RATE_TQ("BUF")` means. NOT for synthesis. The PHY instantiates
-/// [XilinxOserdese2] there.
+/// tristate is a pure BUF: [tq] follows [t1] combinationally (TQ = T1),
+/// which is what `DATA_RATE_TQ("BUF")` means. NOT for synthesis. The PHY
+/// instantiates [XilinxOserdese2] there.
 ///
 /// This model runs its serialize shifter on [clk] (the fast DDR CK). A [clkdiv]
 /// rising edge (detected against [clk]) reloads the beats. Between reloads the
 /// shifter emits one beat per [clk] edge (DDR) or per [clk] rising edge (SDR).
 /// Since a pure-fabric flop model cannot sub-divide a clock, the harness drives
-/// [clkdiv] at the correct ratio (CK/4 for DDR/8, CK/4 for SDR/4) and the model's
-/// job is the D1..D[dataWidth] -> OQ order + the TQ=T1 BUF contract the gearbox /
-/// command tests assert, not the exact fast-clock phase.
+/// [clkdiv] at the correct ratio (CK/4 for DDR/8, CK/4 for SDR/4) and the
+/// model's job is the D1..D[dataWidth] -> OQ order + the TQ=T1 BUF contract
+/// the gearbox / command tests assert, not the exact fast-clock phase.
 class Oserdese2SimModel extends Module {
   Logic get oq => output('OQ');
   Logic get tq => output('TQ');

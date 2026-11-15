@@ -219,22 +219,23 @@ class Ddr3XilinxPads {
 /// Pins: CK is an OSERDESE2 pattern on CK that rises in the middle of each
 /// slot, with one serializer and one OBUFDS for each rank. The command group
 /// and RESET# go through 4:1 SDR OSERDESE2 on CK, so commands change between
-/// CK rising edges. DQS goes out on CK, DQ and DM on the 90 degree CK through 8:1 DDR OSERDESE2, so DQ is a quarter tCK
-/// after DQS. The SDR serializer is one CLK faster than the DDR one
-/// (UG471 Table 3-11), so the fabric puts commands one slot later. Commands
-/// and write data reach the pins 4 cycles after the seam. Reads come back
-/// through IDELAYE2 and an 8:1 NETWORKING ISERDESE2 on CK.
+/// CK rising edges. DQS goes out on CK, DQ and DM on the 90 degree CK
+/// through 8:1 DDR OSERDESE2, so DQ is a quarter tCK after DQS. The SDR
+/// serializer is one CLK faster than the DDR one (UG471 Table 3-11), so the
+/// fabric puts commands one slot later. Commands and write data reach the pins
+/// 4 cycles after the seam. Reads come back through IDELAYE2 and an 8:1
+/// NETWORKING ISERDESE2 on CK.
 ///
 /// Delays, each sel per rank with one copy per rank in fabric:
 /// - `readDq` and `readDqs`: the IDELAYE2 of DQ bit b has `readDqs` less
 ///   `readDq` taps, at least 0, so the sample point follows DQS minus DQ
 ///   as the seam says.
 /// - `readGate`: g = 12 c + f. The DQS IDELAYE2 has f fine steps of an
-///   eighth of a half tCK, so some f samples DQS clear of its edges whatever the
-///   round trip phase. A read burst is captured c half tCK after its first
-///   possible beat, and each bit moves by the whole half tCK its IDELAYE2
-///   adds past that DQS sample point: floor((DQ taps - f steps + a quarter
-///   tCK) / half tCK). A good gate is a run of fine steps.
+///   eighth of a half tCK, so some f samples DQS clear of its edges whatever
+///   the round trip phase. A read burst is captured c half tCK after its first
+///   possible beat, and each bit moves by the whole half tCK its IDELAYE2 adds
+///   past that DQS sample point: floor((DQ taps - f steps + a quarter tCK) /
+///   half tCK). A good gate is a run of fine steps.
 /// - `writeDqs` (HP): taps of DQS. Above the range of one ODELAYE2 the lane
 ///   moves by whole half tCK and the ODELAYE2 takes the rest.
 /// - `writeDq` (HP): taps of DQ bit b and DM (bit 8) on the same scale, so a
@@ -256,13 +257,13 @@ class Ddr3XilinxPads {
 ///
 /// Rank change: the IDELAYE2 load the read delays of a rank 2 cycles after
 /// the seam asks for a read of it, a cycle before its preamble can reach
-/// the pins. The ODELAYE2 of a lane load the write delays of a rank in the cycle before
-/// the first beat of its burst, 2 to 4 cycles after the burst comes in on
-/// the seam. A load waits for nothing, so the burst before it must have
-/// gone through the delay line: [rankGapSlots] gives the slots a CAS needs
-/// from a CAS of the other rank for that, with lane shifts of the two ranks
-/// at most one tCK apart. While `dfi_wrlvl_en` is high the write delays of
-/// the rank of the last `writeDqs` request are in effect.
+/// the pins. The ODELAYE2 of a lane load the write delays of a rank in the
+/// cycle before the first beat of its burst, 2 to 4 cycles after the burst
+/// comes in on the seam. A load waits for nothing, so the burst before it must
+/// have gone through the delay line: [rankGapSlots] gives the slots a CAS
+/// needs from a CAS of the other rank for that, with lane shifts of the two
+/// ranks at most one tCK apart. While `dfi_wrlvl_en` is high the write delays
+/// of the rank of the last `writeDqs` request are in effect.
 ///
 /// A delay request changes the copy of its rank and, for the rank in
 /// effect, loads the IDELAYE2 2 cycles later and the ODELAYE2 4 cycles
@@ -1327,11 +1328,13 @@ class Ddr3PhyXilinx extends Module {
     addOutput('phy_idelay_rdy') <= rdy2;
     addOutput('phy_rdy_lost') <= rdyLost;
     addOutput('phy_rank_fifo_err') <= fifoErr;
-    // Sticky: a read started while a read delay request was pending.
+    // Sticky: a read started while a read delay request was pending and not
+    // yet loaded.
     final overlap = Logic(name: 'dly_overlap');
     Sequential(clk, reset: reset, [
       If(
-        first.or() & ((dlySt.neq(0) & dlyRdQ) | (d.dlyReq & isRdSel)),
+        first.or() &
+            ((dlySt.eq(1) & dlyRdQ) | (dlySt.eq(0) & d.dlyReq & isRdSel)),
         then: [overlap < 1],
       ),
     ]);

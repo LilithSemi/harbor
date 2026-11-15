@@ -117,7 +117,8 @@ class RegBus {
       sel: sel,
       write: write,
     );
-    return (data: r.data.toInt(), err: r.err);
+    // A word with the top bit set wraps into the signed int.
+    return (data: r.data.toUnsigned(64).toSigned(64).toInt(), err: r.err);
   }
 
   /// Like [access], with data of any width.
@@ -231,6 +232,7 @@ class RegBus {
         final rdata = _data('RDATA');
         final err = _out('RRESP').value.toInt() != 0;
         await clk.nextPosedge;
+        _set('ARVALID', 0);
         return (data: rdata, err: err);
       }
       await clk.nextPosedge;
