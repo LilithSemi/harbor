@@ -1735,8 +1735,9 @@ class XilinxOdelaye2 extends BridgeModule {
     createParameter('CINVCTRL_SEL', '"FALSE"');
     createParameter('PIPE_SEL', '"FALSE"');
     createParameter('SIGNAL_PATTERN', '"$signalPattern"');
+    // CLKIN stays open: DELAY_SRC is ODATAIN, and nextpnr cannot route a
+    // constant to that pin.
     addInput('ODATAIN', odatain);
-    addInput('CLKIN', Const(0));
     addInput('C', c ?? Const(0));
     addInput('CE', ce ?? Const(0));
     addInput('INC', inc ?? Const(0));

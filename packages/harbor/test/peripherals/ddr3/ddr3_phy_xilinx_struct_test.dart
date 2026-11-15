@@ -93,6 +93,7 @@ void main() {
       for (final p in params(sv, 'ODELAYE2')) {
         expect(p, contains('.ODELAY_TYPE("VAR_LOAD")'));
         expect(p, contains('.REFCLK_FREQUENCY(200.0)'));
+        expect(p, isNot(contains('.CLKIN(')), reason: 'CLKIN stays open');
       }
       expect(top.phy.output('ddr3_cs_n').width, 2);
       expect(top.phy.output('ddr3_addr').width, 16);
