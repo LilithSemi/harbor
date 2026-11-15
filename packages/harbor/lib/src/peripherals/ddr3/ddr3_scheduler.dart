@@ -217,7 +217,12 @@ class Ddr3Scheduler extends Module {
     final burstBits = 8 * d;
     final maskBits = d;
     final pc = casPhase;
-    const kw = Ddr3BankMachine.kWidth;
+    const kw = 12;
+    // The longest bank timer is tRAS or tRC at the fastest tCK, in cycles.
+    if ((Ddr3TimerField.tRc.maxValue + ratio - 1) ~/ ratio >
+        1 << Ddr3BankMachine.kWidth) {
+      throw StateError('a bank timer does not fit in kWidth bits');
+    }
 
     clk = addInput('clk', clk);
     reset = addInput('reset', reset);
@@ -276,17 +281,20 @@ class Ddr3Scheduler extends Module {
     }
 
     Logic cx(int v) => Const(v, width: xw);
-    final kRcd = reg(
+    // The bank machines take each count less one, from one subtract here.
+    const kb = Ddr3BankMachine.kWidth;
+    Logic bankK(Logic cycles) => (cycles - Const(1, width: kw)).getRange(0, kb);
+    final kRcdB = reg(
       'k_rcd',
-      kc(mux<Logic>(x(tRcd).gt(cx(pc)), x(tRcd) - cx(pc), cx(0))),
+      bankK(kc(mux<Logic>(x(tRcd).gt(cx(pc)), x(tRcd) - cx(pc), cx(0)))),
     );
-    final kRas = reg('k_ras', kc(x(tRas)));
-    final kRc = reg('k_rc', kc(x(tRc)));
-    final kRp = reg('k_rp', kc(x(tRp)));
+    final kRasB = reg('k_ras', bankK(kc(x(tRas))));
+    final kRcB = reg('k_rc', bankK(kc(x(tRc))));
+    final kRpB = reg('k_rp', bankK(kc(x(tRp))));
     final kRrd = reg('k_rrd', kc(x(tRrd)));
     final kFaw = reg('k_faw', kc(x(tFaw)));
-    final kRtp = reg('k_rtp', kc(x(tRtp) + cx(pc)));
-    final kWrPre = reg('k_wr_pre', kc(x(cwl) + cx(4 + pc) + x(tWr)));
+    final kRtpB = reg('k_rtp', bankK(kc(x(tRtp) + cx(pc))));
+    final kWrPreB = reg('k_wr_pre', bankK(kc(x(cwl) + cx(4 + pc) + x(tWr))));
     final kRfc = reg('k_rfc', kc(x(tRfc)));
     final kZq = reg('k_zqcs', kc(x(tZqCs)));
     final kRw = reg('k_rw', kc(x(cl) + cx(7 + c.rdWrGap) - x(cwl)));
@@ -341,12 +349,12 @@ class Ddr3Scheduler extends Module {
           preGrant: preGrant[i],
           wantWrite: mode,
           ageCap: ageCap,
-          kRcd: kRcd,
-          kRas: kRas,
-          kRc: kRc,
-          kRp: kRp,
-          kRtp: kRtp,
-          kWrPre: kWrPre,
+          kRcd: kRcdB,
+          kRas: kRasB,
+          kRc: kRcB,
+          kRp: kRpB,
+          kRtp: kRtpB,
+          kWrPre: kWrPreB,
           depth: sched.queueDepth,
           rowWidth: c.rowWidth,
           colWidth: colW,

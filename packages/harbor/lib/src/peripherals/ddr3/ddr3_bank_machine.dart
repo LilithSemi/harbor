@@ -67,9 +67,10 @@ Logic ddr3Max(Logic a, Logic b) => mux<Logic>(a.gt(b), a, b);
 /// this bank waits until it has moved on. `count` includes it.
 ///
 /// Bank timers are in controller cycles. A `k_*` input is the count of
-/// cycles from the command to the first cycle a later command may issue:
-/// `k_rcd` ACT to CAS, `k_ras` ACT to PRE, `k_rc` ACT to ACT, `k_rp` PRE to
-/// ACT, `k_rtp` RD to PRE and `k_wr_pre` WR to PRE. Each must be at least 1.
+/// cycles from the command to the first cycle a later command may issue,
+/// less one: `k_rcd` ACT to CAS, `k_ras` ACT to PRE, `k_rc` ACT to ACT,
+/// `k_rp` PRE to ACT, `k_rtp` RD to PRE and `k_wr_pre` WR to PRE. The
+/// count itself must be at least 1.
 ///
 /// `act_grant`, `pre_grant` and `cas_grant` take the command the outputs
 /// offered. `cas_tag_granted` holds the tag of the last CAS grant from the
@@ -84,7 +85,7 @@ class Ddr3BankMachine extends Module {
   final int ageWidth;
 
   /// Width of each `k_*` input.
-  static const int kWidth = 12;
+  static const int kWidth = 8;
 
   Logic get enqReady => output('enq_ready');
   Logic get casValid => output('cas_valid');
@@ -303,7 +304,6 @@ class Ddr3BankMachine extends Module {
       for (var i = 0; i < depth; i++) cnt.eq(Const(i, width: cw)),
     ];
     Logic sat(Logic a) => mux<Logic>(a.and(), a, a + 1);
-    Logic m1(Logic k) => ddr3Dec(k);
 
     final next = <Conditional>[];
     for (var i = 0; i < depth; i++) {
@@ -371,20 +371,17 @@ class Ddr3BankMachine extends Module {
             Iff(actGrant, [
               open < 1,
               openRow < actGrantRow,
-              casWait < m1(kRcd),
-              actWait < m1(kRc),
-              preWait < m1(kRas),
+              casWait < kRcd,
+              actWait < kRc,
+              preWait < kRas,
             ]),
             ElseIf(preGrant & open, [
               open < 0,
-              actWait < ddr3Max(ddr3Dec(actWait), m1(kRp)),
+              actWait < ddr3Max(ddr3Dec(actWait), kRp),
             ]),
             ElseIf(rem, [
               preWait <
-                  ddr3Max(
-                    ddr3Dec(preWait),
-                    mux<Logic>(casWrite, m1(kWrPre), m1(kRtp)),
-                  ),
+                  ddr3Max(ddr3Dec(preWait), mux<Logic>(casWrite, kWrPre, kRtp)),
             ]),
           ]),
         ],
