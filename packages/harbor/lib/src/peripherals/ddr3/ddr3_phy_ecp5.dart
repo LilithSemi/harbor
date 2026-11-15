@@ -348,7 +348,7 @@ class Ddr3PhyEcp5 extends Module {
 
   /// Most cycles from `dfi_dly_req` to `dfi_dly_ack`.
   static int dlyAckMax(Ddr3PhyEcp5Config p) =>
-      2 * (p.readTaps - 1) * p.dqStep + 8;
+      2 * (p.readTaps - 1) * p.dqStep + 10;
 
   /// The seam this PHY implements for [c].
   static Ddr3DfiConfig dfiFor(
@@ -711,17 +711,27 @@ class Ddr3PhyEcp5 extends Module {
     final old = [
       for (var b = 0; b < 8; b++) Logic(name: 'dlyf_old_$b', width: 7),
     ];
-    final dir = [
-      for (var b = 0; b < 8; b++) tgt[b].lt(old[b]).named('dlyf_dir_$b'),
+    // The target is stable from the cycle after a take. It goes through
+    // one register, and the direction and the move count through another, so
+    // the pick, the difference and the move count are in separate cycles.
+    final tgtQ = [for (var b = 0; b < 8; b++) reg(tgt[b], 'dlyf_tgt_q_$b')];
+    final dirN = [
+      for (var b = 0; b < 8; b++) tgtQ[b].lt(old[b]).named('dlyf_dir_n_$b'),
     ];
+    final dir = [for (var b = 0; b < 8; b++) reg(dirN[b], 'dlyf_dir_$b')];
     final delta = [
       for (var b = 0; b < 8; b++)
-        mux<Logic>(dir[b], old[b] - tgt[b], tgt[b] - old[b]).named('dlyf_n_$b'),
+        reg(
+          mux<Logic>(dirN[b], old[b] - tgtQ[b], tgtQ[b] - old[b]),
+          'dlyf_n_$b',
+        ),
     ];
     final step = Logic(name: 'dlyf_step', width: 7);
     final sp = Logic(name: 'dlyf_phase');
     final mv = Logic(name: 'dlyf_move', width: 8);
     final stepOn = Logic(name: 'dlyf_on');
+    // The direction and move count are ready from the third cycle of a request.
+    final dlyfReady = dCnt.gte(2);
     final moveDone = andAll([
       for (var b = 0; b < 8; b++) step.gte(delta[b]),
     ]).named('dlyf_done');
@@ -765,7 +775,7 @@ class Ddr3PhyEcp5 extends Module {
               If(dCnt.eq(5), then: [dSt < 2]),
             ]),
             ElseIf(dRd, [
-              If(dCnt.gte(1) & (moveDone & ~sp | ddrReset), then: [dSt < 2]),
+              If(dlyfReady & (moveDone & ~sp | ddrReset), then: [dSt < 2]),
             ]),
             Else([dSt < 2]),
           ]),
@@ -777,7 +787,7 @@ class Ddr3PhyEcp5 extends Module {
       ]),
     ]);
     gateApply <= dSt.eq(1) & dGate & dCnt.eq(2);
-    stepOn <= dSt.eq(1) & dRd & ~ddrReset;
+    stepOn <= dSt.eq(1) & dRd & ~ddrReset & dlyfReady;
     final dlyPause = fault == Ddr3PhyEcp5Fault.noPause
         ? Const(0)
         : (dSt.eq(1) & dGate).named('dly_pause');
@@ -1207,7 +1217,7 @@ class Ddr3PhyEcp5 extends Module {
     final src = config.eclkBridge
         ? Ecp5Eclkbridgecs(
             clk0: clocks.ck,
-            clk1: Const(0),
+            clk1: clocks.ck,
             sel: Const(0),
             name: 'eclkbridge',
           ).ecsout

@@ -47,6 +47,11 @@ void main() {
     const cmd = 1 + 1 + 1 + 3 + 3 + 13;
     expect(count(sv, 'EHXPLLL'), 1);
     expect(count(sv, 'ECLKBRIDGECS'), 1);
+    // Both bridge clock inputs come from the CK net, so the placer can route
+    // each by dedicated edge clock routing.
+    final bridge = RegExp(r'ECLKBRIDGECS[^;]*;').firstMatch(sv)!.group(0)!;
+    final clk0 = RegExp(r'\.CLK0\((\w+)\)').firstMatch(bridge)!.group(1);
+    expect(bridge, contains('.CLK1($clk0)'));
     expect(count(sv, 'ECLKSYNCB'), 1);
     expect(count(sv, 'CLKDIVF'), 1);
     expect(count(sv, 'DDRDLLA'), 1);
