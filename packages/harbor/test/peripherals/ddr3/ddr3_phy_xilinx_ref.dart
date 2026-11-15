@@ -4,6 +4,16 @@ library;
 import 'package:harbor/src/peripherals/ddr3/ddr3_dfi.dart';
 import 'package:harbor/src/peripherals/ddr3/ddr3_phy_xilinx.dart';
 
+/// Coarse gate steps a board needs: the round trip and the fine gate span
+/// in half tCK, at least 4.
+int gateCoarseRange(Ddr3PhyXilinxConfig p) {
+  final half = p.tCkPs ~/ 2;
+  final span =
+      p.maxRoundTripPs + (Ddr3PhyXilinxConfig.fineSteps - 1) * 2 * p.tapPs;
+  final reach = (span + half - 1) ~/ half;
+  return reach < 4 ? 4 : reach;
+}
+
 int _bits(int n) => n <= 2 ? 1 : (n - 1).bitLength;
 
 /// The values of a PHY build and the functions that derive its capture codes

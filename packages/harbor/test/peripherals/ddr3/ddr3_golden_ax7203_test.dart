@@ -11,6 +11,14 @@ const _want = [
   [0, 45, 4, 0, 0, 0],
 ];
 
+/// Per lane: read DQ taps of bits 0 to 7, then write DQ taps of bits 0 to 8.
+const _bits = <List<int>>[
+  [10, 9, 12, 11, 8, 7, 7, 10, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+  [6, 4, 7, 7, 5, 3, 4, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+  [21, 23, 20, 25, 24, 4, 22, 23, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+  [0, 0, 2, 3, 0, 4, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+];
+
 void main() {
   tearDown(() async => endAndReset());
 
@@ -20,6 +28,7 @@ void main() {
       ax7203HwSetup('gold_ax7203'),
       seed: 1,
       want: _want,
+      bits: _bits,
       seam: const [96, 36, 6, 7, 7, 8],
       attempts: 1,
     ),

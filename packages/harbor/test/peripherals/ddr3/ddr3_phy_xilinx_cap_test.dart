@@ -4,13 +4,14 @@ import 'package:test/test.dart';
 import 'ddr3_core_bench.dart';
 import 'ddr3_golden.dart';
 import 'ddr3_phy_xilinx_bench.dart';
+import 'ddr3_phy_xilinx_ref.dart';
 import 'ddr3_train_bench.dart';
 
 void main() {
-  void check(Ddr3CoreSetup t, int cap) {
+  void check(Ddr3CoreSetup t, int cap, int coarse) {
     final phy = t.xilinx!;
-    final half = phy.tCkPs ~/ 2;
-    final reach = (cap + half - 1) ~/ half + 1;
+    expect(phy.maxRoundTripPs, cap);
+    expect(gateCoarseRange(phy), coarse);
     var widest = 0;
     for (var seed = 1; seed <= 40; seed++) {
       final pads = Ddr3XilinxPadModel(
@@ -24,24 +25,33 @@ void main() {
           expect(pads.rho[r][l], lessThanOrEqualTo(cap));
           final c = pads.gateFor(r, l, phy) ~/ Ddr3PhyXilinxConfig.fineSteps;
           if (c > widest) widest = c;
-          expect(c, lessThanOrEqualTo(reach), reason: 'seed $seed lane $l');
+          expect(c, lessThan(coarse), reason: 'seed $seed lane $l');
         }
       }
     }
-    print('${t.name}: cap $cap reach $reach widest coarse $widest');
+    print('${t.name}: cap $cap coarse $coarse widest coarse $widest');
   }
 
-  test('capped Arty pads never train the gate coarse step above reach', () {
-    check(artyHwSetup('cap_arty'), 2000);
-  });
+  test(
+    'capped Arty pads never train the gate coarse step below its coarse range',
+    () {
+      check(artyHwSetup('cap_arty'), 2000, 4);
+    },
+  );
 
-  test('capped AX7203 pads never train the gate coarse step above reach', () {
-    check(ax7203HwSetup('cap_ax'), 2500);
-  });
+  test(
+    'capped AX7203 pads never train the gate coarse step below its coarse range',
+    () {
+      check(ax7203HwSetup('cap_ax'), 2500, 4);
+    },
+  );
 
-  test('capped KC705 pads never train the gate coarse step above reach', () {
-    check(kc705PhySetup('cap_kc', roundTripCapPs: 3500), 3500);
-  });
+  test(
+    'capped KC705 pads never train the gate coarse step below its coarse range',
+    () {
+      check(kc705PhySetup('cap_kc', capPads: true), 3500, 5);
+    },
+  );
 
   test('uncapped pads keep the wide spread', () {
     final t = artyHwSetup('cap_wide');

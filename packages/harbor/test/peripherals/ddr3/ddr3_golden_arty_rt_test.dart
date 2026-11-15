@@ -9,6 +9,12 @@ const _want = [
   [0, 30, 28, 0, 0, 0],
 ];
 
+/// Per lane: read DQ taps of bits 0 to 7, then write DQ taps of bits 0 to 8.
+const _bits = <List<int>>[
+  [24, 23, 26, 25, 22, 21, 21, 24, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+  [14, 12, 15, 15, 13, 11, 12, 28, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+];
+
 void main() {
   tearDown(() async => endAndReset());
 
@@ -18,6 +24,7 @@ void main() {
       artyRtSetup('gold_arty_rt'),
       seed: 1,
       want: _want,
+      bits: _bits,
       seam: const [96, 36, 6, 7, 7, 8],
       attempts: 1,
     ),

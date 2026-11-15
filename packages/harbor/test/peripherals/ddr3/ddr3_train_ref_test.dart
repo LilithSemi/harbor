@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:math';
 
 import 'package:harbor/src/peripherals/ddr3/ddr3_config.dart';
@@ -13,6 +14,20 @@ import 'package:test/test.dart';
 
 import 'ddr3_train_bench.dart';
 import 'ddr3_train_ref.dart';
+
+/// Index of each named hardware sub-state, read from the enum of the source
+/// of [Ddr3Train].
+Map<String, int> hardwareSubStates(List<String> names) {
+  final src = File(
+    'lib/src/peripherals/ddr3/ddr3_train.dart',
+  ).readAsStringSync();
+  final body = RegExp(r'enum _H \{([^}]*)\}').firstMatch(src)!.group(1)!;
+  final all = [
+    for (final n in body.split(','))
+      if (n.trim().isNotEmpty) n.trim(),
+  ];
+  return {for (final n in names) n: all.indexOf(n)};
+}
 
 /// A standalone [Ddr3Train] with its inputs undriven.
 Ddr3Train buildTrain(
@@ -290,7 +305,7 @@ void main() {
         }
 
         final rng = Random(11);
-        final hSub = {'evalA': 8, 'evalB': 9};
+        final hSub = hardwareSubStates(['evalA', 'evalB']);
         var checked = 0;
         for (final step in m.steps) {
           final n = switch (step) {

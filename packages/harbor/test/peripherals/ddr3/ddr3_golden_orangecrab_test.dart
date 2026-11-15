@@ -10,6 +10,12 @@ const _want = [
   [0, 9, 22, 0, 0, 0],
 ];
 
+/// Per lane: read DQ taps of bits 0 to 7, then write DQ taps of bits 0 to 8.
+const _bits = <List<int>>[
+  [30, 26, 36, 32, 24, 20, 22, 28, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+  [38, 32, 42, 44, 36, 30, 34, 28, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+];
+
 void main() {
   tearDown(() async => endAndReset());
 
@@ -19,6 +25,7 @@ void main() {
       orangeCrabPhySetup('gold_orangecrab'),
       seed: 1,
       want: _want,
+      bits: _bits,
       seam: const [32, 76, 6, 1, 1, 8],
       attempts: 1,
     ),

@@ -16,8 +16,7 @@ Ddr3CoreSetup artyHwSetup(String name) => Ddr3CoreSetup(
   name,
   config: const HarborDdrConfig.artyS7(),
   perBitRead: true,
-  padRoundTripCapPs: 2000,
-  gateTaps: 32,
+  capPads: true,
   pads: const Ddr3PadParams(),
   train: const Ddr3TrainConfig(),
   xilinx: const Ddr3PhyXilinxConfig(
@@ -34,8 +33,7 @@ Ddr3CoreSetup artyRtSetup(String name) => Ddr3CoreSetup(
   name,
   config: const HarborDdrConfig.artyS7(),
   perBitRead: true,
-  padRoundTripCapPs: 2000,
-  gateTaps: 32,
+  capPads: true,
   pads: const Ddr3PadParams(),
   train: const Ddr3TrainConfig(runtimeTrainable: true),
   xilinx: const Ddr3PhyXilinxConfig(
@@ -50,8 +48,7 @@ Ddr3CoreSetup ax7203HwSetup(String name) => Ddr3CoreSetup(
   name,
   config: const HarborDdrConfig.ax7203(),
   perBitRead: true,
-  padRoundTripCapPs: 2500,
-  gateTaps: 32,
+  capPads: true,
   pads: const Ddr3PadParams(),
   train: const Ddr3TrainConfig(),
   xilinx: const Ddr3PhyXilinxConfig(
@@ -68,7 +65,7 @@ List<List<int>> laneResults(Ddr3CoreRun r) {
   final c = r.t.dfi;
   final wlat = r.s.dut.output('cal_lane_wlat').value;
   final code = r.s.dut.output('cal_lane_code').value;
-  final fw = code.width ~/ (r.t.geo.ranks * c.lanes);
+  final fw = code.width ~/ (c.ranks * c.lanes);
   return [
     for (var rank = 0; rank < r.t.geo.ranks; rank++)
       for (var l = 0; l < c.lanes; l++)
@@ -83,6 +80,20 @@ List<List<int>> laneResults(Ddr3CoreRun r) {
                 fw * (rank * c.lanes + l) + fw,
               )
               .toInt(),
+        ],
+  ];
+}
+
+/// Per bit delays of one run, rank first: the 8 read DQ taps then the 9
+/// write DQ taps of each lane.
+List<List<int>> bitResults(Ddr3CoreRun r) {
+  final d = benchDelays(r);
+  return [
+    for (var rank = 0; rank < r.t.geo.ranks; rank++)
+      for (var l = 0; l < r.t.dfi.lanes; l++)
+        [
+          for (var b = 0; b < 8; b++) d['r$rank l$l b$b readDq'] ?? 0,
+          for (var b = 0; b < 9; b++) d['r$rank l$l b$b writeDq'] ?? 0,
         ],
   ];
 }
@@ -114,12 +125,13 @@ const seamNames = [
 String goldenText(List<List<int>> v) =>
     '[\n${v.map((e) => '    $e,\n').join()}  ]';
 
-/// Trains [setup] on [seed] and checks the lane results and the seam values
-/// against [want] and [seam].
+/// Trains [setup] on [seed] and checks the lane results, the per bit delays
+/// and the seam values against [want], [bits] and [seam].
 Future<void> checkGolden(
   Ddr3CoreSetup setup, {
   required int seed,
   required List<List<int>> want,
+  required List<List<int>> bits,
   required List<int> seam,
   required int attempts,
 }) async {
@@ -129,5 +141,9 @@ Future<void> checkGolden(
   expect(r.high('cal_done'), isTrue);
   expect(seamValues(r), seam, reason: seamNames.join(' '));
   expect(r.out('cal_attempts'), attempts);
+  final lanes = r.t.geo.ranks * r.t.dfi.lanes;
+  expect(r.out('cal_lane_done'), (1 << lanes) - 1, reason: 'cal_lane_done');
+  expect(r.out('cal_lane_pass'), (1 << lanes) - 1, reason: 'cal_lane_pass');
   expect(laneResults(r), want, reason: 'wrDqs gate rdDqs wrDq wlat code');
+  expect(bitResults(r), bits, reason: 'readDq x8 then writeDq x9');
 }

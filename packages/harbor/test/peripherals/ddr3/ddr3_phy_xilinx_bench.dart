@@ -37,7 +37,11 @@ class Ddr3XilinxPadModel extends Ddr3PadModel {
     super.taps,
     int seed = 1,
     this.roundTripCapPs,
-  }) : super(seed: seed) {
+  }) : assert(
+         roundTripCapPs == null || roundTripCapPs >= tCkPs ~/ 4,
+         'the round trip cap is below a quarter tCK',
+       ),
+       super(seed: seed) {
     final rng = Random(seed * 131 + 17);
     final half = tCkPs ~/ 2;
     for (var r = 0; r < cfg.ranks; r++) {

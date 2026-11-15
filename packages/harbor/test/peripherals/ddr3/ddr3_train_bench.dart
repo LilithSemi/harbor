@@ -16,6 +16,19 @@ import 'ddr3_core_bench.dart';
 import 'ddr3_pad_model.dart';
 import 'ddr3_waist_driver.dart';
 
+/// [kc705Small] built for one rank.
+const kc705Small1 = HarborDdrConfig(
+  speedBin: Ddr3SpeedBin.s1600k,
+  type: HarborDdrType.ddr3,
+  size: 256 * 1024 * 1024,
+  dataWidth: 16,
+  frequency: 400000000,
+  ranks: 1,
+  rowWidth: 14,
+  density: DdrDensity.gb2,
+  deviceWidth: 8,
+);
+
 /// A 16-bit, two rank DDR3 module at 400 MHz, as a small KC705 SODIMM.
 const kc705Small = HarborDdrConfig(
   speedBin: Ddr3SpeedBin.s1600k,
@@ -164,15 +177,16 @@ const flyBy0Pads = Ddr3PadParams(
 Ddr3CoreSetup kc705PhySetup(
   String name, {
   int ranks = 2,
+  HarborDdrConfig config = kc705Small,
   Ddr3PadParams pads = const Ddr3PadParams(),
   Ddr3TrainConfig train = const Ddr3TrainConfig(),
   Ddr3PhyXilinxFault fault = Ddr3PhyXilinxFault.none,
   Set<Ddr3CalState> skip = const {},
-  int? roundTripCapPs,
+  bool capPads = false,
 }) => Ddr3CoreSetup(
   name,
-  padRoundTripCapPs: roundTripCapPs,
-  config: kc705Small,
+  capPads: capPads,
+  config: config,
   trainSkip: skip,
   mirror: true,
   train: train,
@@ -184,7 +198,11 @@ Ddr3CoreSetup kc705PhySetup(
   rttNom: Ddr3Rtt.rzq4,
   rttWr: Ddr3RttWr.rzq2,
   pads: pads,
-  xilinx: const Ddr3PhyXilinxConfig(bank: Ddr3XilinxBank.hp, tCkPs: 2500),
+  xilinx: const Ddr3PhyXilinxConfig(
+    bank: Ddr3XilinxBank.hp,
+    tCkPs: 2500,
+    maxRoundTripPs: 3500,
+  ),
   phyFault: fault,
   geometry: Ddr3Geometry(
     colWidth: 10,

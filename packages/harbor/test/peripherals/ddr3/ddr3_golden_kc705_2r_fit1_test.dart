@@ -10,15 +10,22 @@ const _want = [
   [20, 44, 12, 28, 0, 0],
 ];
 
+/// Per lane: read DQ taps of bits 0 to 7, then write DQ taps of bits 0 to 8.
+const _bits = <List<int>>[
+  [0, 0, 0, 0, 12, 10, 11, 0, 9, 6, 7, 10, 5, 13, 11, 8, 9],
+  [0, 0, 1, 1, 0, 0, 0, 12, 20, 15, 18, 21, 19, 22, 24, 17, 20],
+];
+
 void main() {
   tearDown(() async => endAndReset());
 
   test(
-    'KC705 1 rank seed 1 gives the golden lane results',
+    'KC705 2 rank build with 1 rank fitted seed 1 gives the golden lane results',
     () => checkGolden(
-      kc705PhySetup('gold_kc705_1', ranks: 1, roundTripCapPs: 3500),
+      kc705PhySetup('gold_kc705_2r_fit1', ranks: 1, capPads: true),
       seed: 1,
       want: _want,
+      bits: _bits,
       seam: const [96, 36, 17, 7, 11, 8],
       attempts: 1,
     ),
