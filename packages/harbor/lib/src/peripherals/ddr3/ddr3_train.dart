@@ -537,17 +537,25 @@ class Ddr3Train extends Module {
     return prim > ref ? prim : ref;
   }
 
+  /// Operands the wait sequencer adds, one a cycle.
+  static const int waitOperands = 10;
+
+  /// Cycles from the rise of `start` until the wait registers are final:
+  /// the rise, one cycle per operand, and the last write.
+  static const int waitCycles = waitOperands + 2;
+
   /// Cycles of a run that times out on every primitive and waits a REF
   /// before each, for every attempt, with timings [preset].
   int watchdogBound(Ddr3Clocks? preset) {
     final c = dfi;
     final t = train;
+    // A read takes 2 more cycles for the read pipeline.
     final w = preset == null
         ? 2 * (t.respTimeout > t.dlyTimeout ? t.respTimeout : t.dlyTimeout) +
-              256
+              258
         : worstPrimitive(c, t, preset) +
               (preset.tRfc + c.ratio - 1) ~/ c.ratio +
-              8;
+              10;
     final l = c.lanes;
     final pbw = c.hasOdelay && c.perBitWrite;
     final wb = pbw ? 9 : 1;
@@ -568,6 +576,7 @@ class Ddr3Train extends Module {
     // The sequencer steps one target a cycle three times per tap.
     final steps = 8 * (wlTaps > t.taps ? wlTaps : t.taps) * l * wb * 3;
     return t.maxAttempts * ((base + c.ranks * rank) * w + c.ranks * steps) +
+        waitCycles +
         1024;
   }
 
@@ -600,6 +609,7 @@ class Ddr3Train extends Module {
            'Ddr3Train',
            '${dfi.tag}_${train.tag}_k${tCkPs}_d${drive.bits}'
                '_n${rttNom.bits}_o${odtWrite ? 1 : 0}'
+               '${timers.fixed ? '_${Ddr3Timers.presetTag(timers.preset)}' : '_ld'}'
                '${skip.isEmpty ? '' : '_s${skip.map((s) => s.index).join('_')}'}'
                '${window == null ? '' : '_wa${window.addressWidth}_wd${window.dataWidth}'}',
          ),
@@ -645,8 +655,13 @@ class Ddr3Train extends Module {
         );
       }
       final rl = (preset.cl + dfi.tphyRdlat + dfi.ratio - 1) ~/ dfi.ratio + 4;
-      if (train.respTimeout < rl) {
-        throw ArgumentError.value(train.respTimeout, 'respTimeout', 'below RL');
+      // The read pipeline adds 2 cycles to the data.
+      if (train.respTimeout < rl + 2) {
+        throw ArgumentError.value(
+          train.respTimeout,
+          'respTimeout',
+          'below RL + 2',
+        );
       }
     }
     if (dfi.writeLeveling &&
@@ -704,32 +719,50 @@ class Ddr3Train extends Module {
     Const k0(int v, int w) => Const(v, width: w);
     final top = (1 << dlw) - 1;
 
-    // Whole controller cycles for a tCK count, at least 1, less 1.
-    Logic wait(Logic ck) {
-      final w = ck.zeroExtend(cw);
-      final cycles = (w + k0(ratio - 1, cw)) >>> shift;
-      return mux<Logic>(cycles.eq(0), k0(0, cw), cycles - k0(1, cw));
-    }
-
-    final waitMod = wait(tMod).named('wait_mod');
-    final waitRcd = wait(tRcd).named('wait_rcd');
-    final waitRp = wait(tRp).named('wait_rp');
-    final waitRas = wait(tRas).named('wait_ras');
-    final waitRfc = wait(tRfc).named('wait_rfc');
-    final waitDqsEn = wait(tWldqsen).named('wait_wldqsen');
-    // tWLMRD from the MRS, with tphyWrlat and one cycle of margin.
-    final waitStrobe =
-        (wait(tWlmrd.zeroExtend(cw) + k0(c.tphyWrlat, cw)) + k0(1, cw)).named(
-          'wait_strobe',
-        );
-    // ODTLoff (CWL - 2) plus tAOF max (under one tCK) after ODT falls.
-    final waitOdtOff = wait(
-      cwl.zeroExtend(cw) - k0(1, cw),
-    ).named('wait_odt_off');
-    final wrRecover = cwl.zeroExtend(cw) + tWr.zeroExtend(cw) + k0(4, cw);
-    final waitWrPre = wait(
-      ddr3Max(wrRecover, tRas.zeroExtend(cw)),
-    ).named('wait_wr_pre');
+    // Wait counts in whole controller cycles, less 1. A small sequencer
+    // fills them with one adder, see the block before the engine.
+    final ww = Ddr3TimerField.tRfc.width;
+    final fixedWait = timers.fixed;
+    int waitOf(int ck) => ck == 0 ? 0 : ((ck + ratio - 1) >> shift) - 1;
+    final pre = timers.preset;
+    Logic waitReg(String n, int fixedValue) =>
+        fixedWait ? k0(fixedValue, ww) : Logic(name: '${n}_q', width: ww);
+    final waitModQ = waitReg('wait_mod', waitOf(pre.tMod));
+    final waitRcdQ = waitReg('wait_rcd', waitOf(pre.tRcd));
+    final waitRpQ = waitReg('wait_rp', waitOf(pre.tRp));
+    final waitRasQ = waitReg('wait_ras', waitOf(pre.tRas));
+    final waitRfcQ = waitReg('wait_rfc', waitOf(pre.tRfc));
+    final waitDqsEnQ = waitReg('wait_wldqsen', waitOf(pre.tWldqsen));
+    final waitStrobeQ = waitReg(
+      'wait_strobe',
+      waitOf(pre.tWlmrd + c.tphyWrlat) + 1,
+    );
+    final waitOdtOffQ = waitReg('wait_odt_off', waitOf(pre.cwl - 1));
+    final waitWrPreQ = waitReg(
+      'wait_wr_pre',
+      waitOf(
+        pre.cwl + pre.tWr + 4 > pre.tRas ? pre.cwl + pre.tWr + 4 : pre.tRas,
+      ),
+    );
+    final waitMod = waitModQ.zeroExtend(cw);
+    final waitRcd = waitRcdQ.zeroExtend(cw);
+    final waitRp = waitRpQ.zeroExtend(cw);
+    final waitRas = waitRasQ.zeroExtend(cw);
+    final waitRfc = waitRfcQ.zeroExtend(cw);
+    final waitDqsEn = waitDqsEnQ.zeroExtend(cw);
+    final waitStrobe = waitStrobeQ.zeroExtend(cw);
+    final waitOdtOff = waitOdtOffQ.zeroExtend(cw);
+    final waitWrPre = waitWrPreQ.zeroExtend(cw);
+    final waitSum = Logic(name: 'wait_sum', width: cw);
+    final waitIdx = Logic(name: 'wait_idx', width: 4);
+    final waitBusy = Logic(name: 'wait_busy');
+    final waitOk = Logic(name: 'wait_ok');
+    final startQ = Logic(name: 'wait_start_q');
+    final waitRise = (start & ~startQ).named('wait_rise');
+    // High when every wait register holds its value.
+    final waitsReady = fixedWait
+        ? Const(1)
+        : (waitOk & ~waitRise).named('waits_ready');
 
     // Ranks that training may touch.
     final twoRanks = ranks == 1 ? Const(0) : geoRanks.gt(1).named('two_ranks');
@@ -846,9 +879,8 @@ class Ddr3Train extends Module {
     final updGo =
         (updWant & ~(owed & updServed) & ~refresh.refForce.or() & ~relReq)
             .named('phyupd_go');
-    final accept = (idleNow & ~owed & ~updWant & ~relReq & inValid).named(
-      'accept',
-    );
+    final accept = (idleNow & ~owed & ~updWant & ~relReq & inValid & waitsReady)
+        .named('accept');
 
     Logic cmdIs(Logic code, Ddr3TrainCmd x) => code.eq(k0(x.index, cmdWidth));
     final mr1 = encodeMr1(drive: drive, rttNom: rttNom);
@@ -961,11 +993,20 @@ class Ddr3Train extends Module {
       rcsPh.add(mux<Logic>(rIn, eRank, k0(0, rw)));
     }
 
-    // Read data: pairs in order, compared with the pattern or MPR data.
+    // Read data: pairs in order, compared with the pattern or MPR data in
+    // three stages. Stage 0 registers the data. Stage 1 finds the burst
+    // position of each phase and the mismatch of this cycle. Stage 2 adds
+    // it to the totals.
     final rdOn = Logic(name: 'rd_collect');
     final rdPos = Logic(name: 'rd_pos', width: 3);
     final mism = Logic(name: 'rd_mismatch', width: dw);
     final gAnd = Logic(name: 'rd_gate_and', width: lanes);
+    final rdData0 = Logic(name: 'rd_data_q', width: rddata.width);
+    final rdValid0 = Logic(name: 'rd_valid_q', width: ratio);
+    final rdResp0 = Logic(name: 'rd_resp_q', width: lanes);
+    final rdMism1 = Logic(name: 'rd_mism_q', width: dw);
+    final rdGate1 = Logic(name: 'rd_gate_q', width: lanes);
+    final rdFin1 = Logic(name: 'rd_fin_q');
     final mprMode = cmdIs(eCmd, Ddr3TrainCmd.mprRead).named('mpr_mode');
     // A patRead with gate enable expects the even beats inverted, as a
     // patMask leaves them.
@@ -979,12 +1020,14 @@ class Ddr3Train extends Module {
           width: 2 * dw,
         ),
     ];
-    var pos = rdPos;
-    var mm = mism;
-    var ga = gAnd;
+    // Phase p holds the burst position rdPos plus the valid phases below it.
+    Logic below = Const(0, width: 4);
+    Logic mismNow = Const(0, width: dw);
+    Logic anyTake = Const(0);
     for (var p = 0; p < ratio; p++) {
-      final vp = (rdOn & rddataValid[p] & pos.lt(4)).named('rd_take$p');
-      final xp = rddata.getRange(p * 2 * dw, (p + 1) * 2 * dw);
+      final pos = (rdPos.zeroExtend(4) + below).named('rd_pos$p');
+      final take = (rdValid0[p] & pos.lt(4)).named('rd_take$p');
+      final xp = rdData0.getRange(p * 2 * dw, (p + 1) * 2 * dw);
       final expect = harborBitMux(
         mprMode,
         mprPair,
@@ -996,14 +1039,23 @@ class Ddr3Train extends Module {
             ),
       );
       final x = xp ^ expect;
-      mm = harborBitMux(vp, mm | x.getRange(0, dw) | x.getRange(dw), mm);
-      ga = mux<Logic>(vp, ga & rdlvlResp, ga);
-      pos = mux<Logic>(vp, pos + 1, pos);
+      mismNow = harborBitMux(
+        take,
+        mismNow | x.getRange(0, dw) | x.getRange(dw),
+        mismNow,
+      );
+      anyTake = anyTake | take;
+      below = below + rdValid0[p].zeroExtend(4);
     }
-    final rdPosN = pos.named('rd_pos_next');
-    final mismN = mm.named('rd_mismatch_next');
-    final gAndN = ga.named('rd_gate_and_next');
-    final rdAll = (rdOn & rdPosN.eq(4)).named('rd_all');
+    final rdSum = (rdPos.zeroExtend(4) + below).named('rd_pos_sum');
+    final rdPosN = mux<Logic>(
+      rdSum.gte(4),
+      k0(4, 3),
+      rdSum.getRange(0, 3),
+    ).named('rd_pos_next');
+    final mismN = (mism | rdMism1).named('rd_mismatch_next');
+    final gAndN = (gAnd & rdGate1).named('rd_gate_and_next');
+    final rdAll = rdFin1.named('rd_all');
 
     final zero = cnt.eq(0);
     Conditional dec() => cnt < cnt - 1;
@@ -1016,9 +1068,108 @@ class Ddr3Train extends Module {
       rdPos < 0,
       mism < 0,
       gAnd < k0((1 << lanes) - 1, lanes),
-      cnt < k0(train.respTimeout - 1, cw),
+      cnt < k0(train.respTimeout + 1, cw),
     ];
     final drainCount = k0(train.respTimeout - 1, cw);
+
+    // Wait register sequencer. One adder makes a sum a cycle: ck - 1 for a
+    // tCK count ck, so a count of 0 gives all ones. The next cycle turns the
+    // sum into whole controller cycles less 1. A wait register is final
+    // after `waitCycles` cycles from the rise of start. The engine takes no
+    // command and no REF until then.
+    if (!fixedWait) {
+      final waitA = ddr3Pick([
+        for (final x in [
+          tMod,
+          tRcd,
+          tRp,
+          tRas,
+          tRfc,
+          tWldqsen,
+          tWlmrd,
+          cwl,
+          tWr,
+        ])
+          x.zeroExtend(cw),
+        waitSum,
+      ], waitIdx);
+      final waitB = ddr3Pick([
+        for (var i = 0; i < 6; i++) k0(0xffff, cw),
+        k0(c.tphyWrlat - 1 + ratio, cw),
+        k0(0xfffe, cw),
+        k0(3, cw),
+        cwl.zeroExtend(cw),
+      ], waitIdx);
+      final waitAdd = (waitA + waitB).named('wait_add');
+      final waitLast = waitIdx.eq(waitOperands).named('wait_last');
+      final waitQuot = waitSum >> shift;
+      // A sum of all ones is a count of 0, and the strobe count is 1 at least.
+      final waitCmpX = mux<Logic>(waitLast, waitQuot, waitSum);
+      final waitCmpY = mux<Logic>(waitLast, waitRas, k0(0xfffe, cw));
+      final waitBig = waitCmpX.gt(waitCmpY).named('wait_big');
+      final waitNorm = mux<Logic>(waitBig, k0(0, cw), waitQuot);
+      final waitStrobeV =
+          waitQuot | mux<Logic>(waitQuot.eq(0), k0(1, cw), k0(0, cw));
+      final waitWrPreV = mux<Logic>(waitBig, waitQuot, waitRas);
+      final relEnter = (idleNow & ~updGo & ~owed & relReq & waitsReady).named(
+        'wait_rel_enter',
+      );
+      final waitGo = (waitRise | relEnter).named('wait_go');
+      Conditional waitSet(Logic r, int idx, Logic v) =>
+          If(waitBusy & waitIdx.eq(idx), then: [r < v.getRange(0, ww)]);
+      Sequential(clk, [
+        If(
+          reset,
+          then: [
+            startQ < 0,
+            waitIdx < 0,
+            waitBusy < 0,
+            waitOk < 0,
+            waitSum < 0,
+            for (final r in [
+              waitModQ,
+              waitRcdQ,
+              waitRpQ,
+              waitRasQ,
+              waitRfcQ,
+              waitDqsEnQ,
+              waitStrobeQ,
+              waitOdtOffQ,
+              waitWrPreQ,
+            ])
+              r < 0,
+          ],
+          orElse: [
+            startQ < start,
+            If(
+              waitBusy,
+              then: [
+                waitSum < waitAdd,
+                waitIdx < waitIdx + 1,
+                If(waitLast, then: [waitBusy < 0, waitOk < 1]),
+              ],
+            ),
+            waitSet(waitModQ, 1, waitNorm),
+            waitSet(waitRcdQ, 2, waitNorm),
+            waitSet(waitRpQ, 3, waitNorm),
+            waitSet(waitRasQ, 4, waitNorm),
+            waitSet(waitRfcQ, 5, waitNorm),
+            waitSet(waitDqsEnQ, 6, waitNorm),
+            waitSet(waitStrobeQ, 7, waitStrobeV),
+            waitSet(waitOdtOffQ, 8, waitNorm),
+            waitSet(waitWrPreQ, waitOperands, waitWrPreV),
+            If(
+              waitGo,
+              then: [
+                waitBusy < 1,
+                waitIdx < 0,
+                If(waitRise, then: [waitOk < 0]),
+              ],
+            ),
+          ],
+        ),
+      ]);
+    }
 
     Sequential(clk, [
       If(
@@ -1059,6 +1210,12 @@ class Ddr3Train extends Module {
           rdPos < 0,
           mism < 0,
           gAnd < 0,
+          rdData0 < 0,
+          rdValid0 < 0,
+          rdResp0 < 0,
+          rdMism1 < 0,
+          rdGate1 < 0,
+          rdFin1 < 0,
         ],
         orElse: [
           ...nop(),
@@ -1068,6 +1225,12 @@ class Ddr3Train extends Module {
           If(~phyupdReq, then: [phyIgnore < 0]),
           wrY < yNext(wrY),
           rdY < yNext(rdY),
+          rdData0 < rddata,
+          rdValid0 < mux<Logic>(rdOn, rddataValid, k0(0, ratio)),
+          rdResp0 < rdlvlResp,
+          rdMism1 < mismNow,
+          rdGate1 < mux<Logic>(anyTake, rdResp0, k0((1 << lanes) - 1, lanes)),
+          rdFin1 < (anyTake & rdPosN.eq(4)),
           rdPos < rdPosN,
           mism < mismN,
           gAnd < gAndN,
@@ -1075,7 +1238,7 @@ class Ddr3Train extends Module {
             CaseItem(es(_E.idle), [
               If.block([
                 Iff(active & updGo, [updAckQ < 1, cnt < 0, eSt < es(_E.upd)]),
-                ElseIf(active & owed, [
+                ElseIf(active & owed & waitsReady, [
                   csQ < ~want,
                   rasQ < 0,
                   casQ < 0,
@@ -1086,7 +1249,7 @@ class Ddr3Train extends Module {
                   eSt < es(_E.ref),
                 ]),
                 // One more REF before the release.
-                ElseIf(active & relReq, [
+                ElseIf(active & relReq & waitsReady, [
                   csQ < ~rankEn,
                   rasQ < 0,
                   casQ < 0,

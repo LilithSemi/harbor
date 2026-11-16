@@ -96,6 +96,19 @@ void main() {
     );
   });
 
+  test('the response timeout covers RL and the 2 read pipeline cycles', () {
+    final dfi = build().dfi;
+    final cl = kc705Small.timings.clocks().cl;
+    final rl = (cl + dfi.tphyRdlat + dfi.ratio - 1) ~/ dfi.ratio + 4;
+    expect(
+      () => build(train: Ddr3TrainConfig(respTimeout: rl + 1)),
+      throwsA(
+        isA<ArgumentError>().having((e) => e.name, 'name', 'respTimeout'),
+      ),
+    );
+    build(train: Ddr3TrainConfig(respTimeout: rl + 2));
+  });
+
   test('write latency -1 needs the write data lead', () {
     // Leveling builds default to a lead of 1, with no command delay.
     final t = build();

@@ -62,6 +62,13 @@ enum Ddr3TimerField {
   int get maxValue =>
       this == tRefi ? 7800000 ~/ _tCkMin : _maxOf(_nck, _ck(_ps));
 
+  /// The smallest value a load takes. CL and CWL start at 5 (JESD79-3F
+  /// Table 68), and a CWL of 0 would break the training waits.
+  int get minValue => switch (this) {
+    cl || cwl => 5,
+    _ => 0,
+  };
+
   int get width => maxValue.bitLength;
 
   /// Port name, for example `t_rcd`.
@@ -219,6 +226,9 @@ class Ddr3Timers extends Module {
   ].reduce(_maxOf);
 
   final Ddr3Clocks preset;
+
+  /// Whether the values are constants: there is no load port.
+  final bool fixed;
   final Ddr3Geometry? geometry;
   final Ddr3Geometry? maxGeometry;
 
@@ -246,6 +256,7 @@ class Ddr3Timers extends Module {
     Logic? loadValue,
     super.name = 'ddr3_timers',
   }) : maxGeometry = maxGeometry ?? geometry,
+       fixed = load == null,
        super(
          definitionName: ddr3DefinitionName(
            'Ddr3Timers',
@@ -284,7 +295,7 @@ class Ddr3Timers extends Module {
     // Every register as (index, width, preset, lowest, highest).
     final entries = <(int, int, int, int, int)>[
       for (final f in Ddr3TimerField.values)
-        (f.index, f.width, f.of(preset), 0, f.maxValue),
+        (f.index, f.width, f.of(preset), f.minValue, f.maxValue),
       if (geo != null)
         for (final g in Ddr3GeomField.values)
           (

@@ -1,5 +1,6 @@
 import 'package:harbor/src/peripherals/ddr3/ddr3_config.dart';
 import 'package:harbor/src/peripherals/ddr3/ddr3_spd.dart';
+import 'package:harbor/src/peripherals/ddr3/ddr3_train.dart';
 import 'package:test/test.dart';
 
 import 'ddr3_core_bench.dart';
@@ -28,6 +29,7 @@ Ddr3CoreSetup _setup({
   bool fastInit = true,
   I2cSpdMode mode = I2cSpdMode.good,
   bool required = false,
+  Ddr3TrainConfig? train,
 }) {
   final img = image ?? mt8jtf12864hz;
   final info = Ddr3SpdInfo.decode(img);
@@ -38,6 +40,7 @@ Ddr3CoreSetup _setup({
     spdImage: img,
     spdMode: mode,
     spdRequired: required,
+    train: train,
     sclStuckHigh: stuckHigh,
     fastInit: fastInit,
     device: Ddr3DeviceGeometry(
@@ -73,6 +76,21 @@ void main() {
         if (c.rank == 1) c.op,
     ];
     expect(rank1, isEmpty);
+    expect(r.spdModel!.violations, isEmpty);
+  });
+
+  test('the trainer waits use the SPD timers', () async {
+    final r = await Ddr3CoreRun.start(
+      _setup(
+        // tRFC 384 ns, past the preset.
+        image: spdImage({24: 0x00, 25: 0x0C}),
+        train: const Ddr3TrainConfig(maxAttempts: 1),
+      ),
+      initLimit: 40000,
+    );
+    await r.drive([(0, _burst(0x0, seed: 0x1000)), (0, _burst(0x0))]);
+    await r.finish();
+    expect(r.errors, isEmpty);
     expect(r.spdModel!.violations, isEmpty);
   });
 

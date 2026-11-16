@@ -216,6 +216,17 @@ void main() {
     await b.end();
   });
 
+  for (final f in [Ddr3TimerField.cwl, Ddr3TimerField.cl]) {
+    test('a ${f.name} below 5 sets load_err', () async {
+      final b = _Bench();
+      await b.boot();
+      await b.write(f, 0);
+      expect(b.err, isTrue);
+      expect(b.get(f), f.of(_preset));
+      await b.end();
+    });
+  }
+
   test('an index past the last field sets load_err', () async {
     final b = _Bench();
     await b.boot();
