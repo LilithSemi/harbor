@@ -271,8 +271,10 @@ class Ddr3Ecp5PinBench implements Ddr3BenchView {
   }
 
   @override
-  int delay(int rank, int lane, int bit, Ddr3DlySel sel) =>
-      sel == Ddr3DlySel.readDq && bit < 8 ? _tap[lane * 8 + bit] : 0;
+  int delay(int rank, int lane, int bit, Ddr3DlySel sel) {
+    assert(rank == 0, 'the ECP5 bench has one rank');
+    return sel == Ddr3DlySel.readDq && bit < 8 ? _tap[lane * 8 + bit] : 0;
+  }
 
   void _onFall() {
     if (_n < 0 && !_v('sim_reset_n').isValid) return;

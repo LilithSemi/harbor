@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math';
 
 import 'package:harbor/src/peripherals/ddr3/ddr3_config.dart';
@@ -17,15 +18,23 @@ import 'ddr3_train_ref.dart';
 
 /// Index of each named hardware sub-state, read from the enum of the source
 /// of [Ddr3Train].
-Map<String, int> hardwareSubStates(List<String> names) {
-  final src = File(
-    'lib/src/peripherals/ddr3/ddr3_train.dart',
-  ).readAsStringSync();
-  final body = RegExp(r'enum _H \{([^}]*)\}').firstMatch(src)!.group(1)!;
+Future<Map<String, int>> hardwareSubStates(List<String> names) async {
+  final uri = await Isolate.resolvePackageUri(
+    Uri.parse('package:harbor/src/peripherals/ddr3/ddr3_train.dart'),
+  );
+  final file = File.fromUri(uri!);
+  final match = RegExp(
+    r'enum _H \{([^}]*)\}',
+  ).firstMatch(file.readAsStringSync());
+  if (match == null) throw StateError('no enum _H in ${file.path}');
   final all = [
-    for (final n in body.split(','))
+    for (final n in match.group(1)!.split(','))
       if (n.trim().isNotEmpty) n.trim(),
   ];
+  expect(all.length, lessThanOrEqualTo(16), reason: 'the field has 4 bits');
+  for (final n in names) {
+    expect(all, contains(n), reason: 'sub-state $n in ${file.path}');
+  }
   return {for (final n in names) n: all.indexOf(n)};
 }
 
@@ -305,7 +314,7 @@ void main() {
         }
 
         final rng = Random(11);
-        final hSub = hardwareSubStates(['evalA', 'evalB']);
+        final hSub = await hardwareSubStates(['evalA', 'evalB']);
         var checked = 0;
         for (final step in m.steps) {
           final n = switch (step) {

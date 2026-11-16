@@ -33,21 +33,21 @@ void main() {
   }
 
   test(
-    'capped Arty pads never train the gate coarse step below its coarse range',
+    'capped Arty pads train the gate coarse step inside its coarse range',
     () {
       check(artyHwSetup('cap_arty'), 2000, 4);
     },
   );
 
   test(
-    'capped AX7203 pads never train the gate coarse step below its coarse range',
+    'capped AX7203 pads train the gate coarse step inside its coarse range',
     () {
       check(ax7203HwSetup('cap_ax'), 2500, 4);
     },
   );
 
   test(
-    'capped KC705 pads never train the gate coarse step below its coarse range',
+    'capped KC705 pads train the gate coarse step inside its coarse range',
     () {
       check(kc705PhySetup('cap_kc', capPads: true), 3500, 5);
     },

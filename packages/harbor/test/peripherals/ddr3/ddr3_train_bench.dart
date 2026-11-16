@@ -183,34 +183,36 @@ Ddr3CoreSetup kc705PhySetup(
   Ddr3PhyXilinxFault fault = Ddr3PhyXilinxFault.none,
   Set<Ddr3CalState> skip = const {},
   bool capPads = false,
-}) => Ddr3CoreSetup(
-  name,
-  capPads: capPads,
-  config: config,
-  trainSkip: skip,
-  mirror: true,
-  train: train,
-  writeLeveling: true,
-  hasOdelay: true,
-  perBitRead: true,
-  perBitWrite: true,
-  gateTaps: 32,
-  rttNom: Ddr3Rtt.rzq4,
-  rttWr: Ddr3RttWr.rzq2,
-  pads: pads,
-  xilinx: const Ddr3PhyXilinxConfig(
-    bank: Ddr3XilinxBank.hp,
-    tCkPs: 2500,
-    maxRoundTripPs: 3500,
-  ),
-  phyFault: fault,
-  geometry: Ddr3Geometry(
-    colWidth: 10,
-    rowWidth: 14,
-    ranks: ranks,
-    sizeMb: 256 * ranks,
-  ),
-);
+}) {
+  assert(ranks <= config.ranks, 'ranks fitted exceed the ranks of config');
+  return Ddr3CoreSetup(
+    name,
+    capPads: capPads,
+    config: config,
+    trainSkip: skip,
+    mirror: true,
+    train: train,
+    writeLeveling: true,
+    hasOdelay: true,
+    perBitRead: true,
+    perBitWrite: true,
+    rttNom: Ddr3Rtt.rzq4,
+    rttWr: Ddr3RttWr.rzq2,
+    pads: pads,
+    xilinx: const Ddr3PhyXilinxConfig(
+      bank: Ddr3XilinxBank.hp,
+      tCkPs: 2500,
+      maxRoundTripPs: 3500,
+    ),
+    phyFault: fault,
+    geometry: Ddr3Geometry(
+      colWidth: 10,
+      rowWidth: 14,
+      ranks: ranks,
+      sizeMb: 256 * ranks,
+    ),
+  );
+}
 
 /// Starts [t] and waits for training to end.
 Future<Ddr3CoreRun> trainRun(

@@ -233,6 +233,11 @@ class Ddr3XilinxPinBench implements Ddr3BenchView {
   final Stopwatch benchTime = Stopwatch();
 
   int? _lastReadRank;
+
+  // With more than one rank the delay lines hold the taps of the rank of the
+  // last burst. These are the taps each rank had on its last burst, by
+  // (rank, lane, bit, sel).
+  final Map<(int, int, int, Ddr3DlySel), int> _snap = {};
   final Map<(int, int), int> _offset = {};
 
   int _n = -1;
@@ -321,6 +326,7 @@ class Ddr3XilinxPinBench implements Ddr3BenchView {
 
   @override
   int delay(int rank, int lane, int bit, Ddr3DlySel sel) {
+    if (cfg.ranks > 1) return _snap[(rank, lane, bit, sel)] ?? 0;
     final at = 8 * (_n + 1);
     return switch (sel) {
       Ddr3DlySel.readDq => _tapAt(_idq[lane * 8 + bit], at),
@@ -521,8 +527,14 @@ class Ddr3XilinxPinBench implements Ddr3BenchView {
         }
       }
       for (var b = 0; b < 8; b++) {
-        pads.pointPs[(r.rank, l, b)] = _tapAt(_idq[l * 8 + b], at) * phy.tapPs;
+        final tap = _tapAt(_idq[l * 8 + b], at);
+        pads.pointPs[(r.rank, l, b)] = tap * phy.tapPs;
+        _snap[(r.rank, l, b, Ddr3DlySel.readDq)] = tap;
       }
+      _snap[(r.rank, l, ddr3DlyBitDqs, Ddr3DlySel.readDqs)] = _tapAt(
+        _idqs[l],
+        at,
+      );
       // The device drives the lane on the pins from its preamble to its
       // postamble.
       for (var j = -2; j <= 8; j++) {
@@ -744,6 +756,14 @@ class Ddr3XilinxPinBench implements Ddr3BenchView {
           held(b - 1 + j, _tapAt(_odq[l * 8 + bit], b), dqOn, 'DQ');
         }
       }
+      _snap[(w.rank, l, ddr3DlyBitDqs, Ddr3DlySel.writeDqs)] = dqsTap;
+      for (var bit = 0; bit < 8; bit++) {
+        _snap[(w.rank, l, bit, Ddr3DlySel.writeDq)] = _tapAt(
+          _odq[l * 8 + bit],
+          b,
+        );
+      }
+      _snap[(w.rank, l, ddr3DlyBitDm, Ddr3DlySel.writeDq)] = _tapAt(_odm[l], b);
       pads.launchPs[(w.rank, l)] =
           (b - nominal) * (_tCk ~/ 2) + dqsTap * phy.tapPs;
       for (var bit = 0; bit < 8; bit++) {

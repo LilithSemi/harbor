@@ -84,7 +84,7 @@ List<List<int>> laneResults(Ddr3CoreRun r) {
   ];
 }
 
-/// Per bit delays of one run, rank first: the 8 read DQ taps then the 9
+/// The per-bit delays of one run, rank first: the 8 read DQ taps then the 9
 /// write DQ taps of each lane.
 List<List<int>> bitResults(Ddr3CoreRun r) {
   final d = benchDelays(r);
@@ -125,7 +125,7 @@ const seamNames = [
 String goldenText(List<List<int>> v) =>
     '[\n${v.map((e) => '    $e,\n').join()}  ]';
 
-/// Trains [setup] on [seed] and checks the lane results, the per bit delays
+/// Trains [setup] on [seed] and checks the lane results, the per-bit delays
 /// and the seam values against [want], [bits] and [seam].
 Future<void> checkGolden(
   Ddr3CoreSetup setup, {
@@ -145,5 +145,14 @@ Future<void> checkGolden(
   expect(r.out('cal_lane_done'), (1 << lanes) - 1, reason: 'cal_lane_done');
   expect(r.out('cal_lane_pass'), (1 << lanes) - 1, reason: 'cal_lane_pass');
   expect(laneResults(r), want, reason: 'wrDqs gate rdDqs wrDq wlat code');
-  expect(bitResults(r), bits, reason: 'readDq x8 then writeDq x9');
+  final got = bitResults(r);
+  final lanesPerRank = r.t.dfi.lanes;
+  if (r.t.geo.ranks > 1) {
+    expect(
+      got.sublist(0, lanesPerRank),
+      isNot(got.sublist(lanesPerRank, 2 * lanesPerRank)),
+      reason: 'rank 0 and rank 1 per-bit rows must differ',
+    );
+  }
+  expect(got, bits, reason: 'readDq x8 then writeDq x9');
 }

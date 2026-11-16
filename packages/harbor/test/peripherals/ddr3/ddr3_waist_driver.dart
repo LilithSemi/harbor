@@ -124,7 +124,8 @@ class Sim {
   void onFall(void Function() f) => _fall.add(f);
   void onRise(void Function() f) => _rise.add(f);
 
-  /// Drives input [port]. Call it from an edge callback.
+  /// Drives input [port]. Call it from an edge callback. Sim must be the only
+  /// inject writer of each port it sets.
   void set(String port, int value) {
     final l = dut.input(port).srcConnection!;
     final v = LogicValue.ofBigInt(
