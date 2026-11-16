@@ -234,9 +234,7 @@ void main() {
             sig['pick_dqs']!.put(dqs);
             sig['pick_wr']!.put(wr);
             sig['hw_col']!.put(col);
-            for (var l = 0; l < lanes; l++) {
-              sig['wl_cand$l']!.put(l == lane ? cand : 0);
-            }
+            sig['pick_cand']!.put(cand);
             final ms = math.middleSigned(lo, len, n, laneMax);
             expect(
               sig['run_middle_signed']!.value.toInt(),
@@ -314,7 +312,7 @@ void main() {
         }
 
         final rng = Random(11);
-        final hSub = await hardwareSubStates(['evalA', 'evalB']);
+        final hSub = await hardwareSubStates(['upd', 'evalA', 'evalB']);
         var checked = 0;
         for (final step in m.steps) {
           final n = switch (step) {
@@ -335,40 +333,91 @@ void main() {
             final found = rng.nextBool();
             final failBefore = rng.nextInt(2);
             for (final kind in hSub.keys) {
+              if (kind == 'upd' && step != Ddr3CalState.wrlvl) continue;
               await clk.nextNegedge;
-              set('hw_lane_q', lane);
-              set('hw_on', 1);
-              set('hw_sub', hSub[kind]!);
-              set('hw_step', step.index);
-              set('e_lo', lo);
-              set('e_len', len);
               for (var l = 0; l < lanes; l++) {
-                set('lane_max$l', l == lane ? laneMax : 0);
-                set('lane_min_c$l', l == lane ? minC : 0);
                 set('lane_fail_q$l', l == lane ? failBefore : 0);
-                set('wl_found$l', l == lane && found ? 1 : 0);
               }
-              await clk.nextNegedge;
-              int get(String name) => sig[name]!.value.toInt();
+              void put(String n, int v) => sig[n]!.put(v);
+              put('hw_lane_q', lane);
+              put('hw_on', 1);
+              put('hw_sub', hSub[kind]!);
+              put('hw_step', step.index);
+              put('e_lo', lo);
+              put('e_len', len);
+              put('pick_max', laneMax);
+              put('pick_min_c', minC);
+              put('lane_found', found ? 1 : 0);
+              // The lane RAM write data is a function of these inputs.
+              final wd = sig['lane_ram_wd']!.value;
+              final minOut = wd.getRange(0, math.cw2).toInt();
+              final maxOut = wd.getRange(math.cw2, math.cw2 + tw).toInt();
+              if (kind == 'upd') {
+                // Write leveling counters: zeros, ones, cand and found.
+                final zw = sig['lane_zeros']!.width;
+                final wc = tc.train.wlConfirm;
+                final zeros = rng.nextInt(wc + 2).clamp(0, (1 << zw) - 1);
+                final ones = rng.nextInt(wc + 2).clamp(0, (1 << zw) - 1);
+                final resp = rng.nextBool();
+                final cand = rng.nextInt(1 << tw);
+                put('lane_zeros', zeros);
+                put('lane_ones', ones);
+                put('pick_cand', cand);
+                put('lane_resp', resp ? 1 : 0);
+                put('hw_tap', laneMax % (1 << tw));
+                final w2 = sig['lane_ram_wd']!.value;
+                var at = math.cw2 + tw;
+                final foundOut = w2[at].toInt();
+                at += 1;
+                final candOut = w2.getRange(at, at + tw).toInt();
+                at += tw;
+                final onesOut = w2.getRange(at, at + zw).toInt();
+                at += zw;
+                final zerosOut = w2.getRange(at, at + zw).toInt();
+                final mask = (1 << zw) - 1;
+                var wz = zeros, wo = ones, wcand = cand, wf = found ? 1 : 0;
+                if (!found) {
+                  if (!resp) {
+                    if (zeros < wc) wz = zeros + 1;
+                    wo = 0;
+                  } else if (zeros >= wc) {
+                    if (ones == 0) wcand = laneMax % (1 << tw);
+                    wo = (ones + 1) & mask;
+                    if (((ones + 1) & mask) >= wc) wf = 1;
+                  }
+                }
+                expect(zerosOut, wz & mask, reason: 'zeros $zeros resp $resp');
+                expect(
+                  onesOut,
+                  wo,
+                  reason: 'ones $ones zeros $zeros resp $resp',
+                );
+                expect(candOut, wcand, reason: 'cand');
+                expect(foundOut, wf, reason: 'found $found');
+                checked++;
+                continue;
+              }
               if (kind == 'evalA') {
+                expect(
+                  maxOut,
+                  math.evalMax(len, laneMax),
+                  reason: '$step len $len max $laneMax',
+                );
+                await clk.nextPosedge;
+                await clk.nextNegedge;
                 final fail =
                     failBefore == 1 ||
                     (step == Ddr3CalState.wrlvl
                         ? !found
                         : math.evalFail(len, tc.train.minEye));
                 expect(
-                  get('lane_fail_q$lane'),
+                  sig['lane_fail_q$lane']!.value.toInt(),
                   fail ? 1 : 0,
                   reason: '$step len $len',
                 );
-                expect(
-                  get('lane_max$lane'),
-                  math.evalMax(len, laneMax),
-                  reason: '$step len $len max $laneMax',
-                );
               } else {
                 expect(
-                  get('lane_min_c$lane'),
+                  minOut,
                   math.evalMinC(lo, len, n, laneMax, minC),
                   reason: '$step lo $lo len $len n $n max $laneMax minC $minC',
                 );

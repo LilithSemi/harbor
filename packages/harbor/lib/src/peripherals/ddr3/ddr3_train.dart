@@ -1526,29 +1526,12 @@ class Ddr3Train extends Module {
     final col = Logic(name: 'hw_col', width: 2);
     final passAcc = Logic(name: 'hw_pass_acc', width: dw);
 
-    // Write leveling state per lane.
+    // Lane state: write leveling counters, the longest run and the lowest
+    // middle. It lives in a RAM, one entry a lane. laneFail stays in flops.
     final zw = _bits(train.wlConfirm + 1);
-    final zeros = [
-      for (var l = 0; l < lanes; l++) Logic(name: 'wl_zeros$l', width: zw),
-    ];
-    final onesN = [
-      for (var l = 0; l < lanes; l++) Logic(name: 'wl_ones$l', width: zw),
-    ];
-    final cand = [
-      for (var l = 0; l < lanes; l++) Logic(name: 'wl_cand$l', width: tw),
-    ];
-    final found = [for (var l = 0; l < lanes; l++) Logic(name: 'wl_found$l')];
-
-    // Lane state for eval.
     final cw2 = tw + 2;
     final laneFail = [
       for (var l = 0; l < lanes; l++) Logic(name: 'lane_fail_q$l'),
-    ];
-    final laneMax = [
-      for (var l = 0; l < lanes; l++) Logic(name: 'lane_max$l', width: tw),
-    ];
-    final minC = [
-      for (var l = 0; l < lanes; l++) Logic(name: 'lane_min_c$l', width: cw2),
     ];
 
     // Per rank and lane results.
@@ -1650,9 +1633,13 @@ class Ddr3Train extends Module {
     final lastTarget = (li.eq(k0(lanes - 1, lw)) & bi.eq(bplM1)).named(
       'hw_last_target',
     );
-    final idx = (li.zeroExtend(8) * k0(maxBpl, 8) + bi.zeroExtend(8))
-        .getRange(0, _bits(nt))
-        .named('hw_index');
+    // Dense target index, in step with li and bi. The next value addresses
+    // the RAM reads, so the read register holds the target of the cycle.
+    final idxW = _bits(nt);
+    final idx = Logic(name: 'hw_index', width: idxW);
+    final idxN = Logic(name: 'hw_index_next', width: idxW);
+    final liN = Logic(name: 'hw_lane_next', width: lw);
+    final biN = Logic(name: 'hw_bit_next', width: 4);
 
     // Window state of each target in a RAM: lo, len and the current run.
     final ramW = 3 * tw;
@@ -1665,11 +1652,43 @@ class Ddr3Train extends Module {
       wrEn: ramWe,
       wrAddr: idx,
       wrData: ramWd,
-      rdAddr: idx,
+      rdAddr: idxN,
     );
-    final eLo = ram.rdData.getRange(0, tw).named('e_lo');
-    final eLen = ram.rdData.getRange(tw, 2 * tw).named('e_len');
-    final eCur = ram.rdData.getRange(2 * tw, 3 * tw).named('e_cur');
+    final eReg = Logic(name: 'e_q', width: ramW);
+    final eLo = eReg.getRange(0, tw).named('e_lo');
+    final eLen = eReg.getRange(tw, 2 * tw).named('e_len');
+    final eCur = eReg.getRange(2 * tw, 3 * tw).named('e_cur');
+
+    // Lane state RAM: zeros, ones, cand, found, longest run, lowest middle.
+    final laneW = 2 * zw + tw + 1 + tw + cw2;
+    final laneAw = _bits(lanes);
+    Logic laneAddr(Logic l) => l.width == laneAw ? l : l.getRange(0, laneAw);
+    final laneWe = Logic(name: 'lane_ram_we');
+    final laneWd = Logic(name: 'lane_ram_wd', width: laneW);
+    final laneRam = Ddr3TrainRam(
+      clk,
+      width: laneW,
+      depth: lanes,
+      wrEn: laneWe,
+      wrAddr: laneAddr(li),
+      wrData: laneWd,
+      rdAddr: laneAddr(liN),
+      name: 'ddr3_lane_ram',
+    );
+    final laneE = Logic(name: 'lane_e_q', width: laneW);
+    var lo = 0;
+    Logic laneField(int w) {
+      final f = laneE.getRange(lo, lo + w);
+      lo += w;
+      return f;
+    }
+
+    final pickMinC = laneField(cw2).named('pick_min_c');
+    final pickMax = laneField(tw).named('pick_max');
+    final laneFound = laneField(1).named('lane_found');
+    final pickCand = laneField(tw).named('pick_cand');
+    final wlOnes = laneField(zw).named('lane_ones');
+    final wlZeros = laneField(zw).named('lane_zeros');
 
     // Pass of the current target in the last test.
     final laneSel = ddr3Decode(li, lanes);
@@ -1724,8 +1743,6 @@ class Ddr3Train extends Module {
 
     // Middle of the run. In deskew a run on tap 0 or the top tap takes its
     // middle from the open edge and the longest run of the lane.
-    final pickMax = ddr3Pick(laneMax, li).named('pick_max');
-    final pickMinC = ddr3Pick(minC, li).named('pick_min_c');
     final half = (eLen >>> 1).zeroExtend(cw2);
     final loS = eLo.zeroExtend(cw2);
     final endS = (eLo.zeroExtend(cw2) + eLen.zeroExtend(cw2)).named('run_end');
@@ -1755,7 +1772,7 @@ class Ddr3Train extends Module {
     ).getRange(0, dlw).named('pat_value');
     final finVal = byStep(
       (s) => switch (s) {
-        Ddr3CalState.wrlvl => sat(ddr3Pick(cand, li).zeroExtend(dlw + 2)),
+        Ddr3CalState.wrlvl => sat(pickCand.zeroExtend(dlw + 2)),
         Ddr3CalState.patInit => patVal,
         Ddr3CalState.wrInit => sat(
           pickDqs.zeroExtend(dlw + 2) + k0(quarter, dlw + 2),
@@ -1916,27 +1933,11 @@ class Ddr3Train extends Module {
     }
 
     List<Conditional> resetLanes() => [
-      for (var l = 0; l < lanes; l++) ...[
-        zeros[l] < 0,
-        onesN[l] < 0,
-        cand[l] < 0,
-        found[l] < 0,
-        laneFail[l] < 0,
-        laneMax[l] < 0,
-        minC[l] < k0((1 << (cw2 - 1)) - 1, cw2),
-      ],
+      for (var l = 0; l < lanes; l++) laneFail[l] < 0,
     ];
-    List<Conditional> sweep() => [
-      li < 0,
-      bi < 0,
-      k < 0,
-      sub < hs(_H.clear),
-      ...resetLanes(),
-    ];
+    List<Conditional> sweep() => [k < 0, sub < hs(_H.clear), ...resetLanes()];
     List<Conditional> enter(Ddr3CalState s) => [
       step < ss(s),
-      li < 0,
-      bi < 0,
       k < 0,
       if (s == Ddr3CalState.wlane) wlRetry < 0,
       col < (s == Ddr3CalState.dmCheck ? 3 : 0),
@@ -1960,8 +1961,6 @@ class Ddr3Train extends Module {
       step < ss(Ddr3CalState.base),
       sub < hs(_H.base),
       si < 0,
-      li < 0,
-      bi < 0,
     ];
     List<Conditional> finishHw(bool ok) => [
       sub < hs(_H.idle),
@@ -1999,15 +1998,140 @@ class Ddr3Train extends Module {
                 ],
         ),
     ]);
+    // The target counters move in their own block, see target_reset.
     List<Conditional> nextTarget(List<Conditional> onLast) => [
-      If.block([
-        Iff(lastTarget, [li < 0, bi < 0, ...onLast]),
-        ElseIf(bi.eq(bplM1), [bi < 0, li < li + 1]),
-        Else([bi < bi + 1]),
-      ]),
+      if (onLast.isNotEmpty) If(lastTarget, then: onLast),
     ];
     final engErr = eErr.or().named('eng_failed');
     final dlyCmd = cmdIs(eCmd, Ddr3TrainCmd.dly);
+
+    // Target counters. An event moves them: a reset to the first target,
+    // or a step to the next one, wrapping after the last.
+    final atts = attempts.lt(train.maxAttempts);
+    final goEv = (hwOn & hwWait & pdone & ~engErr).named('hw_go');
+    final startGo =
+        hwStart |
+        start &
+            ~hwOn &
+            isH(_H.idle) &
+            isS(Ddr3CalState.idle) &
+            Const(train.firmwareStart ? 0 : 1);
+    // Decide and the patInit test start with li and bi at 0, so they need no
+    // reset event.
+    final tgtReset = (startGo | (hwOn & hwWait & pdone & engErr & atts)).named(
+      'target_reset',
+    );
+    final tgtStep =
+        ((goEv &
+                    (isH(_H.base) |
+                        isH(_H.pre) |
+                        isH(_H.lat) |
+                        isH(_H.load) |
+                        isH(_H.fin))) |
+                (hwOn &
+                    (isH(_H.clear) |
+                        isH(_H.upd) |
+                        isH(_H.evalA) |
+                        isH(_H.evalB))))
+            .named('target_step');
+    final wrapNow = lastTarget;
+    final bitLast = bi.eq(bplM1);
+    liN <=
+        mux<Logic>(
+          tgtReset,
+          k0(0, lw),
+          mux<Logic>(
+            tgtStep,
+            mux<Logic>(wrapNow, k0(0, lw), mux<Logic>(bitLast, li + 1, li)),
+            li,
+          ),
+        );
+    biN <=
+        mux<Logic>(
+          tgtReset,
+          k0(0, 4),
+          mux<Logic>(
+            tgtStep,
+            mux<Logic>(wrapNow | bitLast, k0(0, 4), bi + 1),
+            bi,
+          ),
+        );
+    idxN <=
+        mux<Logic>(
+          tgtReset,
+          k0(0, idxW),
+          mux<Logic>(tgtStep, mux<Logic>(wrapNow, k0(0, idxW), idx + 1), idx),
+        );
+    Sequential(clk, [
+      If(
+        reset,
+        then: [li < 0, bi < 0, idx < 0, eReg < 0, laneE < 0],
+        orElse: [
+          li < liN,
+          bi < biN,
+          idx < idxN,
+          // A write to the entry that is read next shows in the register.
+          eReg <
+              (lanes == 1
+                  ? mux<Logic>(ramWe & idxN.eq(idx), ramWd, ram.rdData)
+                  : ram.rdData),
+          laneE <
+              mux<Logic>(
+                laneWe & laneAddr(li).eq(laneAddr(liN)),
+                laneWd,
+                laneRam.rdData,
+              ),
+        ],
+      ),
+    ]);
+
+    // Lane RAM write: init at clear, wrlvl counters at upd, the longest run
+    // at evalA and the lowest middle at evalB.
+    final wc = train.wlConfirm;
+    final respOn = respL;
+    final wlOpen = isS(Ddr3CalState.wrlvl) & ~laneFound;
+    final zerosU = mux<Logic>(
+      ~respOn,
+      mux<Logic>(wlZeros.lt(wc), wlZeros + 1, wlZeros),
+      wlZeros,
+    );
+    final onesU = mux<Logic>(
+      ~respOn,
+      k0(0, zw),
+      mux<Logic>(wlZeros.gte(wc), wlOnes + 1, wlOnes),
+    );
+    final candU = mux<Logic>(
+      respOn & wlZeros.gte(wc) & wlOnes.eq(0),
+      k.zeroExtend(tw),
+      pickCand,
+    );
+    final foundU = laneFound | respOn & wlZeros.gte(wc) & (wlOnes + 1).gte(wc);
+    final isUpd = isH(_H.upd) & wlOpen;
+    final isClr = isH(_H.clear);
+    final minInit = k0((1 << (cw2 - 1)) - 1, cw2);
+    laneWe <= hwOn & (isClr | isUpd | isH(_H.evalA) | isH(_H.evalB));
+    // Zeros first, so the reversed list puts minC at bit 0.
+    laneWd <=
+        [
+          mux<Logic>(isClr, k0(0, zw), mux<Logic>(isUpd, zerosU, wlZeros)),
+          mux<Logic>(isClr, k0(0, zw), mux<Logic>(isUpd, onesU, wlOnes)),
+          mux<Logic>(isClr, k0(0, tw), mux<Logic>(isUpd, candU, pickCand)),
+          mux<Logic>(isClr, Const(0), mux<Logic>(isUpd, foundU, laneFound)),
+          mux<Logic>(
+            isClr,
+            k0(0, tw),
+            mux<Logic>(isH(_H.evalA) & eLen.gt(pickMax), eLen, pickMax),
+          ),
+          mux<Logic>(
+            isClr,
+            minInit,
+            mux<Logic>(
+              isH(_H.evalB) & sLt(middleS, pickMinC),
+              middleS,
+              pickMinC,
+            ),
+          ),
+        ].reversed.toList().rconcat();
 
     // Results of the lane at fin: the target that stands for the lane.
     final repBit = mux<Logic>(
@@ -2049,8 +2173,6 @@ class Ddr3Train extends Module {
           sub < hs(_H.idle),
           rank < 0,
           k < 0,
-          li < 0,
-          bi < 0,
           si < 0,
           hwWait < 0,
           hwOn < 0,
@@ -2109,8 +2231,6 @@ class Ddr3Train extends Module {
                   If(
                     lastTarget,
                     then: [
-                      li < 0,
-                      bi < 0,
                       If.block([
                         Iff(~lastSi, [si < si + 1]),
                         ElseIf(nextRank, [si < 0, rank < rank + 1]),
@@ -2186,35 +2306,6 @@ class Ddr3Train extends Module {
           If(
             hwOn & isH(_H.upd),
             then: [
-              for (var l = 0; l < lanes; l++)
-                If(
-                  isS(Ddr3CalState.wrlvl) & li.eq(k0(l, lw)) & ~found[l],
-                  then: [
-                    If(
-                      ~laneResp[l],
-                      then: [
-                        If(
-                          zeros[l].lt(train.wlConfirm),
-                          then: [zeros[l] < zeros[l] + 1],
-                        ),
-                        onesN[l] < 0,
-                      ],
-                      orElse: [
-                        If(
-                          zeros[l].gte(train.wlConfirm),
-                          then: [
-                            If(onesN[l].eq(0), then: [cand[l] < kx]),
-                            onesN[l] < onesN[l] + 1,
-                            If(
-                              (onesN[l] + 1).gte(train.wlConfirm),
-                              then: [found[l] < 1],
-                            ),
-                          ],
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
               ...nextTarget([
                 If(
                   k.eq(nM1),
@@ -2229,18 +2320,13 @@ class Ddr3Train extends Module {
             then: [
               for (var l = 0; l < lanes; l++)
                 If(
-                  li.eq(k0(l, lw)),
-                  then: [
-                    If(
+                  li.eq(k0(l, lw)) &
                       mux<Logic>(
                         isS(Ddr3CalState.wrlvl),
-                        ~found[l],
+                        ~laneFound,
                         eLen.lt(train.minEye),
                       ),
-                      then: [laneFail[l] < 1],
-                    ),
-                    If(eLen.gt(laneMax[l]), then: [laneMax[l] < eLen]),
-                  ],
+                  then: [laneFail[l] < 1],
                 ),
               ...nextTarget([
                 sub <
@@ -2255,11 +2341,6 @@ class Ddr3Train extends Module {
           If(
             hwOn & isH(_H.evalB),
             then: [
-              for (var l = 0; l < lanes; l++)
-                If(
-                  li.eq(k0(l, lw)) & sLt(middleS, minC[l]),
-                  then: [minC[l] < middleS],
-                ),
               ...nextTarget([sub < hs(_H.decide)]),
             ],
           ),
@@ -2283,8 +2364,6 @@ class Ddr3Train extends Module {
                               ),
                         ],
                       ),
-                  li < 0,
-                  bi < 0,
                   sub < hs(_H.lat),
                 ]),
                 ElseIf(anyFail, [
@@ -2297,8 +2376,6 @@ class Ddr3Train extends Module {
                   ...failRun(stepCode, firstFail),
                 ]),
                 Else([
-                  li < 0,
-                  bi < 0,
                   If(
                     isS(Ddr3CalState.dmCheck),
                     then: [advance()],
