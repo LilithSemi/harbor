@@ -114,10 +114,10 @@ class FwTrain {
         gate: gate,
       ),
     );
-    final st = await w.read(Ddr3TrainReg.status);
-    expect(st >> 4 & 1, 0, reason: 'command rejected');
     for (var i = 0; ; i++) {
       final st = await w.read(Ddr3TrainReg.status);
+      // The reject bit stays up until the next CMD write.
+      if (i == 0) expect(st >> 4 & 1, 0, reason: 'command rejected');
       if (st & 1 == 0) {
         expect(st >> 8 & 0xF, 0, reason: 'command error');
         return;

@@ -23,7 +23,7 @@ class TrainMath {
   });
 
   /// Width of the signed window math.
-  int get cw2 => tw + 2;
+  int get cw2 => (tw > dlw ? tw : dlw) + 2;
 
   int get top => (1 << dlw) - 1;
 

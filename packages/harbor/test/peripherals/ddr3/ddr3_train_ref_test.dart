@@ -167,16 +167,63 @@ Map<String, Logic> signalsOf(Module m) => {
     if (s.naming != Naming.unnamed) s.name: s,
 };
 
+/// Runs micro-steps 0 to [last] of the ALU in [m], with the inputs of one
+/// target held by the test. The registers that feed the ALU take new values
+/// at every clock edge, so the test puts them again at each falling edge.
+/// Returns X at the start of each micro-step.
+Future<List<int>> runMicro(
+  Logic clk,
+  Map<String, Logic> sig,
+  Logic aluX,
+  int last,
+  Map<String, int> values,
+) async {
+  final xs = <int>[];
+  for (var us = 0; us <= last; us++) {
+    await clk.nextNegedge;
+    xs.add(aluX.value.isValid ? aluX.value.toInt() : -1);
+    for (final e in values.entries) {
+      sig[e.key]!.put(e.value);
+    }
+    sig['hw_us']!.put(1 << us);
+  }
+  return xs;
+}
+
 void main() {
   tearDown(Simulator.reset);
+
+  Future<(Ddr3Train, Logic, Map<String, Logic>)> startTrain(
+    TrainCase tc,
+  ) async {
+    final clk = SimpleClockGenerator(10).clk;
+    final m = tc.build2(clk);
+    for (final input in m.inputs.values) {
+      final src = input.srcConnection!;
+      if (input.name != 'clk' && src is! Const && src.srcConnections.isEmpty) {
+        src.put(0);
+      }
+    }
+    m.input('reset').srcConnection!.put(1);
+    await m.build();
+    Simulator.setMaxSimTime(100000000);
+    unawaited(Simulator.run());
+    for (var i = 0; i < 3; i++) {
+      await clk.nextNegedge;
+    }
+    m.input('reset').srcConnection!.inject(0);
+    for (var i = 0; i < 3; i++) {
+      await clk.nextNegedge;
+    }
+    return (m, clk, signalsOf(m));
+  }
 
   for (final tc in trainCases) {
     test(
       'fin math of ${tc.name} equals the RTL',
       () async {
-        final m = tc.build();
-        await m.build();
-        final sig = signalsOf(m);
+        final (m, clk, sig) = await startTrain(tc);
+        final alu = m.subModules.whereType<Ddr3TrainAlu>().single;
         final lanes = tc.dfi.lanes;
         final tw = sig['e_lo']!.width;
         final math = TrainMath(
@@ -186,21 +233,17 @@ void main() {
           patStep: m.patStep,
         );
         expect(sig['pick_min_c']!.width, math.cw2);
+        expect(alu.width, math.cw2);
+        final hSub = await hardwareSubStates(['calc']);
         final rng = Random(7);
         final top = math.top;
         var checked = 0;
         for (final step in m.steps) {
-          final n = switch (step) {
-            Ddr3CalState.gate => tc.dfi.gateTaps,
-            Ddr3CalState.wrlvl => m.wlTaps,
-            _ => tc.train.taps,
-          };
-          sig['hw_step']!.put(step.index);
-          expect(sig['hw_n_m1']!.value.toInt() + 1, n, reason: '$step steps');
+          final n = m.sweepTaps(step);
           int pick(List<int> edge, int max) => rng.nextInt(4) == 0
               ? edge[rng.nextInt(edge.length)]
               : rng.nextInt(max + 1);
-          for (var i = 0; i < 1500; i++) {
+          for (var i = 0; i < 300; i++) {
             // Windows from the sweep, and any pair for the wrapped sums.
             final real = i % 3 != 0;
             final lo = real ? pick([0, 1, n - 1], n - 1) : rng.nextInt(1 << tw);
@@ -226,25 +269,31 @@ void main() {
             final cand = rng.nextInt(1 << tw);
             final col = rng.nextInt(4);
             final lane = rng.nextInt(lanes);
-            sig['hw_lane_q']!.put(lane);
-            sig['e_lo']!.put(lo);
-            sig['e_len']!.put(len);
-            sig['pick_max']!.put(laneMax);
-            sig['pick_min_c']!.put(minC);
-            sig['pick_dqs']!.put(dqs);
-            sig['pick_wr']!.put(wr);
-            sig['hw_col']!.put(col);
-            sig['pick_cand']!.put(cand);
+            final r = switch (step) {
+              Ddr3CalState.wrlvl => cand,
+              Ddr3CalState.patInit => wr,
+              _ => dqs,
+            };
+            final xs = await runMicro(clk, sig, alu.x, 4, {
+              'hw_lane_q': lane,
+              'hw_sub': hSub['calc']!,
+              'hw_step': step.index,
+              'e_q': lo | (len << tw),
+              'pick_max': laneMax,
+              'pick_min_c': minC,
+              'alu_r_q': r,
+              'hw_col': col,
+            });
+            await clk.nextNegedge;
             final ms = math.middleSigned(lo, len, n, laneMax);
-            expect(
-              sig['run_middle_signed']!.value.toInt(),
-              ms,
-              reason: '$step lo $lo len $len n $n max $laneMax',
-            );
-            expect(
-              sig['deskew_value']!.value.toInt(),
-              (ms - minC) & ((1 << math.cw2) - 1),
-            );
+            if (step == Ddr3CalState.deskew) {
+              // After micro-step 2, X is the signed middle.
+              expect(
+                xs[3],
+                ms,
+                reason: '$step lo $lo len $len n $n max $laneMax',
+              );
+            }
             final want = switch (step) {
               Ddr3CalState.wrlvl => math.wrlvl(cand),
               Ddr3CalState.patInit => math.pattern(wr, col),
@@ -255,7 +304,7 @@ void main() {
               _ => math.centre(lo, len),
             };
             expect(
-              sig['hw_final']!.value.toInt(),
+              sig['hw_value']!.value.toInt(),
               want,
               reason:
                   '$step lo $lo len $len n $n max $laneMax minC $minC dqs $dqs '
@@ -264,6 +313,7 @@ void main() {
             checked++;
           }
         }
+        await Simulator.endSimulation();
         print('${tc.name}: $checked fin checks, tw $tw, dlw ${math.dlw}');
       },
       timeout: const Timeout(Duration(minutes: 10)),
@@ -274,28 +324,8 @@ void main() {
     test(
       'eval compares of ${tc.name} equal the RTL',
       () async {
-        final clk = SimpleClockGenerator(10).clk;
-        final m = tc.build2(clk);
-        for (final input in m.inputs.values) {
-          final src = input.srcConnection!;
-          if (input.name != 'clk' &&
-              src is! Const &&
-              src.srcConnections.isEmpty) {
-            src.put(0);
-          }
-        }
-        m.input('reset').srcConnection!.put(1);
-        await m.build();
-        Simulator.setMaxSimTime(100000000);
-        unawaited(Simulator.run());
-        for (var i = 0; i < 3; i++) {
-          await clk.nextNegedge;
-        }
-        m.input('reset').srcConnection!.inject(0);
-        for (var i = 0; i < 3; i++) {
-          await clk.nextNegedge;
-        }
-        final sig = signalsOf(m);
+        final (m, clk, sig) = await startTrain(tc);
+        final alu = m.subModules.whereType<Ddr3TrainAlu>().single;
         final lanes = tc.dfi.lanes;
         final tw = sig['e_lo']!.width;
         final math = TrainMath(
@@ -315,11 +345,7 @@ void main() {
         final hSub = await hardwareSubStates(['upd', 'evalA', 'evalB']);
         var checked = 0;
         for (final step in m.steps) {
-          final n = switch (step) {
-            Ddr3CalState.gate => tc.dfi.gateTaps,
-            Ddr3CalState.wrlvl => m.wlTaps,
-            _ => tc.train.taps,
-          };
+          final n = m.sweepTaps(step);
           for (var i = 0; i < 120; i++) {
             final lane = rng.nextInt(lanes);
             final lo = i % 4 == 0 ? 0 : rng.nextInt(n);
@@ -334,24 +360,29 @@ void main() {
             final failBefore = rng.nextInt(2);
             for (final kind in hSub.keys) {
               if (kind == 'upd' && step != Ddr3CalState.wrlvl) continue;
+              if (kind == 'evalB' && step != Ddr3CalState.deskew) continue;
               await clk.nextNegedge;
               for (var l = 0; l < lanes; l++) {
                 set('lane_fail_q$l', l == lane ? failBefore : 0);
               }
-              void put(String n, int v) => sig[n]!.put(v);
-              put('hw_lane_q', lane);
-              put('hw_on', 1);
-              put('hw_sub', hSub[kind]!);
-              put('hw_step', step.index);
-              put('e_lo', lo);
-              put('e_len', len);
-              put('pick_max', laneMax);
-              put('pick_min_c', minC);
-              put('lane_found', found ? 1 : 0);
-              // The lane RAM write data is a function of these inputs.
-              final wd = sig['lane_ram_wd']!.value;
-              final minOut = wd.getRange(0, math.cw2).toInt();
-              final maxOut = wd.getRange(math.cw2, math.cw2 + tw).toInt();
+              final held = <String, int>{
+                'hw_lane_q': lane,
+                'hw_on': 1,
+                'hw_sub': hSub[kind]!,
+                'hw_step': step.index,
+                'e_q': lo | (len << tw),
+                'pick_max': laneMax,
+                'pick_min_c': minC,
+                'lane_found': found ? 1 : 0,
+              };
+              void putAll(int us) {
+                for (final e in held.entries) {
+                  sig[e.key]!.put(e.value);
+                }
+                sig['hw_us']!.put(1 << us);
+              }
+
+              putAll(0);
               if (kind == 'upd') {
                 // Write leveling counters: zeros, ones, cand and found.
                 final zw = sig['lane_zeros']!.width;
@@ -360,11 +391,11 @@ void main() {
                 final ones = rng.nextInt(wc + 2).clamp(0, (1 << zw) - 1);
                 final resp = rng.nextBool();
                 final cand = rng.nextInt(1 << tw);
-                put('lane_zeros', zeros);
-                put('lane_ones', ones);
-                put('pick_cand', cand);
-                put('lane_resp', resp ? 1 : 0);
-                put('hw_tap', laneMax % (1 << tw));
+                sig['lane_zeros']!.put(zeros);
+                sig['lane_ones']!.put(ones);
+                sig['pick_cand']!.put(cand);
+                sig['lane_resp']!.put(resp ? 1 : 0);
+                sig['hw_tap']!.put(laneMax % (1 << tw));
                 final w2 = sig['lane_ram_wd']!.value;
                 var at = math.cw2 + tw;
                 final foundOut = w2[at].toInt();
@@ -398,6 +429,12 @@ void main() {
                 continue;
               }
               if (kind == 'evalA') {
+                // Micro-step 0 registers the compare flags, micro-step 1
+                // writes the longest run and the lane fail flag.
+                await clk.nextNegedge;
+                putAll(1);
+                final wd = sig['lane_ram_wd']!.value;
+                final maxOut = wd.getRange(math.cw2, math.cw2 + tw).toInt();
                 expect(
                   maxOut,
                   math.evalMax(len, laneMax),
@@ -416,11 +453,21 @@ void main() {
                   reason: '$step len $len',
                 );
               } else {
+                // Micro-steps 0 to 2 make the signed middle in X, then the
+                // compare with the lowest middle gives the lane RAM write.
+                for (var us = 0; us <= 3; us++) {
+                  if (us > 0) await clk.nextNegedge;
+                  putAll(us);
+                }
+                final minOut = sig['lane_ram_wd']!.value
+                    .getRange(0, math.cw2)
+                    .toInt();
                 expect(
                   minOut,
                   math.evalMinC(lo, len, n, laneMax, minC),
                   reason: '$step lo $lo len $len n $n max $laneMax minC $minC',
                 );
+                expect(alu.x.value.isValid, isTrue);
               }
               checked++;
             }

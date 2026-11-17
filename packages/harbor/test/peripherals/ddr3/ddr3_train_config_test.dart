@@ -160,4 +160,28 @@ void main() {
     expect(t.quarterTaps(3000), 10);
     expect(const Ddr3TrainConfig(tapPs: 52).quarterTaps(2500), 12);
   });
+
+  test('the ALU rejects ports of the wrong width and an n past tw', () {
+    Ddr3TrainAlu alu({int minCWidth = 10, int n = 32}) => Ddr3TrainAlu(
+      Logic(),
+      Logic(),
+      us: Logic(width: 5),
+      cls: Logic(width: 3),
+      col: Logic(width: 2),
+      lo: Logic(width: 7),
+      len: Logic(width: 7),
+      laneMax: Logic(width: 7),
+      minC: Logic(width: minCWidth),
+      r: Logic(width: 10),
+      n: n,
+      tw: 7,
+      dlw: 8,
+      quarter: 8,
+      patStep: 3,
+    );
+    // tw 7 and dlw 8 give a width of 10.
+    expect(alu, returnsNormally);
+    expect(() => alu(minCWidth: 9), throwsArgumentError);
+    expect(() => alu(n: 128), throwsArgumentError);
+  });
 }

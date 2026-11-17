@@ -82,4 +82,37 @@ void main() {
     await r.finish();
     expect(r.errors, isEmpty);
   }, timeout: const Timeout(Duration(minutes: 20)));
+
+  test(
+    'a hardware run leaves the error of the last window command',
+    () async {
+      const fw = Ddr3TrainConfig(runtimeTrainable: true, firmwareStart: true);
+      final r = await Ddr3CoreRun.start(
+        hrSetup('hr_err', small: true, train: fw),
+        seed: 14,
+      );
+      final w = WinDriver(r.s);
+      Future<int> status() => w.read(Ddr3TrainReg.status);
+      r.dfiBench.dlyDeadLane = 1;
+      await w.write(
+        Ddr3TrainReg.cmd,
+        cmdWord(Ddr3TrainCmd.dly, lane: 1, sel: Ddr3DlySel.readDqs, bit: 9),
+      );
+      var st = await status();
+      while (st & 1 == 1) {
+        st = await status();
+      }
+      expect(st >> 8 & 0xF, Ddr3CalFail.dlyTimeout.index);
+
+      // The next hardware run ends with no error. The window error stays.
+      r.dfiBench.dlyDeadLane = null;
+      await w.write(Ddr3TrainReg.cmd, Ddr3TrainCmd.runHw.index);
+      await waitUntil(r.s, () => r.high('cal_done'), limit: 400000);
+      await r.s.cycles(80);
+      st = await status();
+      expect(st >> 2 & 1, 1, reason: 'cal_done');
+      expect(st >> 8 & 0xF, Ddr3CalFail.dlyTimeout.index);
+    },
+    timeout: const Timeout(Duration(minutes: 20)),
+  );
 }
