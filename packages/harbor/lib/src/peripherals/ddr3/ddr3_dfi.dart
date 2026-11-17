@@ -82,6 +82,11 @@ class Ddr3DfiConfig {
   final int rdWrGap;
   final int wrRdGap;
 
+  /// Most controller cycles from `dfi_dly_req` to `dfi_dly_ack`. 0 means
+  /// the PHY states no bound. [Ddr3Train] needs its `dlyTimeout` to be 8
+  /// cycles above this.
+  final int dlyAckMax;
+
   const Ddr3DfiConfig({
     this.ratio = 4,
     this.ranks = 1,
@@ -103,6 +108,7 @@ class Ddr3DfiConfig {
     this.rankGap = 6,
     this.rdWrGap = 0,
     this.wrRdGap = 0,
+    this.dlyAckMax = 0,
   });
 
   /// Seam for [c]. [wrdataLead] defaults to 1 with [writeLeveling], else 0.
@@ -125,6 +131,7 @@ class Ddr3DfiConfig {
     int rankGap = 6,
     int rdWrGap = 0,
     int wrRdGap = 0,
+    int dlyAckMax = 0,
   }) => Ddr3DfiConfig(
     ratio: ratio,
     ranks: c.ranks,
@@ -148,6 +155,7 @@ class Ddr3DfiConfig {
     rankGap: rankGap,
     rdWrGap: rdWrGap,
     wrRdGap: wrRdGap,
+    dlyAckMax: dlyAckMax,
   );
 
   /// Smallest write latency, CWL 5 with AL 0.
@@ -181,7 +189,7 @@ class Ddr3DfiConfig {
       '_d${dataWidth}_wl${writeLeveling ? 1 : 0}_od${hasOdelay ? 1 : 0}'
       '_pr${perBitRead ? 1 : 0}_pw${perBitWrite ? 1 : 0}_g$gateTaps'
       '_tw${tphyWrlat}_wd${wrdataLead}_tr${tphyRdlat}_dl${delayWidth}'
-      '_u${tUpdMax}_p${tPhyupdResp}_k${rankGap}_t${rdWrGap}_${wrRdGap}';
+      '_u${tUpdMax}_p${tPhyupdResp}_k${rankGap}_t${rdWrGap}_${wrRdGap}_a$dlyAckMax';
 
   void validate() {
     if (ratio != 4 && ratio != 8) {

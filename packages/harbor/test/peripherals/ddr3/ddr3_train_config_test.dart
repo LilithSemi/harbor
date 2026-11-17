@@ -1,11 +1,13 @@
 import 'package:harbor/src/bus/port/register_waist.dart';
 import 'package:harbor/src/peripherals/ddr3/ddr3_dfi.dart';
 import 'package:harbor/src/peripherals/ddr3/ddr3_jedec.dart';
+import 'package:harbor/src/peripherals/ddr3/ddr3_phy_xilinx.dart';
 import 'package:harbor/src/peripherals/ddr3/ddr3_timers.dart';
 import 'package:harbor/src/peripherals/ddr3/ddr3_train.dart';
 import 'package:rohd/rohd.dart';
 import 'package:test/test.dart';
 
+import 'ddr3_phy_xilinx_update.dart' show phyCases;
 import 'ddr3_train_bench.dart';
 
 Ddr3Train build({
@@ -15,6 +17,7 @@ Ddr3Train build({
   int tPhyupdResp = 256,
   int? wrdataLead,
   int delayWidth = 8,
+  int dlyAckMax = 0,
 }) {
   final cfg = kc705Small;
   final dfi = Ddr3DfiConfig.fromConfig(
@@ -25,6 +28,7 @@ Ddr3Train build({
     tPhyupdResp: tPhyupdResp,
     wrdataLead: wrdataLead,
     delayWidth: delayWidth,
+    dlyAckMax: dlyAckMax,
   );
   final clk = Logic();
   final reset = Logic();
@@ -107,6 +111,42 @@ void main() {
       ),
     );
     build(train: Ddr3TrainConfig(respTimeout: rl + 2));
+  });
+
+  test('the delay timeout is 8 cycles above the ack bound of the PHY', () {
+    build(dlyAckMax: 24, train: const Ddr3TrainConfig(dlyTimeout: 32));
+    expect(
+      () => build(dlyAckMax: 25, train: const Ddr3TrainConfig(dlyTimeout: 32)),
+      throwsA(isA<ArgumentError>().having((e) => e.name, 'name', 'dlyTimeout')),
+    );
+  });
+
+  test('the default delay timeout covers the Xilinx PHY boards', () {
+    for (final t in phyCases) {
+      final dfi = Ddr3PhyXilinx.dfiFor(t.cfg, t.p);
+      expect(dfi.dlyAckMax, Ddr3PhyXilinx.dlyAckMax(t.p, dfi.gateTaps));
+      expect(
+        const Ddr3TrainConfig().dlyTimeout,
+        greaterThanOrEqualTo(dfi.dlyAckMax + 8),
+        reason: t.name,
+      );
+    }
+  });
+
+  test('the watchdog bound holds the ack time of every delay request', () {
+    // A primitive may take 2 x max(respTimeout, dlyTimeout) and more, and
+    // the bound counts that for every primitive of a run. An ack inside
+    // dlyAckMax is inside dlyTimeout, so it is inside the bound.
+    for (final t in phyCases) {
+      final dfi = Ddr3PhyXilinx.dfiFor(t.cfg, t.p);
+      const train = Ddr3TrainConfig();
+      final clocks = t.cfg.timings.clocks();
+      expect(
+        Ddr3Train.worstPrimitive(dfi, train, clocks),
+        greaterThanOrEqualTo(2 * (dfi.dlyAckMax + 8)),
+        reason: t.name,
+      );
+    }
   });
 
   test('write latency -1 needs the write data lead', () {

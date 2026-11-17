@@ -72,7 +72,7 @@ class Ddr3TrainConfig {
     this.writeLatSearch = true,
     this.runtimeTrainable = false,
     this.firmwareStart = false,
-    this.dlyTimeout = 32,
+    this.dlyTimeout = 40,
     this.respTimeout = 48,
     this.allowShortLeveling = false,
     this.watchdogCycles,
@@ -871,6 +871,14 @@ class Ddr3Train extends Module {
        ) {
     dfi.validate();
     train.validate(dfi);
+    if (train.dlyTimeout < dfi.dlyAckMax + 8) {
+      throw ArgumentError.value(
+        train.dlyTimeout,
+        'dlyTimeout',
+        'below ${dfi.dlyAckMax + 8}: the PHY takes up to ${dfi.dlyAckMax} '
+            'cycles to ack a delay request',
+      );
+    }
     // Write latency -1 needs the write data lead (see [Ddr3DfiConfig]).
     // Only a test turns the check off, to show what fails without it.
     if (leadCheck &&

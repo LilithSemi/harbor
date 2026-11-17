@@ -259,6 +259,7 @@ class Ddr3CoreSetup {
           tUpdMax: c.tUpdMax,
           tPhyupdResp: c.tPhyupdResp,
           rankGap: c.rankGap,
+          dlyAckMax: c.dlyAckMax,
         );
 
   HarborMemoryWaistConfig get waist => HarborMemoryWaistConfig(
