@@ -27,7 +27,7 @@ void main() {
           writeBitPs: 70,
         ),
       ),
-      const Ddr3TrainConfig(),
+      const Ddr3TrainConfig(taps: 16),
       seed: 31,
       setupRun: (r) => r.pads!.setFlyBy(0, 0, 40),
     ),

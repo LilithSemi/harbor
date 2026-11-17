@@ -76,7 +76,11 @@ Future<void> check(HarborFabricKind kind) async {
 void main() {
   tearDown(Simulator.reset);
 
-  for (final kind in [HarborFabricKind.axi4, HarborFabricKind.wishbone]) {
+  for (final kind in [
+    HarborFabricKind.axi4,
+    HarborFabricKind.wishbone,
+    HarborFabricKind.tilelink,
+  ]) {
     test('the train window through the ${kind.name} port', () => check(kind));
   }
 }
