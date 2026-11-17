@@ -7,6 +7,7 @@ import 'dart:collection';
 
 import 'package:harbor/src/peripherals/ddr3/ddr3_dfi.dart';
 import 'package:harbor/src/peripherals/ddr3/ddr3_train.dart';
+import 'package:rohd/rohd.dart';
 import 'package:test/test.dart';
 
 import 'ddr3_core_bench.dart';
@@ -114,16 +115,35 @@ class FwTrain {
         gate: gate,
       ),
     );
-    for (var i = 0; ; i++) {
-      final st = await w.read(Ddr3TrainReg.status);
-      // The reject bit stays up until the next CMD write.
-      if (i == 0) expect(st >> 4 & 1, 0, reason: 'command rejected');
-      if (st & 1 == 0) {
-        expect(st >> 8 & 0xF, 0, reason: 'command error');
-        return;
-      }
-      if (i > 2000) throw StateError('command did not end');
+    // One status read for the reject bit. While it shows busy, the sim runs
+    // until the engine and the window are idle, then the status is read
+    // again. A refresh can start in between, so this repeats.
+    var st = await w.read(Ddr3TrainReg.status);
+    expect(st >> 4 & 1, 0, reason: 'command rejected');
+    for (var i = 0; st & 1 == 1; i++) {
+      if (i > 100) throw StateError('command did not end');
+      await waitUntil(r.s, () => !_busy(), limit: 200000);
+      st = await w.read(Ddr3TrainReg.status);
     }
+    expect(st >> 8 & 0xF, 0, reason: 'command error');
+  }
+
+  late final Logic _engBusy = _signal('eng_busy');
+  late final Logic _winPend = _signal('win_pending_q');
+
+  bool _busy() => _engBusy.value.toInt() == 1 || _winPend.value.toInt() == 1;
+
+  Logic _signal(String name) {
+    Ddr3Train? find(Module m) {
+      if (m is Ddr3Train) return m;
+      for (final sm in m.subModules) {
+        final t = find(sm);
+        if (t != null) return t;
+      }
+      return null;
+    }
+
+    return find(r.s.dut)!.internalSignals.firstWhere((x) => x.name == name);
   }
 
   Future<int> pass() async {
