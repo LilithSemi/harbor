@@ -1,11 +1,22 @@
 import 'package:harbor/src/peripherals/ddr3/ddr3_dfi.dart';
 import 'package:harbor/src/peripherals/ddr3/ddr3_train.dart';
+import 'package:rohd/rohd.dart';
 import 'package:test/test.dart';
 
 import 'ddr3_core_bench.dart';
+import 'ddr3_pad_model.dart';
 import 'ddr3_train_bench.dart';
 import 'ddr3_train_window_driver.dart';
 import 'ddr3_waist_driver.dart';
+
+Ddr3Train? _findTrain(Module m) {
+  if (m is Ddr3Train) return m;
+  for (final s in m.subModules) {
+    final t = _findTrain(s);
+    if (t != null) return t;
+  }
+  return null;
+}
 
 void main() {
   tearDown(() async => endAndReset());
@@ -112,6 +123,88 @@ void main() {
       st = await status();
       expect(st >> 2 & 1, 1, reason: 'cal_done');
       expect(st >> 8 & 0xF, Ddr3CalFail.dlyTimeout.index);
+    },
+    timeout: const Timeout(Duration(minutes: 20)),
+  );
+
+  test(
+    'the result words follow resultSel for every rank and lane',
+    () async {
+      // The hardware sequence starts at once. The driver starts after it,
+      // because it costs sim time on every cycle.
+      const rt = Ddr3TrainConfig(runtimeTrainable: true);
+      final r = await Ddr3CoreRun.start(
+        hpSetup(
+          'hp_win_res',
+          ranks: 2,
+          perBit: false,
+          train: rt,
+          pads: const Ddr3PadParams(
+            flyByLoPs: 0,
+            flyByHiPs: 150,
+            bitSkewPs: 100,
+            writeBitPs: 70,
+          ),
+        ),
+        seed: 31,
+        // Lane 0 levels one tCK late and needs a write latency retry, so the
+        // lanes hold different results.
+        setup: (r) => r.pads!.setFlyBy(0, 0, 40),
+      );
+      final t = _findTrain(r.s.dut)!;
+      final lanes = r.t.dfi.lanes;
+      final ranks = r.t.geo.ranks;
+      await waitUntil(
+        r.s,
+        () => r.high('cal_done') || r.high('cal_failed'),
+        limit: 600000,
+      );
+      expect(r.high('cal_done'), isTrue);
+      await r.s.cycles(40);
+      final w = WinDriver(r.s);
+
+      final fwBits = Ddr3Train.failWidth;
+      final tapsBits = t.tapsBits;
+      BigInt port(String n) => r.s.dut.output(n).value.toBigInt();
+      BigInt field(BigInt v, int at, int w) =>
+          v >> at & ((BigInt.one << w) - BigInt.one);
+      final code = port('cal_lane_code');
+      final done = port('cal_lane_done');
+      final pass = port('cal_lane_pass');
+      final lat = port('cal_lane_wlat');
+      final taps = port('cal_lane_taps');
+      // Selects in an order that moves both the rank and the lane bits on
+      // every step, each followed at once by the two result reads.
+      final order = [
+        for (var l = 0; l < lanes; l++)
+          for (var k = 0; k < ranks; k++) (ranks - 1 - k, lanes - 1 - l),
+      ];
+      for (final (rank, lane) in order) {
+        final i = rank * lanes + lane;
+        await w.write(Ddr3TrainReg.resultSel, rank << 8 | lane);
+        final res = await w.read(Ddr3TrainReg.result);
+        final tp = await w.read(Ddr3TrainReg.taps);
+        final want =
+            field(code, i * fwBits, fwBits).toInt() |
+            field(pass, i, 1).toInt() << 4 |
+            field(done, i, 1).toInt() << 5 |
+            field(lat, 2 * i, 2).toInt() << 6;
+        expect(res, want, reason: 'result of rank $rank lane $lane');
+        final wantTaps = field(taps, i * tapsBits, tapsBits);
+        final dlw = r.t.dfi.delayWidth;
+        final gw = t.gateWidth;
+        final rw = t.tapWidth;
+        final wl = field(wantTaps, 0, dlw).toInt();
+        final gate = field(wantTaps, dlw, gw).toInt();
+        final rd = field(wantTaps, dlw + gw, rw).toInt();
+        final wr = field(wantTaps, dlw + gw + rw, dlw).toInt();
+        expect(
+          tp,
+          wl | gate << 8 | rd << 16 | wr << 24,
+          reason: 'taps of rank $rank lane $lane',
+        );
+      }
+      expect(r.bench.violation, isNull, reason: '${r.bench.violation}');
     },
     timeout: const Timeout(Duration(minutes: 20)),
   );
