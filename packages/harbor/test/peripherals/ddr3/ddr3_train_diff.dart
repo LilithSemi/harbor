@@ -48,14 +48,14 @@ List<List<int>> fwLaneResults(Ddr3CoreRun r) {
   ];
 }
 
-/// Trains one board twice from the same pad model seed, once with the
-/// hardware sequence and once through the window, and compares the lane
-/// results and every delay the bench holds.
-Future<void> diffTrain(
+/// The lane results and bench delays of one training run.
+typedef DiffResult = ({List<List<int>> lanes, Map<String, int> delays});
+
+/// Trains one board with the hardware sequence and returns what it left.
+Future<DiffResult> diffHw(
   Ddr3CoreSetup Function(Ddr3TrainConfig train) setup,
   Ddr3TrainConfig train, {
   required int seed,
-  bool laneDelays = true,
   void Function(Ddr3CoreRun r)? setupRun,
 }) async {
   final hw = await trainRun(setup(train), seed: seed, setup: setupRun);
@@ -66,11 +66,23 @@ Future<void> diffTrain(
     reason:
         'hardware training done, failed ${hw.high('cal_failed')} code ${hw.out('cal_fail_code')} state ${hw.out('cal_state')} cycles ${hw.trainCycles}',
   );
-  final hwLanes = laneResults(hw);
-  final hwDelays = benchDelays(hw);
-  final hwBits = bitResults(hw);
+  final res = (lanes: laneResults(hw), delays: benchDelays(hw));
+  final bits = bitResults(hw);
   await endAndReset();
+  expect(bits, isNotEmpty);
+  expect(res.delays, isNotEmpty);
+  return res;
+}
 
+/// Trains one board through the window and compares it with [hw].
+Future<void> diffFw(
+  Ddr3CoreSetup Function(Ddr3TrainConfig train) setup,
+  Ddr3TrainConfig train,
+  DiffResult hw, {
+  required int seed,
+  bool laneDelays = true,
+  void Function(Ddr3CoreRun r)? setupRun,
+}) async {
   final fwTrain = fwTrainConfig(train);
   final fw = await Ddr3CoreRun.start(
     setup(fwTrain),
@@ -90,12 +102,31 @@ Future<void> diffTrain(
   // The ECP5 bench shows only the read DQ taps.
   if (laneDelays) {
     expect(
-      hwLanes,
+      hw.lanes,
       fwLaneResults(fw),
       reason: 'wrDqs gate rdDqs wrDq wlat code, hardware against window',
     );
   }
-  expect(benchDelays(fw), hwDelays);
-  expect(hwBits, isNotEmpty);
-  expect(hwDelays, isNotEmpty);
+  expect(benchDelays(fw), hw.delays);
+}
+
+/// Trains one board twice from the same pad model seed, once with the
+/// hardware sequence and once through the window, and compares the lane
+/// results and every delay the bench holds.
+Future<void> diffTrain(
+  Ddr3CoreSetup Function(Ddr3TrainConfig train) setup,
+  Ddr3TrainConfig train, {
+  required int seed,
+  bool laneDelays = true,
+  void Function(Ddr3CoreRun r)? setupRun,
+}) async {
+  final hw = await diffHw(setup, train, seed: seed, setupRun: setupRun);
+  await diffFw(
+    setup,
+    train,
+    hw,
+    seed: seed,
+    laneDelays: laneDelays,
+    setupRun: setupRun,
+  );
 }
