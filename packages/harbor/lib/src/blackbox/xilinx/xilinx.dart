@@ -2,6 +2,7 @@ import 'package:rohd/rohd.dart';
 import 'package:rohd_bridge/rohd_bridge.dart';
 
 import '../ram_sim_group.dart';
+import '../../clock/clock_buffer.dart';
 
 /// Xilinx 7-series MMCME2_ADV: Mixed-mode clock manager.
 class XilinxMmcme2Adv extends BridgeModule {
@@ -645,13 +646,50 @@ buildXilinxCorePll(
 }
 
 /// Xilinx 7-series BUFG: Global clock buffer.
-class XilinxBufg extends BridgeModule {
+class XilinxBufg extends BridgeModule implements HarborClockBuffer {
   XilinxBufg({super.name = 'bufg'}) : super('BUFG', isSystemVerilogLeaf: true) {
     createPort('I', PortDirection.input);
     addOutput('O');
     // Sim only: the buffer is a wire. Synthesis gets the ports only.
     output('O') <= input('I');
   }
+
+  @override
+  Logic get clockBufferInput => input('I');
+
+  @override
+  Logic get clockBufferOutput => output('O');
+}
+
+/// Xilinx 7-series BUFGCE: a global clock buffer with a clock enable. The
+/// output stops low while CE is low.
+///
+/// The simulation model takes CE only while I is low, as the real part
+/// does. A CE change at a rising edge of I thus starts or stops the output
+/// at the next rising edge, not at that one.
+class XilinxBufgce extends BridgeModule implements HarborClockBuffer {
+  XilinxBufgce({super.name = 'bufgce'})
+    : super('BUFGCE', isSystemVerilogLeaf: true) {
+    createPort('I', PortDirection.input);
+    createPort('CE', PortDirection.input);
+    addOutput('O');
+    // A latch open while I is low. Combinational logic cannot hold a value.
+    final ceHeld = Logic(name: 'ce_held');
+    void sample() {
+      final i = input('I').value;
+      if (i.isValid && !i.toBool()) ceHeld.put(input('CE').value);
+    }
+
+    input('I').changed.listen((_) => sample());
+    input('CE').changed.listen((_) => sample());
+    output('O') <= input('I') & ceHeld;
+  }
+
+  @override
+  Logic get clockBufferInput => input('I');
+
+  @override
+  Logic get clockBufferOutput => output('O');
 }
 
 /// Xilinx 7-series BUFGCTRL: a global clock buffer with a two input clock

@@ -2,6 +2,7 @@ import 'package:rohd/rohd.dart';
 import 'package:rohd_bridge/rohd_bridge.dart';
 
 import '../ram_sim_group.dart';
+import '../../clock/clock_buffer.dart';
 
 // sim-only x2 DDR gearbox models (DQ/DQS/command IOLOGIC). Grounded in
 // Lattice FPGA-TN-02035 ("ECP5 and ECP5-5G High-Speed I/O Interface") section
@@ -158,12 +159,18 @@ class Ecp5Ehxplll extends BridgeModule {
 }
 
 /// ECP5 DCCA: Dynamic clock control with clock mux.
-class Ecp5Dcca extends BridgeModule {
+class Ecp5Dcca extends BridgeModule implements HarborClockBuffer {
   Ecp5Dcca({super.name = 'dcca'}) : super('DCCA', isSystemVerilogLeaf: true) {
     createPort('CLKI', PortDirection.input);
     createPort('CE', PortDirection.input);
     addOutput('CLKO');
   }
+
+  @override
+  Logic get clockBufferInput => input('CLKI');
+
+  @override
+  Logic get clockBufferOutput => output('CLKO');
 }
 
 /// ECP5 BB: Bidirectional I/O buffer (maps to a TRELLIS_IO during

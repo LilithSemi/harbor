@@ -58,6 +58,7 @@ export 'src/memory/tlb.dart';
 
 // Clock
 export 'src/clock/cdc.dart';
+export 'src/clock/clock_buffer.dart';
 export 'src/clock/clock_domain.dart';
 export 'src/clock/clock_gate.dart';
 export 'src/clock/wishbone_cdc.dart';

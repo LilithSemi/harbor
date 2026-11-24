@@ -335,6 +335,11 @@ class HarborClockGenerator {
   /// SoC sets it, since a clock from a pad needs a BUFG there.
   Logic? bufferedInputClk;
 
+  /// The input of the global buffer that drives [bufferedInputClk]. A domain
+  /// that runs on [bufferedInputClk] takes it as its
+  /// [HarborClockDomain.bufferInput].
+  Logic? bufferedInputSource;
+
   final List<HarborClockDomain> _domains = [];
   final Map<Logic, Logic> _hardResets = {};
   final Map<Logic, ({Logic hold, Logic release})> _resetBranchSources = {};
@@ -462,6 +467,7 @@ class HarborClockGenerator {
       final domain = HarborClockDomain(
         config: config,
         clk: passClk,
+        bufferInput: bufferedInputClk == null ? null : bufferedInputSource,
         reset: _domainReset(passClk, inputReset, config.name),
       );
       _domains.add(domain);
@@ -484,6 +490,7 @@ class HarborClockGenerator {
       final domain = HarborClockDomain(
         config: config,
         clk: passClk,
+        bufferInput: bufferedInputClk == null ? null : bufferedInputSource,
         reset: _domainReset(passClk, inputReset, config.name),
       );
       _domains.add(domain);
