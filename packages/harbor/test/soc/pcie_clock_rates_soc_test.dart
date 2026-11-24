@@ -557,12 +557,10 @@ void main() {
         extraClocks: const {'p.pipe_clock.pclk': 250},
       );
       expect(py, contains("('p.pipe_clock.pclk', 250.00)"));
-      // The rates of the endpoint have no try and except, and the net must
-      // exist.
-      final extra = py.substring(py.indexOf('def require_net'));
-      expect(extra, contains('raise Exception'));
-      expect(extra, contains('require_net(net)'));
-      expect(extra, isNot(contains('except Exception as e')));
+      // Every net must exist, and no clause skips a failed addClock.
+      expect(py, contains('raise Exception'));
+      expect(py, contains('require_net(net)'));
+      expect(py, isNot(contains('except Exception as e')));
       expect(py, contains("('ddr_clk',"));
     });
   });

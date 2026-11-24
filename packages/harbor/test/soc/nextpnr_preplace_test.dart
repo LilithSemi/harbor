@@ -229,7 +229,7 @@ void main() {
         mk,
         contains(
           'PREPACK := \$(if \$(wildcard support/nextpnr/clocks.py),'
-          '--pre-pack support/nextpnr/clocks.py --timing-allow-fail,)',
+          '--pre-pack support/nextpnr/clocks.py,)',
         ),
       );
       expect(

@@ -75,7 +75,7 @@ void main() {
         r'--pre-pack support/nextpnr/pll_clocks.py,)',
       ),
     );
-    expect(mk, isNot(contains('--timing-allow-fail,')));
+    expect(mk, isNot(contains('timing-allow-fail')));
   });
 
   test('himbaechel flow gets the PLL clock in the XDC', () async {

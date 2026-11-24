@@ -931,17 +931,12 @@ class HarborFpgaTarget extends HarborDeviceTarget {
     return buf.toString();
   }
 
-  /// Generates the nextpnr-xilinx `--pre-pack` clock over-constraint
-  /// (`support/nextpnr/clocks.py`). nextpnr-xilinx does not propagate the XDC
-  /// `create_clock` through a PLLE2/MMCM or BUFG, so the named oscillator/core
-  /// aliases and DDR controller net reach the timing engine UNCONSTRAINED -
-  /// zero margin, setup-only, single-corner. addClock restores a timing budget:
-  /// the core and DDR are added ABOVE their real rates, while the source is
-  /// added at its actual rate. This drives timing-aware
-  /// placement/routing to prioritise these paths and surfaces true silicon
-  /// margin as an honest WNS. The core is over-constrained modestly (it already
-  /// runs well under its routing ceiling); the DDR controller carries the larger
-  /// margin because it is far more slack-critical per cycle.
+  /// Generates the nextpnr-xilinx `--pre-pack` clock script
+  /// (`support/nextpnr/clocks.py`). nextpnr-xilinx does not carry the XDC
+  /// `create_clock` through a PLLE2/MMCM or a BUFG, so the script gives the
+  /// source, core and DDR controller nets their real rates with `addClock`.
+  /// Each net in the script and in [extraClocks] must exist in the design,
+  /// or the build stops.
   String generateClockConstraintPy({
     required double coreClkMhz,
     required String coreClockNet,
@@ -950,52 +945,26 @@ class HarborFpgaTarget extends HarborDeviceTarget {
     required double ddrCtrlMhz,
     Map<String, double> extraClocks = const {},
   }) {
-    final coreTarget = (coreClkMhz * 1.4);
-    final ddrTarget = (ddrCtrlMhz * 1.25);
-    final buf = StringBuffer();
-    buf.writeln(
-      '# --pre-pack over-constraint for source and PLL/BUFG-derived clocks',
-    );
-    buf.writeln(
-      '# that nextpnr-xilinx leaves UNCONSTRAINED (create_clock does',
-    );
-    buf.writeln('# not cross the PLL). Targets are ABOVE the real rate for');
-    buf.writeln('# derate margin. Confirm each took: the report must read');
-    buf.writeln(
-      '# "Max frequency for clock \'NAME\': X MHz (... at <target>)".',
-    );
+    final buf = StringBuffer(_netCheckPy);
     buf.writeln('for net, mhz in [');
     buf.writeln(
       "    ('$sourceClockNet', ${sourceClkMhz.toStringAsFixed(2)}),"
-      '  # board oscillator, real ~${sourceClkMhz.toStringAsFixed(1)} MHz',
+      '  # board oscillator',
     );
     buf.writeln(
-      "    ('$coreClockNet', ${coreTarget.toStringAsFixed(2)}),"
-      '  # core, real ~${coreClkMhz.toStringAsFixed(1)} MHz',
+      "    ('$coreClockNet', ${coreClkMhz.toStringAsFixed(2)}),  # core",
     );
     buf.writeln(
-      "    ('ddr_clk', ${ddrTarget.toStringAsFixed(2)}),"
-      '  # DDR controller, real ~${ddrCtrlMhz.toStringAsFixed(1)} MHz',
+      "    ('ddr_clk', ${ddrCtrlMhz.toStringAsFixed(2)}),"
+      '  # DDR controller',
     );
-    buf.writeln(']:');
-    buf.writeln('    try:');
-    buf.writeln('        ctx.addClock(net, mhz)');
-    buf.writeln("        print('ADDCLOCK %s -> %.2f MHz' % (net, mhz))");
-    buf.writeln('    except Exception as e:');
-    buf.writeln("        print('ADDCLOCK %s FAILED: %s' % (net, e))");
-    if (extraClocks.isNotEmpty) {
-      buf.writeln();
-      buf.write(_netCheckPy);
-      buf.writeln('# Clocks of the devices. A missing net stops the build.');
-      buf.writeln('for net, mhz in [');
-      for (final e in extraClocks.entries) {
-        buf.writeln("    ('${e.key}', ${e.value.toStringAsFixed(2)}),");
-      }
-      buf.writeln(']:');
-      buf.writeln('    require_net(net)');
-      buf.writeln('    ctx.addClock(net, mhz)');
-      buf.writeln("    print('ADDCLOCK %s -> %.2f MHz' % (net, mhz))");
+    for (final e in extraClocks.entries) {
+      buf.writeln("    ('${e.key}', ${e.value.toStringAsFixed(2)}),");
     }
+    buf.writeln(']:');
+    buf.writeln('    require_net(net)');
+    buf.writeln('    ctx.addClock(net, mhz)');
+    buf.writeln("    print('ADDCLOCK %s -> %.2f MHz' % (net, mhz))");
     return buf.toString();
   }
 
@@ -1238,18 +1207,15 @@ def require_net(net):
       // Himbächel has no Python, so the XDC carries its clocks.
       if (!useHimbaechel) {
         buf.writeln(
-          '# --pre-pack over-constrains the PLL/BUFG-derived clocks (which',
+          '# --pre-pack gives the PLL/BUFG-derived clocks their real rates.',
         );
-        buf.writeln(
-          '# nextpnr leaves unconstrained); --timing-allow-fail still writes a',
-        );
-        buf.writeln('# bitstream when the aggressive target is not met.');
+        buf.writeln('# A missed clock fails the build.');
         buf.writeln(
           pllClockScript
               ? 'PREPACK := \$(if \$(wildcard support/nextpnr/pll_clocks.py),'
                     '--pre-pack support/nextpnr/pll_clocks.py,)'
               : 'PREPACK := \$(if \$(wildcard support/nextpnr/clocks.py),'
-                    '--pre-pack support/nextpnr/clocks.py --timing-allow-fail,)',
+                    '--pre-pack support/nextpnr/clocks.py,)',
         );
       }
       buf.writeln();

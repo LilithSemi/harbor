@@ -201,8 +201,9 @@ void main() {
           ddrCtrlMhz: 100,
         );
         expect(at25MHz, contains("('sysosc_clk', 100.00)"));
-        expect(at25MHz, contains("('core_clk', 35.00)"));
-        expect(at25MHz, isNot(contains("('sysosc_clk', 35.00)")));
+        expect(at25MHz, contains("('core_clk', 25.00)"));
+        expect(at25MHz, contains("('ddr_clk', 100.00)"));
+        expect(at25MHz, isNot(contains("('sysosc_clk', 25.00)")));
 
         final at3333MHz = target.generateClockConstraintPy(
           coreClkMhz: 33.333333,
@@ -212,8 +213,8 @@ void main() {
           ddrCtrlMhz: 100,
         );
         expect(at3333MHz, contains("('sysosc_clk', 100.00)"));
-        expect(at3333MHz, contains("('core_clk', 46.67)"));
-        expect(at3333MHz, isNot(contains("('sysosc_clk', 46.67)")));
+        expect(at3333MHz, contains("('core_clk', 33.33)"));
+        expect(at3333MHz, isNot(contains("('sysosc_clk', 33.33)")));
       },
     );
 
@@ -457,6 +458,52 @@ void main() {
   });
 
   group('HarborFpgaTarget generation', () {
+    test('no generated Makefile or clock script allows a timing failure', () {
+      const targets = [
+        HarborFpgaTarget.ice40(device: 'up5k', package: 'sg48'),
+        HarborFpgaTarget.ecp5(device: '85k', package: 'CABGA381'),
+        HarborFpgaTarget.spartan7(
+          device: 'xc7s50',
+          package: 'csga324',
+          useOpenXc7: true,
+        ),
+        HarborFpgaTarget.spartan7(
+          device: 'xc7s50',
+          package: 'csga324',
+          useHimbaechel: true,
+        ),
+        HarborFpgaTarget.artix7(
+          device: 'xc7a200t',
+          package: 'fbg484',
+          useOpenXc7: true,
+        ),
+        HarborFpgaTarget.kintex7(
+          device: 'xc7k325t',
+          package: 'ffg900',
+          useOpenXc7: true,
+        ),
+      ];
+      for (final target in targets) {
+        for (final pll in [false, true]) {
+          expect(
+            target.generateMakefile('TopCell', pllClockScript: pll),
+            isNot(contains('timing-allow-fail')),
+            reason: '${target.name} pllClockScript $pll',
+          );
+        }
+        expect(
+          target.generateClockConstraintPy(
+            coreClkMhz: 100,
+            coreClockNet: 'core_clk',
+            sourceClockNet: 'sysosc_clk',
+            sourceClkMhz: 200,
+            ddrCtrlMhz: 50,
+          ),
+          isNot(contains('timing-allow-fail')),
+        );
+      }
+    });
+
     test('generateConstraints returns non-empty string', () {
       const target = HarborFpgaTarget.ice40(
         device: 'up5k',

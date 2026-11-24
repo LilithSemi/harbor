@@ -121,7 +121,9 @@ List<Map<String, Object?>> _cells(Directory dir, String type) {
   return out;
 }
 
-/// Runs nextpnr with a 45 minute limit, then checks the exit code and Fmax.
+/// Runs nextpnr with a 45 minute limit, then checks the Fmax of its report.
+/// A missed target gives a non-zero exit code and still writes the report,
+/// so only a missing report is a failure.
 /// These nextpnr versions print no hold analysis, so hold is not checked.
 Future<void> _route(Directory dir, List<String> nextpnr) async {
   final d = dir.path;
@@ -132,7 +134,6 @@ Future<void> _route(Directory dir, List<String> nextpnr) async {
     ...nextpnr,
     '--freq',
     '$_mhz',
-    '--timing-allow-fail',
     '--seed',
     '1',
     '--json',
@@ -142,7 +143,11 @@ Future<void> _route(Directory dir, List<String> nextpnr) async {
     '--log',
     'pnr.log',
   ], workingDirectory: d);
-  expect(pnr.exitCode, 0, reason: 'did not route: ${pnr.stderr}');
+  expect(
+    File('$d/report.json').existsSync(),
+    isTrue,
+    reason: 'did not route: ${pnr.stderr}',
+  );
   final report =
       jsonDecode(File('$d/report.json').readAsStringSync())
           as Map<String, dynamic>;

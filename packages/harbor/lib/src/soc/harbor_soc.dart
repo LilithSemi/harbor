@@ -408,7 +408,7 @@ class HarborSoC extends BridgeModule {
   late final XilinxDdr3Clocks? xilinxDdr3Clocks;
 
   /// Realised core-clock MHz of the dedicated Xilinx core PLL, kept so the
-  /// nextpnr `--pre-pack` addClock over-constraint can be emitted at build time.
+  /// nextpnr `--pre-pack` addClock script can be emitted at build time.
   double? _xilinxCoreClkMhz;
 
   /// Board oscillator rate for the Xilinx DDR3 clock tree.
@@ -2828,17 +2828,12 @@ class HarborSoC extends BridgeModule {
                   '$path/support/nextpnr/show_bels.py',
                 ).writeAsStringSync(t.generateDdrShowBelsPy());
               }
-              // Over-constrain the derived core + DDR-controller clocks via a
-              // --pre-pack addClock. The open Xilinx flows do not reliably
-              // propagate the XDC clock through the PLL/BUFG, so these domains
-              // timing engine UNCONSTRAINED (zero margin, setup-only, single-
-              // corner). addClock at a rate ABOVE the real one forces timing-
-              // driven placement/routing to prioritise them and makes silicon
-              // margin show up as an honest WNS. --timing-allow-fail keeps a
-              // bitstream written when the aggressive target is not met.
+              // The open Xilinx flows do not carry the XDC clock through the
+              // PLL/BUFG, so a --pre-pack addClock gives each derived clock
+              // its real rate. A missed clock fails the build.
               final coreMhz = _xilinxCoreClkMhz;
               final sourceMhz = _xilinxSourceClkMhz;
-              // The over-constraint targets the `ddr_clk` net = the controller
+              // The script constrains the `ddr_clk` net = the controller
               // LOGIC clock (controllerClk), which is CK/8 at gearRatio 2 and
               // CK/4 at gearRatio 1. Use controllerClkMhz (the realised logic
               // rate), NOT controllerMhz (the SERDES/CLKDIV rate, which stays

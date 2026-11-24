@@ -92,7 +92,6 @@ Future<void> _route(
     'CABGA381',
     '--freq',
     '100',
-    '--timing-allow-fail',
     '--seed',
     '1',
     '--json',
@@ -100,7 +99,8 @@ Future<void> _route(
     '--report',
     'report.json',
   ], workingDirectory: d);
-  expect(pnr.exitCode, 0, reason: '${pnr.stderr}');
+  // A missed target gives a non-zero exit code and still writes the report.
+  expect(File('$d/report.json').existsSync(), isTrue, reason: '${pnr.stderr}');
 
   final report =
       jsonDecode(File('$d/report.json').readAsStringSync())
