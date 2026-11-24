@@ -31,7 +31,7 @@ void main() {
       seed: 1,
       want: _want,
       bits: _bits,
-      seam: const [96, 36, 6, 7, 11, 8],
+      seam: const [96, 40, 6, 7, 11, 8],
       attempts: 1,
     ),
     timeout: const Timeout(Duration(minutes: 20)),

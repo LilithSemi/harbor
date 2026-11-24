@@ -283,10 +283,11 @@ class Ddr3XilinxPads {
 ///
 /// Write data of a lane is delayed by `2 x (wrdataLead + writeLat)` half
 /// tCK plus the coarse DQS shift, from 0 to 7. DQS has a one tCK preamble
-/// and a half tCK postamble. The tristate of DQ and DQS changes per cycle
-/// (TRISTATE_WIDTH 1, UG471 Table 3-8), so a lane drives for the whole
-/// cycles that hold its burst, and on HP one cycle more, as the ODELAYE2
-/// delays the data and not the tristate. [rdWrGapSlots] and [wrRdGapSlots]
+/// and a half tCK postamble. The tristate of DQ and DQS changes per cycle:
+/// the OSERDESE2 passes T1 to TQ (DATA_RATE_TQ BUF, UG471), and T1 comes
+/// from a fabric flop on the controller clock. So a lane drives for the
+/// whole cycles that hold its burst, and on HP one cycle more, as the
+/// ODELAYE2 delays the data and not the tristate. [rdWrGapSlots] and [wrRdGapSlots]
 /// give the turnaround slots the controller adds for that.
 ///
 /// The ODELAYE2 sits after OSERDESE2 OQ, which UG471 asks to have CLK and
@@ -294,14 +295,20 @@ class Ddr3XilinxPads {
 /// a quarter tCK from CLKDIV, so the CLKDIV to CLK transfer has that much
 /// less margin and must pass timing in place and route.
 ///
+/// Every seam input goes through one register first ([inputCycles]), so
+/// commands, write data and read enables all come one cycle later and
+/// keep their relative timing. The write rank state runs on the seam
+/// before that register, so the output words of a lane take their rank
+/// from a flop.
+///
 /// Rank change: the IDELAYE2 load the read delays of a rank 2 cycles after
-/// the seam asks for a read of it, a cycle before its preamble can reach
-/// the pins. The ODELAYE2 of a lane load the write delays of a rank in the
-/// cycle before the first beat of its burst, 2 to 4 cycles after the burst
-/// comes in on the seam. A load waits for nothing, so the burst before it must
-/// have gone through the delay line: [rankGapSlots] gives the slots a CAS
-/// needs from a CAS of the other rank for that, with lane shifts of the two
-/// ranks at most one tCK apart. While `dfi_wrlvl_en` is high the write delays
+/// the input register has a read of it, a cycle before its preamble can
+/// reach the pins. The ODELAYE2 of a lane load the write delays of a rank in
+/// the cycle before the first beat of its burst, 2 to 4 cycles after the
+/// burst comes out of the input register. A load waits for nothing, so the
+/// burst before it must have gone through the delay line: [rankGapSlots]
+/// gives the slots a CAS needs from a CAS of the other rank for that, with
+/// lane shifts of the two ranks at most one tCK apart. While `dfi_wrlvl_en` is high the write delays
 /// of the rank of the last `writeDqs` request are in effect.
 ///
 /// The logical value of each delay is in LUT RAM, and the physical state is
@@ -313,8 +320,8 @@ class Ddr3XilinxPads {
 /// DQ pins of the lane for `readDqs` and `readGate`, and the 9 DQ and DM pins
 /// and DQS for `writeDqs`. For the rank in effect the IDELAYE2 or ODELAYE2
 /// load comes after the last write, and `dfi_dly_ack` one cycle after the
-/// load. It comes 6 cycles after a `readDq` request, 13 after `readDqs`,
-/// 15 after `readGate`, 14 after `writeDqs` and 4 after `writeDq` and
+/// load. It comes 7 cycles after a `readDq` request, 14 after `readDqs`,
+/// 16 after `readGate`, 15 after `writeDqs` and 5 after `writeDq` and
 /// `writeLat`, at most [dlyAckMax] with the wait for the reads. A read delay
 /// request waits for the read pipeline to be idle, and so does its ack. The
 /// controller must start no read of the rank between a request and its ack,
@@ -345,7 +352,10 @@ class Ddr3PhyXilinx extends Module {
   final bool standIn;
   final Ddr3PhyXilinxFault fault;
 
-  /// Cycles from the seam to the pins, commands and write data.
+  /// Cycles of the input register on every seam input.
+  static const int inputCycles = 1;
+
+  /// Cycles from the input register to the pins, commands and write data.
   static const int pinCycles = 4;
 
   /// ISERDESE2 latency in cycles in NETWORKING mode (UG471).
@@ -365,7 +375,7 @@ class Ddr3PhyXilinx extends Module {
 
   /// Read data latency in slots.
   static int readLatencySlots(Ddr3PhyXilinxConfig p, int gateTaps) =>
-      4 * (_ReadGeo(p, gateTaps).outCycle + 1);
+      4 * (inputCycles + _ReadGeo(p, gateTaps).outCycle + 1);
 
   /// Fewest slots from a CAS to a CAS of the other rank, so that the delay
   /// lines load between the bursts.
@@ -396,9 +406,9 @@ class Ddr3PhyXilinx extends Module {
   }
 
   /// Cycles from a delay request to its ack for the slowest class, the gate
-  /// request: the update unit ends 13 cycles after the take, the load
-  /// follows in the next cycle and the ack in the one after that.
-  static const int dlyUnitCycles = 16;
+  /// request: the input register, the update unit that ends 13 cycles after
+  /// the take, the load in the next cycle and the ack in the one after that.
+  static const int dlyUnitCycles = 17;
 
   /// Most cycles from `dfi_dly_req` to `dfi_dly_ack`: the unit and the wait
   /// for the reads in flight, which is the length of the read pipeline and
@@ -488,7 +498,27 @@ class Ddr3PhyXilinx extends Module {
         inputTags: {PairDirection.fromConsumer},
         outputTags: {PairDirection.fromProvider},
       );
-    _build(clk, reset, d, ck, pads);
+    // Input register: every seam input comes one cycle late, so no path
+    // goes from the controller to the output flops in one cycle.
+    const idleHigh = {'dfi_cs_n', 'dfi_ras_n', 'dfi_cas_n', 'dfi_we_n'};
+    final q = Ddr3Dfi(c);
+    final inQ = <Logic, Logic>{};
+    final inInit = <Logic, int>{};
+    for (final MapEntry(key: n, value: p) in d.getPorts({
+      PairDirection.fromConsumer,
+    }).entries) {
+      final r = Logic(name: '${n}_q', width: p.width);
+      inQ[r] = p;
+      inInit[r] = idleHigh.contains(n) ? (1 << p.width) - 1 : 0;
+      q.port(n) <= r;
+    }
+    Sequential(clk, reset: reset, resetValues: inInit, [
+      for (final MapEntry(key: r, value: p) in inQ.entries) r < p,
+    ]);
+    for (final n in d.getPorts({PairDirection.fromProvider}).keys) {
+      d.port(n) <= q.port(n);
+    }
+    _build(clk, reset, q, d, ck, pads);
   }
 
   void _check(Ddr3DfiConfig c) {
@@ -568,6 +598,7 @@ class Ddr3PhyXilinx extends Module {
     Logic clk,
     Logic reset,
     Ddr3Dfi d,
+    Ddr3Dfi raw,
     Ddr3PhyXilinxClocks? clocks,
     Ddr3XilinxPads? pads,
   ) {
@@ -1228,35 +1259,32 @@ class Ddr3PhyXilinx extends Module {
     ].rconcat().named('w_dqs_val_s');
 
     // Burst starts and the rank of each write burst, from the WR commands.
+    // This rank state runs on the seam before the input register, one cycle
+    // ahead of the write stream, so its register `w_srank` is in time with
+    // the stream.
     final enCnt = Logic(name: 'w_en_cnt', width: 2);
     var cb = enCnt;
     final starts = <Logic>[];
     for (var q = 0; q < 4; q++) {
-      starts.add(d.wrdataEn[q] & cb.eq(0));
-      cb = mux<Logic>(d.wrdataEn[q], cb + 1, k(0, 2));
+      starts.add(raw.wrdataEn[q] & cb.eq(0));
+      cb = mux<Logic>(raw.wrdataEn[q], cb + 1, k(0, 2));
     }
     Sequential(clk, reset: reset, [enCnt < cb]);
     final startAny = orAll(starts).named('w_start');
-    // Phase of the burst start, 0 to 3.
-    var startPh = k(3, 2);
-    for (var q = 2; q >= 0; q--) {
-      startPh = mux<Logic>(starts[q], k(q, 2), startPh);
-    }
-    startPh = startPh.named('w_start_phase');
 
     final fifoErr = Logic(name: 'w_fifo_err');
     Logic popRank = Const(0, width: rw);
     if (multi) {
       final wrCmd = [
         for (var q = 0; q < 4; q++)
-          d.rasN[q] &
-              ~d.casN[q] &
-              ~d.weN[q] &
-              ~d.csN.getRange(2 * q, 2 * q + 2).and(),
+          raw.rasN[q] &
+              ~raw.casN[q] &
+              ~raw.weN[q] &
+              ~raw.csN.getRange(2 * q, 2 * q + 2).and(),
       ];
       final push = orAll(wrCmd).named('w_push');
       final pushRank = orAll([
-        for (var q = 0; q < 4; q++) wrCmd[q] & d.csN[2 * q],
+        for (var q = 0; q < 4; q++) wrCmd[q] & raw.csN[2 * q],
       ]).named('w_push_rank');
       final fq = [for (var i = 0; i < 4; i++) Logic(name: 'w_fifo_$i')];
       final wp = Logic(name: 'w_fifo_wp', width: 2);
@@ -1299,6 +1327,8 @@ class Ddr3PhyXilinx extends Module {
     final dqsD = <Logic>[];
     final dqT = <Logic>[];
     final dqsT = <Logic>[];
+    final dqTSrc = <Logic>[];
+    final dqsTSrc = <Logic>[];
     final odlyLd = <Logic>[];
     final odlyDqCnt = <Logic>[];
     final odlyDmCnt = <Logic>[];
@@ -1319,23 +1349,28 @@ class Ddr3PhyXilinx extends Module {
       final pend = Logic(name: 'w_pend_$l');
       final pRank = Logic(name: 'w_prank_$l', width: rw);
       final pCnt = Logic(name: 'w_pcnt_$l', width: 2);
+      final sRankD = Logic(name: 'w_srank_d_$l', width: rw);
+      final ldE = Logic(name: 'w_lde_$l');
       final ldT = Logic(name: 'w_ldt_$l');
       final ldQ = Logic(name: 'w_ld_$l');
-      Logic sNow;
       if (multi && hp) {
         // The new burst's first DQS beat is beat 2 x phase - 1 + shift of
         // the word now: f = -1, 0 or 1 words on.
+        // The compares of the shift come from flops, and the start phase
+        // picks one, so no adder is on the path from the seam.
         final bNew = shiftOfRank(popRank);
-        final x = (startPh.zeroExtend(5) << 1) + bNew.zeroExtend(5);
-        final fNeg = x.eq(0);
-        final fOne = x.gte(9);
+        final fNeg = starts[0] & bNew.eq(0);
+        Logic fOne = bNew.zeroExtend(4).gte(9 - 2 * 3);
+        for (var q = 2; q >= 0; q--) {
+          fOne = mux<Logic>(starts[q], bNew.zeroExtend(4).gte(9 - 2 * q), fOne);
+        }
         final cur = mux<Logic>(pend, pRank, sRank);
         final want = noReload
             ? Const(0)
             : (startAny & popRank.neq(cur)).named('w_want_$l');
         final lvlWant = noReload
             ? Const(0)
-            : (wlEn & ~pend & ~startAny & wlRank.neq(sRank)).named(
+            : (raw.wrlvlEn & ~pend & ~startAny & wlRank.neq(sRank)).named(
                 'w_lvl_want_$l',
               );
         final now = (want & fNeg) | (pend & pCnt.eq(0)) | lvlWant;
@@ -1344,7 +1379,7 @@ class Ddr3PhyXilinx extends Module {
           popRank,
           mux<Logic>(lvlWant, wlRank, pRank),
         );
-        sNow = mux<Logic>(now, nowRank, sRank).named('w_srank_now_$l');
+        final sNow = mux<Logic>(now, nowRank, sRank).named('w_srank_now_$l');
         Sequential(clk, reset: reset, [
           If.block([
             Iff(want & ~fNeg, [
@@ -1356,14 +1391,17 @@ class Ddr3PhyXilinx extends Module {
             ElseIf(pend, [pCnt < pCnt - 1]),
           ]),
           sRank < sNow,
-          ldT < now,
-          If(ldT, then: [wActive < sRank]),
+          sRankD < sRank,
+          ldE < now,
+          ldT < ldE,
+          If(ldT, then: [wActive < sRankD]),
           ldQ < ldT | (endNow & isWrQ & dlyRank.eq(wActive)),
         ]);
       } else {
-        sNow = Const(0, width: rw);
         Sequential(clk, reset: reset, [
           sRank < 0,
+          sRankD < 0,
+          ldE < 0,
           wActive < 0,
           pend < 0,
           pRank < 0,
@@ -1376,7 +1414,7 @@ class Ddr3PhyXilinx extends Module {
 
       // Output word: beat i is stream beat 8 + i - shift. A mux tree on the
       // shift bits is two LUT6 and a MUXF7 for each output bit.
-      final sh = shiftOfRank(sNow).named('w_shift_$l');
+      final sh = shiftOfRank(sRank).named('w_shift_$l');
       Logic window(Logic s, int bpb) {
         var legs = [
           for (var v = 0; v < 8; v++) s.getRange((8 - v) * bpb, (16 - v) * bpb),
@@ -1404,8 +1442,16 @@ class Ddr3PhyXilinx extends Module {
       final dqsOe = dqsOeW.or().named('dqs_oe_$l');
       final dqHold = hp ? reg(dqOe, 'dq_oe_hold_$l') : Const(0);
       final dqsHold = hp ? reg(dqsOe, 'dqs_oe_hold_$l') : Const(0);
-      dqT.add(reg(~(dqOe | dqHold), 'dq_t_$l', init: 1));
-      dqsT.add(reg(~(dqsOe | dqsHold | lvl1), 'dqs_t_$l', init: 1));
+      // OSERDESE2 TQ is BUF: T1 goes to the pad as it is, high for high-Z,
+      // with no inverter after the flop. Two flops more put the drive on
+      // the pins with its word, which the OSERDESE2 sends 2 cycles later.
+      void tq(Logic t, String n, List<Logic> src, List<Logic> io) {
+        src.add(reg(t, n, init: 1));
+        io.add(reg(reg(src.last, '${n}_p', init: 1), '${n}_io', init: 1));
+      }
+
+      tq(~(dqOe | dqHold), 'dq_t_$l', dqTSrc, dqT);
+      tq(~(dqsOe | dqsHold | lvl1), 'dqs_t_$l', dqsTSrc, dqsT);
 
       if (hp) {
         final i0 = l;
@@ -1577,6 +1623,8 @@ class Ddr3PhyXilinx extends Module {
       dqsD: dqsD,
       dqT: dqT,
       dqsT: dqsT,
+      dqTSrc: dqTSrc,
+      dqsTSrc: dqsTSrc,
       idlyLd: rLd,
       idlyDqCnt: idlyDqCnt,
       idlyDqsCnt: idlyDqsCnt,
@@ -1611,6 +1659,8 @@ class Ddr3PhyXilinx extends Module {
     addOutput('sim_dqs_d', width: c.lanes * 8) <= w.dqsD.rconcat();
     addOutput('sim_dq_t', width: c.lanes) <= w.dqT.rconcat();
     addOutput('sim_dqs_t', width: c.lanes) <= w.dqsT.rconcat();
+    addOutput('sim_dq_t_src', width: c.lanes) <= w.dqTSrc.rconcat();
+    addOutput('sim_dqs_t_src', width: c.lanes) <= w.dqsTSrc.rconcat();
     addOutput('sim_idelay_ld') <= w.idlyLd;
     addOutput('sim_idelay_dq_cnt', width: c.dataWidth * 5) <=
         w.idlyDqCnt.rconcat();
@@ -1749,7 +1799,7 @@ class Ddr3PhyXilinx extends Module {
             [for (var j = 0; j < 8; j++) w.dqD[l][8 * j + b]].rconcat(),
           ),
           t1: w.dqT[l],
-          dataRateTq: 'SDR',
+          dataRateTq: 'BUF',
           rst: reset,
           name: 'dq_oserdes_$pin',
         );
@@ -1769,7 +1819,7 @@ class Ddr3PhyXilinx extends Module {
         clkdiv: clk,
         d: oserdesD(w.dqsD[l]),
         t1: w.dqsT[l],
-        dataRateTq: 'SDR',
+        dataRateTq: 'BUF',
         rst: reset,
         name: 'dqs_oserdes_$l',
       );
@@ -1881,6 +1931,10 @@ class _Wiring {
   final List<Logic> dqsD;
   final List<Logic> dqT;
   final List<Logic> dqsT;
+
+  /// The tristate of each lane 2 cycles before it is on T1.
+  final List<Logic> dqTSrc;
+  final List<Logic> dqsTSrc;
   final Logic idlyLd;
   final List<Logic> idlyDqCnt;
   final List<Logic> idlyDqsCnt;
@@ -1900,6 +1954,8 @@ class _Wiring {
     required this.dqsD,
     required this.dqT,
     required this.dqsT,
+    required this.dqTSrc,
+    required this.dqsTSrc,
     required this.idlyLd,
     required this.idlyDqCnt,
     required this.idlyDqsCnt,

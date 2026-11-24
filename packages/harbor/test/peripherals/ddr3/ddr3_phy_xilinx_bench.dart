@@ -186,8 +186,11 @@ class _Wr {
 /// `sim_*` ports are the PHY ports, and plays the pins into [device].
 ///
 /// Timing: a 4:1 SDR OSERDESE2 puts D1 out 3 CK after the CLKDIV edge
-/// that loads it, an 8:1 DDR one 4 CK after (UG471 Table 3-11). The tristate
-/// covers the 8 beats of its word. An ISERDESE2 word comes out 2 cycles
+/// that loads it, an 8:1 DDR one 4 CK after (UG471 Table 3-11). The DQ and
+/// DQS OSERDESE2 pass T1 to TQ (DATA_RATE_TQ BUF), so a T1 value is on the
+/// pads for the 8 beats of the cycle it is in. The bench takes the drive of
+/// a word from `sim_dq_t_src` and `sim_dqs_t_src`, 2 cycles before T1, and
+/// checks in each cycle that T1 is that drive. An ISERDESE2 word comes out 2 cycles
 /// after the cycle its beats are on the pin. A delay load in a cycle is in
 /// effect from the next cycle. IDELAYCTRL RDY rises 16 cycles after RST
 /// falls.
@@ -398,9 +401,19 @@ class Ddr3XilinxPinBench implements Ddr3BenchView {
     final dqsT = _big('sim_dqs_t').toInt();
     final all = (1 << c.lanes) - 1;
     for (var j = 0; j < 8; j++) {
+      final o = _out[8 * n + j];
+      if (o == null) {
+        if (dqT != all || dqsT != all) _err(4 * n, 'T1 drives with no word');
+      } else if (o.dqDrive != ~dqT & all || o.dqsDrive != ~dqsT & all) {
+        _err(4 * n, 'T1 is not the drive of the word on the pads');
+      }
+    }
+    final dqTSrc = _big('sim_dq_t_src').toInt();
+    final dqsTSrc = _big('sim_dqs_t_src').toInt();
+    for (var j = 0; j < 8; j++) {
       final o = _Out()
-        ..dqDrive = ~dqT & all
-        ..dqsDrive = ~dqsT & all;
+        ..dqDrive = ~dqTSrc & all
+        ..dqsDrive = ~dqsTSrc & all;
       var v = BigInt.zero;
       for (var p = 0; p < c.dataWidth; p++) {
         if (_bit(dq, p * 8 + j) == 1) v |= BigInt.one << p;

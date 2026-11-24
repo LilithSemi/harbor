@@ -73,7 +73,7 @@ void main() {
       expect(x.lineBeats, 2);
       expect(x.tWloSlots, 3);
       final d = Ddr3PhyXilinx.dfiFor(b.config, x);
-      expect(d.tphyRdlat, 36);
+      expect(d.tphyRdlat, 40);
       expect(d.rankGap, 17);
       expect(d.rdWrGap, 7);
       expect(d.wrRdGap, 11);
@@ -84,7 +84,7 @@ void main() {
     test('a tCK of 2500 still builds the 400 MHz board', () {
       final b = HarborDdr3Board.kc705(tCkPs: 2500);
       expect(b.xilinx!.gateReach, 5);
-      expect(Ddr3PhyXilinx.dfiFor(b.config, b.xilinx!).tphyRdlat, 36);
+      expect(Ddr3PhyXilinx.dfiFor(b.config, b.xilinx!).tphyRdlat, 40);
     });
 
     test('a round trip past the coarse gate is refused', () {

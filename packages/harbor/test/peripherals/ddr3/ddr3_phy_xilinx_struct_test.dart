@@ -59,8 +59,8 @@ void main() {
     final oser = params(sv, 'OSERDESE2');
     expect(oser.where((p) => p.contains('.DATA_WIDTH(4)')).length, cmd - 1);
     expect(
-      oser.where((p) => p.contains('.DATA_RATE_TQ("SDR")')).length,
-      dq + lanes,
+      oser.where((p) => p.contains('.DATA_RATE_TQ("BUF")')).length,
+      oser.length,
     );
     for (final p in oser.where((p) => p.contains('.DATA_WIDTH(8)'))) {
       expect(p, contains('.DATA_RATE_OQ("DDR")'));
@@ -235,7 +235,7 @@ void main() {
     expect(good.rankGap, 17);
     expect(good.rdWrGap, 7);
     expect(good.wrRdGap, 11);
-    expect(good.tphyRdlat, 36);
+    expect(good.tphyRdlat, 40);
     // One word of read slack: 8 more half tCK of gate on each side, a cycle
     // more latency and larger gaps.
     const slack = Ddr3PhyXilinxConfig(
@@ -246,7 +246,7 @@ void main() {
     );
     final s1 = Ddr3PhyXilinx.dfiFor(kc, slack);
     expect(s1.gateTaps, 288);
-    expect(s1.tphyRdlat, 40);
+    expect(s1.tphyRdlat, 44);
     expect(s1.rdWrGap, 11);
     expect(s1.wrRdGap, 15);
     expect(s1.rankGap, 25);
