@@ -66,8 +66,8 @@ enum HarborReadDuringWrite {
 /// writes does not count the drop. Reset clears the entries only on the flop
 /// backends with [resetEntries]. Block RAM keeps its contents through reset.
 ///
-/// A block RAM backend has a fixed read latency (ECP5 1, Xilinx 1, iCE40 0).
-/// A `forceReadLatency` that is different from it is an error.
+/// Block RAM read latency is ECP5 1 or 2, Xilinx 1, and iCE40 0.
+/// ECP5 latency 2 enables its output register. Other values are errors.
 ///
 /// Port names preserve backwards compatibility: with a single write port the
 /// ports are `wr_en`/`wr_addr`/`wr_data` (plus a `wr_ready` that is asserted
@@ -166,7 +166,8 @@ class HarborRegisterFile extends BridgeModule {
       0;
 
   /// Read latency of the block RAM that [target] selects for this shape, or
-  /// null when the shape uses flops. A `forceReadLatency` must equal it.
+  /// null when the shape uses flops. ECP5 also supports latency 2 with its
+  /// output register enabled. Other block RAM backends require this latency.
   static int? blockRamReadLatency(
     HarborDeviceTarget? target, {
     int numWritePorts = 1,
@@ -397,11 +398,14 @@ class HarborRegisterFile extends BridgeModule {
       numWritePorts: numWritePorts,
       numBanks: numBanks,
     );
-    if (bramLatency != null && readLatency != bramLatency) {
+    if (bramLatency != null &&
+        readLatency != bramLatency &&
+        !(isEcp5Ebr && readLatency == 2)) {
       final vendorName = (target as HarborFpgaTarget).vendor.name;
       throw ArgumentError(
         'forceReadLatency ($readLatency) must equal the block RAM read '
-        'latency ($bramLatency) of the $vendorName backend.',
+        'latency ($bramLatency) of the $vendorName backend'
+        '${isEcp5Ebr ? ', or be 2 to use the output register' : ''}.',
       );
     }
 
@@ -753,7 +757,8 @@ class HarborRegisterFile extends BridgeModule {
             clkB: clk,
             ceB: Const(1),
             weB: Const(0),
-            oceB: Const(0),
+            regModeB: readLatency == 2 ? 'OUTREG' : 'NOREG',
+            oceB: Const(readLatency == 2 ? 1 : 0),
             rstB: Const(0),
             adB: rdAd,
             diB: Const(0, width: ebrWidth),

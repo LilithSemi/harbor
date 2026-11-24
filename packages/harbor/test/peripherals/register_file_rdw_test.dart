@@ -222,6 +222,42 @@ void main() {
     await Simulator.reset();
   });
 
+  test('ECP5 output register keeps depth bank selection aligned', () async {
+    final cycles = <_Cycle>[
+      _rst([0, 0]),
+      _rst([0, 0]),
+      _w(2047, 0x1122334455667788, [2047, 2048]),
+      _w(2048, 0x5122334455667788, [2048, 2047]),
+      _w(4095, 0x123456789abcdef, [4095, 2048]),
+      _r([2047, 4095]),
+      _r([2048, 2047]),
+      _r([4095, 2048]),
+      _r([2047, 2048]),
+      _r([2047, 2048]),
+      _r([2047, 2048]),
+    ];
+    final rf = HarborRegisterFile(
+      numEntries: 4096,
+      dataWidth: 64,
+      numReadPorts: 2,
+      reservedZero: false,
+      target: _ecp5,
+      forceReadLatency: 2,
+    );
+    final got = await _trace(rf, cycles);
+    _expectModel(
+      got,
+      _model(
+        cycles,
+        numEntries: 4096,
+        latency: 2,
+        reservedZero: false,
+        resetClears: false,
+      ),
+      cycles,
+    );
+  });
+
   test('flop latency 0 reads the new data in a write cycle', () async {
     await _checkPath(forceReadLatency: 0);
   });
@@ -229,6 +265,20 @@ void main() {
   test('flop latency 1 reads the new data in a write cycle', () async {
     await _checkPath(forceReadLatency: 1);
   });
+
+  for (final zero in [false, true]) {
+    test(
+      'ECP5 output register preserves read/write overlap, x0=$zero',
+      () async {
+        await _checkPath(
+          target: _ecp5,
+          forceReadLatency: 2,
+          resetClears: false,
+          reservedZero: zero,
+        );
+      },
+    );
+  }
 
   test('ECP5 block RAM reads the new data in a write cycle', () async {
     // Block RAM keeps its contents through reset.
@@ -390,6 +440,29 @@ void main() {
         forceReadLatency: 0,
       ),
       throwsA(isA<UnimplementedError>()),
+    );
+  });
+
+  test('ECP5 block RAM takes a read latency of 1 or 2 only', () {
+    expect(
+      () => HarborRegisterFile(target: _ecp5, forceReadLatency: 3),
+      throwsA(
+        isA<ArgumentError>().having(
+          (e) => e.message,
+          'message',
+          contains('or be 2 to use the output register'),
+        ),
+      ),
+    );
+    expect(
+      () => HarborRegisterFile(target: _spartan7, forceReadLatency: 2),
+      throwsA(
+        isA<ArgumentError>().having(
+          (e) => e.message,
+          'message',
+          isNot(contains('output register')),
+        ),
+      ),
     );
   });
 
