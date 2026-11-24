@@ -227,6 +227,8 @@ class BusMasterPort {
         depth: 2,
         respDepth: 2,
         useErr: true,
+        // AXI4 and TileLink have their own hold stage on the fabric clock.
+        registerMaster: native.kind == HarborFabricKind.wishbone,
         name: '${name}_cdc',
       ),
     );
