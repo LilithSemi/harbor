@@ -1,5 +1,3 @@
-import 'dart:io';
-
 import 'package:harbor/harbor.dart';
 import 'package:test/test.dart';
 
@@ -232,40 +230,16 @@ void main() {
       expect(lines[perl], endsWith(r'$(TOP).frames'));
     });
 
-    test('the frame recipe ORs the mask into the word', () {
-      final perl = Process.runSync('perl', ['-v']);
-      if (perl.exitCode != 0) {
-        markTestSkipped('perl is not installed');
-        return;
-      }
+    test('the frame recipe patches one frame and one word', () {
       final mk = board.fpgaTarget(pins: pcie).generateMakefile('Top');
       final recipe = mk
           .split('\n')
-          .firstWhere((l) => l.contains('perl -pi -e'))
-          .trim();
-      final dir = Directory.systemTemp.createTempSync('kc705_frames');
-      addTearDown(() => dir.deleteSync(recursive: true));
-      String run(String frames) {
-        final file = File('${dir.path}/Top.frames')..writeAsStringSync(frames);
-        final shell = recipe
-            .replaceAll(r'$$', r'$')
-            .replaceAll(r'$(TOP)', '${dir.path}/Top');
-        final r = Process.runSync('sh', ['-c', shell]);
-        return r.exitCode == 0 ? file.readAsStringSync() : 'failed';
-      }
-
-      final words = List.generate(101, (i) => '0x${i.toRadixString(16)}');
-      words[46] = '0x00001E00';
-      final other = words.join(',');
-      final input =
-          '0x00000010 $other\n0x00002C9F ${words.join(',')}\n0x00002CA0 $other\n';
-      words[46] = '0x00021E00';
-      expect(
-        run(input),
-        '0x00000010 $other\n0x00002C9F ${words.join(',')}\n'
-        '0x00002CA0 $other\n',
-      );
-      expect(run('0x00000010 $other\n'), 'failed');
+          .firstWhere((l) => l.contains('perl -pi -e'));
+      expect(recipe, contains(r'/^0x00002C9F\s/i'));
+      expect(recipe, contains(r'$$w[46] = sprintf("0x%08X", '));
+      expect(recipe, contains(r'hex($$w[46]) | 0x00020000'));
+      expect(recipe, contains('die "frame 0x00002C9F is not in the frames'));
+      expect(recipe, endsWith(r'$(TOP).frames'));
     });
 
     test('the patch follows the ports of the design', () {

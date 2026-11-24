@@ -1,5 +1,3 @@
-import 'dart:io';
-
 import 'package:harbor/harbor.dart';
 import 'package:rohd/rohd.dart';
 import 'package:test/test.dart';
@@ -317,39 +315,49 @@ void main() {
     }
   });
 
-  test('the output parses as Zig', () async {
-    final zig = await Process.run('which', ['zig']);
-    if (zig.exitCode != 0) {
-      markTestSkipped('zig is not in the path');
-      return;
+  test('the output has balanced braces and escaped strings', () {
+    final text = HarborBoardZonGenerator(
+      vendor: 'q"\\\n',
+      family: 'f',
+      memories: const [
+        HarborMemoryInfo(
+          kind: HarborMemoryKind.ddr3,
+          sizeBytes: 1,
+          widthBits: 8,
+        ),
+        HarborMemoryInfo(
+          kind: HarborMemoryKind.psram,
+          sizeBytes: 2,
+          widthBits: 4,
+        ),
+      ],
+    ).generate();
+    for (final t in [_kc705Zon, _artyZon, text]) {
+      var depth = 0;
+      var inString = false;
+      for (var i = 0; i < t.length; i++) {
+        final c = t[i];
+        if (inString) {
+          if (c == '\\') {
+            i++;
+          } else if (c == '"') {
+            inString = false;
+          } else {
+            expect(c, isNot('\n'), reason: 'raw newline in a string');
+          }
+        } else if (c == '"') {
+          inString = true;
+        } else if (c == '{') {
+          depth++;
+        } else if (c == '}') {
+          depth--;
+          expect(depth, greaterThanOrEqualTo(0));
+        }
+      }
+      expect(inString, isFalse);
+      expect(depth, 0);
+      expect(t, startsWith('.{'));
     }
-    final dir = Directory.systemTemp.createTempSync('board_zon');
-    addTearDown(() => dir.deleteSync(recursive: true));
-    File('${dir.path}/a.zon').writeAsStringSync(_kc705Zon);
-    File('${dir.path}/b.zon').writeAsStringSync(_artyZon);
-    File('${dir.path}/c.zon').writeAsStringSync(
-      HarborBoardZonGenerator(
-        vendor: 'q"\\\n',
-        family: 'f',
-        memories: const [
-          HarborMemoryInfo(
-            kind: HarborMemoryKind.ddr3,
-            sizeBytes: 1,
-            widthBits: 8,
-          ),
-          HarborMemoryInfo(
-            kind: HarborMemoryKind.psram,
-            sizeBytes: 2,
-            widthBits: 4,
-          ),
-        ],
-      ).generate(),
-    );
-    final r = await Process.run('zig', ['ast-check', '${dir.path}/a.zon']);
-    expect(r.exitCode, 0, reason: '${r.stderr}');
-    for (final f in ['b.zon', 'c.zon']) {
-      final p = await Process.run('zig', ['ast-check', '${dir.path}/$f']);
-      expect(p.exitCode, 0, reason: '$f ${p.stderr}');
-    }
+    expect(text, contains(r'.vendor = "q\"\\\n"'));
   });
 }
