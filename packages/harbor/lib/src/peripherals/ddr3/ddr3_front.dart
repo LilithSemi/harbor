@@ -983,13 +983,15 @@ class Ddr3Front extends Module {
     w.reqReady <= reqReady;
     final reqWrap = reqWrapEarly;
 
-    final mAddr = [for (var i = 0; i < robN; i++) n('rob_addr$i', ax)];
     final mStale = [for (var i = 0; i < robN; i++) n('rob_stale$i')];
     // A write drops kept data and marks reads out too old. Only the low
     // burst address bits are compared. A hit on other bits drops data that
     // was fine, and never keeps data that was not.
     const invBits = 12;
     final ib = min(ax, invBits);
+    // The entries keep the low bits for the compares in flops, and the whole
+    // address in a LUT RAM that the returned read reads.
+    final mAddr = [for (var i = 0; i < robN; i++) n('rob_addr$i', ib)];
     Logic invHits(Logic a) => inv
         .map((e) => e.$1 & e.$2.getRange(0, ib).eq(a.getRange(0, ib)))
         .reduce((x, y) => x | y);
@@ -1062,7 +1064,7 @@ class Ddr3Front extends Module {
         If.block([
           Iff(aV & aOh[i], [
             done[i] < aBad | hit,
-            mAddr[i] < aAddr,
+            mAddr[i] < aAddr.getRange(0, ib),
             mStale[i] < aStale | invHits(aAddr),
             src[i] < srcNew,
             mFirst[i] < aFirst,
@@ -1076,7 +1078,16 @@ class Ddr3Front extends Module {
         ]),
       );
     }
-    final retAddr = ddr3AndOr(retOh, mAddr);
+    final retAddr = Ddr3TrainRam(
+      clk,
+      width: ax,
+      depth: robN,
+      wrEn: aV,
+      wrAddr: aIdx,
+      wrData: aAddr,
+      rdAddr: retIdx,
+      name: '${p}_rob_addr_ram',
+    ).rdData;
     final retStale = ddr3AndOr(retOh, mStale);
     rdNext.add(
       If.block([
