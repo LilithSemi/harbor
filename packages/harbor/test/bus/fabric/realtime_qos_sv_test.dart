@@ -10,6 +10,8 @@
 // flops of the DMA and the memory and slave ports lost their reset.
 // All but the Wishbone shells moved again when a two-entry FIFO kept its
 // entries in flops, which is not a real-time change either.
+// All but the Wishbone shells moved once more when a wide two-entry FIFO
+// kept its head in a register, which is not a real-time change either.
 
 import 'package:harbor/harbor.dart';
 import 'package:rohd/rohd.dart';
