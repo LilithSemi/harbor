@@ -241,7 +241,8 @@ class BusSlavePort {
   }
 
   // The native port runs on the fabric clock and a registered FIFO bridge
-  // carries one access at a time to the device clock.
+  // carries one access at a time to the device clock. The response comes one
+  // device clock later than without the register stage.
   static BusSlavePort _crossed(
     BridgeModule module,
     String name,
@@ -274,6 +275,9 @@ class BusSlavePort {
         depth: depth,
         respDepth: depth,
         useErr: true,
+        // The device sees only flops of the bridge, so no path goes from the
+        // request FIFO storage into the register decode.
+        registerMaster: true,
         name: '${name}_cdc',
       ),
     );

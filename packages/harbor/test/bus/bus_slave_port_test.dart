@@ -18,9 +18,9 @@ int _fnv(String s) {
 // registerRequest was added, and for AXI4 after the access flops were added.
 // A crossed port without the flag must keep it.
 const _crossedGpio = {
-  HarborFabricKind.wishbone: ('477b59249c19fbed', 18104),
-  HarborFabricKind.axi4: ('8157cc48be0ad4e', 21590),
-  HarborFabricKind.tilelink: ('3c31c8b7a302b05', 23566),
+  HarborFabricKind.wishbone: ('60a4ca2511691427', 18341),
+  HarborFabricKind.axi4: ('-71a7af55f85c701e', 21827),
+  HarborFabricKind.tilelink: ('445c08d40d56e3d7', 23803),
 };
 
 BusSlavePort _create(
