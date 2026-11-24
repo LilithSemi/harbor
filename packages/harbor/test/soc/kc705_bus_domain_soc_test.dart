@@ -100,6 +100,9 @@ HarborSoC _kc705Soc(
   HarborFpgaTarget target, {
   Set<String> localReset = const {},
   bool realisedCk = true,
+  int ckHz = 333333333,
+  int busHz = 83333333,
+  int? ckPeriodPs,
 }) {
   final soc = HarborSoC(
     name: 'Kc705BusDomain',
@@ -107,8 +110,19 @@ HarborSoC _kc705Soc(
     target: target,
     fabricKind: HarborFabricKind.axi4,
     fabricClockDomain: 'bus',
-    clocks: const [_coreClock, _busClock],
-    xilinxDdr3Tree: const XilinxDdr3TreeSpec.kc705(coreClkHz: 50000000),
+    clocks: [
+      _coreClock,
+      HarborClockConfig(
+        name: _busClock.name,
+        rate: HarborFixedClockRate(busHz),
+        sourceFrequency: _busClock.sourceFrequency,
+        source: _busClock.source,
+      ),
+    ],
+    xilinxDdr3Tree: XilinxDdr3TreeSpec.kc705(
+      coreClkHz: 50000000,
+      ddrCkHz: ckHz,
+    ),
     localResetDomains: localReset,
   );
   final tree = soc.xilinxDdr3Clocks!;
@@ -133,6 +147,7 @@ HarborSoC _kc705Soc(
       sameClock: true,
       target: target,
       ddrCkMhz: realisedCk ? tree.ddrCkMhz : null,
+      ckPeriodPs: ckPeriodPs,
       useSpd: false,
     ),
     clockDomainName: 'bus',
@@ -283,10 +298,8 @@ void main() {
 
     test('a DDR3 with no realised CK is refused', () {
       expect(
-        () => _kc705Soc(
-          board.fpgaTarget(useHimbaechel: true),
-          realisedCk: false,
-        ),
+        () =>
+            _kc705Soc(board.fpgaTarget(useHimbaechel: true), realisedCk: false),
         throwsA(
           isA<StateError>().having(
             (e) => e.message,
@@ -378,6 +391,53 @@ void main() {
       expect(top, contains('assign release_in = busRstSync[0];'));
     },
   );
+
+  // The KC705 board PHY is built for 3000 ps. A 335 MHz request gives a tree with a period
+  // of 2978.72 ps, so the SoC refuses the DDR3.
+  test('a DDR3 period that is not the tree period is refused', () {
+    expect(
+      () => _kc705Soc(
+        HarborBoard.get('kc705').fpgaTarget(useHimbaechel: true),
+        ckHz: 335000000,
+        busHz: 83928571,
+        realisedCk: false,
+        ckPeriodPs: 3000,
+      ),
+      throwsA(
+        isA<StateError>().having(
+          (e) => e.message,
+          'message',
+          allOf(
+            contains('a period of 2978 ps'),
+            contains('It has ckPeriodPs 3000 and no ddrCkMhz'),
+          ),
+        ),
+      ),
+    );
+  });
+
+  test('a 12 MHz source names the PLLE2 input range', () {
+    expect(
+      () => HarborSoC(
+        name: 'Kc705Slow',
+        compatible: 'test,kc705-slow',
+        target: HarborBoard.get('kc705').fpgaTarget(useHimbaechel: true),
+        clocks: const [_coreClock],
+        xilinxDdr3Tree: const XilinxDdr3TreeSpec(
+          sourceHz: 12000000,
+          ddrCkHz: 333333333,
+          coreClkHz: 50000000,
+        ),
+      ),
+      throwsA(
+        isA<StateError>().having(
+          (e) => e.message,
+          'message',
+          contains('PLLE2 range'),
+        ),
+      ),
+    );
+  });
 
   test('the CPU writes and reads DRAM and a UART register in sim', () async {
     final sim = _Sim();

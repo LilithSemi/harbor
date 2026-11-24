@@ -748,6 +748,16 @@ class HarborSoC extends BridgeModule {
     final ddrSpec = xilinxDdr3Tree;
     ({Logic coreClk, Logic locked, double coreMhz})? corePll;
     if (ddrSpec != null) {
+      // The core PLL is built first and uses DIVCLK_DIVIDE 1, so check the
+      // source here. Then a bad source gets the message for its real cause.
+      if (ddrSpec.sourceHz < xilinxPllPfdMinHz ||
+          ddrSpec.sourceHz > xilinxPllPfdMaxHz) {
+        throw StateError(
+          'xilinxDdr3Tree source ${ddrSpec.sourceHz} Hz is outside the PLLE2 '
+          'range of $xilinxPllPfdMinHz-$xilinxPllPfdMaxHz Hz for the core '
+          'PLL and the DDR3 clock tree.',
+        );
+      }
       final shared = _buildSharedInputBufg();
       _clockGen.bufferedInputClk = shared;
       // Decoupled core PLL off the shared input. The DDR tree no longer emits
@@ -1247,18 +1257,28 @@ class HarborSoC extends BridgeModule {
   }
 
   /// Throws when [ddr] does not time its parts at the CK the Xilinx DDR3
-  /// clock tree realises. The tree may give a CK a little above the request,
-  /// so the DDR3 must take [XilinxDdr3Clocks.ddrCkMhz] as its `ddrCkMhz`.
+  /// clock tree realises. The DDR3 timings in nCK come from `ckPeriodPs`, so
+  /// it must be the tree period rounded down. A hardware DDR3 must also take
+  /// [XilinxDdr3Clocks.ddrCkMhz] as its `ddrCkMhz`.
   void _checkDdr3Ck(HarborDdr3 ddr) {
     final tree = xilinxDdr3Clocks;
-    if (tree == null || ddr.target is HarborSimTarget) return;
+    if (tree == null) return;
     final want = tree.ddrCkMhz;
     final got = ddr.ddrCkMhz;
-    if (got == null || (got - want).abs() > want * 1e-9) {
+    final wrongPeriod = ddr.ckPeriodPs != tree.ddrCkPeriodPs;
+    final wrongMhz =
+        ddr.target is! HarborSimTarget &&
+        (got == null || (got - want).abs() > want * 1e-9);
+    if (wrongPeriod || wrongMhz) {
+      final has = [
+        if (wrongPeriod) 'ckPeriodPs ${ddr.ckPeriodPs}',
+        if (wrongMhz) got == null ? 'no ddrCkMhz' : 'ddrCkMhz $got',
+      ];
       throw StateError(
         '${ddr.name} must time its parts at the CK the DDR3 clock tree '
-        'realises, ${want.toStringAsFixed(4)} MHz. Build it with '
-        'ddrCkMhz: xilinxDdr3Clocks.ddrCkMhz${got == null ? '' : ', not $got'}.',
+        'realises, ${want.toStringAsFixed(4)} MHz, a period of '
+        '${tree.ddrCkPeriodPs} ps rounded down. Build it with ddrCkMhz: '
+        'xilinxDdr3Clocks.ddrCkMhz. It has ${has.join(' and ')}.',
       );
     }
   }

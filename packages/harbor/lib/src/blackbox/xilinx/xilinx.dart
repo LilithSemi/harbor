@@ -242,6 +242,11 @@ class XilinxDdr3Clocks {
   final double ddrCkMhz;
   final double controllerMhz;
 
+  /// [ddrCkMhz] as a CK period, rounded down to a full ps. Give this to
+  /// `HarborDdr3.ckPeriodPs`. A period that is too long can give one cycle
+  /// too few on a timing, so the value is never above the real tCK.
+  int get ddrCkPeriodPs => (1e6 / ddrCkMhz).floor();
+
   /// Realised [controllerClk] rate (= [controllerMhz] at gearRatio 1, half it at
   /// gearRatio 2).
   final double controllerClkMhz;
@@ -296,6 +301,10 @@ class XilinxDdr3TreeSpec {
        ddrGearRatio = 1;
 }
 
+/// The PLLE2 phase detector range of the -1 speed grade (DS181, DS182, DS189).
+const xilinxPllPfdMinHz = 19000000;
+const xilinxPllPfdMaxHz = 450000000;
+
 /// Solves the PLLE2_ADV of [buildXilinxDdr3ClockTree] for the DDR CK on
 /// CLKOUT0, the controller at CK/4 on CLKOUT1 and the IDELAYCTRL reference on
 /// CLKOUT2. All divides are integers.
@@ -327,8 +336,8 @@ solveDdr3ClockTree(
 }) {
   const vcoMinHz = 800000000;
   const vcoMaxHz = 1600000000;
-  const pfdMinHz = 19000000;
-  const pfdMaxHz = 450000000;
+  const pfdMinHz = xilinxPllPfdMinHz;
+  const pfdMaxHz = xilinxPllPfdMaxHz;
   final refFromSource = finHz == idelayRefHz;
   ({
     int mult,
