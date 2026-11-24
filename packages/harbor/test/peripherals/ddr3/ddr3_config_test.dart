@@ -1,5 +1,5 @@
-import 'package:harbor/src/peripherals/ddr3/ddr3_config.dart';
-import 'package:harbor/src/peripherals/ddr3/ddr3_jedec.dart';
+import 'package:harbor/harbor.dart';
+import 'package:harbor/src/peripherals/ddr3/ddr3_phy_xilinx.dart';
 import 'package:test/test.dart';
 
 /// Bytes the geometry addresses: banks * rows * columns * bytes per column.
@@ -45,14 +45,55 @@ void main() {
   group('HarborDdrConfig.kc705', () {
     const c = HarborDdrConfig.kc705();
 
-    test('is a 64-bit 400 MHz DDR3 SODIMM', () {
+    test('is a 64-bit DDR3 SODIMM at 333.33 MHz', () {
       expect(c.type, HarborDdrType.ddr3);
       expect(c.dataWidth, 64);
-      expect(c.frequency, 400000000);
+      expect(c.frequency, 333333333);
       expect(c.size, 1 << 30);
       expect(c.density, DdrDensity.gb8);
       expect(c.density.tRfcNs, 350.0);
-      expect(c.tCkPs, 2500);
+      expect(c.tCkPs, 3000);
+      final t = c.timings;
+      expect(t.cl, 5);
+      expect(t.cwl, 5);
+    });
+
+    test('the board PHY at tCK 3000 on HP banks', () {
+      final b = HarborDdr3Board.kc705();
+      final x = b.xilinx!;
+      expect(b.tCkPs, 3000);
+      expect(x.bank, Ddr3XilinxBank.hp);
+      expect(x.tapPs, 78);
+      expect(x.halfTaps, 19);
+      expect(x.quarterTaps, 10);
+      expect(x.fineTaps, 2);
+      expect(x.gateTaps, 96);
+      // ceil((3500 + 22 x 78) / 1500): 4 of the 8 coarse steps.
+      expect(x.gateReach, 4);
+      expect(x.lineBeats, 2);
+      expect(x.tWloSlots, 3);
+      final d = Ddr3PhyXilinx.dfiFor(b.config, x);
+      expect(d.tphyRdlat, 36);
+      expect(d.rankGap, 17);
+      expect(d.rdWrGap, 7);
+      expect(d.wrRdGap, 11);
+      expect(d.wrdataLead, 1);
+      expect(d.delayWidth, 8);
+    });
+
+    test('a tCK of 2500 still builds the 400 MHz board', () {
+      final b = HarborDdr3Board.kc705(tCkPs: 2500);
+      expect(b.xilinx!.gateReach, 5);
+      expect(Ddr3PhyXilinx.dfiFor(b.config, b.xilinx!).tphyRdlat, 36);
+    });
+
+    test('a round trip past the coarse gate is refused', () {
+      const x = Ddr3PhyXilinxConfig(
+        bank: Ddr3XilinxBank.hp,
+        tCkPs: 3000,
+        maxRoundTripPs: 11000,
+      );
+      expect(x.validate, throwsArgumentError);
     });
 
     test('geometry is the socket worst case', () {
@@ -115,7 +156,7 @@ void main() {
         Ddr3Timings.forPart(
           Ddr3SpeedBin.s1600k,
           DdrDensity.gb8,
-          2500,
+          3000,
           deviceWidth: 8,
         ),
       );

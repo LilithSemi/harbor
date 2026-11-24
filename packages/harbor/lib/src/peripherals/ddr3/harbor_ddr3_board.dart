@@ -149,8 +149,10 @@ class HarborDdr3Board {
 
   /// KC705: a 64-bit SODIMM with two ranks on HP banks 32 and 34 of the
   /// xc7k325t, with fly-by CK routing. The SPD is on I2C mux channel 6.
+  /// CK is 333.33 MHz, the CK of `XilinxDdr3TreeSpec.kc705`, so the
+  /// controller clock is 83.33 MHz. A [tCkPs] of 2500 gives 400 MHz.
   factory HarborDdr3Board.kc705({
-    int tCkPs = 2500,
+    int tCkPs = 3000,
     bool runtimeTrain = false,
   }) => HarborDdr3Board._(
     name: 'kc705',

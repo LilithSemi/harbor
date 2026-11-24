@@ -183,6 +183,11 @@ Ddr3CoreSetup kc705PhySetup(
   Ddr3PhyXilinxFault fault = Ddr3PhyXilinxFault.none,
   Set<Ddr3CalState> skip = const {},
   bool capPads = false,
+  Ddr3PhyXilinxConfig xilinx = const Ddr3PhyXilinxConfig(
+    bank: Ddr3XilinxBank.hp,
+    tCkPs: 2500,
+    maxRoundTripPs: 3500,
+  ),
 }) {
   assert(ranks <= config.ranks, 'ranks fitted exceed the ranks of config');
   return Ddr3CoreSetup(
@@ -199,11 +204,7 @@ Ddr3CoreSetup kc705PhySetup(
     rttNom: Ddr3Rtt.rzq4,
     rttWr: Ddr3RttWr.rzq2,
     pads: pads,
-    xilinx: const Ddr3PhyXilinxConfig(
-      bank: Ddr3XilinxBank.hp,
-      tCkPs: 2500,
-      maxRoundTripPs: 3500,
-    ),
+    xilinx: xilinx,
     phyFault: fault,
     geometry: Ddr3Geometry(
       colWidth: 10,

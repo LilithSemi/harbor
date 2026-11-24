@@ -131,6 +131,14 @@ class Ddr3PhyXilinxConfig {
   /// plus 8 on each side with read slack.
   int get gateTaps => fineSteps * (8 + 16 * readSlack);
 
+  /// Half tCK steps of coarse gate that [maxRoundTripPs] and the fine gate
+  /// steps take.
+  int get gateReach {
+    final half = tCkPs ~/ 2;
+    return (maxRoundTripPs + (fineSteps - 1) * fineTaps * tapPs + half - 1) ~/
+        half;
+  }
+
   /// Half tCK beats that a full 31 tap delay line spans.
   int get lineBeats => (31 * tapPs + tCkPs ~/ 2 - 1) ~/ (tCkPs ~/ 2);
 
@@ -158,6 +166,13 @@ class Ddr3PhyXilinxConfig {
         'tCkPs',
         'the fine gate steps need ${(fineSteps - 1) * fineTaps} DQS taps, '
             'above 31',
+      );
+    }
+    if (gateReach > 8) {
+      throw ArgumentError.value(
+        maxRoundTripPs,
+        'maxRoundTripPs',
+        'needs $gateReach half tCK of gate, the coarse gate has 8',
       );
     }
     if (idelayBanks < 1) throw ArgumentError.value(idelayBanks, 'idelayBanks');

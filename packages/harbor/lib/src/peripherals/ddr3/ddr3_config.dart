@@ -215,9 +215,11 @@ class HarborDdrConfig with HarborPrettyString {
       );
 
   /// Micron MT8JTF12864HZ-1G6 SODIMM on the KC705: 1 GB, 64-bit, one rank,
-  /// 400 MHz. Geometry and density are the worst case the socket allows, so
-  /// the SPD can select any module that fits. A15 and a second rank (S1, CKE1,
-  /// ODT1) are routed, giving 16 row bits and 2 ranks. The widest 64-bit
+  /// run at 333.33 MHz (tCK 3000 ps, CL 5). 400 MHz is a later step through
+  /// the tCK of `HarborDdr3Board.kc705`. Geometry and density are the worst
+  /// case the socket allows, so the SPD can select any module that fits. A15
+  /// and a second rank (S1, CKE1, ODT1) are routed, giving 16 row bits and 2
+  /// ranks. The widest 64-bit
   /// module uses 8 Gb x8 devices: 64K rows, 2K columns (A[11, 9:0]) and 8
   /// banks (Micron 8Gb DDR3L Table 2), so density is [DdrDensity.gb8]. [size]
   /// is the fitted module. The SPD is at 0x50 behind the PCA9548 at 0x74,
@@ -232,12 +234,12 @@ class HarborDdrConfig with HarborPrettyString {
         type: HarborDdrType.ddr3,
         size: 1024 * 1024 * 1024,
         dataWidth: 64,
-        frequency: 400000000,
+        frequency: 333333333,
         ranks: 2,
         banks: 8,
         rowWidth: 16,
         colWidth: 11,
-        casLatency: 6,
+        casLatency: 5,
         density: DdrDensity.gb8,
         dmRemapping: null,
         spd: const Ddr3SpdSource(
