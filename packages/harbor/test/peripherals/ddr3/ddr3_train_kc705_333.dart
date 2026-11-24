@@ -5,6 +5,7 @@ library;
 import 'package:harbor/harbor.dart';
 
 import 'ddr3_core_bench.dart';
+import 'ddr3_pad_model.dart';
 import 'ddr3_train_bench.dart';
 
 /// [kc705Small1] at 333.33 MHz.
@@ -35,11 +36,19 @@ const kc705SmallAt333 = HarborDdrConfig(
 );
 
 /// The setup with the PHY of the KC705 board preset.
-Ddr3CoreSetup kc705At333Setup(String name, {required int ranks}) =>
-    kc705PhySetup(
-      name,
-      ranks: ranks,
-      config: ranks == 1 ? kc705Small1At333 : kc705SmallAt333,
-      capPads: true,
-      xilinx: HarborDdr3Board.kc705().xilinx!,
-    );
+Ddr3CoreSetup kc705At333Setup(
+  String name, {
+  required int ranks,
+  Ddr3PadParams pads = const Ddr3PadParams(),
+  Ddr3TrainConfig train = const Ddr3TrainConfig(),
+  Set<Ddr3CalState> skip = const {},
+}) => kc705PhySetup(
+  name,
+  ranks: ranks,
+  config: ranks == 1 ? kc705Small1At333 : kc705SmallAt333,
+  capPads: true,
+  pads: pads,
+  train: train,
+  skip: skip,
+  xilinx: HarborDdr3Board.kc705().xilinx!,
+);
