@@ -2828,9 +2828,11 @@ class HarborSoC extends BridgeModule {
                   '$path/support/nextpnr/show_bels.py',
                 ).writeAsStringSync(t.generateDdrShowBelsPy());
               }
-              // The open Xilinx flows do not carry the XDC clock through the
+              // nextpnr-xilinx does not carry the XDC clock through the
               // PLL/BUFG, so a --pre-pack addClock gives each derived clock
-              // its real rate. A missed clock fails the build.
+              // its real rate. A missed clock fails the build. Himbächel
+              // derives the rates from the cell parameters and takes no
+              // Python hooks.
               final coreMhz = _xilinxCoreClkMhz;
               final sourceMhz = _xilinxSourceClkMhz;
               // The script constrains the `ddr_clk` net = the controller

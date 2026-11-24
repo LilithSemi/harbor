@@ -363,64 +363,74 @@ void main() {
     expect(t.generateMakefile('Top'), contains('nextpnr-himbaechel'));
   });
 
-  test('Himbächel DDR generation emits clocks without legacy hooks', () async {
-    final dir = Directory.systemTemp.createTempSync('harbor_ax7203_himb_');
-    addTearDown(() async {
-      dir.deleteSync(recursive: true);
-      await Simulator.reset();
-    });
-    final target = board.fpgaTarget(useHimbaechel: true);
-    await _soc(target, withEth: false).generateAll(dir);
+  test(
+    'Himbächel DDR generation has no clocks.py and no legacy hooks',
+    () async {
+      final dir = Directory.systemTemp.createTempSync('harbor_ax7203_himb_');
+      addTearDown(() async {
+        dir.deleteSync(recursive: true);
+        await Simulator.reset();
+      });
+      final target = board.fpgaTarget(useHimbaechel: true);
+      await _soc(target, withEth: false).generateAll(dir);
 
-    expect(File('${dir.path}/support/nextpnr/clocks.py').existsSync(), isFalse);
-    final xdc = File('${dir.path}/Ax7203Soc.xdc').readAsStringSync();
-    expect(xdc, contains('create_clock -period 10.000 [get_nets core_clk]'));
-    expect(
-      RegExp(r'create_clock .*\[get_nets ddr_clk\]').allMatches(xdc),
-      hasLength(1),
-    );
-    final generatedRtl = Directory('${dir.path}/rtl')
-        .listSync(recursive: true)
-        .whereType<File>()
-        .where((file) => file.path.endsWith('.sv'))
-        .map((file) => file.readAsStringSync())
-        .join('\n');
-    expect(generatedRtl, contains('sysosc_clk'));
-    expect(generatedRtl, contains('core_clk'));
-    expect(generatedRtl, contains('(* keep = 1 *) logic sysosc_clk;'));
-    expect(generatedRtl, contains('(* keep = 1 *) logic core_clk;'));
-    expect(generatedRtl, contains('(* keep = 1 *) logic ddr_clk;'));
-    expect(
-      generatedRtl,
-      matches(RegExp(r'coreclk_bufg\s*\([^;]*\.O\(core_clk\)')),
-    );
-    expect(
-      generatedRtl,
-      matches(RegExp(r'sysosc_bufg\s*\([^;]*\.O\(sysosc_clk\)')),
-    );
-    expect(
-      generatedRtl,
-      matches(RegExp(r'ddr3clk_ctrl_bufg\s*\([^;]*\.O\(ddr_clk\)')),
-    );
-    expect(
-      File('${dir.path}/support/nextpnr/constraints.py').existsSync(),
-      isFalse,
-    );
-    expect(
-      File('${dir.path}/support/nextpnr/show_bels.py').existsSync(),
-      isFalse,
-    );
-    final rtlLines = Directory('${dir.path}/rtl')
-        .listSync(recursive: true)
-        .whereType<File>()
-        .expand((f) => f.readAsLinesSync())
-        .toList();
-    final ckSerdes = rtlLines.singleWhere(
-      (line) => line.contains(' ck_oserdes('),
-    );
-    expect(rtlLines.where((line) => line.contains('ck_oddr')), isEmpty);
-    expect(ckSerdes, contains('.RST('));
-  });
+      expect(
+        File('${dir.path}/support/nextpnr/clocks.py').existsSync(),
+        isFalse,
+      );
+      expect(
+        File('${dir.path}/Makefile').readAsStringSync(),
+        isNot(contains('--pre-pack')),
+      );
+      final xdc = File('${dir.path}/Ax7203Soc.xdc').readAsStringSync();
+      expect(xdc, contains('create_clock -period 10.000 [get_nets core_clk]'));
+      expect(
+        RegExp(r'create_clock .*\[get_nets ddr_clk\]').allMatches(xdc),
+        hasLength(1),
+      );
+      final generatedRtl = Directory('${dir.path}/rtl')
+          .listSync(recursive: true)
+          .whereType<File>()
+          .where((file) => file.path.endsWith('.sv'))
+          .map((file) => file.readAsStringSync())
+          .join('\n');
+      expect(generatedRtl, contains('sysosc_clk'));
+      expect(generatedRtl, contains('core_clk'));
+      expect(generatedRtl, contains('(* keep = 1 *) logic sysosc_clk;'));
+      expect(generatedRtl, contains('(* keep = 1 *) logic core_clk;'));
+      expect(generatedRtl, contains('(* keep = 1 *) logic ddr_clk;'));
+      expect(
+        generatedRtl,
+        matches(RegExp(r'coreclk_bufg\s*\([^;]*\.O\(core_clk\)')),
+      );
+      expect(
+        generatedRtl,
+        matches(RegExp(r'sysosc_bufg\s*\([^;]*\.O\(sysosc_clk\)')),
+      );
+      expect(
+        generatedRtl,
+        matches(RegExp(r'ddr3clk_ctrl_bufg\s*\([^;]*\.O\(ddr_clk\)')),
+      );
+      expect(
+        File('${dir.path}/support/nextpnr/constraints.py').existsSync(),
+        isFalse,
+      );
+      expect(
+        File('${dir.path}/support/nextpnr/show_bels.py').existsSync(),
+        isFalse,
+      );
+      final rtlLines = Directory('${dir.path}/rtl')
+          .listSync(recursive: true)
+          .whereType<File>()
+          .expand((f) => f.readAsLinesSync())
+          .toList();
+      final ckSerdes = rtlLines.singleWhere(
+        (line) => line.contains(' ck_oserdes('),
+      );
+      expect(rtlLines.where((line) => line.contains('ck_oddr')), isEmpty);
+      expect(ckSerdes, contains('.RST('));
+    },
+  );
 
   test('geared DDR constraints name the CK/8 controller BUFG output', () async {
     final dir = Directory.systemTemp.createTempSync('harbor_ax7203_gear2_');
@@ -428,7 +438,7 @@ void main() {
       dir.deleteSync(recursive: true);
       await Simulator.reset();
     });
-    final target = board.fpgaTarget(useHimbaechel: true);
+    final target = board.fpgaTarget(useHimbaechel: false);
     await _soc(target, withEth: false, ddrGearRatio: 2).generateAll(dir);
 
     final generatedRtl = Directory('${dir.path}/rtl')
