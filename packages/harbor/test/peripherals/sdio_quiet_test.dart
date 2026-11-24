@@ -356,6 +356,8 @@ void main() {
       var sawDrive = false;
       var k = 0;
       final states = <int>{};
+      // The pad enable register shows the state of one cycle before.
+      var st = sig('cmd_state').value.toInt();
       for (var i = 0; i < 3000; i++) {
         await clk.nextPosedge;
         final sending = cmdProbe.sending(cmdOe, cmdOut);
@@ -366,11 +368,11 @@ void main() {
             k < frame.length) {
           cmdIn.inject(frame[k++]);
         }
-        final st = sig('cmd_state').value.toInt();
-        states.add(st);
         if (st == 0 || st == 2 || st == 3) {
           expect(cmdOe.value.toInt(), equals(0), reason: 'state $st');
         }
+        st = sig('cmd_state').value.toInt();
+        states.add(st);
         if (irq.value.toInt() == 1) break;
       }
       expect(states, containsAll([0, 1, 2, 3]));

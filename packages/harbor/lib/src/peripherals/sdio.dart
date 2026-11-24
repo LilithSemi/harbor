@@ -61,6 +61,9 @@ enum HarborSdioSpeed {
   hs400,
 }
 
+/// The register that drives or samples an SD pad.
+enum _SdIoReg { flop, xilinx, ecp5 }
+
 /// SD/SDIO controller configuration.
 class HarborSdioConfig with HarborPrettyString {
   /// Maximum bus width supported.
@@ -295,16 +298,32 @@ class HarborSdioController extends BridgeModule
   /// not-yet-calibrated layer (placeholder taps), the SDIO analogue of the
   /// Xilinx DDR PHY. Null or a non-UHS config leaves the proven SDR datapath
   /// untouched.
+  ///
+  /// With [ownPads] and an FPGA target, every SD pad register is a vendor IO
+  /// register, so the pad timing does not change with the route. An iCE40
+  /// target throws, because no IO register is modelled for it.
   final HarborDeviceTarget? target;
 
   /// Interrupt output.
   Logic get interrupt => output('interrupt');
 
   /// Collapse the split CMD/DAT out+oe+in triplets into single bidirectional
-  /// `sd_cmd` / `sd_dat` pads (a `TriStateBuffer` per line), the shape an FPGA
-  /// IOBUF wants. Off by default so the verification tests drive the split
-  /// ports; genip turns it on to bind one inout pad per line to a board pin.
+  /// `sd_cmd` / `sd_dat` pads (a vendor IO buffer per line on an FPGA
+  /// [target], else a `TriStateBuffer`), the shape an FPGA IOBUF wants. Off
+  /// by default so the verification tests drive the split ports; genip turns
+  /// it on to bind one inout pad per line to a board pin.
   final bool ownPads;
+
+  /// Fixed input delay taps between each CMD and DAT pad and its input
+  /// register, 0 for none. On Xilinx this is an IDELAYE2 with taps of 78 ps at
+  /// a 200 MHz reference, 0 to 31. On ECP5 it is a DELAYG with taps of about
+  /// 25 ps, 0 to 127. It needs the vendor IO registers ([ownPads] and an FPGA
+  /// [target]) and a config below SDR50.
+  final int padInputDelayTaps;
+
+  /// Whether a Xilinx input delay builds its own IDELAYCTRL on the `clk200`
+  /// input. Set it false to share an IDELAYCTRL of the same IO region.
+  final bool padIdelayCtrl;
 
   /// The ADMA memory master port, interface `dma`.
   late final HarborMemoryMasterPort dmaPort;
@@ -405,7 +424,7 @@ class HarborSdioController extends BridgeModule
   // With [ownPads], the FSM's CMD/DAT input signals come from the inout pads;
   // held here so the late pad wiring can drive them.
   Logic? _sdCmdInInt;
-  Logic? _sdDatInInt;
+  List<Logic>? _sdDatInInt;
 
   HarborSdioController({
     required this.baseAddress,
@@ -414,6 +433,8 @@ class HarborSdioController extends BridgeModule
     bool crossFabricClock = false,
     this.target,
     this.ownPads = false,
+    this.padInputDelayTaps = 0,
+    this.padIdelayCtrl = true,
     this.dmaAddressWidth = 32,
     this.dmaDataWidth = 32,
     this.dmaOutstanding = 4,
@@ -450,6 +471,8 @@ class HarborSdioController extends BridgeModule
            if (config.cardDetectActiveLow) 'cdlow',
            if (target is HarborFpgaTarget) 'tg${target.vendor.name}',
            if (ownPads) 'pads',
+           if (padInputDelayTaps > 0)
+             'id$padInputDelayTaps${padIdelayCtrl ? 'c' : ''}',
            'ma$dmaAddressWidth',
            'md$dmaDataWidth',
            'mo$dmaOutstanding',
@@ -476,6 +499,18 @@ class HarborSdioController extends BridgeModule
         'must be larger than $writeBusyStartClocks SD clocks',
       );
     }
+    final ioReg = _ioReg;
+    final delayTaps = padInputDelayTaps;
+    if (delayTaps < 0 ||
+        (delayTaps > 0 && (ioReg == _SdIoReg.flop || _uhsTuned)) ||
+        delayTaps > (ioReg == _SdIoReg.xilinx ? 31 : 127)) {
+      throw ArgumentError.value(
+        delayTaps,
+        'padInputDelayTaps',
+        'needs the vendor IO registers and a config below SDR50, with 0 to 31 '
+            'taps on Xilinx and 0 to 127 on ECP5',
+      );
+    }
     createPort('clk', PortDirection.input);
     createPort('reset', PortDirection.input);
 
@@ -496,7 +531,9 @@ class HarborSdioController extends BridgeModule
         createPort('sd_dat$l', PortDirection.inOut);
       }
       _sdCmdInInt = Logic(name: 'sd_cmd_in_int');
-      _sdDatInInt = Logic(name: 'sd_dat_in_int', width: maxBusW);
+      _sdDatInInt = [
+        for (var l = 0; l < maxBusW; l++) Logic(name: 'sd_dat${l}_in_int'),
+      ];
     } else {
       addOutput('sd_cmd_out');
       addOutput('sd_cmd_oe');
@@ -555,9 +592,40 @@ class HarborSdioController extends BridgeModule
     final cmdInConditioned = _uhsTuned
         ? _uhsConditionBit(cmdInRaw, 'cmd', ddr: false)
         : cmdInRaw;
-    // Every pad input goes through one flop, so no logic reads a pad
-    // directly. The sampling strobes below are late by the same cycle.
-    final cmdIn = flop(input('clk'), cmdInConditioned).named('cmd_in_q');
+    // Every pad input goes through one register in the IO tile, so no logic
+    // reads a pad directly and the capture point does not change with the
+    // route.
+    if (ioReg == _SdIoReg.xilinx && delayTaps > 0 && padIdelayCtrl) {
+      createPort('clk200', PortDirection.input);
+      XilinxIdelayctrl(
+        refclk: input('clk200'),
+        rst: input('reset'),
+        name: 'sd_idelayctrl',
+      );
+    }
+    Logic padDelay(Logic d, String n) => switch (ioReg) {
+      _ when delayTaps == 0 => d,
+      _SdIoReg.xilinx => XilinxIdelaye2(
+        idatain: d,
+        idelayValue: delayTaps,
+        name: '${n}_idelay',
+      ).dataout,
+      _ => Ecp5Delayg(a: d, delValue: delayTaps, name: '${n}_delay').z,
+    };
+    Logic padIn(Logic d, String n) => switch (ioReg) {
+      _SdIoReg.xilinx => XilinxIddr(
+        c: clk,
+        d: padDelay(d, n),
+        name: '${n}_iddr',
+      ).q1,
+      _SdIoReg.ecp5 => Ecp5Ifs1p3bx(
+        d: padDelay(d, n),
+        sclk: clk,
+        name: '${n}_ifs',
+      ).q,
+      _SdIoReg.flop => flop(clk, d),
+    };
+    final cmdIn = padIn(cmdInConditioned, 'sd_cmd').named('cmd_in_q');
 
     // CMD FSM states.
     const sIdle = 0;
@@ -901,8 +969,10 @@ class HarborSdioController extends BridgeModule
     // and the clock resumes. This is SD-native flow control (the host may stop
     // SDCLK mid-block), so DMA lands correctly regardless of memory latency, with
     // no startup word drops, and the descriptor/bounce can live in ordinary DRAM.
-    // A word in the push stage still counts as taken: the strobe is one cycle
-    // behind the SD clock edge it belongs to.
+    // A word in the push stage still counts as taken: the strobe is two cycles
+    // behind the SD clock edge it belongs to. At CLK_DIV 0 a fall sample can
+    // push one cycle after this check. The clock then runs one more SD clock,
+    // but a word needs four clocks at the least, so the FIFO cannot overflow.
     final rxPushNow = Logic(name: 'rx_push_now');
     final rxFullSoon =
         (rxFull |
@@ -933,26 +1003,38 @@ class HarborSdioController extends BridgeModule
     // strobe) MUST share this so the byte counter and the FIFO push stay in
     // lockstep. Rising is the default, falling shifts the sample half a period
     // later for round-trip margin.
-    // The strobes are one cycle late, as the input flops are, so the logic
-    // sees each pad value at the edge it was sampled on.
-    final readEdge = flop(
+    // The strobes are two cycles late: the output register puts the SD clock
+    // edge on the pin one cycle late, and the input register samples the pad
+    // at that pin edge. The logic thus sees each pad value at the pin edge it
+    // was sampled on.
+    Logic late2(Logic s, String n) => flop(
       clk,
-      mux(sampleFall, sdFall, sdRise),
+      flop(clk, s, reset: reset).named('${n}_pin'),
       reset: reset,
-    ).named('read_edge');
-    final respEdge = flop(clk, sdRise, reset: reset).named('resp_edge');
+    ).named(n);
+    final readEdge = late2(mux(sampleFall, sdFall, sdRise), 'read_edge');
+    final respEdge = late2(sdRise, 'resp_edge');
 
     // Receive combinationals, hoisted out of the DAT engine below so the RX FIFO
     // push condition can share them: the lane group sampled this SD clock, the
     // byte it completes, and whether it completes one.
-    final rawDatIn = ownPads ? _sdDatInInt! : input('sd_dat_in');
-    final datInConditioned = _uhsTuned
-        ? [
-            for (var l = 0; l < maxW; l++)
-              _uhsConditionBit(rawDatIn[l], 'dat$l', ddr: _uhsDdr),
-          ].rconcat()
-        : rawDatIn;
-    final datIn = flop(clk, datInConditioned).named('dat_in_q');
+    final rawDatIn = [
+      for (var l = 0; l < maxW; l++)
+        ownPads ? _sdDatInInt![l] : input('sd_dat_in')[l],
+    ];
+    final datInConditioned = [
+      for (var l = 0; l < maxW; l++)
+        _uhsTuned
+            ? _uhsConditionBit(rawDatIn[l], 'dat$l', ddr: _uhsDdr)
+            : rawDatIn[l],
+    ];
+    // The UHS DDR input already has its IO register.
+    final datIn = [
+      for (var l = 0; l < maxW; l++)
+        _uhsTuned && _uhsDdr
+            ? flop(clk, datInConditioned[l])
+            : padIn(datInConditioned[l], 'sd_dat$l'),
+    ].rconcat().named('dat_in_q');
 
     final rdGroup = (datIn & laneMask).named('dat_rd_group');
     final rdFull = ((byteShift << laneCount) | rdGroup.zeroExtend(8))
@@ -1192,7 +1274,37 @@ class HarborSdioController extends BridgeModule
     mw.rdataReady <= rdPending;
     mw.wrespReady <= writesBusy | (reqValid & reqWrite);
 
-    output('sd_clk') <= sdClkReg & ctrlEnable;
+    // Each pad output goes through one register in the IO tile. The SD clock,
+    // CMD and DAT thus change on the pins together, one cycle after the
+    // engine registers.
+    Logic padOut(Logic d, String n, {bool idleHigh = true}) => switch (ioReg) {
+      _SdIoReg.xilinx => XilinxOddr(
+        c: clk,
+        d1: d,
+        d2: d,
+        r: Const(0),
+        name: '${n}_oddr',
+      ).q,
+      _SdIoReg.ecp5 =>
+        idleHigh
+            ? Ecp5Ofs1p3bx(d: d, sclk: clk, name: '${n}_ofs').q
+            : Ecp5Ofs1p3dx(d: d, sclk: clk, name: '${n}_ofs').q,
+      _SdIoReg.flop => flop(clk, d, reset: reset).named('${n}_q'),
+    };
+    // The pad tristate register, high when the pad is released. On Xilinx it
+    // is a fabric flop, because openXC7 writes no bitstream bits for the
+    // OLOGIC tristate register. Only the turnaround uses it.
+    Logic padT(Logic oe, String n) => switch (ioReg) {
+      _SdIoReg.ecp5 => Ecp5Ofs1p3bx(
+        d: ~oe,
+        sclk: clk,
+        keep: true,
+        name: '${n}_t_ofs',
+      ).q,
+      _ => flop(clk, ~oe, reset: reset, resetValue: 1).named('${n}_t'),
+    };
+    output('sd_clk') <=
+        padOut(sdClkReg & ctrlEnable, 'sd_clk', idleHigh: false);
     // Per-lane drive. The host drives a lane only while it writes on it. DAT3
     // is released in 1-bit mode too. The card pull-up holds it high, so the
     // card does not read an SPI mode select. The pad or board must also pull
@@ -1205,25 +1317,43 @@ class HarborSdioController extends BridgeModule
     // released and relies on the pad or board pull-up. A board without one
     // must add a pull-up in its pin constraints.
     final cmdPadOe = cmdOe;
-    if (ownPads) {
-      // One IOBUF per bidirectional line: drive when the FSM asserts its output
-      // enable, otherwise release and read the pad back in.
+    // The pad enables one cycle late, the same cycle as the pad registers.
+    // DIAG reads them, because an IO tile register cannot drive the fabric.
+    final cmdOeQ = flop(clk, cmdPadOe, reset: reset).named('cmd_oe_q');
+    final datOeQ = flop(clk, datOePins, reset: reset).named('dat_oe_q');
+    if (ownPads && ioReg != _SdIoReg.flop) {
+      Logic pad(Logic out, Logic oe, String n) {
+        final i = padOut(out, n);
+        final t = padT(oe, n);
+        return ioReg == _SdIoReg.xilinx
+            ? XilinxIobuf(i: i, t: t, io: inOut(n), name: '${n}_iobuf').o
+            : Ecp5Bb(i: i, t: t, b: inOut(n), name: '${n}_bb').o;
+      }
+
+      _sdCmdInInt! <= pad(cmdOut, cmdPadOe, 'sd_cmd');
+      for (var l = 0; l < maxBusW; l++) {
+        _sdDatInInt![l] <= pad(datOutPins[l], datOePins[l], 'sd_dat$l');
+      }
+    } else if (ownPads) {
+      // One tristate buffer per bidirectional line: drive when the FSM
+      // asserts its output enable, otherwise release and read the pad back in.
       final cmdPad = inOut('sd_cmd');
-      cmdPad <= TriStateBuffer(cmdOut, enable: cmdPadOe).out;
+      cmdPad <= TriStateBuffer(padOut(cmdOut, 'sd_cmd'), enable: cmdOeQ).out;
       _sdCmdInInt! <= cmdPad;
-      // Per-lane IOBUF: lane l drives its pad when its enable is set, else reads.
-      final datInBits = <Logic>[];
       for (var l = 0; l < maxBusW; l++) {
         final datPad = inOut('sd_dat$l');
-        datPad <= TriStateBuffer(datOutPins[l], enable: datOePins[l]).out;
-        datInBits.add(datPad);
+        datPad <=
+            TriStateBuffer(
+              padOut(datOutPins[l], 'sd_dat$l'),
+              enable: datOeQ[l],
+            ).out;
+        _sdDatInInt![l] <= datPad;
       }
-      _sdDatInInt! <= datInBits.rconcat(); // lane 0 = LSB
     } else {
-      output('sd_cmd_out') <= cmdOut;
-      output('sd_cmd_oe') <= cmdPadOe;
-      output('sd_dat_out') <= datOutPins;
-      output('sd_dat_oe') <= datOePins;
+      output('sd_cmd_out') <= padOut(cmdOut, 'sd_cmd_out');
+      output('sd_cmd_oe') <= cmdOeQ;
+      output('sd_dat_out') <= padOut(datOutPins, 'sd_dat_out');
+      output('sd_dat_oe') <= datOeQ;
     }
     final intView = (intStatus | (admaErr.zeroExtend(12) << 7)).named(
       'int_view',
@@ -1242,12 +1372,14 @@ class HarborSdioController extends BridgeModule
     ].concat();
 
     // Raw bus view: [0] CMD level, [1] CMD pad enable, [11:4] DAT levels,
-    // [23:16] DAT pad enables. The levels are the sampled pad values.
+    // [23:16] DAT pad enables. The levels are the outputs of the pad input
+    // registers. The enables are fabric copies of the pad tristate
+    // registers, with the same timing.
     final diag =
         (cmdIn.zeroExtend(32) |
-                (cmdPadOe.zeroExtend(32) << 1) |
+                (cmdOeQ.zeroExtend(32) << 1) |
                 (datIn.zeroExtend(32) << 4) |
-                (datOePins.zeroExtend(32) << 16))
+                (datOeQ.zeroExtend(32) << 16))
             .named('sd_diag_value');
     output('sd_diag') <= diag;
 
@@ -2803,6 +2935,21 @@ class HarborSdioController extends BridgeModule
           crc[i - 1],
     ];
     return next.rconcat(); // next[0] is the LSB
+  }
+
+  /// The kind of the pad registers: a vendor IO register when [ownPads] binds
+  /// the pads on an FPGA target, else a plain flop.
+  _SdIoReg get _ioReg {
+    final t = target;
+    if (!ownPads || t is! HarborFpgaTarget) return _SdIoReg.flop;
+    return switch (t.vendor) {
+      HarborFpgaVendor.vivado || HarborFpgaVendor.openXc7 => _SdIoReg.xilinx,
+      HarborFpgaVendor.ecp5 => _SdIoReg.ecp5,
+      HarborFpgaVendor.ice40 => throw UnsupportedError(
+        'HarborSdioController has no IO register for iCE40 pads. Use an '
+        'ECP5 or a Xilinx 7-series part, or leave ownPads off.',
+      ),
+    };
   }
 
   /// Whether the read path is conditioned with UHS IO primitives: a target is
