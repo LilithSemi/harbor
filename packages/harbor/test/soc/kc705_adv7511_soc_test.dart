@@ -202,11 +202,11 @@ void main() {
     expect(rtl, matches(RegExp(r'\.source\(sysosc_clk\)')));
   });
 
-  test('a SoC without the DDR3 tree has the nets in pll_clocks.py', () async {
+  Future<Directory> plainBuild({required bool himbaechel}) async {
     final soc = HarborSoC(
       name: 'Kc705AdvPlain',
       compatible: 'test,kc705-adv',
-      target: board.fpgaTarget(),
+      target: board.fpgaTarget(useHimbaechel: himbaechel),
       fabricKind: HarborFabricKind.axi4,
       clocks: [
         HarborClockConfig.fixed(
@@ -223,7 +223,7 @@ void main() {
         busAddressWidth: 32,
         dataWidth: 32,
         protocol: HarborFabricKind.axi4,
-        target: board.fpgaTarget(),
+        target: board.fpgaTarget(useHimbaechel: himbaechel),
       ),
     );
     soc.addFabricScanoutDisplay(
@@ -236,13 +236,36 @@ void main() {
     final plain = Directory.systemTemp.createTempSync('harbor_kc705_adv_py_');
     addTearDown(() => plain.deleteSync(recursive: true));
     await soc.generateAll(plain);
-    final py = File(
-      '${plain.path}/support/nextpnr/pll_clocks.py',
-    ).readAsStringSync();
-    expect(py, contains('adv7511_clocks.clk2x_net'));
-    expect(py, contains('adv7511_clocks.pixel_clk_net'));
-    expect(py, contains('80.0'));
-  });
+    return plain;
+  }
+
+  test(
+    'a legacy SoC without the DDR3 tree has the nets in pll_clocks.py',
+    () async {
+      final plain = await plainBuild(himbaechel: false);
+      final py = File(
+        '${plain.path}/support/nextpnr/pll_clocks.py',
+      ).readAsStringSync();
+      expect(py, contains('adv7511_clocks.clk2x_net'));
+      expect(py, contains('adv7511_clocks.pixel_clk_net'));
+      expect(py, contains('80.0'));
+    },
+  );
+
+  test(
+    'a Himbaechel SoC without the DDR3 tree has the nets in the XDC',
+    () async {
+      final plain = await plainBuild(himbaechel: true);
+      expect(
+        File('${plain.path}/support/nextpnr/pll_clocks.py').existsSync(),
+        isFalse,
+      );
+      final xdc = File('${plain.path}/Kc705AdvPlain.xdc').readAsStringSync();
+      expect(xdc, contains('[get_nets adv7511_clocks.clk2x_net]'));
+      expect(xdc, contains('[get_nets adv7511_clocks.pixel_clk_net]'));
+      expect(xdc, contains('create_clock -period 12.500 '));
+    },
+  );
 
   test('the display reads the second DRAM port', () {
     expect(rtl, contains('bus_r1_ARVALID'));

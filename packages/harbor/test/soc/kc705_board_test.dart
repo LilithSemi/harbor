@@ -206,7 +206,7 @@ void main() {
     test('the Makefile appends the FASM lines after nextpnr', () {
       final mk = board.fpgaTarget(pins: pcie).generateMakefile('Top');
       final lines = mk.split('\n');
-      final nextpnr = lines.indexWhere((l) => l.contains('nextpnr-xilinx'));
+      final nextpnr = lines.indexWhere((l) => l.contains('nextpnr-himbaechel'));
       final frames = lines.indexWhere((l) => l.contains('fasm2frames'));
       final echoes = [
         for (final f in fasmLines) lines.indexOf("\techo '$f' >> \$(TOP).fasm"),
@@ -351,7 +351,7 @@ void main() {
       // The recipe of the fasm rule has no break from nextpnr to the patch.
       final lines = mk.split('\n');
       final first = lines.indexWhere(
-        (l) => l.startsWith('\t') && l.contains('nextpnr-xilinx'),
+        (l) => l.startsWith('\t') && l.contains('nextpnr-himbaechel'),
       );
       final last = lines.indexWhere((l) => l.contains('GTREFCLK1_USED'));
       expect(lines.indexOf('.DELETE_ON_ERROR:'), lessThan(first));

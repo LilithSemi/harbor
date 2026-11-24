@@ -753,12 +753,8 @@ void main() {
         contains('--part_file \$(XRAY_DB)/\$(FAMILY)/\$(PART)/part.yaml'),
       );
       expect(mk, contains('FAMILY = artix7'));
-      expect(
-        mk,
-        contains(
-          'CHIPDB ?= \$(NEXTPNR_XILINX_CHIPDB)/\$(DEVICE)\$(PACKAGE).bin',
-        ),
-      );
+      expect(mk, contains('nextpnr-himbaechel --device \$(PART)'));
+      expect(mk, isNot(contains('CHIPDB')));
     });
   });
 

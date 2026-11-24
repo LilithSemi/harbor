@@ -349,7 +349,7 @@ void main() {
       final mk = target.generateMakefile('TopCell');
       expect(mk, contains('FAMILY = artix7'));
       expect(mk, isNot(contains('FAMILY = spartan7')));
-      expect(mk, contains('nextpnr-xilinx'));
+      expect(mk, contains('nextpnr-himbaechel'));
     });
   });
 
@@ -407,7 +407,7 @@ void main() {
       final mk = target.generateMakefile('TopCell');
       expect(mk, contains('FAMILY = kintex7'));
       expect(mk, isNot(contains('FAMILY = spartan7')));
-      expect(mk, contains('nextpnr-xilinx'));
+      expect(mk, contains('nextpnr-himbaechel'));
     });
   });
 

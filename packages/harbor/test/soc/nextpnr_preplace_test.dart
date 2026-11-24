@@ -63,6 +63,7 @@ const _openXc7 = HarborFpgaTarget.spartan7(
   frequency: 100000000,
   pinMap: {'clk': 'F14'},
   useOpenXc7: true,
+  useHimbaechel: false,
 );
 
 const _himbaechel = HarborFpgaTarget.artix7(

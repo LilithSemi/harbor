@@ -202,7 +202,9 @@ class HarborFpgaTarget extends HarborDeviceTarget {
   /// FPGA vendor.
   final HarborFpgaVendor vendor;
 
-  /// Uses nextpnr's Himbächel Xilinx backend for the openXC7 flow.
+  /// Uses nextpnr's Himbächel Xilinx backend for the openXC7 flow. It is true
+  /// by default on an openXC7 target. False selects the legacy nextpnr-xilinx
+  /// flow.
   final bool useHimbaechel;
 
   final HarborPlacer? _placer;
@@ -382,13 +384,14 @@ class HarborFpgaTarget extends HarborDeviceTarget {
     this.progCommand,
     this.ecp5Autoname = false,
     this.xilinxLut6Cost,
-    this.useHimbaechel = false,
+    bool? useHimbaechel,
     HarborPlacer? placer,
     this.bitstreamPatches = const [],
   }) : _placer = placer,
+       useHimbaechel = useHimbaechel ?? vendor == HarborFpgaVendor.openXc7,
        speedGrade = speedGrade ?? (vendor == HarborFpgaVendor.ecp5 ? '6' : '1'),
        assert(xilinxLut6Cost == null || xilinxLut6Cost > 0),
-       assert(!useHimbaechel || vendor == HarborFpgaVendor.openXc7),
+       assert(!(useHimbaechel ?? false) || vendor == HarborFpgaVendor.openXc7),
        _xilinxFamily = null;
 
   /// iCE40 UP5K target using Yosys + nextpnr-ice40.
@@ -433,8 +436,9 @@ class HarborFpgaTarget extends HarborDeviceTarget {
 
   /// Xilinx Spartan-7 target using Vivado or openXC7.
   ///
-  /// The default flow is Vivado. Spartan-7 also runs on openXC7 with
-  /// useOpenXc7: true.
+  /// The default flow is Vivado. With useOpenXc7: true the target runs on
+  /// openXC7 with nextpnr-himbaechel. useHimbaechel: false selects the legacy
+  /// nextpnr-xilinx flow.
   const HarborFpgaTarget.spartan7({
     required this.device,
     required this.package,
@@ -446,13 +450,14 @@ class HarborFpgaTarget extends HarborDeviceTarget {
     this.speedGrade = '1',
     this.progCommand,
     bool useOpenXc7 = false,
-    this.useHimbaechel = false,
+    bool? useHimbaechel,
     HarborPlacer? placer,
     this.xilinxLut6Cost,
     this.bitstreamPatches = const [],
   }) : _placer = placer,
+       useHimbaechel = useHimbaechel ?? useOpenXc7,
        name = 'spartan7-$device',
-       vendor = useOpenXc7 || useHimbaechel
+       vendor = useOpenXc7 || (useHimbaechel ?? false)
            ? HarborFpgaVendor.openXc7
            : HarborFpgaVendor.vivado,
        _xilinxFamily = _XilinxFamily.spartan7,
@@ -461,8 +466,9 @@ class HarborFpgaTarget extends HarborDeviceTarget {
 
   /// Xilinx Artix-7 target using Vivado or openXC7.
   ///
-  /// The default flow is Vivado. Artix-7 also runs on openXC7 with
-  /// useOpenXc7: true.
+  /// The default flow is Vivado. With useOpenXc7: true the target runs on
+  /// openXC7 with nextpnr-himbaechel. useHimbaechel: false selects the legacy
+  /// nextpnr-xilinx flow.
   const HarborFpgaTarget.artix7({
     required this.device,
     required this.package,
@@ -474,12 +480,13 @@ class HarborFpgaTarget extends HarborDeviceTarget {
     this.speedGrade = '1',
     this.progCommand,
     bool useOpenXc7 = false,
-    this.useHimbaechel = false,
+    bool? useHimbaechel,
     HarborPlacer? placer,
     this.bitstreamPatches = const [],
   }) : _placer = placer,
+       useHimbaechel = useHimbaechel ?? useOpenXc7,
        name = 'artix7-$device',
-       vendor = useOpenXc7 || useHimbaechel
+       vendor = useOpenXc7 || (useHimbaechel ?? false)
            ? HarborFpgaVendor.openXc7
            : HarborFpgaVendor.vivado,
        _xilinxFamily = _XilinxFamily.artix7,
@@ -488,8 +495,9 @@ class HarborFpgaTarget extends HarborDeviceTarget {
 
   /// Xilinx Kintex-7 target using Vivado or openXC7.
   ///
-  /// The default flow is Vivado. Kintex-7 also runs on openXC7 with
-  /// useOpenXc7: true.
+  /// The default flow is Vivado. With useOpenXc7: true the target runs on
+  /// openXC7 with nextpnr-himbaechel. useHimbaechel: false selects the legacy
+  /// nextpnr-xilinx flow.
   const HarborFpgaTarget.kintex7({
     required this.device,
     required this.package,
@@ -501,12 +509,13 @@ class HarborFpgaTarget extends HarborDeviceTarget {
     this.speedGrade = '1',
     this.progCommand,
     bool useOpenXc7 = false,
-    this.useHimbaechel = false,
+    bool? useHimbaechel,
     HarborPlacer? placer,
     this.bitstreamPatches = const [],
   }) : _placer = placer,
+       useHimbaechel = useHimbaechel ?? useOpenXc7,
        name = 'kintex7-$device',
-       vendor = useOpenXc7 || useHimbaechel
+       vendor = useOpenXc7 || (useHimbaechel ?? false)
            ? HarborFpgaVendor.openXc7
            : HarborFpgaVendor.vivado,
        _xilinxFamily = _XilinxFamily.kintex7,

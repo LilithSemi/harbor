@@ -277,6 +277,9 @@ class HarborBoard {
   /// [extraPins] adds board-specific pins not in the catalog. [frequency]
   /// overrides the target clock (defaults to [oscillatorHz]).
   ///
+  /// An openXC7 board uses nextpnr-himbaechel by default. [useHimbaechel]
+  /// false selects the legacy nextpnr-xilinx flow.
+  ///
   /// [extraConstraints] go to the target as they are. The [bitstreamPatches]
   /// of the board always go to the target, and the Makefile has a patch only
   /// when the design has its pin.
@@ -290,10 +293,11 @@ class HarborBoard {
     int? frequency,
     Map<String, String> extraPins = const {},
     bool? ddrDllOn,
-    bool useHimbaechel = false,
+    bool? useHimbaechel,
     HarborPlacer? placer,
     Map<String, String> extraConstraints = const {},
   }) {
+    useHimbaechel ??= vendor == HarborFpgaVendor.openXc7;
     if (useHimbaechel && vendor != HarborFpgaVendor.openXc7) {
       throw ArgumentError('Himbächel is only available for openXC7 boards.');
     }

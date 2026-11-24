@@ -44,8 +44,15 @@ void main() {
       );
       expect(line(mk, 'fasm2frames'), contains('--part \$(PART)'));
       // The chipdb is per device and package, not per grade.
+      final legacy = const HarborFpgaTarget.artix7(
+        device: 'xc7a200t',
+        package: 'fbg484',
+        speedGrade: '2',
+        useOpenXc7: true,
+        useHimbaechel: false,
+      ).generateMakefile('Top');
       expect(
-        line(mk, 'CHIPDB ?='),
+        line(legacy, 'CHIPDB ?='),
         'CHIPDB ?= \$(NEXTPNR_XILINX_CHIPDB)/\$(DEVICE)\$(PACKAGE).bin',
       );
     });
