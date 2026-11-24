@@ -392,8 +392,8 @@ void main() {
     },
   );
 
-  // The KC705 board PHY is built for 3000 ps. A 335 MHz request gives a tree with a period
-  // of 2978.72 ps, so the SoC refuses the DDR3.
+  // The KC705 board PHY is built for 3000 ps. A 335 MHz request gives a
+  // tree period of 2978.72 ps, so the SoC refuses the DDR3.
   test('a DDR3 period that is not the tree period is refused', () {
     expect(
       () => _kc705Soc(
