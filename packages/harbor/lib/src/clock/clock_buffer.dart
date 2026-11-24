@@ -1,5 +1,7 @@
 import 'package:rohd/rohd.dart';
 
+import '../soc/target.dart';
+
 /// A module that drives one clock from another clock with no phase shift,
 /// such as a global clock buffer or a global clock gate.
 ///
@@ -10,6 +12,115 @@ abstract interface class HarborClockBuffer {
   /// The clock input port.
   Logic get clockBufferInput;
 
+  /// The clock enable input port, or null when the buffer has none. While
+  /// the enable is low, the output stays low.
+  Logic? get clockBufferEnable;
+
   /// The buffered clock output port.
   Logic get clockBufferOutput;
+}
+
+/// A global clock buffer for a build target, with an optional clock enable.
+///
+/// Xilinx targets get a BUFGCE, or a BUFG when there is no enable. ECP5 gets
+/// a DCCA. Another FPGA target, such as iCE40, throws, because a fabric
+/// gate is not a global buffer. A simulation or ASIC target, and a null
+/// target, get a latch gate: the enable passes while the clock is low, and
+/// the output is the clock AND the held enable. A wire takes the place of
+/// the gate when there is no enable.
+///
+/// The simulation model is the latch gate on all targets. A change of the
+/// enable thus starts or stops the output at a rising edge of the clock, and
+/// never cuts a high phase short.
+class HarborTargetClockBuffer extends Module
+    with SystemVerilog
+    implements HarborClockBuffer {
+  /// The cell this buffer emits: `BUFG`, `BUFGCE`, `DCCA`, `LATCH` or
+  /// `WIRE`.
+  final String primitive;
+
+  HarborTargetClockBuffer(
+    Logic clk, {
+    required HarborDeviceTarget? target,
+    Logic? enable,
+    super.name = 'clock_buffer',
+  }) : primitive = _primitive(target, enable != null),
+       super(
+         definitionName:
+             'HarborClockBuffer_${_primitive(target, enable != null)}'
+             '${enable == null ? '' : '_ce'}',
+         reserveDefinitionName: true,
+       ) {
+    clk = addInput('clk', clk);
+    final out = addOutput('clk_out');
+    if (enable == null) {
+      out <= clk;
+      return;
+    }
+    enable = addInput('enable', enable);
+    final held = Logic(name: 'enable_held');
+    void sample() {
+      final c = clk.value;
+      if (c.isValid && !c.toBool()) held.put(enable!.value);
+    }
+
+    sample();
+    clk.glitch.listen((_) => sample());
+    enable.glitch.listen((_) => sample());
+    out <= clk & held;
+  }
+
+  static String _primitive(HarborDeviceTarget? target, bool enable) =>
+      switch (target) {
+        HarborFpgaTarget(vendor: HarborFpgaVendor.openXc7) ||
+        HarborFpgaTarget(
+          vendor: HarborFpgaVendor.vivado,
+        ) => enable ? 'BUFGCE' : 'BUFG',
+        HarborFpgaTarget(vendor: HarborFpgaVendor.ecp5) => 'DCCA',
+        HarborFpgaTarget(:final vendor) => throw ArgumentError.value(
+          vendor,
+          'target',
+          'has no modeled global clock buffer',
+        ),
+        _ => enable ? 'LATCH' : 'WIRE',
+      };
+
+  @override
+  Logic get clockBufferInput => input('clk');
+
+  @override
+  Logic? get clockBufferEnable => tryInput('enable');
+
+  @override
+  Logic get clockBufferOutput => output('clk_out');
+
+  @override
+  String? definitionVerilog(String definitionType) {
+    final body = switch (primitive) {
+      'BUFG' => '(* keep = 1 *) BUFG buffer (.I(clk), .O(clk_out));',
+      'BUFGCE' =>
+        '(* keep = 1 *) BUFGCE buffer (.I(clk), .CE(enable), .O(clk_out));',
+      'DCCA' =>
+        '(* keep = 1 *) DCCA buffer (.CLKI(clk), '
+            '.CE(${clockBufferEnable == null ? "1'b1" : 'enable'}), '
+            '.CLKO(clk_out));',
+      'LATCH' =>
+        '''
+logic enable_held;
+always_latch if (!clk) enable_held <= enable;
+assign clk_out = clk & enable_held;''',
+      _ => 'assign clk_out = clk;',
+    };
+    final enablePort = clockBufferEnable == null
+        ? ''
+        : '  input logic enable,\n';
+    return '''
+module $definitionType (
+  input logic clk,
+$enablePort  output logic clk_out
+);
+$body
+endmodule
+''';
+  }
 }

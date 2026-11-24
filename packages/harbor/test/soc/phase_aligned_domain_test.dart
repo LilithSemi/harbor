@@ -195,6 +195,24 @@ void main() {
     );
   });
 
+  test('a gated target clock buffer in sim is aligned', () {
+    final s = _soc();
+    final source = s.clockDomain('source')!;
+    final buffer = HarborTargetClockBuffer(
+      source.clk,
+      target: s.target,
+      enable: Logic(name: 'bus_enable'),
+    );
+    s.addClockDomainFromNet(
+      _clock('bus'),
+      buffer.clockBufferOutput,
+      phaseAlignedWith: 'source',
+    );
+    s.addPeripheral(_uart(), clockDomainName: 'bus');
+    s.addMaster(_Cpu(), clockDomainName: 'source');
+    expect(s.buildFabric, returnsNormally);
+  });
+
   group('on the KC705', () {
     HarborSoC kc705({bool tree = false}) {
       final board = HarborBoard.get('kc705');
@@ -275,6 +293,63 @@ void main() {
       final sv = File('${dir.path}/rtl/AlignedSoc.sv').readAsStringSync();
       expect(sv, contains('(* keep = 1 *) logic bus_aligned_clk;'));
       expect(sv, isNot(contains('bus_gate.O')));
+    });
+
+    test('a target clock buffer with an enable is aligned and emits a '
+        'BUFGCE', () async {
+      final soc = kc705();
+      final sys = soc.clockDomain('sys')!;
+      final buffer = HarborTargetClockBuffer(
+        sys.bufferInput!,
+        target: soc.target,
+        enable: Const(1),
+        name: 'bus_buffer',
+      );
+      final bus = soc.addClockDomainFromNet(
+        fixed('bus'),
+        buffer.clockBufferOutput,
+        phaseAlignedWith: 'sys',
+      );
+      expect(bus.clk.name, 'bus_aligned_clk');
+      expect(bus.bufferInput, same(sys.bufferInput));
+      final uart = soc.addPeripheral(
+        HarborUart(baseAddress: 0x10000000),
+        clockDomainName: 'bus',
+      );
+      soc.exposePin(uart, 'tx', externalName: 'uart_tx');
+      soc.exposePin(uart, 'rx', externalName: 'uart_rx');
+      final dir = Directory.systemTemp.createTempSync('harbor_aligned_ce_');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      await soc.generateAll(dir);
+      expect(
+        File('${dir.path}/AlignedSoc.xdc').readAsStringSync(),
+        contains('create_clock -period 10.000 [get_nets bus_aligned_clk]'),
+      );
+      final rtl = Directory('${dir.path}/rtl')
+          .listSync()
+          .whereType<File>()
+          .map((f) => f.readAsStringSync())
+          .join('\n');
+      expect(rtl, contains('BUFGCE buffer (.I(clk), .CE(enable)'));
+      expect(rtl, contains('(* keep = 1 *) logic bus_aligned_clk;'));
+    });
+
+    test('a target clock buffer after the BUFG of the domain is refused', () {
+      final soc = kc705();
+      final sys = soc.clockDomain('sys')!;
+      final buffer = HarborTargetClockBuffer(
+        sys.clk,
+        target: soc.target,
+        enable: Const(1),
+      );
+      expect(
+        () => soc.addClockDomainFromNet(
+          fixed('bus'),
+          buffer.clockBufferOutput,
+          phaseAlignedWith: 'sys',
+        ),
+        throwsArgumentError,
+      );
     });
 
     test('a BUFGCE on the input of a passthrough BUFG is aligned', () {

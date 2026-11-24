@@ -987,9 +987,11 @@ class HarborSoC extends BridgeModule {
   /// with no crossing, and the SoC refuses an asynchronous crossing between
   /// them: the synchronizer of an asynchronous crossing fails on two
   /// phase-locked clocks. The caller must keep both clocks running during
-  /// bus transfers. With a buffer, the domain clock is the net
-  /// `<name>_aligned_clk`, which the top RTL keeps. The SoC constrains it at
-  /// the real rate of the source where the target flow takes a net clock
+  /// bus transfers. The buffer can have a clock enable, such as a
+  /// [HarborTargetClockBuffer] with an enable. Then the caller must keep the
+  /// enable high during bus transfers. With a buffer, the domain clock is the
+  /// net `<name>_aligned_clk`, which the top RTL keeps. The SoC constrains it
+  /// at the real rate of the source where the target flow takes a net clock
   /// rate, unless the buffer is a [HarborClockRateProvider].
   HarborClockDomain addClockDomainFromNet(
     HarborClockConfig config,

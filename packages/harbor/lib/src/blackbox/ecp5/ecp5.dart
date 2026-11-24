@@ -170,6 +170,9 @@ class Ecp5Dcca extends BridgeModule implements HarborClockBuffer {
   Logic get clockBufferInput => input('CLKI');
 
   @override
+  Logic? get clockBufferEnable => input('CE');
+
+  @override
   Logic get clockBufferOutput => output('CLKO');
 }
 

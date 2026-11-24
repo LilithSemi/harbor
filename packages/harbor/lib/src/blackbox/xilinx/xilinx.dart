@@ -658,6 +658,9 @@ class XilinxBufg extends BridgeModule implements HarborClockBuffer {
   Logic get clockBufferInput => input('I');
 
   @override
+  Logic? get clockBufferEnable => null;
+
+  @override
   Logic get clockBufferOutput => output('O');
 }
 
@@ -687,6 +690,9 @@ class XilinxBufgce extends BridgeModule implements HarborClockBuffer {
 
   @override
   Logic get clockBufferInput => input('I');
+
+  @override
+  Logic? get clockBufferEnable => input('CE');
 
   @override
   Logic get clockBufferOutput => output('O');
