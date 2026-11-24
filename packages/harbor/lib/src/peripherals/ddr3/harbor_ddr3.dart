@@ -9,7 +9,8 @@ import 'package:rohd_bridge/rohd_bridge.dart';
 import '../../arith/fpu_config.dart' show harborStableDefinitionName;
 import '../../bus/bus_exports.dart';
 import '../../soc/acpi.dart';
-import '../../soc/board_zon.dart' show HarborMemoryInfo, HarborMemoryKind;
+import '../../soc/board_zon.dart'
+    show HarborMemoryFormFactor, HarborMemoryInfo, HarborMemoryKind;
 import '../../soc/device_tree.dart';
 import '../../soc/svd.dart';
 import '../../soc/target.dart';
@@ -23,6 +24,7 @@ import 'ddr3_jedec.dart';
 import 'ddr3_phy_ecp5.dart';
 import 'ddr3_phy_xilinx.dart';
 import 'ddr3_sim_device.dart';
+import 'ddr3_spd_info.dart' show Ddr3SpdInfo;
 import 'ddr3_timers.dart';
 import 'harbor_ddr3_board.dart';
 
@@ -79,9 +81,11 @@ export 'harbor_ddr3_board.dart';
 /// `i2c_scl_oe`, `i2c_sda_oe` (open drain, high pulls low) and `mux_reset_n`.
 ///
 /// With [Ddr3TrainConfig.runtimeTrainable] in the board the training
-/// register window is the bus slave `train`, at [trainBase], and the DRAM
-/// loses its last [trainReserve] bytes: [usableSize] is the DRAM size less
-/// those bytes. A SoC adds it with [HarborSoC.addPeripheralSlave].
+/// register window is the bus slave `train`, at [trainBase]. A build that
+/// reads the SPD has the bus slave `spd_info` at [spdInfoBase], with the SPD
+/// results for firmware ([Ddr3SpdInfo]). With either slave the DRAM loses
+/// its last [trainReserve] bytes: [usableSize] is the DRAM size less those
+/// bytes. [HarborSoC.addPeripheral] maps both slaves.
 ///
 /// Status outputs are the ones of [Ddr3Controller], and the PHY ones:
 /// `phy_idelay_rdy`, `phy_rdy_lost`, `phy_init_timeout` and
@@ -95,7 +99,8 @@ class HarborDdr3 extends BridgeModule
         HarborAcpiDeviceProvider,
         HarborSvdPeripheralProvider,
         HarborBusErrorSource,
-        HarborSimModelProvider {
+        HarborSimModelProvider,
+        HarborSecondarySlaveProvider {
   /// The memory part.
   final HarborDdrConfig config;
 
@@ -162,6 +167,9 @@ class HarborDdr3 extends BridgeModule
   /// the memory.
   final bool simExternalMem;
 
+  /// How the memory is fitted to the board, for the board zon file.
+  final HarborMemoryFormFactor memoryFormFactor;
+
   /// Skips the power-up waits of the DRAM init. For simulation only. A
   /// [fastSim] build always does.
   final bool fastInit;
@@ -220,6 +228,7 @@ class HarborDdr3 extends BridgeModule
     this.useSpd = true,
     bool fastInit = false,
     this.simExternalMem = false,
+    this.memoryFormFactor = HarborMemoryFormFactor.chip,
     this.xilinxFault = Ddr3PhyXilinxFault.none,
     this.ecp5Fault = Ddr3PhyEcp5Fault.none,
     super.name = 'ddr3',
@@ -508,7 +517,17 @@ class HarborDdr3 extends BridgeModule
   );
 
   /// The DRAM size less the bytes a training window takes.
-  int get usableSize => _hasWindow ? config.size - trainReserve : config.size;
+  int get usableSize =>
+      _hasWindow || _hasSpdInfo ? config.size - trainReserve : config.size;
+
+  /// The build has the SPD result registers.
+  bool get _hasSpdInfo => useSpd && config.spd != null && !_hostSim;
+
+  /// Address of the SPD result registers, after the training window.
+  int get spdInfoBase => trainBase + trainWindowSize;
+
+  /// Bytes of the SPD result registers.
+  static const int spdInfoSize = 64;
 
   /// The build has the training register window.
   bool get _hasWindow => board.train.runtimeTrainable && !fastSim && !_hostSim;
@@ -568,6 +587,7 @@ class HarborDdr3 extends BridgeModule
 
     final dfi = Ddr3Dfi(dfiConfig);
     final reg = _trainWindow(ddrClk, ddrReset, fabric);
+    final spdWin = _spdInfoWindow(ddrClk, ddrReset, fabric);
     final spd = useSpd ? config.spd : null;
     Logic? sclIn;
     Logic? sdaIn;
@@ -607,6 +627,8 @@ class HarborDdr3 extends BridgeModule
       extendedTemp: config.extendedTemp,
       train: trained ? board.train : null,
       trainWindow: reg,
+      spdWindow: spdWin,
+      deviceWidth: config.deviceWidth,
     );
 
     if (fastSim) {
@@ -730,11 +752,36 @@ class HarborDdr3 extends BridgeModule
     HarborFabricClock? fabric,
   ) {
     if (!_hasWindow) return null;
+    final (port, w) = _registerPort('train', ddrClk, ddrReset, fabric);
+    _trainPort = port;
+    return w;
+  }
+
+  /// The SPD result registers as a bus slave `spd_info`, or null.
+  BusSlavePort? _spdPort;
+
+  HarborRegisterWaist? _spdInfoWindow(
+    Logic ddrClk,
+    Logic ddrReset,
+    HarborFabricClock? fabric,
+  ) {
+    if (!_hasSpdInfo) return null;
+    final (port, w) = _registerPort('spd_info', ddrClk, ddrReset, fabric);
+    _spdPort = port;
+    return w;
+  }
+
+  (BusSlavePort, HarborRegisterWaist) _registerPort(
+    String name,
+    Logic ddrClk,
+    Logic ddrReset,
+    HarborFabricClock? fabric,
+  ) {
     // The port has the widths of the bus so a fabric can join it. The
-    // window itself has 6 address bits and 32 data bits.
-    final port = _trainPort = BusSlavePort.create(
+    // registers have 6 address bits and 32 data bits.
+    final port = BusSlavePort.create(
       module: this,
-      name: 'train',
+      name: name,
       kind: protocol,
       addressWidth: busAddressWidth,
       dataWidth: busDataWidth,
@@ -752,7 +799,7 @@ class HarborDdr3 extends BridgeModule
     port.dataOut <= w.rdata.zeroExtend(busDataWidth);
     port.ack <= w.ack;
     port.err! <= w.err;
-    return w;
+    return (port, w);
   }
 
   void _busError(Logic clk, Logic reset) {
@@ -765,8 +812,7 @@ class HarborDdr3 extends BridgeModule
           (w.rdataValid & w.rdataReady & w.rdataErr) |
           (w.wrespValid & w.wrespReady & w.wrespErr);
     }
-    final t = _trainPort;
-    if (t != null) {
+    for (final t in [?_trainPort, ?_spdPort]) {
       beat = beat | harborPortErrorBeat(t.interfaceRef.internalInterface!);
     }
     final err = Logic(name: 'bus_error_r');
@@ -944,6 +990,10 @@ class HarborDdr3 extends BridgeModule
       'harbor,training-base': trainBase,
       'harbor,training-size': trainWindowSize,
     },
+    if (_hasSpdInfo) ...{
+      'harbor,spd-info-base': spdInfoBase,
+      'harbor,spd-info-size': spdInfoSize,
+    },
   };
 
   @override
@@ -1002,8 +1052,25 @@ class HarborDdr3 extends BridgeModule
   HarborMemoryInfo get memoryInfo => HarborMemoryInfo(
     kind: HarborMemoryKind.ddr3,
     sizeBytes: usableSize,
+    maxSizeBytes: config.size,
     widthBits: config.dataWidth,
+    formFactor: memoryFormFactor,
   );
+
+  @override
+  List<({String busInterfaceName, BusAddressRange range})>
+  get secondarySlaves => [
+    if (_hasWindow)
+      (
+        busInterfaceName: 'train',
+        range: BusAddressRange(trainBase, trainWindowSize),
+      ),
+    if (_hasSpdInfo)
+      (
+        busInterfaceName: 'spd_info',
+        range: BusAddressRange(spdInfoBase, spdInfoSize),
+      ),
+  ];
 
   @override
   HarborAcpiDevice get acpiDevice => HarborAcpiDevice(

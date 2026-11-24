@@ -202,13 +202,14 @@ class Ddr3MemtestTop extends BridgeModule {
     for (var k = 1; k < ddr.readChannels; k++) {
       pullUpInterface(ddr.interface('bus_r$k'));
     }
-    if (ddr.board.train.runtimeTrainable && !ddr.fastSim) {
-      pullUpInterface(ddr.interface('train'));
+    for (final s in ddr.secondarySlaves) {
+      pullUpInterface(ddr.interface(s.busInterfaceName));
     }
     for (final p in [...ddr.inputs.keys, ...ddr.outputs.keys]) {
       if (p == 'clk' || p == 'reset') continue;
       if (p.startsWith('bus_') && p != 'bus_error') continue;
       if (p.startsWith('train_') && p != 'train_refresh_debt') continue;
+      if (p.startsWith('spd_info_')) continue;
       pullUpPort(ddr.port(p), newPortName: p);
     }
     for (final p in ['done', 'mismatches', 'bus_errors']) {

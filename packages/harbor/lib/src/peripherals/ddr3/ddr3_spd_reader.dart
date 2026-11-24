@@ -74,16 +74,16 @@ class _Step {
   const _Step(this.cmd, [this.data = 0, this.checkAck = false]);
 }
 
-/// Reads SPD bytes 0 to 127 from the module after reset and loads the
+/// Reads SPD bytes 0 to [lastByte] from the module after reset and loads the
 /// results through the timer load port. It runs on its own, ahead of init.
 ///
 /// Sequence: `mux_reset_n` low for [releaseNs] and then high (PCA9548A
 /// reset), [releaseNs] more, a bus clear, the mux channel write when
 /// [source] has a mux, a second bus clear (a device behind the channel can
-/// hold SDA low only once the channel is on), and one random read: address 0 written, then a
-/// repeated START and 128 sequential reads, a NACK on the last. One
-/// sequential read takes 131 bytes on the bus, byte reads would take about
-/// four times that.
+/// hold SDA low only once the channel is on), and one random read: address
+/// 0 written, then a repeated START and 146 sequential reads, a NACK on the
+/// last. One sequential read takes 149 bytes on the bus, byte reads would
+/// take about four times that.
 ///
 /// The CRC covers the range byte 0 bit 7 selects (JESD21-C Annex K). The
 /// reader converts the times to clocks at [tCkPs] with the rounding of
@@ -109,6 +109,11 @@ class _Step {
 /// |                            | geo_size_mb                              |
 /// | 63 bit 0                   | `mirror`                                 |
 /// | 31 bit 0                   | checked on a build with [extendedTemp]   |
+///
+/// The module identity goes out with no check: `mfg_id` holds bytes 117
+/// (bits 7:0) and 118, `serial` bytes 122 (bits 7:0) to 125, and `part`
+/// the part number, bytes 128 (bits 7:0) to 145. `dev_code` is byte 7 bits
+/// 2:0, the device width code.
 ///
 /// The timebase must be 125 ps (bytes 10 and 11) and the fine timebase
 /// divisor (byte 9) must not be 0. The module needs 8 banks, a bus width of
@@ -138,6 +143,13 @@ class Ddr3SpdReader extends Module {
   Logic get mirror => output('mirror');
   Logic get done => output('done');
   Logic get status => output('status');
+  Logic get mfgId => output('mfg_id');
+  Logic get serial => output('serial');
+  Logic get part => output('part');
+  Logic get devCode => output('dev_code');
+
+  /// The last SPD byte read, the end of the part number.
+  static const int lastByte = 145;
 
   /// High from a bus error until the next bus command.
   Logic get busErr => output('bus_err');
@@ -158,7 +170,7 @@ class Ddr3SpdReader extends Module {
     final op = 4 * half + 3 * limit + 16;
     final release = max(2, _ceilDiv(releaseNs * clockHz, 1000000000));
     return 2 * release +
-        143 * 9 * bit +
+        (lastByte + 16) * 9 * bit +
         32 * op +
         2 * 9 * (2 * half + 2 * limit) +
         4096;
@@ -284,7 +296,7 @@ class Ddr3SpdReader extends Module {
     final muxQ = reg('mux_reset_q', 1);
     final doneQ = reg('done_q', 1);
     final statusQ = reg('status_q', statusWidth, Ddr3SpdStatus.busy.index);
-    final bi = reg('byte_index', 7);
+    final bi = reg('byte_index', 8);
     final crc = reg('crc', 16);
     final crcLo = reg('crc_lo', 8);
     final crcOk = reg('crc_ok', 1);
@@ -323,6 +335,11 @@ class Ddr3SpdReader extends Module {
     final b37 = reg('b37', 8);
     final b38 = reg('b38', 8);
     final b63 = reg('b63', 1);
+    final mfg = [
+      for (final i in [117, 118]) (i, reg('b$i', 8)),
+    ];
+    final serial = [for (var i = 122; i <= 125; i++) (i, reg('b$i', 8))];
+    final part = [for (var i = 128; i <= lastByte; i++) (i, reg('b$i', 8))];
 
     // Compute engine.
     final cs = reg('cs', 2);
@@ -391,7 +408,7 @@ class Ddr3SpdReader extends Module {
           mux<Logic>(inAbort, Const(Ddr3I2cCmd.stop.index, width: 3), stepCmd),
         );
     mData <= stepData;
-    mNack <= atRead & bi.eq(127);
+    mNack <= atRead & bi.eq(lastByte);
 
     final mDone = master.done;
     final mErr = master.err;
@@ -411,15 +428,15 @@ class Ddr3SpdReader extends Module {
 
     final covers = mux<Logic>(
       mux<Logic>(bi.eq(0), rx[7], b0hi),
-      Const(117, width: 7),
-      Const(126, width: 7),
+      Const(117, width: 8),
+      Const(126, width: 8),
     );
     final inCrc = (bi.eq(0) | bi.lt(covers)).named('in_crc');
 
     // Byte capture.
     List<Conditional> capture(int index, Logic r, [int lo = 0]) => [
       If(
-        bi.eq(Const(index, width: 7)),
+        bi.eq(Const(index, width: 8)),
         then: [r < rx.getRange(lo, lo + r.width)],
       ),
     ];
@@ -453,6 +470,7 @@ class Ddr3SpdReader extends Module {
       ...capture(37, b37),
       ...capture(38, b38),
       ...capture(63, b63),
+      for (final (i, r) in [...mfg, ...serial, ...part]) ...capture(i, r),
       If(bi.eq(0), then: [b0hi < rx[7]]),
       If(bi.eq(2), then: [typeOk < rx.eq(0x0B)]),
       If(bi.eq(10), then: [mtb10 < rx.eq(1)]),
@@ -888,7 +906,7 @@ class Ddr3SpdReader extends Module {
                         ElseIf(atRead, [
                           waitDone < 0,
                           If(
-                            bi.eq(127),
+                            bi.eq(lastByte),
                             then: [pc < pc + 1],
                             orElse: [bi < bi + 1],
                           ),
@@ -959,6 +977,12 @@ class Ddr3SpdReader extends Module {
     addOutput('done') <= doneQ;
     addOutput('status', width: statusWidth) <= statusQ;
     addOutput('bus_err') <= master.err;
+    addOutput('mfg_id', width: 16) <= [for (final (_, r) in mfg) r].rconcat();
+    addOutput('serial', width: 32) <=
+        [for (final (_, r) in serial) r].rconcat();
+    addOutput('part', width: 8 * part.length) <=
+        [for (final (_, r) in part) r].rconcat();
+    addOutput('dev_code', width: 3) <= b7.getRange(0, 3);
   }
 
   static int _log2(int v) => v.bitLength - 1;

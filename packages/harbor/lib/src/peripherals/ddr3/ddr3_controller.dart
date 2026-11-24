@@ -12,6 +12,7 @@ import 'ddr3_front.dart';
 import 'ddr3_init.dart';
 import 'ddr3_jedec.dart';
 import 'ddr3_scheduler.dart';
+import 'ddr3_spd_info.dart';
 import 'ddr3_spd_reader.dart';
 import 'ddr3_timers.dart';
 import 'ddr3_train.dart';
@@ -52,6 +53,10 @@ import 'ddr3_train.dart';
 ///
 /// A `startTimeout` init failure with `load_err` set means a required SPD
 /// read failed: read `spd_status` for the reason.
+///
+/// [spdWindow] needs [spd]. It is the register waist of a [Ddr3SpdInfo],
+/// the SPD results for firmware. [deviceWidth] is the device width the
+/// `geometry` word gives when the SPD did not load.
 ///
 /// `load_err` sets when a load comes after `start`, a load names a missing
 /// field or a value outside its range, `start` comes while `geo_ok` is low,
@@ -145,6 +150,8 @@ class Ddr3Controller extends Module {
     this.extendedTemp = false,
     Ddr3TrainConfig? train,
     HarborRegisterWaist? trainWindow,
+    HarborRegisterWaist? spdWindow,
+    int deviceWidth = 16,
     int initReadyTimeout = 1 << 24,
     super.name = 'ddr3_controller',
   }) : dfiConfig = dfi.config,
@@ -159,6 +166,7 @@ class Ddr3Controller extends Module {
                '${spd == null ? '' : '_spd${spd.i2cAddr}_${spd.muxAddr}_${spd.muxChannel}_c${spdSimClockHz}_p${spd.muxResetPin}_q${spdRequired ? 1 : 0}'}'
                '_e${extendedTemp ? 1 : 0}'
                '${train == null ? '' : '_tr${train.tag}'}'
+               '${spdWindow == null ? '' : '_si$deviceWidth'}'
                '${initReadyTimeout == 1 << 24 ? '' : '_o$initReadyTimeout'}',
          ),
        ) {
@@ -190,6 +198,9 @@ class Ddr3Controller extends Module {
         'spdSimClockHz',
         'needs spd and a value up to $spdClockHz Hz',
       );
+    }
+    if (spdWindow != null && spd == null) {
+      throw ArgumentError('spdWindow needs spd');
     }
     if (spd != null && (sclIn == null || sdaIn == null)) {
       throw ArgumentError('spd needs sclIn and sdaIn');
@@ -298,6 +309,35 @@ class Ddr3Controller extends Module {
       loadIndex: loadIndex,
       loadValue: loadValue,
     );
+    if (reader != null && spdWindow != null) {
+      final loaded = (reader.done & reader.status.eq(0)).named('spd_ok');
+      Ddr3SpdInfo(
+        clk,
+        reset,
+        window: spdWindow.clone()
+          ..connectIO(
+            this,
+            spdWindow,
+            inputTags: {PairDirection.fromProvider},
+            outputTags: {PairDirection.fromConsumer},
+            uniquify: (n) => 'spd_win_$n',
+          ),
+        done: reader.done,
+        status: reader.status,
+        colWidth: timers.geo(Ddr3GeomField.colWidth),
+        rowWidth: timers.geo(Ddr3GeomField.rowWidth),
+        ranks: timers.geo(Ddr3GeomField.ranks),
+        sizeMb: timers.geo(Ddr3GeomField.sizeMb),
+        deviceWidth: mux<Logic>(
+          loaded,
+          Const(4, width: 8) << reader.devCode,
+          Const(deviceWidth, width: 8),
+        ),
+        mfgId: reader.mfgId,
+        serial: reader.serial,
+        part: reader.part,
+      );
+    }
     // A geometry whose size is past its capacity does not start.
     init = Ddr3Init(
       clk,

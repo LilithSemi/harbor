@@ -28,20 +28,23 @@ const _artyZon = '''
 }
 ''';
 
+/// A DDR3 of [board]. [runtime] builds the training window, which needs a
+/// hardware PHY, so that build has the PHY stand-in in place of a sim target.
 HarborDdr3 _ddr(
-  HarborDdrConfig config, {
+  HarborDdr3Board board, {
   bool socketed = false,
   bool runtime = false,
 }) => HarborDdr3(
-  config: config,
+  board: board,
   memoryFormFactor: socketed
       ? HarborMemoryFormFactor.sodimm
       : HarborMemoryFormFactor.chip,
-  runtimeTrainable: runtime,
   baseAddress: 0x80000000,
   clockHz: 100000000,
   busAddressWidth: 32,
-  target: const HarborSimTarget(),
+  target: runtime ? null : const HarborSimTarget(),
+  phyStandIn: runtime,
+  useSpd: !runtime,
   name: 'ddr',
 );
 
@@ -70,17 +73,7 @@ void main() {
         ),
       ],
     );
-    soc.addPeripheral(
-      _ddr(
-        const HarborDdrConfig(
-          type: HarborDdrType.ddr3,
-          size: 1024 * 1024 * 1024,
-          dataWidth: 64,
-          frequency: 400000000,
-        ),
-        socketed: true,
-      ),
-    );
+    soc.addPeripheral(_ddr(HarborDdr3Board.kc705(), socketed: true));
     expect(soc.generateBoardZon(), _kc705Zon);
   });
 
@@ -91,7 +84,7 @@ void main() {
       board: HarborBoard.get('arty-s7-50'),
       cpus: const [HarborCpu(hartId: 0, isa: 'rv32imac')],
     );
-    soc.addPeripheral(_ddr(const HarborDdrConfig.artyS7()));
+    soc.addPeripheral(_ddr(HarborDdr3Board.artyS7()));
     expect(soc.generateBoardZon(), _artyZon);
   });
 
@@ -101,17 +94,7 @@ void main() {
       compatible: 'test,kc705',
       board: HarborBoard.get('kc705'),
     );
-    soc.addPeripheral(
-      _ddr(
-        const HarborDdrConfig(
-          type: HarborDdrType.ddr3,
-          size: 1024 * 1024 * 1024,
-          dataWidth: 64,
-          frequency: 400000000,
-        ),
-        socketed: true,
-      ),
-    );
+    soc.addPeripheral(_ddr(HarborDdr3Board.kc705(), socketed: true));
     soc.addPeripheral(
       HarborSdram(
         config: const HarborSdramConfig.as4c16m16sb6(),
@@ -134,22 +117,21 @@ void main() {
   });
 
   test('a socketed runtime-train DDR3 reports the whole window', () {
-    const config = HarborDdrConfig(
-      type: HarborDdrType.ddr3,
-      size: 1024 * 1024 * 1024,
-      dataWidth: 64,
-      frequency: 400000000,
-    );
-    final info = _ddr(config, socketed: true, runtime: true).memoryInfo;
-    expect(info.sizeBytes, config.size - HarborDdr3.trainWindowSize);
-    expect(info.maxSizeBytes, config.size);
-    final chip = _ddr(config, runtime: true);
+    final board = HarborDdr3Board.kc705(runtimeTrain: true);
+    final size = board.config.size;
+    final info = _ddr(board, socketed: true, runtime: true).memoryInfo;
+    expect(info.kind, HarborMemoryKind.ddr3);
+    expect(info.sizeBytes, size - HarborDdr3.trainReserve);
+    expect(info.maxSizeBytes, size);
+    expect(info.widthBits, 64);
+    expect(info.formFactor, HarborMemoryFormFactor.sodimm);
+    final chip = _ddr(board, runtime: true);
     expect(
       HarborBoardZonGenerator(
         family: 'f',
         memories: [chip.memoryInfo],
       ).generate(),
-      contains('.size_bytes = ${config.size - HarborDdr3.trainWindowSize},'),
+      contains('.size_bytes = ${size - HarborDdr3.trainReserve},'),
     );
   });
 
