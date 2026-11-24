@@ -1051,7 +1051,8 @@ class HarborSdioController extends BridgeModule
     final divTick = (ctrlEnable & divZero & ~datStall)
         .named('div_tick');
     final sdRise = (divTick & ~sdClkReg).named('sd_rise');
-    final sdFall = (divTick & sdClkReg).named('sd_fall');
+    // Each stall term needs the clock low, so a fall does not read them.
+    final sdFall = (ctrlEnable & divZero & sdClkReg).named('sd_fall');
     // The edge the read datapath samples DAT on. All four read-DAT consumers
     // (the start-bit hunt, the data shift, the CRC shift, and the RX FIFO push
     // strobe) MUST share this so the byte counter and the FIFO push stay in
