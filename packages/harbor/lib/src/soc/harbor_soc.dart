@@ -2758,7 +2758,8 @@ class HarborSoC extends BridgeModule {
       }
       if (fileContents.name == name) {
         for (final clockNet in [
-          if (_xilinxPassthroughMhz != null) 'sysosc_clk',
+          // The DDR3 clock tree keeps its own input net.
+          if (_xilinxPassthroughMhz != null && !_hasDdr3ClockTree) 'sysosc_clk',
           ..._xilinxPllClockMhz.keys,
         ]) {
           final declaration = RegExp(
