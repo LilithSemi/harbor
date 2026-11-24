@@ -495,8 +495,6 @@ void main() {
     }
 
     for (final (field, v, fail) in [
-      (Ddr3TimerField.cl, 4, Ddr3InitFail.badCl),
-      (Ddr3TimerField.cwl, 4, Ddr3InitFail.badCwl),
       (Ddr3TimerField.tWr, 17, Ddr3InitFail.badWr),
     ]) {
       test('${field.name} $v fails with ${fail.name}', () async {
@@ -507,9 +505,11 @@ void main() {
       });
     }
 
-    // The timers refuse a value past the field maximum, so init keeps the
-    // preset and runs.
+    // The timers refuse a value outside JESD79-3 (CL 5 to 14, CWL 5 to 10),
+    // so init keeps the preset and runs.
     for (final (field, v) in [
+      (Ddr3TimerField.cl, 4),
+      (Ddr3TimerField.cwl, 4),
       (Ddr3TimerField.cl, 15),
       (Ddr3TimerField.cwl, 11),
     ]) {
@@ -522,15 +522,15 @@ void main() {
     }
 
     // Init checks its own bound on a preset, which has no load port.
-    for (final (name, fail) in [
-      ('cl 15', Ddr3InitFail.badCl),
-      ('cwl 11', Ddr3InitFail.badCwl),
+    for (final (name, cl, cwl, fail) in [
+      ('cl 4', 4, null, Ddr3InitFail.badCl),
+      ('cwl 4', null, 4, Ddr3InitFail.badCwl),
+      ('cl 15', 15, null, Ddr3InitFail.badCl),
+      ('cwl 11', null, 11, Ddr3InitFail.badCwl),
     ]) {
       test('a preset with $name fails with ${fail.name}', () async {
         final t = HarborDdrConfig.ax7203().timings;
-        final bad = name == 'cl 15'
-            ? t.copyWith(cl: 15).clocks()
-            : t.copyWith(cwl: 11).clocks();
+        final bad = t.copyWith(cl: cl, cwl: cwl).clocks();
         final (seen, code, state) = await _sweep({}, preset: bad);
         expect(code, fail.index);
         expect(state, Ddr3InitState.failed.index);
