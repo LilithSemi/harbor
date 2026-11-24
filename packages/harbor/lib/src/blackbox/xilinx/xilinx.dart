@@ -285,6 +285,8 @@ class XilinxDdr3TreeSpec {
   /// The KC705 tree from its 200 MHz oscillator. [ckHz] is 333.33 MHz or 300
   /// MHz. At 300 MHz the VCO is 1200 MHz and the divides are exact: CK/4, the
   /// controller clock, is 75 MHz and the IDELAYCTRL reference is 200 MHz.
+  /// Other rates get the closest legal CK above [ckHz]. See
+  /// [solveDdr3ClockTree].
   const XilinxDdr3TreeSpec.kc705({
     required this.coreClkHz,
     this.ddrCkHz = 333333333,
@@ -294,88 +296,109 @@ class XilinxDdr3TreeSpec {
        ddrGearRatio = 1;
 }
 
-/// Solves one 7-series MMCME2 VCO for the four DDR3 clocks: DDR CK (fractional
-/// CLKOUT0), controller = CK/4 (integer CLKOUT1), IDELAYCTRL ref ~200 MHz
-/// (integer CLKOUT2), DDR CK @90 (fractional would need CLKOUT0's copy, but the
-/// integer CLKOUT3 at the same divide as the CK carries the 90-degree phase).
-/// Keeps the VCO in 600-1200 MHz and the PFD (fin/D) in 10-450 MHz, minimising
-/// the summed relative error of the DDR-CK and the IDELAYCTRL-ref targets.
+/// Solves the PLLE2_ADV of [buildXilinxDdr3ClockTree] for the DDR CK on
+/// CLKOUT0, the controller at CK/4 on CLKOUT1 and the IDELAYCTRL reference on
+/// CLKOUT2. All divides are integers.
 ///
-/// Returns null when no in-band solution exists for the given source.
+/// The limits are the PLLE2 limits of the slowest 7-series speed grade (DS181,
+/// DS182, DS189 for -1): VCO 800-1600 MHz, PFD 19-450 MHz, M 2-64, D 1-56,
+/// O 1-128. The CK is exact, or the closest rate above [ddrCkHz] that is not
+/// more than 1% above. It is never below [ddrCkHz]. The reference must be an
+/// exact divide of the VCO. When [finHz] is equal to [idelayRefHz], a VCO that
+/// is not a multiple of the reference is also accepted, and [refDivide] is
+/// null: the reference then comes from the source.
+///
+/// Among equal CK rates the solver prefers an exact reference divide, then a
+/// VCO of 1200 MHz or less (the band of the hardware-proven settings), then the
+/// highest VCO. Returns null when no legal setting exists.
 ({
-  double mult,
+  int mult,
   int divclk,
-  double ckDivide,
+  int ckDivide,
   int ctrlDivide,
-  int refDivide,
+  int? refDivide,
   double vco,
 })?
-solveDdr3ClockTree(int finHz, int ddrCkHz, int idelayRefHz) {
-  final ctrlHz = ddrCkHz ~/ 4;
-  var bestScore = double.infinity;
+solveDdr3ClockTree(
+  int finHz,
+  int ddrCkHz,
+  int idelayRefHz, {
+  int ddrGearRatio = 1,
+}) {
+  const vcoMinHz = 800000000;
+  const vcoMaxHz = 1600000000;
+  const pfdMinHz = 19000000;
+  const pfdMaxHz = 450000000;
+  final refFromSource = finHz == idelayRefHz;
   ({
-    double mult,
+    int mult,
     int divclk,
-    double ckDivide,
+    int ckDivide,
     int ctrlDivide,
-    int refDivide,
+    int? refDivide,
     double vco,
   })?
   best;
-  for (var d = 1; d <= 8; d++) {
+  var bestExcess = double.infinity;
+  for (var d = 1; d <= 56; d++) {
     final pfd = finHz / d;
-    if (pfd < 10e6 || pfd > 450e6) continue;
-    for (var m8 = 16; m8 <= 512; m8++) {
-      final m = m8 / 8.0;
-      final vco = finHz * m / d;
-      if (vco < 600e6 || vco > 1200e6) continue;
-      final ckDiv = ((vco / ddrCkHz) * 8).round() / 8.0;
-      if (ckDiv < 1.0 || ckDiv > 128.0) continue;
-      final ctrlDiv = (vco / ctrlHz).round();
-      if (ctrlDiv < 1 || ctrlDiv > 128) continue;
-      final refDiv = (vco / idelayRefHz).round();
-      if (refDiv < 1 || refDiv > 128) continue;
-      final ckErr = (vco / ckDiv - ddrCkHz).abs() / ddrCkHz;
-      final ctrlErr = (vco / ctrlDiv - ctrlHz).abs() / ctrlHz;
-      final refErr = (vco / refDiv - idelayRefHz).abs() / idelayRefHz;
-      // The DDR-CK-@90 output (CLKOUT3) reuses the CK divide ROUNDED to an
-      // integer (MMCM CLKOUT1..6 take only integer divides), so if ckDiv is
-      // fractional the 90-degree clock lands at a DIFFERENT frequency than the CK
-      // (e.g. VCO 600, ckDiv 1.5 -> CK 400 but ck90 = 600/round(1.5)=/2 = 300
-      // MHz), desynchronising the write DQS/DQ launch. So among EQUAL-error
-      // solutions strongly prefer an INTEGER ckDiv (ck90 == CK exactly). This is a
-      // secondary TIE-BREAK, weighted far below a real CK/ctrl/ref frequency
-      // error, so an off-grid source (12 MHz -> a small fractional CK error to
-      // keep the 200 MHz ref in band) still wins over a worse-frequency integer
-      // solution, while the exact 100 MHz -> CK/3 integer VCO=1200 beats the
-      // fractional CK/1.5 VCO=600 that has the same output frequencies.
-      final ckFrac = (ckDiv - ckDiv.round()).abs(); // 0 when integer
-      final intBias = ckFrac * 1e-3;
-      // Among otherwise-equal solutions prefer the HIGHEST VCO (lower MMCM output
-      // jitter, VCO 1200 MHz for 100 MHz -> CK 400). Tiny tie-break, below intBias so it never flips an integer CK.
-      final vcoBias = ((1200e6 - vco) / 1200e6) * 1e-6;
-      final score = ckErr + ctrlErr + refErr + intBias + vcoBias;
-      if (score < bestScore) {
-        bestScore = score;
-        best = (
-          mult: m,
-          divclk: d,
-          ckDivide: ckDiv,
-          ctrlDivide: ctrlDiv,
-          refDivide: refDiv,
-          vco: vco,
-        );
+    if (pfd < pfdMinHz || pfd > pfdMaxHz) continue;
+    for (var m = 2; m <= 64; m++) {
+      // The VCO is finHz * m / d. Integer compares keep the band edges exact.
+      final vcoNum = finHz * m;
+      if (vcoNum < vcoMinHz * d || vcoNum > vcoMaxHz * d) continue;
+      final vco = vcoNum / d;
+      // The largest divide that keeps the CK at the request, with 1 Hz for the
+      // integer request of a fractional rate.
+      final o = (vco / (ddrCkHz - 1)).floor();
+      if (o < 1 || 4 * ddrGearRatio * o > 128) continue;
+      final excess = vco / o - ddrCkHz;
+      if (excess > ddrCkHz * 0.01) continue;
+      final refExact = vcoNum % (d * idelayRefHz) == 0;
+      int? refDivide;
+      if (refExact) {
+        refDivide = vcoNum ~/ (d * idelayRefHz);
+        if (refDivide > 128) continue;
+      } else if (!refFromSource) {
+        continue;
+      }
+      final cand = (
+        mult: m,
+        divclk: d,
+        ckDivide: o,
+        ctrlDivide: 4 * o,
+        refDivide: refDivide,
+        vco: vco,
+      );
+      final b = best;
+      final bool better;
+      if (b == null) {
+        better = true;
+      } else if ((excess < 1) != (bestExcess < 1)) {
+        better = excess < 1;
+      } else if (excess >= 1 && (excess - bestExcess).abs() > 1e-3) {
+        better = excess < bestExcess;
+      } else if ((refDivide != null) != (b.refDivide != null)) {
+        better = refDivide != null;
+      } else if ((vco <= 1200e6) != (b.vco <= 1200e6)) {
+        better = vco <= 1200e6;
+      } else {
+        better = vco > b.vco;
+      }
+      if (better) {
+        best = cand;
+        bestExcess = excess;
       }
     }
   }
   return best;
 }
 
-/// Builds the full DDR3-667 clock tree in [parent]: an MMCME2_ADV (BUFG
-/// feedback + COMPENSATION ZHOLD, the only openXC7-lockable form) driven by
-/// [source] at [sourceHz], with its four related outputs each buffered on a
-/// dedicated BUFG. Returns the four clock nets plus LOCKED and the realised
-/// frequencies. Throws if the source cannot reach the targets in-band.
+/// Builds the full DDR3-667 clock tree in [parent]: a PLLE2_ADV driven by
+/// [source] at [sourceHz], with its related outputs each buffered on a
+/// dedicated BUFG. Returns the clock nets plus LOCKED and the realised
+/// frequencies. Throws a [StateError] when [solveDdr3ClockTree] finds no legal
+/// setting.
 ///
 /// This is the clock foundation for the Arty S7-50 real-DDR3 bring-up. The DDR
 /// datapath (ISERDESE2 DATA_WIDTH=8 capture, VAR_LOAD IDELAY, calibration FSM,
@@ -403,19 +426,39 @@ XilinxDdr3Clocks buildXilinxDdr3ClockTree(
   int ddrGearRatio = 1,
   String name = 'ddr3clk',
 }) {
-  final sol = solveDdr3ClockTree(sourceHz, ddrCkHz, idelayRefHz);
-  if (sol == null) {
-    throw StateError(
-      'No MMCME2 DDR3 clock-tree solution for source=$sourceHz '
-      'ddrCk=$ddrCkHz idelayRef=$idelayRefHz (VCO 600-1200 MHz unreachable).',
-    );
-  }
   final geared = ddrGearRatio > 1;
   if (geared && coreClkHz != null) {
     throw StateError(
       'DDR gearRatio $ddrGearRatio uses the spare CLKOUT5 for the CK/8 '
       'controller clock, but coreClkHz occupies it. Drive the core from a '
       'separate PLL (buildXilinxCorePll) so CLKOUT5 is free.',
+    );
+  }
+  final sol = solveDdr3ClockTree(
+    sourceHz,
+    ddrCkHz,
+    idelayRefHz,
+    ddrGearRatio: ddrGearRatio,
+  );
+  if (sol == null) {
+    // A second pass without the reference rule tells which limit failed.
+    final noRef = solveDdr3ClockTree(
+      sourceHz,
+      ddrCkHz,
+      sourceHz,
+      ddrGearRatio: ddrGearRatio,
+    );
+    throw StateError(
+      noRef == null
+          ? 'No legal PLLE2 setting for the DDR3 clock tree: source=$sourceHz '
+                'Hz cannot give a CK of $ddrCkHz Hz to 1% above with VCO '
+                '800-1600 MHz, PFD 19-450 MHz and CK/${4 * ddrGearRatio} on '
+                'an integer divide.'
+          : 'No legal PLLE2 setting for the DDR3 clock tree: a CK of '
+                '$ddrCkHz Hz from source=$sourceHz Hz needs a VCO of '
+                '${noRef.vco / 1e6} MHz, which does not divide to the '
+                '$idelayRefHz Hz IDELAYCTRL reference, and the source is not '
+                'that reference.',
     );
   }
   // CK/8 controller divide off the SAME VCO on CLKOUT5 (integer 2x the CK/4
@@ -436,22 +479,23 @@ XilinxDdr3Clocks buildXilinxDdr3ClockTree(
       : (sol.vco / coreClkHz).round().clamp(1, 128);
   // PLLE2_ADV + COMPENSATION INTERNAL + DIRECT feedback: the form
   // that locks on openXC7. See [XilinxPlle2Adv]. All divides are integers.
+  final refDivide = sol.refDivide;
   final pll = parent.addSubModule(
     XilinxPlle2Adv(
-      clkfboutMult: sol.mult.round(),
-      clkout0Divide: sol.ckDivide.round(),
-      divclkDivide: sol.divclk.toInt(),
+      clkfboutMult: sol.mult,
+      clkout0Divide: sol.ckDivide,
+      divclkDivide: sol.divclk,
       clkinPeriod: 1e9 / sourceHz,
       // CLKOUT1 = controller (CK/4), CLKOUT2 = IDELAYCTRL ref, CLKOUT3 = CK@90.
       clkout1Divide: sol.ctrlDivide,
       clkout2Divide: sol.refDivide,
-      clkout3Divide: sol.ckDivide.round(),
+      clkout3Divide: sol.ckDivide,
       // ck90 write-launch phase: 90 deg centers the write eye (hardware-swept,
       // 0/90/180/270 = errs 3/2/16/16, flat across 68-113).
       clkout3Phase: 90.0,
       // CLKOUT4 = DQS launch CK (same divide as CK, phase = dqsPhaseDeg,
       // default 180, the inverted CK).
-      clkout4Divide: sol.ckDivide.round(),
+      clkout4Divide: sol.ckDivide,
       clkout4Phase: dqsPhaseDeg,
       // CLKOUT5 = slow SoC/core clock (optional) OR the CK/8 controller clock
       // when geared (mutually exclusive).
@@ -495,13 +539,17 @@ XilinxDdr3Clocks buildXilinxDdr3ClockTree(
     controllerClkMhz: ctrlGearDivide == null
         ? sol.vco / sol.ctrlDivide / 1e6
         : sol.vco / ctrlGearDivide / 1e6,
-    idelayRef: bufOut('CLKOUT2', 'idelayref'),
+    // When the VCO does not divide to the reference, the reference is the
+    // source. The source is then on a global clock net.
+    idelayRef: refDivide == null ? source : bufOut('CLKOUT2', 'idelayref'),
     ddrCk90: bufOut('CLKOUT3', 'ck90'),
     ddrCkDqs: bufOut('CLKOUT4', 'ckdqs'),
     locked: pll.output('LOCKED'),
     ddrCkMhz: sol.vco / sol.ckDivide / 1e6,
     controllerMhz: sol.vco / sol.ctrlDivide / 1e6,
-    idelayRefMhz: sol.vco / sol.refDivide / 1e6,
+    idelayRefMhz: refDivide == null
+        ? sourceHz / 1e6
+        : sol.vco / refDivide / 1e6,
     vcoMhz: sol.vco / 1e6,
     // Core clock on its own global BUFG (CLKOUT5), only when requested (never
     // together with the geared controller clock; asserted above).

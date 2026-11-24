@@ -38,20 +38,8 @@ void main() {
   tearDown(() async => Simulator.reset());
 
   group('DDR3 clock-tree VCO solver', () {
-    test('12 MHz Arty S7 CLK12 (F14) reaches DDR3-667 in-band', () {
-      final sol = solveDdr3ClockTree(12000000, 333333333, 200000000);
-      expect(sol, isNotNull);
-      expect(sol!.vco, inInclusiveRange(600e6, 1200e6));
-      final ck = sol.vco / sol.ckDivide;
-      final ctrl = sol.vco / sol.ctrlDivide;
-      final ref = sol.vco / sol.refDivide;
-      // From a 12 MHz source the fractional-divide granularity forces a
-      // ~3% CK error to keep the IDELAYCTRL ref in band (the 100 MHz R2
-      // input lands exact: the reason it is the preferred DDR3 clock source).
-      expect((ck - 333333333).abs() / 333333333, lessThan(0.03));
-      expect((ctrl - 333333333 / 4).abs() / (333333333 / 4), lessThan(0.05));
-      // IDELAYCTRL ref must be inside the 190-210 MHz calibration band.
-      expect(ref, inInclusiveRange(190e6, 210e6));
+    test('a 12 MHz source has no legal PLLE2 (PFD below 19 MHz)', () {
+      expect(solveDdr3ClockTree(12000000, 333333333, 200000000), isNull);
     });
 
     test(
@@ -59,8 +47,8 @@ void main() {
       () {
         final sol = solveDdr3ClockTree(100000000, 333333333, 200000000);
         expect(sol, isNotNull);
-        expect(sol!.vco, inInclusiveRange(600e6, 1200e6));
-        final ref = sol.vco / sol.refDivide;
+        expect(sol!.vco, inInclusiveRange(800e6, 1200e6));
+        final ref = sol.vco / sol.refDivide!;
         // 100 MHz in -> VCO 1000 (mult 10) -> /5 = 200 MHz exact.
         expect(ref, inInclusiveRange(190e6, 210e6));
         final ck = sol.vco / sol.ckDivide;
@@ -69,7 +57,7 @@ void main() {
     );
 
     test('a sub-10 MHz source has no in-band solution (VCO floor)', () {
-      // 5 MHz * 512/8 = 320 MHz max VCO < 600 -> unreachable.
+      // 5 MHz is below the 19 MHz PFD minimum at every DIVCLK_DIVIDE.
       expect(solveDdr3ClockTree(5000000, 333333333, 200000000), isNull);
     });
   });
@@ -183,6 +171,122 @@ void main() {
           ddrGearRatio: 2,
         ),
         throwsA(isA<StateError>()),
+      );
+    });
+  });
+
+  // PLLE2 limits from DS182 (Kintex-7, speed grade -2): VCO 800-1866 MHz,
+  // PFD 19-450 MHz. The ranges for M, D and O are from UG472.
+  group('PLLE2 settings are legal and match the reported rates', () {
+    int param(String sv, String name) {
+      final m = RegExp('\\.$name\\((\\d+)\\)').firstMatch(sv);
+      expect(m, isNotNull, reason: '$name is not in the SV');
+      return int.parse(m!.group(1)!);
+    }
+
+    for (final sourceHz in [200000000, 100000000]) {
+      for (final ckHz in [
+        300000000,
+        303030303,
+        320000000,
+        333333333,
+        350000000,
+        400000000,
+      ]) {
+        test('source $sourceHz Hz, CK $ckHz Hz', () async {
+          final source = Logic(name: 'osc');
+          late final _ClockTreeWrap wrap;
+          try {
+            wrap = _ClockTreeWrap(
+              source: source,
+              sourceHz: sourceHz,
+              ddrCkHz: ckHz,
+            );
+          } on StateError catch (e) {
+            // Only a source that is not the 200 MHz reference can refuse.
+            expect(sourceHz, isNot(200000000), reason: '$e');
+            expect(e.message, contains('IDELAYCTRL'));
+            return;
+          }
+          await wrap.build();
+          final sv = wrap.dumpSystemVerilog();
+          final c = wrap.clocks;
+
+          final mult = param(sv, 'CLKFBOUT_MULT');
+          final divclk = param(sv, 'DIVCLK_DIVIDE');
+          final o0 = param(sv, 'CLKOUT0_DIVIDE');
+          final o1 = param(sv, 'CLKOUT1_DIVIDE');
+          expect(mult, inInclusiveRange(2, 64));
+          expect(divclk, inInclusiveRange(1, 56));
+          expect(o0, inInclusiveRange(1, 128));
+          expect(o1, inInclusiveRange(1, 128));
+          final pfd = sourceHz / divclk;
+          final vco = pfd * mult;
+          expect(pfd, inInclusiveRange(19e6, 450e6));
+          expect(vco, inInclusiveRange(800e6, 1866e6));
+
+          expect(c.vcoMhz, closeTo(vco / 1e6, 1e-9));
+          expect(c.ddrCkMhz, closeTo(vco / o0 / 1e6, 1e-9));
+          expect(c.controllerMhz, closeTo(vco / o1 / 1e6, 1e-9));
+          expect(o1, 4 * o0);
+          expect(param(sv, 'CLKOUT3_DIVIDE'), o0);
+          expect(param(sv, 'CLKOUT4_DIVIDE'), o0);
+          // The CK is exact or above the request, never below it.
+          expect(vco / o0, greaterThan(ckHz - 1));
+
+          // The IDELAYCTRL reference is an exact 200 MHz from the VCO, or the
+          // oscillator itself.
+          if (sv.contains('.CLKOUT2_DIVIDE(')) {
+            expect(vco / param(sv, 'CLKOUT2_DIVIDE'), 200e6);
+          } else {
+            expect(sourceHz, 200000000);
+            expect(identical(c.idelayRef, wrap.input('source')), isTrue);
+          }
+          expect(c.idelayRefMhz, 200.0);
+        });
+      }
+    }
+
+    test('303.03 MHz from 200 MHz is not rounded to 300 MHz', () async {
+      final wrap = _ClockTreeWrap(
+        source: Logic(name: 'osc'),
+        sourceHz: 200000000,
+        ddrCkHz: 303030303,
+      );
+      await wrap.build();
+      expect(wrap.clocks.ddrCkMhz, greaterThanOrEqualTo(303.03));
+      expect(wrap.clocks.vcoMhz, greaterThanOrEqualTo(800));
+    });
+
+    test('a CK with no legal PLLE2 setting throws at elaboration', () {
+      expect(
+        () => _ClockTreeWrap(source: Logic(), sourceHz: 12000000),
+        throwsA(
+          isA<StateError>().having(
+            (e) => e.message,
+            'message',
+            contains('PLLE2'),
+          ),
+        ),
+      );
+    });
+
+    test('a reference that is not exact and not the oscillator throws', () {
+      // From 100 MHz no VCO is a multiple of 200 MHz and gives a CK in
+      // 303.03-306.06 MHz.
+      expect(
+        () => _ClockTreeWrap(
+          source: Logic(),
+          sourceHz: 100000000,
+          ddrCkHz: 303030303,
+        ),
+        throwsA(
+          isA<StateError>().having(
+            (e) => e.message,
+            'message',
+            contains('IDELAYCTRL'),
+          ),
+        ),
       );
     });
   });
