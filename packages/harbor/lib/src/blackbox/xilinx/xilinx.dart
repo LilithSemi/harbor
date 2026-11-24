@@ -585,8 +585,10 @@ XilinxDdr3Clocks buildXilinxDdr3ClockTree(
 /// scaling).
 ///
 /// [source] must already be BUFG-buffered and shared with the DDR PLL. Returns
-/// the (global-BUFG) core clock, the PLL LOCKED, and the realised MHz.
-({Logic coreClk, Logic locked, double coreMhz}) buildXilinxCorePll(
+/// the (global-BUFG) core clock, the BUFG input, the PLL LOCKED, and the
+/// realised MHz.
+({Logic coreClk, Logic bufferInput, Logic locked, double coreMhz})
+buildXilinxCorePll(
   BridgeModule parent, {
   required Logic source,
   required int sourceHz,
@@ -636,6 +638,7 @@ XilinxDdr3Clocks buildXilinxDdr3ClockTree(
   b.input('I').srcConnection! <= pll.output('CLKOUT0');
   return (
     coreClk: b.output('O'),
+    bufferInput: pll.output('CLKOUT0'),
     locked: pll.output('LOCKED'),
     coreMhz: bestVco / bestDiv / 1e6,
   );

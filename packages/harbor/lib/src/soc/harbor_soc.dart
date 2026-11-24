@@ -746,7 +746,7 @@ class HarborSoC extends BridgeModule {
     // openXC7 accepts two PLLs on the pin's single clock-capable route.
     _hasDdr3ClockTree = xilinxDdr3Tree != null;
     final ddrSpec = xilinxDdr3Tree;
-    ({Logic coreClk, Logic locked, double coreMhz})? corePll;
+    ({Logic coreClk, Logic bufferInput, Logic locked, double coreMhz})? corePll;
     if (ddrSpec != null) {
       // The core PLL is built first and uses DIVCLK_DIVIDE 1, so check the
       // source here. Then a bad source gets the message for its real cause.
@@ -827,6 +827,7 @@ class HarborSoC extends BridgeModule {
         _clockDomains[clkConfig.name] = _clockGen.createDomainFromClock(
           clkConfig,
           coreClk,
+          bufferInput: corePll.bufferInput,
           locked: combinedLocked,
           hardReset: _hardReset,
         );

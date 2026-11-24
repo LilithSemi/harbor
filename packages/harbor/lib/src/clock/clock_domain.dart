@@ -234,6 +234,11 @@ class HarborClockDomain {
   /// The clock signal.
   final Logic clk;
 
+  /// The input of the global buffer that makes [clk], or null when the
+  /// target has no such buffer. Use it to drive another buffer of the same
+  /// clock, such as a clock gate.
+  final Logic? bufferInput;
+
   /// The reset signal (active high).
   final Logic reset;
 
@@ -267,6 +272,7 @@ class HarborClockDomain {
     required this.config,
     required this.clk,
     required this.reset,
+    this.bufferInput,
     this.locked,
     this.frequencySelect,
     this.simPort,
@@ -403,6 +409,7 @@ class HarborClockGenerator {
   HarborClockDomain createDomainFromClock(
     HarborClockConfig config,
     Logic providedClk, {
+    Logic? bufferInput,
     Logic? locked,
     Logic? hardReset,
   }) {
@@ -438,6 +445,7 @@ class HarborClockGenerator {
     final domain = HarborClockDomain(
       config: config,
       clk: providedClk,
+      bufferInput: bufferInput,
       reset: _domainReset(providedClk, assertSrc, config.name),
       locked: locked,
     );
@@ -1337,6 +1345,7 @@ class HarborClockGenerator {
     final domain = HarborClockDomain(
       config: config,
       clk: domClk,
+      bufferInput: mmcm.output('CLKOUT0'),
       reset: _domainReset(domClk, inputReset | lockHold, config.name),
       locked: mmcm.output('LOCKED'),
       pllClock: namePllClock

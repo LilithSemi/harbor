@@ -98,6 +98,39 @@ void main() {
     expect(soc.clockDomain('core2')!.clk.name, 'core_clk');
   });
 
+  test('a pll domain gives the input of its global buffer', () {
+    final soc = _kc705(
+      tree: false,
+      clocks: [
+        HarborClockConfig.fixed(
+          name: 'sys',
+          frequency: 50000000,
+          sourceFrequency: 200000000,
+        ),
+      ],
+    );
+    final d = soc.clockDomain('sys')!;
+    expect(d.bufferInput, isNotNull);
+    expect(d.bufferInput!.name, 'CLKOUT0');
+    expect(identical(d.bufferInput, d.clk), isFalse);
+  });
+
+  test('ddr3Core gives the input of the core global buffer', () {
+    final soc = _kc705(clocks: [_core()]);
+    final d = soc.clockDomain('core')!;
+    expect(d.bufferInput, isNotNull);
+    expect(d.bufferInput!.name, 'CLKOUT0');
+  });
+
+  test('a net domain has no buffer input', () {
+    final soc = _kc705(tree: false, clocks: []);
+    final d = soc.addClockDomainFromNet(
+      HarborClockConfig.fixed(name: 'aux', frequency: 50000000),
+      Logic(name: 'aux_net'),
+    );
+    expect(d.bufferInput, isNull);
+  });
+
   test('ddr3Controller binds the controller clock of the tree', () {
     final soc = _kc705(clocks: [_core(), _bus(83333333)]);
     final d = soc.clockDomain('bus')!;
