@@ -117,8 +117,13 @@ class HarborDdr3 extends BridgeModule
   /// Build target. A [HarborSimTarget] builds the host simulation memory.
   final HarborDeviceTarget? target;
 
-  /// CK period in ps.
+  /// CK period in ps. The JEDEC times convert to clocks at this period.
   final int ckPeriodPs;
+
+  /// The CK rate in MHz that the clock tree realises, or null. When set,
+  /// [ckPeriodPs] is its period rounded down, since a tree may give a CK
+  /// a little above the request.
+  final double? ddrCkMhz;
 
   /// Fabric kind of the bus ports.
   final HarborFabricKind protocol;
@@ -213,6 +218,7 @@ class HarborDdr3 extends BridgeModule
     required this.clockHz,
     this.target,
     int? ckPeriodPs,
+    this.ddrCkMhz,
     this.protocol = HarborFabricKind.wishbone,
     int? busAddressWidth,
     this.busDataWidth = 32,
@@ -234,7 +240,7 @@ class HarborDdr3 extends BridgeModule
     super.name = 'ddr3',
   }) : config = _config(config, board),
        ckPeriodPs =
-           ckPeriodPs ??
+           _period(ckPeriodPs, ddrCkMhz) ??
            _board(
              config,
              board,
@@ -246,7 +252,7 @@ class HarborDdr3 extends BridgeModule
          config,
          board,
          target,
-         ckPeriodPs,
+         _period(ckPeriodPs, ddrCkMhz),
          lenient: fastSim || phyStandIn,
        ),
        busAddressWidth = busAddressWidth ?? 32,
@@ -261,10 +267,11 @@ class HarborDdr3 extends BridgeModule
              config,
              board,
              target,
-             ckPeriodPs,
+             _period(ckPeriodPs, ddrCkMhz),
              lenient: fastSim || phyStandIn,
            ),
            target: target,
+           ckPeriodPs: _period(ckPeriodPs, ddrCkMhz),
            protocol: protocol,
            busAddressWidth: busAddressWidth ?? 32,
            busDataWidth: busDataWidth,
@@ -296,6 +303,26 @@ class HarborDdr3 extends BridgeModule
       final ddrReset = addInput('ddr_reset', Logic());
       _build(clk, reset, ddrClk, ddrReset);
     }
+  }
+
+  /// The CK period for [ddrCkMhz], the realised rate, or [ckPeriodPs] when
+  /// there is none. Throws when [ckPeriodPs] differs from the realised
+  /// period by 1 ps or more.
+  static int? _period(int? ckPeriodPs, double? ddrCkMhz) {
+    if (ddrCkMhz == null) return ckPeriodPs;
+    if (ddrCkMhz <= 0) {
+      throw ArgumentError.value(ddrCkMhz, 'ddrCkMhz', 'must be above 0');
+    }
+    final exact = 1e6 / ddrCkMhz;
+    if (ckPeriodPs != null && (ckPeriodPs - exact).abs() >= 1) {
+      throw ArgumentError.value(
+        ckPeriodPs,
+        'ckPeriodPs',
+        'the clock tree realises CK at $ddrCkMhz MHz, a period of '
+            '${exact.toStringAsFixed(2)} ps',
+      );
+    }
+    return exact.floor();
   }
 
   static HarborDdrConfig _config(HarborDdrConfig? c, HarborDdr3Board? b) {
@@ -363,6 +390,7 @@ class HarborDdr3 extends BridgeModule
     required HarborDdrConfig config,
     required HarborDdr3Board board,
     required HarborDeviceTarget? target,
+    required int? ckPeriodPs,
     required HarborFabricKind protocol,
     required int busAddressWidth,
     required int busDataWidth,
@@ -413,6 +441,7 @@ class HarborDdr3 extends BridgeModule
               '_${spd.muxResetPin}',
         if (!fastSim) board.tag,
         if (fastSim) 't${board.tCkPs}',
+        if (ckPeriodPs != null && ckPeriodPs != board.tCkPs) 'p$ckPeriodPs',
         if (cdcDepth != null) 'q$cdcDepth',
         if (sameClock && !hostSim) 'sc',
         if (phyStandIn) 'stand',
@@ -459,7 +488,19 @@ class HarborDdr3 extends BridgeModule
         'read channels need AXI4 ports',
       );
     }
-    if (board.tCkPs != ckPeriodPs) {
+    final realised = ddrCkMhz;
+    if (realised != null) {
+      // The PHY of a given board may use the rounded period.
+      if ((board.tCkPs - 1e6 / realised).abs() >= 1) {
+        throw ArgumentError.value(
+          board.tCkPs,
+          'board',
+          'the board PHY is built for a CK period of ${board.tCkPs} ps, and '
+              'the clock tree realises ${(1e6 / realised).toStringAsFixed(2)} '
+              'ps',
+        );
+      }
+    } else if (board.tCkPs != ckPeriodPs) {
       throw ArgumentError.value(
         ckPeriodPs,
         'ckPeriodPs',
