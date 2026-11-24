@@ -895,6 +895,16 @@ class HarborSdioController extends BridgeModule
     // Wide enough for BLK_COUNT * BLK_SIZE on a direct transfer.
     const descBytesW = 28;
     final descBytes = Logic(name: 'adma_bytes', width: descBytesW);
+    // BLK_COUNT * BLK_SIZE, registered. Only a CMD write reads it. A register
+    // access is two or more clocks after the one before it, because ACK
+    // blocks the next access for one clock. So the product of a BLK_SIZE or
+    // BLK_COUNT write is ready for the CMD write after it.
+    final blkBytes = flop(
+      clk,
+      blkCount.zeroExtend(descBytesW) * blkSize.zeroExtend(descBytesW),
+      reset: reset,
+      resetValue: Const(512, width: descBytesW),
+    ).named('blk_bytes');
     final descEnd = Logic(name: 'adma_end');
     final admaBase = Logic(name: 'adma_base', width: 32);
     final fetchHi = Logic(name: 'adma_fetch_hi');
@@ -2995,9 +3005,7 @@ class HarborSdioController extends BridgeModule
                                 // BLK_COUNT * BLK_SIZE its length.
                                 orElse: [
                                   descAddr < admaBase,
-                                  descBytes <
-                                      (blkCount.zeroExtend(descBytesW) *
-                                          blkSize.zeroExtend(descBytesW)),
+                                  descBytes < blkBytes,
                                   descEnd < Const(1),
                                   If(
                                     bus.dataIn[9],
