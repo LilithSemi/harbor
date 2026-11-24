@@ -1213,6 +1213,7 @@ class HarborSoC extends BridgeModule {
     }
 
     _requireDomain(peripheral, clockDomainName);
+    if (peripheral is HarborDdr3) _checkDdr3Ck(peripheral);
     clockDomainName = _bindDomain(peripheral, clockDomainName);
     final dt = (peripheral as HarborDeviceTreeNodeProvider).dtNode;
     _peripherals.add(
@@ -1243,6 +1244,23 @@ class HarborSoC extends BridgeModule {
       }
     }
     return peripheral;
+  }
+
+  /// Throws when [ddr] does not time its parts at the CK the Xilinx DDR3
+  /// clock tree realises. The tree may give a CK a little above the request,
+  /// so the DDR3 must take [XilinxDdr3Clocks.ddrCkMhz] as its `ddrCkMhz`.
+  void _checkDdr3Ck(HarborDdr3 ddr) {
+    final tree = xilinxDdr3Clocks;
+    if (tree == null || ddr.target is HarborSimTarget) return;
+    final want = tree.ddrCkMhz;
+    final got = ddr.ddrCkMhz;
+    if (got == null || (got - want).abs() > want * 1e-9) {
+      throw StateError(
+        '${ddr.name} must time its parts at the CK the DDR3 clock tree '
+        'realises, ${want.toStringAsFixed(4)} MHz. Build it with '
+        'ddrCkMhz: xilinxDdr3Clocks.ddrCkMhz${got == null ? '' : ', not $got'}.',
+      );
+    }
   }
 
   /// Rate in Hz of the clock a peripheral registered under [clockDomainName]

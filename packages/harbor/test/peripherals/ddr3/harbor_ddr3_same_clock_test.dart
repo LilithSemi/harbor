@@ -99,6 +99,7 @@ HarborSoC _soc({
       idWidth: shape.idWidth,
       exclusive: shape.exclusive,
       target: board.fpgaTarget(pins: ['clk', 'clk_n']),
+      ddrCkMhz: soc.xilinxDdr3Clocks?.ddrCkMhz,
       sameClock: true,
       fastSim: true,
       useSpd: false,

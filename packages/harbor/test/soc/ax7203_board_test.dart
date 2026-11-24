@@ -305,7 +305,7 @@ HarborSoC _soc(
         busAddressWidth: 32,
         busDataWidth: 32,
         target: target,
-        ckPeriodPs: (1000000 / tree.ddrCkMhz).round(),
+        ddrCkMhz: tree.ddrCkMhz,
       ),
     );
     ddr.input('ddr_clk').srcConnection! <= tree.controllerClk;

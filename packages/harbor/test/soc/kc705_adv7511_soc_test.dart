@@ -87,7 +87,7 @@ HarborSoC _soc(
       idWidth: 3,
       readChannels: 2,
       target: target,
-      ckPeriodPs: (1000000 / tree.ddrCkMhz).round(),
+      ddrCkMhz: tree.ddrCkMhz,
     ),
   );
   ddr.input('ddr_clk').srcConnection! <= tree.controllerClk;

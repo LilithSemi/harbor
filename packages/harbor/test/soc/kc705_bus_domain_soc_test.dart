@@ -99,6 +99,7 @@ HarborUart _uart() => HarborUart(
 HarborSoC _kc705Soc(
   HarborFpgaTarget target, {
   Set<String> localReset = const {},
+  bool realisedCk = true,
 }) {
   final soc = HarborSoC(
     name: 'Kc705BusDomain',
@@ -131,6 +132,7 @@ HarborSoC _kc705Soc(
       exclusive: shape.exclusive,
       sameClock: true,
       target: target,
+      ddrCkMhz: realisedCk ? tree.ddrCkMhz : null,
       useSpd: false,
     ),
     clockDomainName: 'bus',
@@ -270,6 +272,29 @@ void main() {
       final body = moduleBody(ddr.definitionName);
       expect(body, isNot(contains('Cdc')));
       expect(body, isNot(contains('ddr_clk')));
+    });
+
+    test('the DDR3 times its parts at the CK the tree realises', () {
+      final ddr = soc.peripherals.whereType<HarborDdr3>().single;
+      final mhz = soc.xilinxDdr3Clocks!.ddrCkMhz;
+      expect(ddr.ddrCkMhz, mhz);
+      expect(ddr.ckPeriodPs, (1e6 / mhz).floor());
+    });
+
+    test('a DDR3 with no realised CK is refused', () {
+      expect(
+        () => _kc705Soc(
+          board.fpgaTarget(useHimbaechel: true),
+          realisedCk: false,
+        ),
+        throwsA(
+          isA<StateError>().having(
+            (e) => e.message,
+            'message',
+            contains('ddrCkMhz'),
+          ),
+        ),
+      );
     });
 
     test('the fabric domain has source ddr3Controller', () {
