@@ -52,11 +52,12 @@ Logic ddr3Max(Logic a, Logic b) => mux<Logic>(a.gt(b), a, b);
 
 /// The request queue and state of one bank.
 ///
-/// The queue keeps its entries in arrival order, entry 0 oldest. A row hit
-/// of the direction in `want_write` can issue before older entries. Entry 0
-/// is urgent when its age in cycles reaches `age_cap`. An urgent bank issues
-/// only entry 0, and closes its row for entry 0 even when younger entries
-/// hit it.
+/// An entry stays in its queue slot until its CAS, and a bit for each pair
+/// of slots keeps which of the two came in first. The oldest entry is the
+/// first in arrival order. A row hit of the direction in `want_write` can
+/// issue before older entries. The oldest entry is urgent when its age in
+/// cycles reaches `age_cap`. An urgent bank issues only the oldest entry,
+/// and closes its row for it even when younger entries hit it.
 ///
 /// A request first lands in a one-entry input register. `enq_ready` is high
 /// while that register is empty, so it comes from a flop. The request moves
@@ -76,7 +77,8 @@ Logic ddr3Max(Logic a, Logic b) => mux<Logic>(a.gt(b), a, b);
 /// offered. `cas_tag_granted` holds the tag of the last CAS grant from the
 /// next cycle on. `act_grant_row` is the row the ACT opens, the one the scheduler
 /// sent. `pre_grant` on a closed bank does nothing, so the
-/// scheduler can use it for PREA.
+/// scheduler can use it for PREA. A `cas_grant` must not come in the cycle
+/// after another grant to the bank, as the offers of that cycle are old.
 class Ddr3BankMachine extends Module {
   final int depth;
   final int rowWidth;
@@ -157,13 +159,16 @@ class Ddr3BankMachine extends Module {
     kRtp = k('k_rtp', kRtp);
     kWrPre = k('k_wr_pre', kWrPre);
 
+    Logic any(Iterable<Logic> l) => l.reduce((a, b) => a | b);
+    Logic all(Iterable<Logic> l) => l.reduce((a, b) => a & b);
+
     final cw = depth.bitLength;
-    final cnt = Logic(name: 'count_q', width: cw);
     final open = Logic(name: 'open_q');
     final openRow = Logic(name: 'open_row_q', width: rowWidth);
     final casWait = Logic(name: 'cas_wait', width: kWidth);
     final actWait = Logic(name: 'act_wait', width: kWidth);
     final preWait = Logic(name: 'pre_wait', width: kWidth);
+    final vs = [for (var i = 0; i < depth; i++) Logic(name: 'v$i')];
     final ws = [for (var i = 0; i < depth; i++) Logic(name: 'w$i')];
     final rows = [
       for (var i = 0; i < depth; i++) Logic(name: 'row$i', width: rowWidth),
@@ -177,8 +182,23 @@ class Ddr3BankMachine extends Module {
     final ages = [
       for (var i = 0; i < depth; i++) Logic(name: 'age$i', width: ageWidth),
     ];
-    final vs = [
-      for (var i = 0; i < depth; i++) cnt.gt(Const(i, width: cw)).named('v$i'),
+    // ord[x][y], x < y, is high when slot x came in before slot y.
+    final ord = [
+      for (var x = 0; x < depth; x++)
+        [
+          for (var y = 0; y < depth; y++)
+            x < y ? Logic(name: 'ord${x}_$y') : null,
+        ],
+    ];
+    Logic before(int x, int y) => x < y ? ord[x][y]! : ~ord[y][x]!;
+    // The one-hot of the oldest slot of [c].
+    List<Logic> oldestOf(List<Logic> c) => [
+      for (var s = 0; s < depth; s++)
+        all([
+          c[s],
+          for (var x = 0; x < depth; x++)
+            if (x != s) ~(c[x] & before(x, s)),
+        ]),
     ];
 
     final hits = [
@@ -188,40 +208,43 @@ class Ddr3BankMachine extends Module {
     final mine = [
       for (var i = 0; i < depth; i++) (vs[i] & ~(ws[i] ^ wantWrite)),
     ];
-    final urg = (vs[0] & ages[0].gte(ageCap)).named('urgent_q');
+    final first = oldestOf(vs);
+    // An older entry is never younger in cycles, so the oldest entry reaches
+    // the cap first.
+    final urg = any([
+      for (var i = 0; i < depth; i++) vs[i] & ages[i].gte(ageCap),
+    ]).named('urgent_now');
     final cand = [
-      for (var i = 0; i < depth; i++)
-        (i == 0 ? hits[0] & mine[0] : hits[i] & mine[i] & ~urg),
+      for (var i = 0; i < depth; i++) hits[i] & mine[i] & (first[i] | ~urg),
     ];
-    final (anyCand, casIdx) = ddr3First(cand);
-    final (hasMine, mineIdx) = ddr3First(mine);
-    final hitMine = [
-      for (var i = 0; i < depth; i++) hits[i] & mine[i],
-    ].reduce((a, b) => a | b);
-    final hitAny = hits.reduce((a, b) => a | b);
-    final target = mux<Logic>(
-      urg | ~hasMine,
-      Const(0, width: mineIdx.width),
-      mineIdx,
-    );
-    final full = cnt.eq(Const(depth, width: cw));
+    final anyCand = any(cand);
+    final casOh = oldestOf(cand);
+    final hasMine = any(mine);
+    final mineOh = oldestOf(mine);
+    final hitMine = any([for (var i = 0; i < depth; i++) hits[i] & mine[i]]);
+    final hitAny = any(hits);
+    final toFirst = urg | ~hasMine;
+    final target = [
+      for (var i = 0; i < depth; i++) mux<Logic>(toFirst, first[i], mineOh[i]),
+    ];
+    final full = all(vs);
     final pV = Logic(name: 'in_valid');
     final pW = Logic(name: 'in_write');
     final pRow = Logic(name: 'in_row', width: rowWidth);
     final pCol = Logic(name: 'in_col', width: colWidth);
     final pTag = Logic(name: 'in_tag', width: tagWidth);
-    final hazard = [
+    final hazard = any([
       for (var i = 0; i < depth; i++)
         vs[i] & (ws[i] | pW) & rows[i].eq(pRow) & cols[i].eq(pCol),
-    ].reduce((a, b) => a | b);
+    ]);
 
-    final idle = cnt.eq(0);
+    final idle = ~any(vs);
     final casOk = casWait.eq(0);
     final preNow = preWait.eq(0);
     final actNow = actWait.eq(0);
     final closeIt = mux<Logic>(
       urg,
-      ~hits[0],
+      ~any([for (var i = 0; i < depth; i++) first[i] & hits[i]]),
       mux<Logic>(hasMine, ~hitMine, ~hitAny),
     );
 
@@ -231,16 +254,14 @@ class Ddr3BankMachine extends Module {
     final casV = Logic(name: 'cas_valid_q');
     final casC = Logic(name: 'cas_col_q', width: colWidth);
     final casT = Logic(name: 'cas_tag_q', width: tagWidth);
-    final casI = Logic(name: 'cas_idx_q', width: casIdx.width);
-    // Entries at or above the offered one, the ones a CAS grant shifts.
-    final shiftQ = [for (var i = 0; i < depth; i++) Logic(name: 'shift_q$i')];
+    // The slot of the offered CAS, which a grant frees.
+    final casSlot = [for (var i = 0; i < depth; i++) Logic(name: 'cas_s$i')];
     final casWq = Logic(name: 'cas_write_q');
     final actV = Logic(name: 'act_valid_q');
     final actR = Logic(name: 'act_row_q', width: rowWidth);
     final preV = Logic(name: 'pre_valid_q');
     final urgQ = Logic(name: 'urgent_q');
     final urgWq = Logic(name: 'urgent_write_q');
-    final casOh = ddr3Lowest(cand);
     Sequential(clk, [
       If(
         reset,
@@ -249,15 +270,13 @@ class Ddr3BankMachine extends Module {
           casV < anyCand & casOk & open,
           casC < ddr3AndOr(casOh, cols),
           casT < ddr3AndOr(casOh, tags),
-          casI < casIdx,
-          for (var i = 0; i < depth; i++)
-            shiftQ[i] < casIdx.lte(Const(i, width: casIdx.width)),
+          for (var i = 0; i < depth; i++) casSlot[i] < casOh[i],
           casWq < ddr3AndOr(casOh, ws),
           actV < ~open & ~idle & actNow,
-          actR < ddr3Pick(rows, target),
+          actR < ddr3AndOr(target, rows),
           preV < open & ~idle & preNow & closeIt,
           urgQ < urg,
-          urgWq < urg & ws[0],
+          urgWq < urg & ddr3AndOr(first, ws),
         ],
       ),
     ]);
@@ -282,61 +301,55 @@ class Ddr3BankMachine extends Module {
     addOutput('urgent') <= urgQ;
     addOutput('urgent_write') <= urgWq;
     addOutput('has_read') <=
-        [
-          for (var i = 0; i < depth; i++) vs[i] & ~ws[i],
-        ].reduce((a, b) => a | b);
+        any([for (var i = 0; i < depth; i++) vs[i] & ~ws[i]]);
     addOutput('has_write') <=
-        [for (var i = 0; i < depth; i++) vs[i] & ws[i]].reduce((a, b) => a | b);
+        any([for (var i = 0; i < depth; i++) vs[i] & ws[i]]);
     addOutput('is_open') <= open;
     addOutput('pre_ok') <= ~open | preNow;
     addOutput('idle_ok') <= ~open & actNow;
     addOutput('count', width: cw + 1) <=
-        cnt.zeroExtend(cw + 1) + pV.zeroExtend(cw + 1);
+        [...vs, pV].map((v) => v.zeroExtend(cw + 1)).reduce((a, b) => a + b);
 
     final casWrite = casWq;
     final rem = casGrant;
     final enq = (pV & ~full & ~hazard).named('in_move');
-    // The free slot with and without a CAS grant this cycle, from flops.
-    final posRem = [
-      for (var i = 0; i < depth; i++) cnt.eq(Const(i + 1, width: cw)),
+    // A new entry takes the lowest free slot.
+    final put = [
+      for (final f in ddr3Lowest([for (final v in vs) ~v])) enq & f,
     ];
-    final posKeep = [
-      for (var i = 0; i < depth; i++) cnt.eq(Const(i, width: cw)),
-    ];
-    Logic sat(Logic a) => mux<Logic>(a.and(), a, a + 1);
 
     final next = <Conditional>[];
     for (var i = 0; i < depth; i++) {
-      final shift = rem & shiftQ[i];
-      final last = i == depth - 1;
-      final put = enq & mux<Logic>(rem, posRem[i], posKeep[i]);
-      next.add(
+      next.addAll([
         If.block([
-          Iff(put, [
+          Iff(put[i], [vs[i] < 1]),
+          ElseIf(rem & casSlot[i], [vs[i] < 0]),
+        ]),
+        If(
+          put[i],
+          then: [
             ws[i] < pW,
             rows[i] < pRow,
             cols[i] < pCol,
             tags[i] < pTag,
             ages[i] < 0,
-          ]),
-          if (!last)
-            ElseIf(shift, [
-              ws[i] < ws[i + 1],
-              rows[i] < rows[i + 1],
-              cols[i] < cols[i + 1],
-              tags[i] < tags[i + 1],
-              ages[i] < sat(ages[i + 1]),
-            ]),
-          Else([ages[i] < sat(ages[i])]),
-        ]),
-      );
+          ],
+          orElse: [
+            If(~ages[i].and(), then: [ages[i] < ages[i] + 1]),
+          ],
+        ),
+        for (var x = 0; x < depth; x++)
+          if (x < i)
+            If(put[i], then: [ord[x][i]! < 1])
+          else if (x > i)
+            If(put[i], then: [ord[i][x]! < 0]),
+      ]);
     }
 
     Sequential(clk, [
       If(
         reset,
         then: [
-          cnt < 0,
           pV < 0,
           open < 0,
           openRow < 0,
@@ -344,16 +357,17 @@ class Ddr3BankMachine extends Module {
           actWait < 0,
           preWait < 0,
           for (var i = 0; i < depth; i++) ...[
+            vs[i] < 0,
             ws[i] < 0,
             rows[i] < 0,
             cols[i] < 0,
             tags[i] < 0,
             ages[i] < 0,
+            for (var x = i + 1; x < depth; x++) ord[i][x]! < 0,
           ],
         ],
         orElse: [
           ...next,
-          cnt < cnt + enq.zeroExtend(cw) - rem.zeroExtend(cw),
           If.block([
             Iff(enqValid & ~pV, [
               pV < 1,
