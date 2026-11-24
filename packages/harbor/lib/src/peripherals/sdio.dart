@@ -689,6 +689,21 @@ class HarborSdioController extends BridgeModule
         (dataTimeoutCnt.zeroExtend(25) + Const(1, width: 25)).named(
           'data_timeout_next',
         );
+    // The limit minus one, one clock behind a write of the limit. It lets the
+    // compare run beside the adder of the count.
+    final dataTimeoutLast = flop(
+      clk,
+      dataTimeout - Const(1, width: 24),
+      reset: reset,
+      resetValue: Const(
+        defaultDataTimeout == 0 ? 0 : defaultDataTimeout - 1,
+        width: 24,
+      ),
+    ).named('data_timeout_last');
+    // Set when the count has reached the limit. It follows the count one
+    // clock late, and the clears of the count set it at the same time. Two
+    // read edges are never in adjacent clocks, so it is current at each one.
+    final dataTimeoutHit = Logic(name: 'data_timeout_hit');
     // INT_STATUS, one register per bit. Events in the same cycle that set
     // different bits all latch.
     final intBits = [for (var i = 0; i < 12; i++) Logic(name: 'int_status_$i')];
@@ -707,6 +722,8 @@ class HarborSdioController extends BridgeModule
     final intEnable = Logic(name: 'int_enable', width: 12);
     final busy = Logic(name: 'busy');
     final divCount = Logic(name: 'div_count', width: 16);
+    // Equals divCount == 0 at all times.
+    final divZero = Logic(name: 'div_zero');
     final sdClkReg = Logic(name: 'sd_clk_reg');
 
     // CMD engine state.
@@ -934,30 +951,60 @@ class HarborSdioController extends BridgeModule
     // matching low-lane mask, selected at runtime from CTRL[5:4].
     final wSel1 = busWidthSel.eq(Const(0, width: 2));
     final wSel4 = busWidthSel.eq(Const(1, width: 2));
-    final Logic laneCount;
-    final Logic laneMask;
+    final Logic laneCountNow;
+    final Logic laneMaskNow;
     if (maxW >= 8) {
-      laneCount = mux(
+      laneCountNow = mux(
         wSel1,
         Const(1, width: 4),
         mux<Logic>(wSel4, Const(4, width: 4), Const(8, width: 4)),
       );
-      laneMask = mux(
+      laneMaskNow = mux(
         wSel1,
         Const(0x01, width: maxW),
         mux<Logic>(wSel4, Const(0x0F, width: maxW), Const(0xFF, width: maxW)),
       );
     } else if (maxW >= 4) {
-      laneCount = mux<Logic>(wSel1, Const(1, width: 4), Const(4, width: 4));
-      laneMask = mux<Logic>(
+      laneCountNow = mux<Logic>(wSel1, Const(1, width: 4), Const(4, width: 4));
+      laneMaskNow = mux<Logic>(
         wSel1,
         Const(0x01, width: maxW),
         Const(0x0F, width: maxW),
       );
     } else {
-      laneCount = Const(1, width: 4);
-      laneMask = Const(0x01, width: maxW);
+      laneCountNow = Const(1, width: 4);
+      laneMaskNow = Const(0x01, width: maxW);
     }
+    // The lane values follow CTRL one clock late, long before a command can
+    // start a data phase. Registers keep the width decode out of the data path.
+    final laneCount = flop(
+      clk,
+      laneCountNow,
+      reset: reset,
+      resetValue: Const(1, width: 4),
+    ).named('dat_lane_count');
+    final laneMask = flop(
+      clk,
+      laneMaskNow,
+      reset: reset,
+      resetValue: Const(1, width: maxW),
+    ).named('dat_lane_mask');
+    final lane1 = maxW >= 4
+        ? flop(clk, wSel1, reset: reset, resetValue: Const(1))
+        : Const(1);
+    final lane4 = maxW >= 8
+        ? flop(clk, wSel4, reset: reset, resetValue: Const(0))
+        : Const(1);
+    // Picks the value for the active lane count from constants.
+    Logic lanePick(Logic Function(int n) f) {
+      if (maxW >= 8) return mux(lane1, f(1), mux<Logic>(lane4, f(4), f(8)));
+      if (maxW >= 4) return mux<Logic>(lane1, f(1), f(4));
+      return f(1);
+    }
+
+    Logic laneShl(Logic v) => lanePick(
+      (n) => n >= v.width ? Const(0, width: v.width) : v << Const(n, width: 4),
+    );
 
     // SD clock and its sysclk-domain edge strobes. The engine drives CMD on the
     // falling edge and samples on the rising edge, all in the sysclk domain (the
@@ -994,7 +1041,7 @@ class HarborSdioController extends BridgeModule
           'dat_wr_stall',
         );
     final datStall = (datDmaStall | datWrStall).named('dat_stall');
-    final divTick = (ctrlEnable & divCount.eq(Const(0, width: 16)) & ~datStall)
+    final divTick = (ctrlEnable & divZero & ~datStall)
         .named('div_tick');
     final sdRise = (divTick & ~sdClkReg).named('sd_rise');
     final sdFall = (divTick & sdClkReg).named('sd_fall');
@@ -1037,7 +1084,7 @@ class HarborSdioController extends BridgeModule
     ].rconcat().named('dat_in_q');
 
     final rdGroup = (datIn & laneMask).named('dat_rd_group');
-    final rdFull = ((byteShift << laneCount) | rdGroup.zeroExtend(8))
+    final rdFull = (laneShl(byteShift) | rdGroup.zeroExtend(8))
         .getRange(0, 8)
         .named('dat_rd_full');
     final byteDone = bitsInByte
@@ -1104,16 +1151,6 @@ class HarborSdioController extends BridgeModule
     final rxPushOk = (rxPush & (~rxFull | rxPop1Ok | rxPop2Ok)).named(
       'rx_push_ok',
     );
-    // Words that leave the RX FIFO this cycle.
-    final rxPopCount = mux(
-      rxPop2Ok,
-      Const(2, width: rxPtrW + 1),
-      mux<Logic>(
-        rxPop1Ok,
-        Const(1, width: rxPtrW + 1),
-        Const(0, width: rxPtrW + 1),
-      ),
-    );
     rxWrEn <= rxPushOk;
     rxWrData <= rxWord;
 
@@ -1145,6 +1182,73 @@ class HarborSdioController extends BridgeModule
     final wRoom = wInflight
         .lt(Const(dmaOutstanding, width: ifW))
         .named('dma_w_room');
+    // Beats of the request: the fewest of the burst cap, the words ready, the
+    // descriptor bytes left and the beats to the next 4 KB boundary. Three
+    // register stages compute them. The inputs hold for the whole window
+    // because the RX FIFO only fills, and a pop, a running write or a state
+    // change restarts it, so the issue waits for [sizeOk].
+    const cw = descBytesW + 1;
+    final capW = dmaBurstBeats.bitLength;
+    // A term with a bit set above the width of the cap is larger than the cap.
+    Logic clampCap(Logic t) {
+      final fits = t.getRange(capW).eq(Const(0, width: t.width - capW));
+      final low = t.getRange(0, capW);
+      final cap = Const(dmaBurstBeats, width: capW);
+      return mux(fits & low.lt(cap), low, cap);
+    }
+
+    Logic min3(Logic a, Logic b, Logic c) =>
+        mux(a.lte(b) & a.lte(c), a, mux(b.lte(c), b, c));
+
+    // A word multiple address and length lets the length shifts drop the
+    // round up. The walker stops a transfer that is not a word multiple.
+    final to4k =
+        (Const(4096, width: cw) - descAddr.getRange(0, 12).zeroExtend(cw))
+            .named('dma_to_4k');
+    final bytesLeft = descBytes.zeroExtend(cw);
+    final wordsReady = rxCount.zeroExtend(cw);
+    final shiftBeats = dmaDataWidth == 32 ? 2 : 3;
+    final Logic sizeBeats;
+    if (dmaBurstBeats == 1) {
+      // Every term is at least one, because a request needs a word, a whole
+      // beat of bytes and room to the 4 KB boundary.
+      sizeBeats = Const(1, width: capW);
+    } else {
+      final terms = [
+        dmaDataWidth == 32 ? wordsReady : wordsReady >> 1,
+        bytesLeft >> shiftBeats,
+        to4k >> shiftBeats,
+      ];
+      final c = [
+        for (final t in terms) flop(clk, clampCap(t), reset: reset),
+      ];
+      sizeBeats = flop(clk, min3(c[0], c[1], c[2]), reset: reset);
+    }
+    // The pair flag follows the beats through the same two stages.
+    final pair = flop(clk, flop(clk, usePack, reset: reset), reset: reset);
+    final one = Const(1, width: capW);
+    final beats = dmaDataWidth == 32 ? sizeBeats : mux(pair, sizeBeats, one);
+    final sizeLen = flop(
+      clk,
+      (beats.zeroExtend(cw) - Const(1, width: cw)).getRange(0, 8),
+      reset: reset,
+    );
+    final bytesNow = dmaDataWidth == 32
+        ? beats.zeroExtend(cw) << 2
+        : mux(pair, beats.zeroExtend(cw) << 3, Const(4, width: cw));
+    final sizeBytes = flop(clk, bytesNow, reset: reset);
+    // The request takes every byte that is left.
+    final sizeLast = flop(clk, bytesLeft.lte(bytesNow), reset: reset);
+    final sizeNz = flop(clk, beats.neq(Const(0, width: capW)), reset: reset);
+    final sizePair = flop(clk, pair, reset: reset);
+    final sizeBase =
+        (admaState.eq(Const(aMemWrite, width: 3)) & ~wActive & ~rxPop).named(
+          'dma_size_base',
+        );
+    final sizeAge1 = flop(clk, sizeBase, reset: reset);
+    final sizeAge2 = flop(clk, sizeAge1 & sizeBase, reset: reset);
+    final sizeOk = (flop(clk, sizeAge2 & sizeBase, reset: reset) & sizeNz)
+        .named('dma_size_ok');
     final issueWrite =
         (admaState.eq(Const(aMemWrite, width: 3)) &
                 descBytes.neq(Const(0, width: descBytesW)) &
@@ -1152,63 +1256,11 @@ class HarborSdioController extends BridgeModule
                 ~reqValid &
                 wRoom &
                 dmaBatchReady &
-                (usePack | useSingle))
+                sizeOk &
+                (sizePair | useSingle))
             .named('dma_issue_write');
-
-    // Beats of the request: the fewest of the burst cap, the words ready, the
-    // descriptor bytes left and the beats to the next 4 KB boundary.
-    const cw = descBytesW + 1;
-    // The fewest of the burst cap and [terms]. A term with a bit set above
-    // the width of the cap is larger than the cap and cannot win, so each
-    // compare is only as wide as the cap.
-    Logic minCap(List<Logic> terms) {
-      // With a cap of one beat every term is at least one, because a request
-      // needs a word, a whole beat of bytes and room to the 4 KB boundary. The
-      // controller stops a transfer with an address or length that is not a
-      // word multiple, so a running walker always has word aligned buffers.
-      if (dmaBurstBeats == 1) return Const(1, width: cw);
-      final w = dmaBurstBeats.bitLength;
-      Logic m = Const(dmaBurstBeats, width: w);
-      for (final t in terms) {
-        final fits = t.getRange(w).eq(Const(0, width: t.width - w));
-        final low = t.getRange(0, w);
-        m = mux(fits & low.lt(m), low, m);
-      }
-      return m.zeroExtend(cw);
-    }
-
-    final to4k =
-        (Const(4096, width: cw) - descAddr.getRange(0, 12).zeroExtend(cw))
-            .named('dma_to_4k');
-    final bytesLeft = descBytes.zeroExtend(cw);
-    final wordsReady = rxCount.zeroExtend(cw);
-    final Logic wrBeats;
-    final Logic wrBytes;
-    if (dmaDataWidth == 32) {
-      wrBeats = minCap([
-        wordsReady,
-        (bytesLeft + Const(3, width: cw)) >> 2,
-        to4k >> 2,
-      ]).named('dma_wr_beats');
-      wrBytes = (wrBeats << 2).named('dma_wr_bytes');
-    } else {
-      final packBeats = minCap([
-        wordsReady >> 1,
-        bytesLeft >> 3,
-        to4k >> 3,
-      ]).named('dma_pack_beats');
-      wrBeats = mux(
-        usePack,
-        packBeats,
-        Const(1, width: cw),
-      ).named('dma_wr_beats');
-      wrBytes = mux(
-        usePack,
-        packBeats << 3,
-        Const(4, width: cw),
-      ).named('dma_wr_bytes');
-    }
-    final wrLen = (wrBeats - Const(1, width: cw)).getRange(0, 8);
+    final wrLen = sizeLen;
+    final wrBytes = sizeBytes;
     // The walker moves through a buffer by one word on a card write and by
     // [wrBytes] on a card read. One adder and one subtractor serve both.
     final stepBytes = mux(
@@ -1460,12 +1512,19 @@ class HarborSdioController extends BridgeModule
                 respCnt.eq(Const(1, width: 8)))
             .named('resp_last');
     final respEndBad = (~cmdIn | respTxBad).named('resp_end_bad');
-    final respCrcBad = (respCrc.neq(Const(0, width: 7)) & ~cmdNoCrc).named(
-      'resp_crc_bad',
-    );
-    final respIdxBad =
-        (~respIsLong & ~cmdNoIdx & respNext.getRange(40, 46).neq(cmdIndex))
-            .named('resp_idx_bad');
+    // The CRC remainder and the index bits stop changing one response edge
+    // before the last bit, and two edges are at least two clocks apart. A
+    // register one clock behind them is current on the last edge.
+    final respCrcBad = flop(
+      clk,
+      respCrc.neq(Const(0, width: 7)) & ~cmdNoCrc,
+      reset: reset,
+    ).named('resp_crc_bad');
+    final respIdxBad = flop(
+      clk,
+      ~respIsLong & ~cmdNoIdx & respShift.getRange(39, 45).neq(cmdIndex),
+      reset: reset,
+    ).named('resp_idx_bad');
     final respErrNow = (respLast & (respEndBad | respCrcBad | respIdxBad))
         .named('resp_err_now');
 
@@ -1501,10 +1560,12 @@ class HarborSdioController extends BridgeModule
           blkCount < Const(1, width: 16),
           dataTimeout < Const(defaultDataTimeout, width: 24),
           dataTimeoutCnt < Const(0, width: 24),
+          dataTimeoutHit < Const(0),
           for (final b in intBits) b < Const(0),
           intEnable < Const(0, width: 12),
           busy < Const(0),
           divCount < Const(0, width: 16),
+          divZero < Const(1),
           sdClkReg < Const(0),
           state < Const(sIdle, width: 3),
           cmdShift < Const(0, width: 40),
@@ -1592,6 +1653,9 @@ class HarborSdioController extends BridgeModule
           bus.ack < Const(0),
           bus.dataOut < Const(0, width: dw),
           alignPend < Const(0),
+          dataTimeoutHit <
+              (dataTimeoutCnt.gte(dataTimeoutLast) &
+                  dataTimeout.neq(Const(0, width: 24))),
 
           // SD clock divider. Frozen while datStall holds, so the clock stays
           // low and the card pauses until the ADMA drains the pending read word
@@ -1600,9 +1664,16 @@ class HarborSdioController extends BridgeModule
             ctrlEnable & ~datStall,
             then: [
               If(
-                divCount.eq(Const(0, width: 16)),
-                then: [divCount < clkDiv, sdClkReg < ~sdClkReg],
-                orElse: [divCount < (divCount - Const(1, width: 16))],
+                divZero,
+                then: [
+                  divCount < clkDiv,
+                  divZero < clkDiv.eq(Const(0, width: 16)),
+                  sdClkReg < ~sdClkReg,
+                ],
+                orElse: [
+                  divCount < (divCount - Const(1, width: 16)),
+                  divZero < divCount.eq(Const(1, width: 16)),
+                ],
               ),
             ],
           ),
@@ -1801,6 +1872,7 @@ class HarborSdioController extends BridgeModule
                         cmdDataPresent,
                         then: [
                           dataTimeoutCnt < Const(0, width: 24),
+                          dataTimeoutHit < dataTimeout.eq(Const(1, width: 24)),
                           byteCnt < blkSize.zeroExtend(13),
                           blockLeft < blkCount,
                           for (final c in crc16) c < Const(0, width: 16),
@@ -1886,12 +1958,15 @@ class HarborSdioController extends BridgeModule
             final bitsNext = mux(
               byteDone,
               Const(8, width: 4),
-              bitsInByte - laneCount.zeroExtend(4),
+              lanePick((n) => _subConst4(bitsInByte, n)),
             );
             // Write: the group driven this clock (top [laneCount] bits of the
             // byte), aligned so lane 0 is the lowest of the group.
-            final wrShift = Const(8, width: 4) - laneCount.zeroExtend(4);
-            final wrGroup = (byteShift >> wrShift).getRange(0, maxW) & laneMask;
+            final wrGroup =
+                lanePick(
+                  (n) => byteShift >> Const(8 - n, width: 4),
+                ).getRange(0, maxW) &
+                laneMask;
             // The CRC16 of each active lane steps on the edge that moves a bit.
             // The bit is the data bit of the lane, or the top CRC bit while a
             // card write sends the CRC, which shifts the register left.
@@ -1954,12 +2029,8 @@ class HarborSdioController extends BridgeModule
                       readEdge,
                       then: [
                         dataTimeoutCnt < dataTimeoutNext.getRange(0, 24),
-                        // The check is count >= timeout - 1. It is written
-                        // as count + 1 >= timeout to use the adder of the
-                        // count.
                         If(
-                          dataTimeout.neq(Const(0, width: 24)) &
-                              dataTimeoutNext.gte(dataTimeout.zeroExtend(25)),
+                          dataTimeoutHit,
                           then: [
                             datState < Const(dIdle, width: 4),
                             ...setInt(intDataTimeout),
@@ -2045,6 +2116,8 @@ class HarborSdioController extends BridgeModule
                             for (final c in crc16) c < Const(0, width: 16),
                             byteInWord < Const(0, width: 2),
                             dataTimeoutCnt < Const(0, width: 24),
+                            dataTimeoutHit <
+                                dataTimeout.eq(Const(1, width: 24)),
                             datState < Const(dRWait, width: 4),
                           ],
                         ),
@@ -2092,7 +2165,7 @@ class HarborSdioController extends BridgeModule
                   sdFall,
                   then: [
                     datOutReg < wrGroup,
-                    byteShift < (byteShift << laneCount).getRange(0, 8),
+                    byteShift < laneShl(byteShift),
                     bitsInByte < bitsNext,
                     If(
                       byteDone,
@@ -2350,26 +2423,38 @@ class HarborSdioController extends BridgeModule
           // `rx_fifo_count` is wide enough to hold depth+1, so one overflow
           // made `rx_full` compare false again and released the clock stall,
           // letting the corruption run away. Drop the word and say so instead.
-          rxWr < (rxWr + rxPushOk.zeroExtend(rxPtrW)),
-          rxRd < (rxRd.zeroExtend(rxPtrW + 1) + rxPopCount).getRange(0, rxPtrW),
+          // The pointers and the count take one of a few sums that are ready
+          // before the push and pop strobes, so the strobes only select.
+          rxWr < mux(rxPushOk, rxWr + Const(1, width: rxPtrW), rxWr),
+          rxRd <
+              mux(
+                rxPop2Ok,
+                rxRd + Const(2, width: rxPtrW),
+                mux(rxPop1Ok, rxRd + Const(1, width: rxPtrW), rxRd),
+              ),
           If(rxPush & ~rxPushOk, then: [...setInt(intRxOverrun)]),
-          // count' = count + (1 if pushed) - (words popped)
           rxCount <
-              (rxCount +
-                  mux<Logic>(
-                    rxPushOk,
-                    Const(1, width: rxPtrW + 1),
-                    Const(0, width: rxPtrW + 1),
-                  ) -
+              mux(
+                rxPop2Ok,
+                mux(
+                  rxPushOk,
+                  rxCount - Const(1, width: rxPtrW + 1),
+                  rxCount - Const(2, width: rxPtrW + 1),
+                ),
+                mux(
+                  rxPop1Ok,
                   mux(
-                    rxPop2Ok,
-                    Const(2, width: rxPtrW + 1),
-                    mux<Logic>(
-                      rxPop1Ok,
-                      Const(1, width: rxPtrW + 1),
-                      Const(0, width: rxPtrW + 1),
-                    ),
-                  )),
+                    rxPushOk,
+                    rxCount,
+                    rxCount - Const(1, width: rxPtrW + 1),
+                  ),
+                  mux(
+                    rxPushOk,
+                    rxCount + Const(1, width: rxPtrW + 1),
+                    rxCount,
+                  ),
+                ),
+              ),
 
           // ADMA channels. A request holds until REQ_READY, and the write data
           // of the request last sent runs on its own until LAST.
@@ -2554,20 +2639,17 @@ class HarborSdioController extends BridgeModule
                   reqLen < wrLen,
                   reqSize <
                       mux<Logic>(
-                        usePack,
+                        sizePair,
                         Const(3, width: 3),
                         Const(2, width: 3),
                       ),
                   wActive < Const(1),
                   wLeft < wrLen,
-                  wPack < usePack,
+                  wPack < sizePair,
                   wHi < descAddr[2],
                   descAddr < descAddrNext,
                   descBytes < bytesAfter,
-                  If(
-                    bytesAfter.eq(Const(0, width: descBytesW)),
-                    then: [admaState < Const(aNext, width: 3)],
-                  ),
+                  If(sizeLast, then: [admaState < Const(aNext, width: 3)]),
                 ],
                 // The card has finished and no word is left.
                 orElse: [
@@ -3353,3 +3435,12 @@ struct SdCard {
 };
 ''';
 }
+
+/// [v] minus [n] for a 4-bit [v], as a lookup so it maps to plain LUTs.
+Logic _subConst4(Logic v, int n) => [
+  for (var b = 0; b < 4; b++)
+    [
+      for (var i = 0; i < 16; i++)
+        if ((((i - n) & 15) >> b) & 1 == 1) v.eq(Const(i, width: 4)),
+    ].fold<Logic>(Const(0), (a, e) => a | e),
+].rconcat();
