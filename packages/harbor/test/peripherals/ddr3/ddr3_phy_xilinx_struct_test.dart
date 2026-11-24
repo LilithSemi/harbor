@@ -233,7 +233,7 @@ void main() {
     );
     const Ddr3PhyXilinxConfig(bank: Ddr3XilinxBank.hr, tCkPs: 3000).validate();
     expect(good.rankGap, 17);
-    expect(good.rdWrGap, 7);
+    expect(good.rdWrGap, 11);
     expect(good.wrRdGap, 11);
     expect(good.tphyRdlat, 40);
     // One word of read slack: 8 more half tCK of gate on each side, a cycle
@@ -247,7 +247,7 @@ void main() {
     final s1 = Ddr3PhyXilinx.dfiFor(kc, slack);
     expect(s1.gateTaps, 288);
     expect(s1.tphyRdlat, 44);
-    expect(s1.rdWrGap, 11);
+    expect(s1.rdWrGap, 15);
     expect(s1.wrRdGap, 15);
     expect(s1.rankGap, 25);
     expect(build(s1, slack), isNotNull);

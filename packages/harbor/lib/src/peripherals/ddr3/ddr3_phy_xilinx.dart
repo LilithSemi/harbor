@@ -285,10 +285,12 @@ class Ddr3XilinxPads {
 /// tCK plus the coarse DQS shift, from 0 to 7. DQS has a one tCK preamble
 /// and a half tCK postamble. The tristate of DQ and DQS changes per cycle:
 /// the OSERDESE2 passes T1 to TQ (DATA_RATE_TQ BUF, UG471), and T1 comes
-/// from a fabric flop on the controller clock. So a lane drives for the
-/// whole cycles that hold its burst, and on HP one cycle more, as the
-/// ODELAYE2 delays the data and not the tristate. [rdWrGapSlots] and [wrRdGapSlots]
-/// give the turnaround slots the controller adds for that.
+/// from a fabric flop on the controller clock. The fabric path to the pad
+/// is not timed against OQ, so a lane starts to drive one cycle before the
+/// first cycle that holds its burst. It stops at the end of the last cycle
+/// of the burst, and on HP one cycle later, as the ODELAYE2 delays the data
+/// and not the tristate. [rdWrGapSlots] and [wrRdGapSlots] give the
+/// turnaround slots the controller adds for that.
 ///
 /// The ODELAYE2 sits after OSERDESE2 OQ, which UG471 asks to have CLK and
 /// CLKDIV nominally phase aligned. DQ and DM use CK at 90 degrees as CLK,
@@ -308,8 +310,9 @@ class Ddr3XilinxPads {
 /// burst comes out of the input register. A load waits for nothing, so the
 /// burst before it must have gone through the delay line: [rankGapSlots]
 /// gives the slots a CAS needs from a CAS of the other rank for that, with
-/// lane shifts of the two ranks at most one tCK apart. While `dfi_wrlvl_en` is high the write delays
-/// of the rank of the last `writeDqs` request are in effect.
+/// lane shifts of the two ranks at most one tCK apart. While `dfi_wrlvl_en`
+/// is high the write delays of the rank of the last `writeDqs` request are
+/// in effect.
 ///
 /// The logical value of each delay is in LUT RAM, and the physical state is
 /// in flops: the IDELAYE2 and ODELAYE2 counts of each pin, the capture codes,
@@ -389,11 +392,12 @@ class Ddr3PhyXilinx extends Module {
 
   /// Slots to add to the RD to WR spacing of CL + 7 - CWL. The PHY drives
   /// DQ and DQS for whole cycles, so it may drive up to 7 beats before the
-  /// write preamble, and a lane may launch one tCK early. The read burst
-  /// with its postamble must be off the pins before that.
+  /// write preamble, and a lane may launch one tCK early. The drive also
+  /// starts one cycle early, which is 4 slots more. The read burst with its
+  /// postamble must be off the pins before that.
   static int rdWrGapSlots(Ddr3PhyXilinxConfig p, int gateTaps) {
     final g = (19 + _ReadGeo(p, gateTaps).rtHi + 1) ~/ 2 - 7;
-    return g < 0 ? 0 : g;
+    return (g < 0 ? 0 : g) + 4;
   }
 
   /// Slots to add to the WR to RD spacing of CWL + 6 - CL. The drive ends at
@@ -1443,11 +1447,13 @@ class Ddr3PhyXilinx extends Module {
       final dqHold = hp ? reg(dqOe, 'dq_oe_hold_$l') : Const(0);
       final dqsHold = hp ? reg(dqsOe, 'dqs_oe_hold_$l') : Const(0);
       // OSERDESE2 TQ is BUF: T1 goes to the pad as it is, high for high-Z,
-      // with no inverter after the flop. Two flops more put the drive on
-      // the pins with its word, which the OSERDESE2 sends 2 cycles later.
+      // with no inverter after the flop. The OSERDESE2 sends a word 2 cycles
+      // after it, so the last flop takes the tristate of that word and of
+      // the next one: the drive starts a cycle early and stops on time.
       void tq(Logic t, String n, List<Logic> src, List<Logic> io) {
         src.add(reg(t, n, init: 1));
-        io.add(reg(reg(src.last, '${n}_p', init: 1), '${n}_io', init: 1));
+        final p = reg(src.last, '${n}_p', init: 1);
+        io.add(reg(p & src.last, '${n}_io', init: 1));
       }
 
       tq(~(dqOe | dqHold), 'dq_t_$l', dqTSrc, dqT);

@@ -47,7 +47,22 @@ void main() {
       expect(dqOrDqs.length, cfg.dataWidth + cfg.dataWidth ~/ 8);
       for (final n in dqOrDqs) {
         expect(inst[n], contains('.DATA_RATE_TQ("BUF")'), reason: n);
-        expect(inst[n], isNot(contains('IS_T1_INVERTED(1')), reason: n);
+      }
+
+      // In the SV each T1 is a flop output: the net is set only in an
+      // always_ff, never by an assign that could hold an inverter.
+      final t1 = {
+        for (final m in RegExp(
+          r'\)\s*(dqs?_oserdes_\d+)\s*\(.*?\.T1\((\w+)\)',
+          dotAll: true,
+        ).allMatches(sv))
+          m.group(1)!: m.group(2)!,
+      };
+      expect(t1.keys.toSet(), dqOrDqs.toSet());
+      for (final MapEntry(key: n, value: net) in t1.entries) {
+        expect(net, matches(RegExp(r'^dqs?_t_\d+_io$')), reason: n);
+        expect(sv, matches(RegExp('\\b$net\\s*<=')), reason: n);
+        expect(sv, isNot(matches(RegExp('assign\\s+$net\\s*='))), reason: n);
       }
 
       final sers = top.phy.subModules.whereType<XilinxOserdese2>().where(
@@ -56,6 +71,8 @@ void main() {
             m.name.startsWith('dqs_oserdes_'),
       );
       expect(sers.length, dqOrDqs.length);
+      // In the netlist T1 goes back through wires only to a flop output, so
+      // no gate, and no inverter, is between the flop and the OSERDESE2.
       for (final s in sers) {
         final d = _driver(s.input('T1'));
         expect(d, isA<Sequential>(), reason: '${s.name} T1');

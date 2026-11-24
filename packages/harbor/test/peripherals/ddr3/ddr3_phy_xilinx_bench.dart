@@ -152,10 +152,16 @@ class Ddr3XilinxPadModel extends Ddr3PadModel {
 
 class _Out {
   BigInt dq = BigInt.zero;
+
+  /// Lanes the pads drive at this beat.
   int dqDrive = 0;
   int dqs = 0;
   int dqsDrive = 0;
   int dm = 0;
+
+  /// Lanes the word of this beat drives.
+  int dqWord = 0;
+  int dqsWord = 0;
 }
 
 class _In {
@@ -189,9 +195,12 @@ class _Wr {
 /// that loads it, an 8:1 DDR one 4 CK after (UG471 Table 3-11). The DQ and
 /// DQS OSERDESE2 pass T1 to TQ (DATA_RATE_TQ BUF), so a T1 value is on the
 /// pads for the 8 beats of the cycle it is in. The bench takes the drive of
-/// a word from `sim_dq_t_src` and `sim_dqs_t_src`, 2 cycles before T1, and
-/// checks in each cycle that T1 is that drive. An ISERDESE2 word comes out 2 cycles
-/// after the cycle its beats are on the pin. A delay load in a cycle is in
+/// each word from `sim_dq_t_src` and `sim_dqs_t_src`, 2 cycles before its
+/// pins. The pads drive in a cycle when that word or the next one drives,
+/// and the bench checks T1 against that in each cycle. A write burst must
+/// have its drive from the start of the cycle before the cycle of its
+/// preamble. An ISERDESE2 word comes out 2 cycles after the cycle its beats
+/// are on the pin. A delay load in a cycle is in
 /// effect from the next cycle. IDELAYCTRL RDY rises 16 cycles after RST
 /// falls.
 ///
@@ -405,15 +414,15 @@ class Ddr3XilinxPinBench implements Ddr3BenchView {
       if (o == null) {
         if (dqT != all || dqsT != all) _err(4 * n, 'T1 drives with no word');
       } else if (o.dqDrive != ~dqT & all || o.dqsDrive != ~dqsT & all) {
-        _err(4 * n, 'T1 is not the drive of the word on the pads');
+        _err(4 * n, 'T1 is not the drive of the words on the pads');
       }
     }
     final dqTSrc = _big('sim_dq_t_src').toInt();
     final dqsTSrc = _big('sim_dqs_t_src').toInt();
     for (var j = 0; j < 8; j++) {
       final o = _Out()
-        ..dqDrive = ~dqTSrc & all
-        ..dqsDrive = ~dqsTSrc & all;
+        ..dqWord = ~dqTSrc & all
+        ..dqsWord = ~dqsTSrc & all;
       var v = BigInt.zero;
       for (var p = 0; p < c.dataWidth; p++) {
         if (_bit(dq, p * 8 + j) == 1) v |= BigInt.one << p;
@@ -424,6 +433,13 @@ class Ddr3XilinxPinBench implements Ddr3BenchView {
         o.dm |= _bit(dm, l * 8 + j) << l;
       }
       _out[8 * (n + 2) + j] = o;
+      // The pads of a cycle drive for its word and for the next one.
+      final cur = _out.putIfAbsent(8 * (n + 1) + j, _Out.new)
+        ..dqDrive = o.dqWord
+        ..dqsDrive = o.dqsWord;
+      cur
+        ..dqDrive |= cur.dqWord
+        ..dqsDrive |= cur.dqsWord;
     }
 
     // Delay loads in this cycle take effect at beat 8(n+1).
@@ -733,6 +749,13 @@ class Ddr3XilinxPinBench implements Ddr3BenchView {
         continue;
       }
       final b = found;
+      // DQS drives from the cycle before the cycle of its preamble, and DQ
+      // from the cycle before the cycle of its first beat.
+      for (var x = (b - 2) ~/ 8 * 8 - 8; x < b - 1; x++) {
+        if (!dqsOn(x) || (x >= (b - 1) ~/ 8 * 8 - 8 && !dqOn(x))) {
+          _err(x ~/ 2, 'lane $l does not drive at beat $x, before its burst');
+        }
+      }
       for (var j = 0; j < 8; j++) {
         final o = _out[b - 1 + j]!;
         final byte = ((o.dq >> (8 * l)) & BigInt.from(0xFF)).toInt();

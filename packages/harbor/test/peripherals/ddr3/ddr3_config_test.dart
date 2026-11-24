@@ -75,7 +75,7 @@ void main() {
       final d = Ddr3PhyXilinx.dfiFor(b.config, x);
       expect(d.tphyRdlat, 40);
       expect(d.rankGap, 17);
-      expect(d.rdWrGap, 7);
+      expect(d.rdWrGap, 11);
       expect(d.wrRdGap, 11);
       expect(d.wrdataLead, 1);
       expect(d.delayWidth, 8);
