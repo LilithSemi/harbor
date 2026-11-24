@@ -768,6 +768,26 @@ class HarborSdioController extends BridgeModule
 
     final maxW = config.maxBusWidth.width;
     final datState = Logic(name: 'dat_state', width: 4);
+    // One flag per state on the deep paths. Each flag changes with datState
+    // through goDat, so it is always equal to its datState compare.
+    final datIsRWait = Logic(name: 'dat_is_rwait');
+    final datIsRead = Logic(name: 'dat_is_read');
+    final datIsRCrc = Logic(name: 'dat_is_rcrc');
+    final datIsWStart = Logic(name: 'dat_is_wstart');
+    final datIsWrite = Logic(name: 'dat_is_write');
+    final datIsWCrc = Logic(name: 'dat_is_wcrc');
+    final datFlags = [
+      (datIsRWait, dRWait),
+      (datIsRead, dRead),
+      (datIsRCrc, dRCrc),
+      (datIsWStart, dWStart),
+      (datIsWrite, dWrite),
+      (datIsWCrc, dWCrc),
+    ];
+    List<Conditional> goDat(int s) => [
+      datState < Const(s, width: 4),
+      for (final (f, fs) in datFlags) f < Const(s == fs ? 1 : 0),
+    ];
     // One CRC16 register per data lane. It runs over the data bits, then over
     // the 16 CRC bits: a card read ends with a zero remainder, a card write
     // shifts the register out.
@@ -1035,7 +1055,7 @@ class HarborSdioController extends BridgeModule
     final datDmaStall =
         (dmaMode &
                 cmdDataDir &
-                datState.eq(Const(dRead, width: 4)) &
+                datIsRead &
                 rxFullSoon &
                 ~sdClkReg)
             .named('dat_dma_stall');
@@ -1044,9 +1064,7 @@ class HarborSdioController extends BridgeModule
     // the producer refills it and the shifter takes the new word's first byte.
     // Without this the engine kept shifting and put a stale byte on the wire.
     final datWrStall =
-        (datState.eq(Const(dWrite, width: 4)) & wrNeedFill & ~sdClkReg).named(
-          'dat_wr_stall',
-        );
+        (datIsWrite & wrNeedFill & ~sdClkReg).named('dat_wr_stall');
     final datStall = (datDmaStall | datWrStall).named('dat_stall');
     final divTick = (ctrlEnable & divZero & ~datStall)
         .named('div_tick');
@@ -1095,14 +1113,56 @@ class HarborSdioController extends BridgeModule
     final rdFull = (laneShl(byteShift) | rdGroup.zeroExtend(8))
         .getRange(0, 8)
         .named('dat_rd_full');
-    final byteDone = bitsInByte
+    final byteDoneNow = bitsInByte
         .eq(laneCount.zeroExtend(4))
-        .named('dat_byte_done');
+        .named('dat_byte_done_now');
+    // The inputs change only on a read edge, an SD clock fall or a refill.
+    // The next edge that reads the registers comes two or more clocks after
+    // each of these, so the registers are current on that edge.
+    final byteDone = flop(
+      clk,
+      byteDoneNow,
+      reset: reset,
+      resetValue: Const(0),
+    ).named('dat_byte_done');
+    final wrPickNow =
+        (byteDoneNow &
+                byteCnt.neq(Const(1, width: 13)) &
+                byteInWord.neq(Const(3, width: 2)))
+            .named('dat_wr_pick_now');
+    final wrPick = flop(
+      clk,
+      wrPickNow,
+      reset: reset,
+      resetValue: Const(0),
+    ).named('dat_wr_pick');
+    // Simulation check: stop when a flag or one of the two registers above
+    // differs from the value it replaces, or when a refill and a fall occur
+    // together in dWrite.
+    final datCheckBad = [
+      for (final (f, fs) in datFlags) f.neq(datState.eq(Const(fs, width: 4))),
+      ((datIsRead & readEdge) | (datIsWrite & sdFall)) &
+          byteDone.neq(byteDoneNow),
+      datIsWrite & sdFall & (wrPick.neq(wrPickNow) | wrNeedFill),
+    ].reduce((a, b) => a | b);
+    clk.glitch.listen((args) {
+      if (LogicValue.isPosedge(
+            args.previousValue,
+            args.newValue,
+            ignoreInvalid: true,
+          ) &&
+          datCheckBad.value == LogicValue.one) {
+        Simulator.throwException(
+          Exception('sdio data state flags or byte registers out of step'),
+          StackTrace.current,
+        );
+      }
+    });
 
     // A received word completes on the SD clock that finishes byte 3. This is
     // the RX FIFO's push strobe, and the word it pushes.
     final rxPush =
-        (datState.eq(Const(dRead, width: 4)) &
+        (datIsRead &
                 readEdge &
                 byteDone &
                 byteInWord.eq(Const(3, width: 2)))
@@ -1584,7 +1644,7 @@ class HarborSdioController extends BridgeModule
           respShift < Const(0, width: 128),
           respCnt < Const(0, width: 8),
           toCnt < Const(0, width: timeoutW),
-          datState < Const(dIdle, width: 4),
+          ...goDat(dIdle),
           for (final c in crc16) c < Const(0, width: 16),
           byteShift < Const(0, width: 8),
           bitsInByte < Const(8, width: 4),
@@ -1891,9 +1951,9 @@ class HarborSdioController extends BridgeModule
                           byteInWord < Const(0, width: 2),
                           If(
                             cmdDataDir,
-                            then: [datState < Const(dRWait, width: 4)],
+                            then: [...goDat(dRWait)],
                             orElse: [
-                              datState < Const(dWStart, width: 4),
+                              ...goDat(dWStart),
                               wrNwrCnt < Const(3, width: 2),
                               wrLineFree < Const(1),
                             ],
@@ -1981,12 +2041,8 @@ class HarborSdioController extends BridgeModule
             // The CRC16 of each active lane steps on the edge that moves a bit.
             // The bit is the data bit of the lane, or the top CRC bit while a
             // card write sends the CRC, which shifts the register left.
-            final datRdPhase =
-                datState.eq(Const(dRead, width: 4)) |
-                datState.eq(Const(dRCrc, width: 4));
-            final datWrPhase =
-                datState.eq(Const(dWrite, width: 4)) |
-                datState.eq(Const(dWCrc, width: 4));
+            final datRdPhase = datIsRead | datIsRCrc;
+            final datWrPhase = datIsWrite | datIsWCrc;
             final crcStepEn = (datRdPhase & readEdge) | (datWrPhase & sdFall);
             final crcNext = [
               for (var l = 0; l < maxW; l++)
@@ -1996,7 +2052,7 @@ class HarborSdioController extends BridgeModule
                     datRdPhase,
                     datIn[l],
                     mux(
-                      datState.eq(Const(dWCrc, width: 4)),
+                      datIsWCrc,
                       crc16[l][15],
                       wrGroup[l],
                     ),
@@ -2021,19 +2077,46 @@ class HarborSdioController extends BridgeModule
                 dataReg.getRange(24, 32),
               ),
             );
+            // The byte shifter loads. The terms are exclusive: each state
+            // has its own flag, and in dWrite a refill holds the SD clock
+            // low, so it cannot occur with a fall.
+            final rdShift = datIsRead & readEdge;
+            final wrShift = datIsWrite & sdFall;
+            final shiftZero =
+                (datIsRWait & readEdge & ~datIn[0]) | (rdShift & byteDone);
+            final shiftRd = rdShift & ~byteDone;
+            final shiftWord =
+                (datIsWStart &
+                    sdFall &
+                    wrNwrCnt.lte(Const(1, width: 2)) &
+                    dataValid &
+                    wrLineFree &
+                    ~(readEdge & ~datIn[0])) |
+                (datIsWrite & wrNeedFill & dataValid);
+            final shiftNext = wrShift & wrPick;
+            final shiftLane = wrShift & ~wrPick;
+            final byteShiftEn =
+                (shiftZero | shiftRd | shiftWord | shiftNext | shiftLane)
+                    .named('dat_byte_shift_en');
+            final byteShiftNext =
+                ((shiftRd.replicate(8) & rdFull) |
+                        (shiftWord.replicate(8) & dataReg.getRange(0, 8)) |
+                        (shiftNext.replicate(8) & nextByte) |
+                        (shiftLane.replicate(8) & laneShl(byteShift)))
+                    .named('dat_byte_shift_next');
 
             return [
               for (var l = 0; l < maxW; l++)
                 If(crcStepEn & laneMask[l], then: [crc16[l] < crcNext[l]]),
+              If(byteShiftEn, then: [byteShift < byteShiftNext]),
               Case(datState, [
               // READ: hunt for the block start bit (0) on DAT0.
               CaseItem(Const(dRWait, width: 4), [
                 If(
                   readEdge & ~datIn[0],
                   then: [
-                    datState < Const(dRead, width: 4),
+                    ...goDat(dRead),
                     bitsInByte < Const(8, width: 4),
-                    byteShift < Const(0, width: 8),
                   ],
                   orElse: [
                     If(
@@ -2043,7 +2126,7 @@ class HarborSdioController extends BridgeModule
                         If(
                           dataTimeoutHit,
                           then: [
-                            datState < Const(dIdle, width: 4),
+                            ...goDat(dIdle),
                             ...setInt(intDataTimeout),
                             // A DMA read ends when the ADMA has landed what
                             // the card sent, as on a normal end.
@@ -2064,7 +2147,6 @@ class HarborSdioController extends BridgeModule
                 If(
                   readEdge,
                   then: [
-                    byteShift < mux(byteDone, Const(0, width: 8), rdFull),
                     bitsInByte < bitsNext,
                     If(
                       byteDone,
@@ -2083,7 +2165,7 @@ class HarborSdioController extends BridgeModule
                         If(
                           byteCnt.eq(Const(1, width: 13)),
                           then: [
-                            datState < Const(dRCrc, width: 4),
+                            ...goDat(dRCrc),
                             crcBitCnt < Const(16, width: 5),
                           ],
                         ),
@@ -2112,7 +2194,7 @@ class HarborSdioController extends BridgeModule
                         If(
                           blockLeft.eq(Const(1, width: 16)),
                           then: [
-                            datState < Const(dIdle, width: 4),
+                            ...goDat(dIdle),
                             // On a DMA read the transfer ends when the ADMA has
                             // landed the last buffered word, not here.
                             If(
@@ -2129,7 +2211,7 @@ class HarborSdioController extends BridgeModule
                             dataTimeoutCnt < Const(0, width: 24),
                             dataTimeoutHit <
                                 dataTimeout.eq(Const(1, width: 24)),
-                            datState < Const(dRWait, width: 4),
+                            ...goDat(dRWait),
                           ],
                         ),
                       ],
@@ -2149,7 +2231,7 @@ class HarborSdioController extends BridgeModule
                     If(
                       readEdge & ~datIn[0],
                       then: [
-                        datState < Const(dWLate, width: 4),
+                        ...goDat(dWLate),
                         busyCnt < Const(0, width: busyW),
                       ],
                     ),
@@ -2160,11 +2242,10 @@ class HarborSdioController extends BridgeModule
                         datOeReg < Const(1),
                         datOutReg <
                             Const(0, width: maxW), // start bit (all lanes 0)
-                        byteShift < dataReg.getRange(0, 8),
                         bitsInByte < Const(8, width: 4),
                         byteInWord < Const(0, width: 2),
                         wrNeedFill < Const(0),
-                        datState < Const(dWrite, width: 4),
+                        ...goDat(dWrite),
                       ],
                     ),
                   ],
@@ -2176,7 +2257,6 @@ class HarborSdioController extends BridgeModule
                   sdFall,
                   then: [
                     datOutReg < wrGroup,
-                    byteShift < laneShl(byteShift),
                     bitsInByte < bitsNext,
                     If(
                       byteDone,
@@ -2193,7 +2273,7 @@ class HarborSdioController extends BridgeModule
                             crcBitCnt < Const(16, width: 5),
                             dataValid < Const(0),
                             ...setInt(intDataReq),
-                            datState < Const(dWCrc, width: 4),
+                            ...goDat(dWCrc),
                           ],
                           orElse: [
                             If(
@@ -2208,7 +2288,6 @@ class HarborSdioController extends BridgeModule
                                 wrNeedFill < Const(1),
                                 ...setInt(intDataReq),
                               ],
-                              orElse: [byteShift < nextByte],
                             ),
                           ],
                         ),
@@ -2222,7 +2301,6 @@ class HarborSdioController extends BridgeModule
                 If(
                   wrNeedFill & dataValid,
                   then: [
-                    byteShift < dataReg.getRange(0, 8),
                     bitsInByte < Const(8, width: 4),
                     wrNeedFill < Const(0),
                   ],
@@ -2237,7 +2315,7 @@ class HarborSdioController extends BridgeModule
                     crcBitCnt < (crcBitCnt - Const(1, width: 5)),
                     If(
                       crcBitCnt.eq(Const(1, width: 5)),
-                      then: [datState < Const(dWEnd, width: 4)],
+                      then: [...goDat(dWEnd)],
                     ),
                   ],
                 ),
@@ -2248,7 +2326,7 @@ class HarborSdioController extends BridgeModule
                   sdFall,
                   then: [
                     datOutReg < laneMask, // end bit (1 on active lanes)
-                    datState < Const(dWEndHold, width: 4),
+                    ...goDat(dWEndHold),
                   ],
                 ),
               ]),
@@ -2258,7 +2336,7 @@ class HarborSdioController extends BridgeModule
                   sdFall,
                   then: [
                     datOeReg < Const(0),
-                    datState < Const(dWStatWait, width: 4),
+                    ...goDat(dWStatWait),
                     statWaitCnt < Const(0, width: timeoutW),
                   ],
                 ),
@@ -2271,7 +2349,7 @@ class HarborSdioController extends BridgeModule
                     If(
                       ~datIn[0],
                       then: [
-                        datState < Const(dWStat, width: 4),
+                        ...goDat(dWStat),
                         statShift < Const(0, width: 3),
                         statCnt < Const(3, width: statCntW),
                       ],
@@ -2281,7 +2359,7 @@ class HarborSdioController extends BridgeModule
                           statWaitCnt.eq(Const(respTimeout, width: timeoutW)),
                           then: [
                             // No token: treat as a write error and finish.
-                            datState < Const(dIdle, width: 4),
+                            ...goDat(dIdle),
                             busy < Const(0),
                             ...setInt(intWriteErr | intDataDone),
                           ],
@@ -2309,11 +2387,11 @@ class HarborSdioController extends BridgeModule
                             datIn[0],
                           ].concat().neq(Const(0x2, width: 3)),
                           then: [
-                            datState < Const(dIdle, width: 4),
+                            ...goDat(dIdle),
                             busy < Const(0),
                             ...setInt(intWriteErr | intDataDone),
                           ],
-                          orElse: [datState < Const(dWStatEnd, width: 4)],
+                          orElse: [...goDat(dWStatEnd)],
                         ),
                         busySeen < Const(0),
                         busyCnt < Const(0, width: busyW),
@@ -2330,11 +2408,11 @@ class HarborSdioController extends BridgeModule
                     If(
                       datIn[0],
                       then: [
-                        datState < Const(dWBusy, width: 4),
+                        ...goDat(dWBusy),
                         statCnt < Const(writeBusyStartClocks, width: statCntW),
                       ],
                       orElse: [
-                        datState < Const(dIdle, width: 4),
+                        ...goDat(dIdle),
                         busy < Const(0),
                         ...setInt(intWriteErr | intDataDone),
                       ],
@@ -2352,7 +2430,7 @@ class HarborSdioController extends BridgeModule
                     If(
                       datIn[0],
                       then: [
-                        datState < Const(dWStart, width: 4),
+                        ...goDat(dWStart),
                         wrNwrCnt < Const(3, width: 2),
                         wrLineFree < Const(1),
                       ],
@@ -2362,7 +2440,7 @@ class HarborSdioController extends BridgeModule
                             Const(this.writeBusyTimeout, width: busyW),
                           ),
                           then: [
-                            datState < Const(dIdle, width: 4),
+                            ...goDat(dIdle),
                             busy < Const(0),
                             ...setInt(intWriteErr | intDataDone),
                           ],
@@ -2388,7 +2466,7 @@ class HarborSdioController extends BridgeModule
                     If(
                       busyCnt.eq(Const(this.writeBusyTimeout, width: busyW)),
                       then: [
-                        datState < Const(dIdle, width: 4),
+                        ...goDat(dIdle),
                         busy < Const(0),
                         ...setInt(intWriteErr | intDataDone),
                       ],
@@ -2400,7 +2478,7 @@ class HarborSdioController extends BridgeModule
                         If(
                           blockLeft.eq(Const(1, width: 16)),
                           then: [
-                            datState < Const(dIdle, width: 4),
+                            ...goDat(dIdle),
                             busy < Const(0),
                             ...setInt(intDataDone),
                           ],
@@ -2409,7 +2487,7 @@ class HarborSdioController extends BridgeModule
                             byteCnt < blkSize.zeroExtend(13),
                             for (final c in crc16) c < Const(0, width: 16),
                             byteInWord < Const(0, width: 2),
-                            datState < Const(dWStart, width: 4),
+                            ...goDat(dWStart),
                             wrNwrCnt < Const(3, width: 2),
                             wrLineFree < Const(1),
                           ],
@@ -2710,8 +2788,7 @@ class HarborSdioController extends BridgeModule
                 ~cmdDataDir &
                 admaState.eq(Const(aIdle, width: 3)) &
                 ~dataValid &
-                (datState.eq(Const(dWStart, width: 4)) |
-                    (datState.eq(Const(dWrite, width: 4)) & wrNeedFill)),
+                (datIsWStart | (datIsWrite & wrNeedFill)),
             then: [dataReg < Const(0, width: 32), dataValid < Const(1)],
           ),
 
@@ -2751,7 +2828,7 @@ class HarborSdioController extends BridgeModule
                             ~bus.dataIn[0] &
                                 datState.gte(Const(dWStart, width: 4)),
                             then: [
-                              datState < Const(dIdle, width: 4),
+                              ...goDat(dIdle),
                               datOeReg < Const(0),
                               datOutReg < Const(0, width: maxW),
                               wrAbort < Const(0),
@@ -2816,7 +2893,7 @@ class HarborSdioController extends BridgeModule
                           If(
                             bus.dataIn[9],
                             then: [
-                              datState < Const(dIdle, width: 4),
+                              ...goDat(dIdle),
                               datOeReg < Const(0),
                               datOutReg < Const(0, width: maxW),
                               wrAbort < Const(0),
