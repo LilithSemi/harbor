@@ -158,11 +158,18 @@ struct harbor_sd_desc {
 /* CLK_DIV counts full SD periods, so the divider is freq/(2*rate) - 1. */
 #define HARBOR_SD_CLK_DIV_MAX 65535
 
+/* DATA_TIMEOUT counts SD clocks in 24 bits. */
+#define HARBOR_SD_DATA_TMO_MAX GENMASK(23, 0)
+
+/* Above this SD clock, half a period does not cover the read round trip. */
+#define HARBOR_SD_EDGE_HZ 12500000
+
 struct harbor_sd {
 	void __iomem *base;
 	struct mmc_host *mmc;
 	struct device *dev;
 	unsigned int clk_freq;
+	unsigned int sd_hz;	     /* the SD clock in force */
 	u32 ctrl;		     /* the CTRL value in force */
 	u32 ctrl_fixed;		     /* CTRL bits the driver leaves as found */
 	struct harbor_sd_desc *desc; /* descriptor table (coherent) */
@@ -194,12 +201,25 @@ static void harbor_sd_set_clock(struct harbor_sd *hs, unsigned int hz)
 	if (div > HARBOR_SD_CLK_DIV_MAX)
 		div = HARBOR_SD_CLK_DIV_MAX;
 	writel(div, hs->base + HARBOR_SD_CLK_DIV);
+	hs->sd_hz = hs->clk_freq / (2 * (div + 1));
+}
+
+/*
+ * A Default Speed card launches DAT on the falling SD clock edge. A High Speed
+ * or UHS card launches DAT on the rising edge. The host samples on the edge
+ * opposite to the launch edge. At 12.5 MHz or less, half a period covers the
+ * round trip on the two edges, so legacy timing keeps the rise sample of the
+ * reset value.
+ */
+static bool harbor_sd_sample_fall(struct harbor_sd *hs, struct mmc_ios *ios)
+{
+	return ios->timing == MMC_TIMING_LEGACY && hs->sd_hz > HARBOR_SD_EDGE_HZ;
 }
 
 static void harbor_sd_set_ios(struct mmc_host *mmc, struct mmc_ios *ios)
 {
 	struct harbor_sd *hs = mmc_priv(mmc);
-	u32 width;
+	u32 width, edge = 0;
 
 	if (ios->power_mode == MMC_POWER_OFF || !ios->clock) {
 		/* Clearing CTRL.ENABLE gates the SD clock at the pad. */
@@ -221,12 +241,20 @@ static void harbor_sd_set_ios(struct mmc_host *mmc, struct mmc_ios *ios)
 		break;
 	}
 
+	if (harbor_sd_sample_fall(hs, ios))
+		edge = HARBOR_SD_CTRL_SAMPLE_FALL;
+	else if ((hs->ctrl_fixed & HARBOR_SD_CTRL_SAMPLE_FALL) &&
+		 hs->sd_hz > HARBOR_SD_EDGE_HZ)
+		dev_warn_once(hs->dev,
+			      "the build fixes the fall sample, timing %u at %u Hz needs the rise sample\n",
+			      ios->timing, hs->sd_hz);
+
 	/*
 	 * The controller clamps the selection to the width it was built with,
 	 * so a card negotiated wider than the hardware still lands on the
 	 * hardware maximum rather than sampling absent lanes.
 	 */
-	harbor_sd_write_ctrl(hs, HARBOR_SD_CTRL_ENABLE |
+	harbor_sd_write_ctrl(hs, HARBOR_SD_CTRL_ENABLE | edge |
 				     (width << HARBOR_SD_CTRL_WIDTH_SHIFT));
 }
 
@@ -394,6 +422,18 @@ static int harbor_sd_wait(struct harbor_sd *hs, u32 wake, u64 timeout_us)
 				  !(sts & HARBOR_SD_ST_BUSY), 10, left);
 }
 
+/* The SD clocks a read waits for a block start bit. */
+static u32 harbor_sd_data_timeout(struct harbor_sd *hs, struct mmc_data *data)
+{
+	u64 clks = DIV_ROUND_UP_ULL((u64)data->timeout_ns * hs->sd_hz,
+				    NSEC_PER_SEC) +
+		   data->timeout_clks;
+
+	if (!clks || clks > HARBOR_SD_DATA_TMO_MAX)
+		return HARBOR_SD_DATA_TMO_MAX;
+	return clks;
+}
+
 /* Issue one command, and its data phase when it has one. */
 static void harbor_sd_run_cmd(struct harbor_sd *hs, struct mmc_command *cmd,
 			      struct mmc_data *data)
@@ -419,6 +459,8 @@ static void harbor_sd_run_cmd(struct harbor_sd *hs, struct mmc_command *cmd,
 		writel(data->blocks, hs->base + HARBOR_SD_BLK_COUNT);
 		writel(lower_32_bits(hs->desc_dma),
 		       hs->base + HARBOR_SD_ADMA_ADDR);
+		writel(harbor_sd_data_timeout(hs, data),
+		       hs->base + HARBOR_SD_DATA_TMO_REG);
 		/*
 		 * The card timeout is for one block, and the engine ends a block
 		 * with its own busy limit. Allow each block its full time.
@@ -503,8 +545,13 @@ static void harbor_sd_run_cmd(struct harbor_sd *hs, struct mmc_command *cmd,
 	else
 		data->bytes_xfered = data->blocks * data->blksz;
 
-	if (data->error)
+	if (data->error) {
+		dev_warn_ratelimited(hs->dev,
+				     "CMD%u data error %d: INT_STATUS 0x%08x DIAG 0x%08x\n",
+				     cmd->opcode, data->error, ist,
+				     readl(hs->base + HARBOR_SD_DIAG));
 		harbor_sd_dat_reset(hs);
+	}
 }
 
 static void harbor_sd_request(struct mmc_host *mmc, struct mmc_request *mrq)
@@ -634,9 +681,12 @@ static int harbor_sd_probe(struct platform_device *pdev)
 	}
 
 	/*
-	 * The sample edge is a build choice that CTRL keeps at its reset
-	 * value, so every later CTRL write carries it along.
+	 * A build can fix the sample edge to the fall. Then CTRL[8] stays 1
+	 * after a write of 0, and every later CTRL write carries it along.
+	 * Firmware can leave CTRL[8] set on a build that does not fix it.
 	 */
+	writel(readl(hs->base + HARBOR_SD_CTRL) & ~HARBOR_SD_CTRL_SAMPLE_FALL,
+	       hs->base + HARBOR_SD_CTRL);
 	hs->ctrl_fixed = readl(hs->base + HARBOR_SD_CTRL) &
 			 HARBOR_SD_CTRL_SAMPLE_FALL;
 
@@ -723,6 +773,18 @@ static int harbor_sd_probe(struct platform_device *pdev)
 	 * clock the card actually gets.
 	 */
 	mmc->f_max = min(mmc->f_max, hs->clk_freq / 2);
+
+	/*
+	 * A High Speed card launches DAT on the rising edge, so a fixed fall
+	 * sample has no margin for it above 12.5 MHz. A Default Speed card
+	 * launches on the falling edge, so the fall sample is correct for it.
+	 */
+	if ((hs->ctrl_fixed & HARBOR_SD_CTRL_SAMPLE_FALL) &&
+	    mmc->f_max > HARBOR_SD_EDGE_HZ) {
+		mmc->caps &= ~MMC_CAP_SD_HIGHSPEED;
+		dev_info(dev,
+			 "the build fixes the fall sample, SD cards stay in Default Speed\n");
+	}
 
 	/*
 	 * The engine holds a command with busy until DAT0 is high again, and
