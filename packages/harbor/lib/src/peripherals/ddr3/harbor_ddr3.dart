@@ -193,6 +193,9 @@ class HarborDdr3 extends BridgeModule
   /// Bytes of the training register window.
   static const int trainWindowSize = 64;
 
+  /// The longest CK period, 333.33 MHz. A slower CK is refused.
+  static const int maxCkPeriodPs = 3000;
+
   /// Memory slave port `bus`.
   late final HarborMemorySlavePort bus;
 
@@ -486,6 +489,14 @@ class HarborDdr3 extends BridgeModule
         protocol,
         'protocol',
         'read channels need AXI4 ports',
+      );
+    }
+    if (ckPeriodPs > maxCkPeriodPs) {
+      throw ArgumentError.value(
+        ckPeriodPs,
+        'ckPeriodPs',
+        'DDR3 runs at 333.33 MHz CK or faster, a period of at most '
+            '$maxCkPeriodPs ps',
       );
     }
     final realised = ddrCkMhz;
