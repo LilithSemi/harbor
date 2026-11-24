@@ -131,6 +131,12 @@ class Ddr3PhyXilinxConfig {
   /// plus 8 on each side with read slack.
   int get gateTaps => fineSteps * (8 + 16 * readSlack);
 
+  /// The longest tCK whose fine gate steps fit in the 31 DQS taps.
+  int get maxFineTckPs {
+    final maxHalf = 8 * (31 ~/ (fineSteps - 1)) + 3;
+    return (2 * maxHalf + 1) * tapPs - 1;
+  }
+
   /// Half tCK steps of coarse gate that [maxRoundTripPs] and the fine gate
   /// steps take.
   int get gateReach {
@@ -165,7 +171,7 @@ class Ddr3PhyXilinxConfig {
         tCkPs,
         'tCkPs',
         'the fine gate steps need ${(fineSteps - 1) * fineTaps} DQS taps, '
-            'above 31',
+            'above 31. The tCK must be $maxFineTckPs ps or less',
       );
     }
     if (gateReach > 8) {

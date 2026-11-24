@@ -96,6 +96,23 @@ void main() {
       expect(x.validate, throwsArgumentError);
     });
 
+    test('a tCK past the fine gate steps names the limit', () {
+      const ok = Ddr3PhyXilinxConfig(bank: Ddr3XilinxBank.hp, tCkPs: 3041);
+      expect(ok.maxFineTckPs, 3041);
+      ok.validate();
+      const slow = Ddr3PhyXilinxConfig(bank: Ddr3XilinxBank.hp, tCkPs: 3042);
+      expect(
+        slow.validate,
+        throwsA(
+          isA<ArgumentError>().having(
+            (e) => '${e.message}',
+            'message',
+            contains('3041 ps or less'),
+          ),
+        ),
+      );
+    });
+
     test('geometry is the socket worst case', () {
       expect(c.rowWidth, 16);
       expect(c.colWidth, 11);
