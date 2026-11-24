@@ -36,7 +36,10 @@ export 'harbor_ddr3_board.dart';
 ///
 /// The controller runs on `ddr_clk`, CK / 4, with `ddr_reset`. The native
 /// ports run on `clk` and `reset`, the fabric clock. A port layer crossing
-/// joins the two, so a SoC may drive both from one clock. With [sameClock]
+/// joins the two, so a SoC may drive both from one clock. `ddr_reset` may
+/// come from another clock domain: the device side goes into reset at once
+/// and leaves it on the second `ddr_clk` rising edge after `ddr_reset`
+/// falls. With [sameClock]
 /// on a hardware target the module has no `ddr_clk` and no `ddr_reset`: the
 /// controller, the PHY control logic and the training window run on `clk`
 /// and `reset`, and no crossing is built. Then `clk` must be the controller
