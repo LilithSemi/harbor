@@ -87,13 +87,12 @@ class HarborSdioConfig with HarborPrettyString {
   /// (function 1: WiFi, function 2: Bluetooth).
   final int maxIoFunctions;
 
-  /// Reset default for the read-data sample edge.
+  /// Fixes the read-data sample edge on the SD clock falling edge.
   ///
-  /// When false the read DAT lines sample on the SD clock rising edge (the
-  /// standard host behaviour). When true they sample half a clock period later,
-  /// on the falling edge, which gives the card-to-host round-trip more time to
-  /// settle at speed. The active edge is also a runtime bit (CTRL[8]), so
-  /// firmware can override this default and calibrate against a known pattern.
+  /// When false, CTRL[8] selects the edge at run time and resets to the
+  /// rising edge. When true, CTRL[8] stays 1. A High Speed or UHS card
+  /// launches DAT on the rising edge, so this edge has no margin for it above
+  /// 12.5 MHz, and the controller refuses that combination.
   final bool sampleReadOnFall;
 
   /// Invert the physical card-detect input before exposing STATUS[0].
@@ -372,6 +371,33 @@ class HarborSdioController extends BridgeModule
   /// The physical layer specification asks for 74 at minimum.
   static const initClocks = 80;
 
+  /// The fastest SD clock where a fixed fall sample has margin for a card
+  /// that launches DAT on the rising edge.
+  static const fixedFallMaxHz = 12500000;
+
+  /// The fastest SD clock: the input clock over 2 at CLK_DIV 0, limited by
+  /// `max-frequency`. With no input clock rate, only that limit applies.
+  int get maxSdClockHz =>
+      clockFrequency > 0 && clockFrequency ~/ 2 < config.maxFrequency
+      ? clockFrequency ~/ 2
+      : config.maxFrequency;
+
+  void _checkSampleEdge() {
+    if (!config.sampleReadOnFall ||
+        config.maxSpeed == HarborSdioSpeed.defaultSpeed ||
+        maxSdClockHz <= fixedFallMaxHz) {
+      return;
+    }
+    throw ArgumentError(
+      'sampleReadOnFall fixes the read sample on the falling edge, but '
+      '${config.maxSpeed.name} lets the card launch DAT on the rising edge '
+      'at up to $maxSdClockHz Hz. Above $fixedFallMaxHz Hz that sample has '
+      'no timing margin. Remove sampleReadOnFall so the driver picks the '
+      'edge, set maxSpeed to defaultSpeed, or set maxFrequency to at most '
+      '$fixedFallMaxHz.',
+    );
+  }
+
   /// The reset value of DATA_TIMEOUT: 4194304 SD clocks. A 25 MHz system clock
   /// gives at most a 12.5 MHz SD clock, so this is at least 335 ms.
   static const defaultDataTimeout = 1 << 22;
@@ -442,6 +468,7 @@ class HarborSdioController extends BridgeModule
         'must be a power of two, at least 2',
       );
     }
+    if (clockFrequency > 0) _checkSampleEdge();
     if (this.writeBusyTimeout <= writeBusyStartClocks) {
       throw ArgumentError.value(
         this.writeBusyTimeout,
@@ -2834,6 +2861,12 @@ class HarborSdioController extends BridgeModule
   @override
   void provideInputClockHz(int hz) {
     if (clockFrequency == 0) clockFrequency = hz;
+  }
+
+  @override
+  Future<void> build() async {
+    _checkSampleEdge();
+    await super.build();
   }
 
   @override

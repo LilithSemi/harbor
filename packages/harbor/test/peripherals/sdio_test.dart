@@ -409,7 +409,12 @@ void main() {
     );
 
     test('a build with a fixed sample edge ignores CTRL[8] writes', () async {
-      await setUpDut(config: const HarborSdioConfig(sampleReadOnFall: true));
+      await setUpDut(
+        config: const HarborSdioConfig(
+          maxSpeed: HarborSdioSpeed.defaultSpeed,
+          sampleReadOnFall: true,
+        ),
+      );
       expect((await busRead(_ctrl)) & 0x100, equals(0x100));
       await busWrite(_ctrl, 0x1);
       expect((await busRead(_ctrl)) & 0x100, equals(0x100));

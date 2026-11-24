@@ -188,7 +188,10 @@ void main() {
     final res = _Result();
     sdio = HarborSdioController(
       baseAddress: 0x60000000,
-      config: const HarborSdioConfig(sampleReadOnFall: true),
+      config: const HarborSdioConfig(
+        maxSpeed: HarborSdioSpeed.defaultSpeed,
+        sampleReadOnFall: true,
+      ),
     );
     top = MasterTop(
       sdio,

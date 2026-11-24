@@ -209,7 +209,12 @@ class AdmaBench {
       fabricKind: kind,
       busAddressWidth: onFabric ? 32 : 12,
       dmaDataWidth: dataWidth,
-      config: HarborSdioConfig(sampleReadOnFall: sampleFall),
+      config: HarborSdioConfig(
+        maxSpeed: sampleFall
+            ? HarborSdioSpeed.defaultSpeed
+            : HarborSdioSpeed.highSpeed,
+        sampleReadOnFall: sampleFall,
+      ),
       dmaBurstBeats: burstBeats,
       dmaWriteBatch: writeBatch,
       dmaOutstanding: dmaOutstanding,
@@ -370,13 +375,15 @@ class AdmaBench {
   /// sending after the last block the host asked for, so [extra] more blocks
   /// follow. The card launches each DAT and CMD bit just after the SD clock
   /// edge picked by [launchOnRise], so a host that samples on the other edge
-  /// sees a value that is stable for half a clock. Returns when the transfer
-  /// ends, or after [cycles] system clocks when that is not 0.
+  /// sees a value that is stable for half a clock. Bit n reaches the host
+  /// pads [delayOf] (n) system clocks after its launch edge. Returns when the
+  /// transfer ends, or after [cycles] system clocks when that is not 0.
   Future<void> cardReadBlocks(
     List<List<int>> blocks, {
     int extra = 0,
     int nac = 2,
     bool launchOnRise = true,
+    int Function(int bit)? delayOf,
     int stopAfterBits = -1,
     int cycles = 0,
     bool cmdAlreadySent = false,
@@ -390,10 +397,23 @@ class AdmaBench {
       ]) ...[...admaFourBitBlock(w), 0xF, for (var i = 0; i < nac; i++) 0xF],
     ];
     final total = resp.length + stream.length;
-    var sawDrive = cmdAlreadySent, idx = 0;
+    var sawDrive = cmdAlreadySent, idx = 0, bit = 0;
     var prevHigh = top.output('sd_clk').value.toInt() == 1;
+    final late = <int, List<(Logic, int)>>{};
     for (var i = 0; i < 4000000; i++) {
       await clk.nextPosedge;
+      for (final (line, v) in late.remove(i) ?? const <(Logic, int)>[]) {
+        line.inject(v);
+      }
+      void out(Logic line, int v) {
+        final d = delayOf == null ? 0 : delayOf(bit);
+        if (d == 0) {
+          line.inject(v);
+        } else {
+          late.putIfAbsent(i + d, () => []).add((line, v));
+        }
+      }
+
       final sending = cmdProbe.sending(
         top.output('sd_cmd_oe'),
         top.output('sd_cmd_out'),
@@ -404,16 +424,17 @@ class AdmaBench {
       if (edge) {
         if (sawDrive && !sending && idx < total) {
           if (idx < resp.length) {
-            cmdIn.inject(resp[idx]);
+            out(cmdIn, resp[idx]);
           } else if (stopAfterBits < 0 || idx - resp.length < stopAfterBits) {
-            datIn.inject(stream[idx - resp.length]);
+            out(datIn, stream[idx - resp.length]);
           } else {
-            datIn.inject(0xF);
+            out(datIn, 0xF);
           }
           idx++;
         } else if (idx == total) {
-          datIn.inject(0xF);
+          out(datIn, 0xF);
         }
+        bit++;
       }
       prevHigh = high;
       if (cycles > 0 && i == cycles) return;
