@@ -174,7 +174,6 @@ class UnitModel {
     if (hasLat) {
       final s = ref.shiftSum(latSigned(i), coarseW(i));
       out['shift_$i'] = s;
-      out['shift_oh_$i'] = 1 << s;
     }
     return out;
   }

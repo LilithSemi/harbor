@@ -960,10 +960,6 @@ class Ddr3PhyXilinx extends Module {
       for (var i = 0; i < ranks * lanes; i++)
         fixedShift ? k(sh0, 3) : Logic(name: 'shift_$i', width: 3),
     ];
-    final shiftOh = [
-      for (var i = 0; i < ranks * lanes; i++)
-        fixedShift ? k(1 << sh0, 8) : Logic(name: 'shift_oh_$i', width: 8),
-    ];
 
     // Coarse half tCK shift of the write DQS and the DQ count after it.
     Logic coarse(Logic dqs6) {
@@ -1056,7 +1052,6 @@ class Ddr3PhyXilinx extends Module {
       k(0, 3),
       mux<Logic>(sum.gt(7), k(7, 3), sum.getRange(0, 3)),
     );
-    final ohNow = [for (var v = 0; v < 8; v++) shNow.eq(v)].rconcat();
 
     final flush = early ? endNow : Const(0);
     final wIdly = (bV & rdCls).named('dly_w_idly');
@@ -1069,7 +1064,6 @@ class Ddr3PhyXilinx extends Module {
         if (!fixedShift)
           for (var i = 0; i < ranks * lanes; i++) ...{
             shiftOf[i]: sh0,
-            shiftOh[i]: 1 << sh0,
           },
       },
       [
@@ -1101,7 +1095,7 @@ class Ddr3PhyXilinx extends Module {
           if (!fixedShift)
             If(
               shiftWr & rlOne[i],
-              then: [shiftOf[i] < shNow, shiftOh[i] < ohNow],
+              then: [shiftOf[i] < shNow],
             ),
           if (dqsPhys.isNotEmpty)
             If(t2 & cRdDqs & rlOne[i], then: [dqsPhys[i] < fDqs]),
@@ -1319,8 +1313,6 @@ class Ddr3PhyXilinx extends Module {
 
       Logic shiftOfRank(Logic r) =>
           multi ? mux<Logic>(r[0], shiftOf[lanes + l], shiftOf[l]) : shiftOf[l];
-      Logic ohOfRank(Logic r) =>
-          multi ? mux<Logic>(r[0], shiftOh[lanes + l], shiftOh[l]) : shiftOh[l];
 
       final sRank = Logic(name: 'w_srank_$l', width: rw);
       final wActive = Logic(name: 'w_arank_$l', width: rw);
@@ -1382,12 +1374,21 @@ class Ddr3PhyXilinx extends Module {
       }
       odlyLd.add(ldQ);
 
-      // Output word: beat i is stream beat 8 + i - shift.
-      final oh = ohOfRank(sNow).named('w_shift_oh_$l');
-      Logic window(Logic s, int bpb) => [
-        for (var v = 0; v < 8; v++)
-          s.getRange((8 - v) * bpb, (16 - v) * bpb) & oh[v].replicate(8 * bpb),
-      ].reduce((a, b) => a | b);
+      // Output word: beat i is stream beat 8 + i - shift. A mux tree on the
+      // shift bits is two LUT6 and a MUXF7 for each output bit.
+      final sh = shiftOfRank(sNow).named('w_shift_$l');
+      Logic window(Logic s, int bpb) {
+        var legs = [
+          for (var v = 0; v < 8; v++) s.getRange((8 - v) * bpb, (16 - v) * bpb),
+        ];
+        for (var b = 0; b < 3; b++) {
+          legs = [
+            for (var j = 0; j < legs.length; j += 2)
+              mux<Logic>(sh[b], legs[j + 1], legs[j]),
+          ];
+        }
+        return legs.single;
+      }
 
       final enW = window(enS, 1).named('w_en_win_$l');
       final dqW = window(dqS, 8);
