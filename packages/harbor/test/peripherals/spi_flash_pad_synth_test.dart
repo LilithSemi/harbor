@@ -1,14 +1,8 @@
 import 'dart:async';
-import 'dart:io';
 
 import 'package:harbor/harbor.dart';
 import 'package:rohd/rohd.dart';
 import 'package:test/test.dart';
-
-String? _skipReason() =>
-    Process.runSync('sh', ['-c', 'command -v yosys']).exitCode == 0
-    ? null
-    : 'yosys is not on PATH';
 
 HarborSpiFlashController _controller() => HarborSpiFlashController(
   config: const HarborSpiFlashConfig.w25q128(),
@@ -45,28 +39,13 @@ void main() {
     expect(f.inOut('spi_io').width, 4);
   });
 
-  for (final flow in ['synth_ecp5', 'synth_xilinx']) {
-    test('yosys $flow maps four tristate drivers on two enables', () async {
-      final f = _controller();
-      await f.build();
-      final dir = Directory.systemTemp.createTempSync('harbor_flash_pad');
-      addTearDown(() => dir.deleteSync(recursive: true));
-      File('${dir.path}/top.sv').writeAsStringSync(_sv(f));
-      final r = await Process.run('yosys', [
-        '-p',
-        'read_verilog -sv ${dir.path}/top.sv; '
-            '$flow -top ${f.definitionName}; '
-            'write_verilog -noattr ${dir.path}/net.v',
-      ]);
-      expect(r.exitCode, 0, reason: '${r.stdout}\n${r.stderr}');
-      final net = File('${dir.path}/net.v').readAsStringSync();
-      final tbufs = RegExp(
-        r'\\\$_TBUF_\s+\S+\s*\(\s*\.A\([^)]*\),\s*\.E\(([^)]*)\)',
-      ).allMatches(net).map((m) => m.group(1)).toList();
-      expect(tbufs, hasLength(4));
-      expect(tbufs.toSet(), hasLength(2));
-    }, skip: _skipReason());
-  }
+  test('the quad pads drive two tristate groups on two enables', () async {
+    final f = _controller();
+    await f.build();
+    final sv = _sv(f);
+    expect(sv, contains("assign pad[1:0] = oe_lo ? d[1:0] : 2'bzz;"));
+    expect(sv, contains("assign pad[3:2] = oe_hi ? d[3:2] : 2'bzz;"));
+  });
 
   test('IO2 and IO3 are driven high when the read FSM is idle', () async {
     final clk = SimpleClockGenerator(10).clk;

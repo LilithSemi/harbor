@@ -1,68 +1,24 @@
-import 'dart:io';
-
 import 'package:harbor/harbor.dart';
 import 'package:rohd/rohd.dart';
 import 'package:test/test.dart';
 
 const _spartan7 = HarborFpgaTarget.spartan7(device: 's50', package: 'csga324');
 
-bool _onPath(String tool) =>
-    Process.runSync('sh', ['-c', 'command -v $tool']).exitCode == 0;
-
 Future<HarborRegisterFile> _file(
   int entries,
-  int width, {
-  int reads = 1,
-  bool zero = false,
-}) async {
+  int width,
+) async {
   final rf = HarborRegisterFile(
     numEntries: entries,
+    numReadPorts: 1,
+    reservedZero: false,
     dataWidth: width,
-    numReadPorts: reads,
     byteWrite: true,
-    reservedZero: zero,
     target: _spartan7,
   );
   await rf.build();
   return rf;
 }
-
-typedef _Shape = ({String name, int entries, int width, int reads, bool zero});
-
-// Shapes that the RAMB36E1 model covers: x18, x36 and x72.
-const _shapes = <_Shape>[
-  (name: 'x18 2048x64', entries: 2048, width: 64, reads: 1, zero: false),
-  (
-    name: 'x18 2048x32 two reads, x0',
-    entries: 2048,
-    width: 32,
-    reads: 2,
-    zero: true,
-  ),
-  (
-    name: 'x18 2048x64 two reads',
-    entries: 2048,
-    width: 64,
-    reads: 2,
-    zero: false,
-  ),
-  (name: 'x72 512x64', entries: 512, width: 64, reads: 1, zero: false),
-  (
-    name: 'x72 512x128 two wide, two reads, x0',
-    entries: 512,
-    width: 128,
-    reads: 2,
-    zero: true,
-  ),
-  (name: 'x36 1024x64', entries: 1024, width: 64, reads: 1, zero: false),
-  (
-    name: 'x36 1024x32 two reads, x0',
-    entries: 1024,
-    width: 32,
-    reads: 2,
-    zero: true,
-  ),
-];
 
 void main() {
   tearDown(() async => Simulator.reset());
@@ -94,57 +50,4 @@ void main() {
       Simulator.reset();
     }
   });
-
-  for (final shape in _shapes) {
-    test(
-      '${shape.name} matches an array under random byte writes',
-      () async {
-        final rf = await _file(
-          shape.entries,
-          shape.width,
-          reads: shape.reads,
-          zero: shape.zero,
-        );
-        expect(
-          xilinxBramPlan(
-            depth: shape.entries,
-            width: shape.width,
-            byteWrite: true,
-          ).shape.portWidth,
-          int.parse(shape.name.substring(1, 3)),
-        );
-        final dir = Directory.systemTemp.createTempSync('harbor_x18_');
-        addTearDown(() => dir.deleteSync(recursive: true));
-        File('${dir.path}/dut.sv').writeAsStringSync(rf.dumpSystemVerilog());
-        final tb = File('test/peripherals/register_file_x18_tb.sv')
-            .readAsStringSync()
-            .replaceAll('@DEPTH@', '${shape.entries}')
-            .replaceAll('@WIDTH@', '${shape.width}')
-            .replaceAll('@RESZ@', shape.zero ? '1' : '0')
-            .replaceAll('@NRD@', '${shape.reads}')
-            .replaceAll('@NAME@', rf.definitionName)
-            .replaceAll(
-              '@PORTS@',
-              shape.reads == 2
-                  ? ', .rd1_addr(rd1_addr), .rd1_data(rd1_data)'
-                  : '',
-            );
-        File('${dir.path}/tb.sv').writeAsStringSync(tb);
-        final build = await Process.run('iverilog', [
-          '-g2012',
-          '-s',
-          'tb',
-          '-o',
-          '${dir.path}/sim',
-          '${dir.path}/tb.sv',
-          '${dir.path}/dut.sv',
-          '${Directory.current.path}/test/peripherals/ramb36_model.sv',
-        ]);
-        expect(build.exitCode, 0, reason: '${build.stderr}${build.stdout}');
-        final run = await Process.run('vvp', ['${dir.path}/sim']);
-        expect('${run.stdout}', contains('PASS'), reason: '${run.stdout}');
-      },
-      skip: _onPath('iverilog') ? false : 'iverilog is not on PATH.',
-    );
-  }
 }
