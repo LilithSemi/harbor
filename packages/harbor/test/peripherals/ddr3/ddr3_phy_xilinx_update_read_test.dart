@@ -1,6 +1,7 @@
 import 'dart:math';
 
 import 'package:harbor/src/peripherals/ddr3/ddr3_dfi.dart';
+import 'package:harbor/src/peripherals/ddr3/ddr3_phy_xilinx.dart';
 import 'package:rohd/rohd.dart';
 import 'package:test/test.dart';
 
@@ -88,5 +89,34 @@ void main() {
       print('${t0.name}: $samples pin samples, ${b.requests} requests');
       await b.end();
     }, timeout: const Timeout(Duration(minutes: 25)));
+  }
+
+  // A lane request writes the count of each pin before its code, so pin 7
+  // has its new count and its old code when the ack comes early.
+  for (final (fault, name) in [
+    (Ddr3PhyXilinxFault.none, 'gives pin 7 its new code'),
+    (Ddr3PhyXilinxFault.earlyCodeAck, 'with an early ack keeps the old code'),
+  ]) {
+    final t = oneLane(phyCases.firstWhere((t) => t.name == 'AX7203'));
+    test('a lane request $name on ${t.name}', () async {
+      final b = UnitBench(t, fault: fault);
+      await b.start();
+      final early = fault == Ddr3PhyXilinxFault.earlyCodeAck;
+      final ref = b.model.ref;
+      Future<void> step(Ddr3DlySel sel, int v, int g, int dqs) async {
+        final before = b.sig['rd_code_7']!.value.toInt();
+        expect(ref.ruCode(g, dqs, 0), isNot(before), reason: '$sel $v');
+        await b.request(sel, Ddr3DlyOp.load, v);
+        final cnt = b.sig['idly_cnt_7']!.value.toInt();
+        final code = b.sig['rd_code_7']!.value.toInt();
+        expect(cnt, ref.idlyDqCnt(dqs, 0), reason: '$sel $v count');
+        expect(code, early ? before : ref.ruCode(g, dqs, 0), reason: '$sel $v');
+        if (!early) b.check(0, 0, '$sel $v');
+      }
+
+      await step(Ddr3DlySel.readDqs, 31, 0, 31);
+      await step(Ddr3DlySel.readGate, 24, 24, 31);
+      await b.end();
+    });
   }
 }
