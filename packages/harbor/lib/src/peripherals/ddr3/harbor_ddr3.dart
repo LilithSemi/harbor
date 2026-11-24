@@ -9,6 +9,7 @@ import 'package:rohd_bridge/rohd_bridge.dart';
 import '../../arith/fpu_config.dart' show harborStableDefinitionName;
 import '../../bus/bus_exports.dart';
 import '../../soc/acpi.dart';
+import '../../soc/board_zon.dart' show HarborMemoryInfo, HarborMemoryKind;
 import '../../soc/device_tree.dart';
 import '../../soc/svd.dart';
 import '../../soc/target.dart';
@@ -470,6 +471,9 @@ class HarborDdr3 extends BridgeModule
 
   /// Address of the training register window.
   int get trainBase => baseAddress + usableSize;
+
+  /// The device side always runs on `ddr_clk` behind a clock crossing.
+  bool get sameClock => false;
 
   /// Byte lanes of the DRAM data bus.
   int get lanes => config.dataWidth ~/ 8;
@@ -950,6 +954,13 @@ class HarborDdr3 extends BridgeModule
   List<BusAddressRange> get systemMemory => [
     BusAddressRange(baseAddress, usableSize),
   ];
+
+  @override
+  HarborMemoryInfo get memoryInfo => HarborMemoryInfo(
+    kind: HarborMemoryKind.ddr3,
+    sizeBytes: usableSize,
+    widthBits: config.dataWidth,
+  );
 
   @override
   HarborAcpiDevice get acpiDevice => HarborAcpiDevice(
