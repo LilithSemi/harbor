@@ -116,13 +116,13 @@ void main() {
     expect(lines[1], contains('.form_factor = .chip'));
   });
 
-  test('a socketed runtime-train DDR3 reports the whole window', () {
+  test('a socketed runtime-train DDR3 reports the window less the reserve', () {
     final board = HarborDdr3Board.kc705(runtimeTrain: true);
     final size = board.config.size;
     final info = _ddr(board, socketed: true, runtime: true).memoryInfo;
     expect(info.kind, HarborMemoryKind.ddr3);
     expect(info.sizeBytes, size - HarborDdr3.trainReserve);
-    expect(info.maxSizeBytes, size);
+    expect(info.maxSizeBytes, size - HarborDdr3.trainReserve);
     expect(info.widthBits, 64);
     expect(info.formFactor, HarborMemoryFormFactor.sodimm);
     final chip = _ddr(board, runtime: true);
@@ -133,6 +133,26 @@ void main() {
       ).generate(),
       contains('.size_bytes = ${size - HarborDdr3.trainReserve},'),
     );
+  });
+
+  test('a socketed DDR3 with spd_info has the reserve out of its bound', () {
+    final ddr = HarborDdr3(
+      board: HarborDdr3Board.kc705(),
+      memoryFormFactor: HarborMemoryFormFactor.sodimm,
+      baseAddress: 0x80000000,
+      clockHz: 83333333,
+      phyStandIn: true,
+      name: 'ddr',
+    );
+    final usable = ddr.config.size - HarborDdr3.trainReserve;
+    expect(ddr.usableSize, usable);
+    expect(ddr.spdInfoBase, 0x80000000 + usable + HarborDdr3.trainWindowSize);
+    final zon = HarborBoardZonGenerator(
+      family: 'f',
+      memories: [ddr.memoryInfo],
+    ).generate();
+    expect(zon, contains('.max_size_bytes = $usable,'));
+    expect(zon, isNot(contains('.size_bytes')));
   });
 
   test('a SoC with no board, vendor, cpu or memory gives the family only', () {

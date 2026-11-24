@@ -34,7 +34,10 @@ enum Ddr3SpdInfoReg {
 ///   in bits 15:0.
 ///
 /// The identity words are valid when `spd_done` is high and `spd_status`
-/// is ok or unsupported. A write, or an address past 0x24 or not on a word,
+/// is ok or unsupported. Firmware must use the smaller of the fitted module
+/// size (`sizeMb`) and the memory size in the device tree. The top of the
+/// DRAM window holds the register slaves, so the module bytes there are
+/// not RAM. A write, or an address past 0x24 or not on a word,
 /// answers with ERR. A read has no side effects.
 class Ddr3SpdInfo extends Module {
   Ddr3SpdInfo(

@@ -1093,7 +1093,9 @@ class HarborDdr3 extends BridgeModule
   HarborMemoryInfo get memoryInfo => HarborMemoryInfo(
     kind: HarborMemoryKind.ddr3,
     sizeBytes: usableSize,
-    maxSizeBytes: config.size,
+    // The register slaves take the top of the DRAM window, so a fitted
+    // module never gives more RAM than this.
+    maxSizeBytes: usableSize,
     widthBits: config.dataWidth,
     formFactor: memoryFormFactor,
   );
