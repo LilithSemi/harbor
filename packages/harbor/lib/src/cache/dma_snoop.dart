@@ -365,12 +365,15 @@ class HarborDmaSnoop extends Module {
             .named('burstEnd');
     final endN = _lineOf(sum.getRange(0, nW)).named('endLine');
     final cW = nW < 18 ? nW : 18;
+    // For INCR, the aligned end minus the aligned start equals the line
+    // offset of the start plus the span, without its low line bits. This
+    // has one carry chain, not two in series, and the same cW-bit wrap.
+    final lineOffset = addr.getRange(0, cW) & Const(lineSize - 1, width: cW);
+    final countSpan = span
+        .getRange(0, cW < span.width ? cW : span.width)
+        .zeroExtend(cW);
     final incrCount =
-        ((endN.getRange(0, cW) - firstN.getRange(0, cW)) >> _lineBits).getRange(
-          0,
-          countW,
-        ) +
-        1;
+        ((lineOffset + countSpan) >> _lineBits).getRange(0, countW) + 1;
     final count = mux(
       burst.eq(1),
       incrCount,

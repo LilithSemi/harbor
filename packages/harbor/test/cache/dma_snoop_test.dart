@@ -134,6 +134,29 @@ void main() {
       expect(held, greaterThanOrEqualTo(4));
     });
 
+    for (final (addr, len, size, lines) in [
+      (0x101f, 0, 0, [0x1000]),
+      (0x1004, 7, 2, [0x1000, 0x1020]),
+      (0x1fe8, 2, 3, [0x1fe0]),
+      (0x1fc2, 29, 1, [0x1fc0, 0x1fe0]),
+    ]) {
+      test('an INCR burst at 0x${addr.toRadixString(16)}, len $len, '
+          'size $size gives its lines', () async {
+        final (p, _) = await start();
+        await aw(p, addr, len, size, 1);
+        s.bValid.inject(1);
+        m.bReady.inject(1);
+        while (true) {
+          await p.settle();
+          if (m.bValid.value.toBool()) break;
+          await p.step();
+        }
+        await p.step();
+        s.bValid.inject(0);
+        expect(p.lines, lines);
+      });
+    }
+
     test(
       'BVALID stays high until BREADY, also when a new AW is taken',
       () async {
