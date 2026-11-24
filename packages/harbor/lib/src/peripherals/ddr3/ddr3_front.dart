@@ -17,6 +17,40 @@ int _w(int n) => n <= 2 ? 1 : (n - 1).bitLength;
 
 int _log2(int n) => n.bitLength - 1;
 
+/// Stops the simulation on a WRAP request that breaks the AXI rules: a
+/// length other than 2, 4, 8 or 16 beats, or a beat wider than the waist.
+/// The hardware does not check this.
+void _checkWrap(Logic clk, Logic reset, HarborMemoryWaist w, int k) {
+  final busSize = _log2(w.config.dataWidth ~/ 8);
+  clk.glitch.listen((a) {
+    if (!LogicValue.isPosedge(
+          a.previousValue,
+          a.newValue,
+          ignoreInvalid: true,
+        ) ||
+        reset.value != LogicValue.zero ||
+        w.reqValid.value != LogicValue.one ||
+        !w.reqBurst.value.isValid ||
+        w.reqBurst.value.toInt() != HarborMemoryBurst.wrap.value ||
+        !w.reqLen.value.isValid ||
+        !w.reqSize.value.isValid) {
+      return;
+    }
+    final beats = w.reqLen.value.toInt() + 1;
+    final size = w.reqSize.value.toInt();
+    final String? why = ![2, 4, 8, 16].contains(beats)
+        ? 'length $beats beats is not 2, 4, 8 or 16'
+        : size > busSize
+        ? 'size ${1 << size} bytes is above the bus of ${1 << busSize} bytes'
+        : null;
+    if (why == null) return;
+    Simulator.throwException(
+      Exception('ddr3 front waist $k: WRAP request $why'),
+      StackTrace.current,
+    );
+  });
+}
+
 /// Build options of [Ddr3Front].
 class Ddr3FrontConfig {
   /// Read bursts each waist holds for reorder.
@@ -206,6 +240,10 @@ class Ddr3Front extends Module {
           uniquify: (n) => 'w${k}_$n',
         ),
     ];
+
+    for (var k = 0; k < waists; k++) {
+      _checkWrap(clk, reset, ws[k], k);
+    }
 
     // Size in bursts, registered.
     final ax = max(wc.addressWidth, lb + ba + 1);

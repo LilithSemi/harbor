@@ -41,6 +41,10 @@ class Ddr3CoreSetup {
   final String name;
   final HarborDdrConfig config;
   final HarborFabricKind kind;
+
+  /// The waists of the controller are the `up*` ports, with no native port
+  /// in front, so a test can send requests that a port would not pass.
+  final bool rawWaist;
   final int ratio;
   final int waistBits;
   final int idWidth;
@@ -142,6 +146,7 @@ class Ddr3CoreSetup {
     this.name, {
     required this.config,
     this.kind = HarborFabricKind.axi4,
+    this.rawWaist = false,
     this.ratio = 4,
     this.waistBits = 32,
     this.idWidth = 1,
@@ -310,6 +315,11 @@ class Ddr3CoreTop extends BridgeModule {
     for (var k = 0; k < t.readChannels; k++) {
       final up = HarborMemoryWaist(cfg);
       final down = HarborMemoryWaist(cfg);
+      if (t.rawWaist) {
+        exposeWaist(this, down, 'up$k', PairRole.consumer);
+        downs.add(down);
+        continue;
+      }
       switch (t.kind) {
         case HarborFabricKind.axi4:
           final link = Axi4Interface(
