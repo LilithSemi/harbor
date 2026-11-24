@@ -652,7 +652,7 @@ class HarborDdr3 extends BridgeModule
         ckPeriodPs,
         deviceWidth: config.deviceWidth,
         extendedTemp: config.extendedTemp,
-      ).clocks(ckPeriodPs),
+      ).clocks(ckPeriodPs, ddrCkMhz == null ? null : 1e6 / ddrCkMhz!),
       tCkPs: ckPeriodPs,
       geometry: Ddr3Geometry.fromConfig(config),
       fastInit: fastInit,

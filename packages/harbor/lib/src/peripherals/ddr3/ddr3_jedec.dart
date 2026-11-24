@@ -532,8 +532,10 @@ class Ddr3Timings {
   );
 
   /// The set in clocks. [tCkPs] defaults to [tCk]. Times round up, except
-  /// tREFI which rounds down so the interval is never exceeded.
-  Ddr3Clocks clocks([int? tCkPs]) {
+  /// tREFI which rounds down so the interval is never exceeded. [exactPs] is
+  /// the real period when [tCkPs] is that period rounded down. tREFI then
+  /// rounds down at [exactPs], since a shorter period gives more clocks.
+  Ddr3Clocks clocks([int? tCkPs, double? exactPs]) {
     final p = tCkPs ?? tCk;
     int c(int ps) => _ceilDiv(ps, p);
     return Ddr3Clocks(
@@ -551,7 +553,7 @@ class Ddr3Timings {
       tWtr: c(tWtr),
       tRtp: c(tRtp),
       tRfc: c(tRfc),
-      tRefi: tRefi ~/ p,
+      tRefi: exactPs == null ? tRefi ~/ p : (tRefi / exactPs).floor(),
       tXpr: c(tXpr),
       tMod: c(tMod),
       tMrd: c(tMrd),
