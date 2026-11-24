@@ -922,9 +922,16 @@ class HarborSdioController extends BridgeModule
 
     final reqFire = (reqValid & mw.reqReady).named('dma_req_fire');
     final wFire = (wActive & mw.wdataReady).named('dma_w_fire');
-    final rFire = (rdPending & mw.rdataValid).named('dma_r_fire');
+    // A read response goes through one register before the walker sees it.
+    // The pop uses the exact FIFO flag, so it can not take from an empty FIFO.
+    final rBufValid = Logic(name: 'dma_r_buf_valid');
+    final rBufErr = Logic(name: 'dma_r_buf_err');
+    final rBufData = Logic(name: 'dma_r_buf_data', width: mw.rdataData.width);
+    final rPop = (rdPending & ~rBufValid & mw.rdataValid).named('dma_r_pop');
+    final rFire = rBufValid;
+    final rdErr = rBufErr;
     final bFire = (mw.wrespValid & mw.wrespReady).named('dma_b_fire');
-    final dmaFault = ((rFire & mw.rdataErr) | (bFire & mw.wrespErr) | alignPend)
+    final dmaFault = ((rFire & rdErr) | (bFire & mw.wrespErr) | alignPend)
         .named('dma_fault');
     final writesBusy = (wActive | wInflight.neq(Const(0, width: ifW))).named(
       'dma_writes_busy',
@@ -934,11 +941,11 @@ class HarborSdioController extends BridgeModule
       'dma_in_flight',
     );
     final rdWord = dmaDataWidth == 32
-        ? mw.rdataData
+        ? rBufData
         : mux(
             rdHi,
-            mw.rdataData.getRange(32, 64),
-            mw.rdataData.getRange(0, 32),
+            rBufData.getRange(32, 64),
+            rBufData.getRange(0, 32),
           ).named('dma_rd_word');
     // Read assembles bytes 0..2 here, byte 3 is the live one.
     final asmB0 = Logic(name: 'dat_asm_b0', width: 8);
@@ -1323,7 +1330,7 @@ class HarborSdioController extends BridgeModule
             mux<Logic>(wHi, Const(0xF0, width: 8), Const(0x0F, width: 8)),
           );
     }
-    mw.rdataReady <= rdPending;
+    mw.rdataReady <= rdPending & ~rBufValid;
     mw.wrespReady <= writesBusy | (reqValid & reqWrite);
 
     // Each pad output goes through one register in the IO tile. The SD clock,
@@ -1622,6 +1629,9 @@ class HarborSdioController extends BridgeModule
           reqSize < Const(0, width: 3),
           rdPending < Const(0),
           rdHi < Const(0),
+          rBufValid < Const(0),
+          rBufErr < Const(0),
+          rBufData < Const(0, width: mw.rdataData.width),
           wActive < Const(0),
           wLeft < Const(0, width: 8),
           wPack < Const(0),
@@ -2460,6 +2470,8 @@ class HarborSdioController extends BridgeModule
           // of the request last sent runs on its own until LAST.
           If(reqFire, then: [reqValid < Const(0)]),
           If(rFire, then: [rdPending < Const(0)]),
+          rBufValid < rPop,
+          If(rPop, then: [rBufErr < mw.rdataErr, rBufData < mw.rdataData]),
           If(
             wFire,
             then: [
@@ -2512,7 +2524,7 @@ class HarborSdioController extends BridgeModule
                     alignState,
                     mux<Logic>(
                       rFire &
-                          mw.rdataErr &
+                          rdErr &
                           admaState.eq(Const(aFetch, width: 3)),
                       Const(1, width: 2),
                       Const(3, width: 2),
@@ -2523,7 +2535,7 @@ class HarborSdioController extends BridgeModule
                     alignPend,
                     descAddr,
                     mux<Logic>(
-                    rFire & mw.rdataErr,
+                    rFire & rdErr,
                     reqAddr,
                     [
                       for (var i = dmaOutstanding - 1; i >= 0; i--) i,
@@ -2573,7 +2585,7 @@ class HarborSdioController extends BridgeModule
                 ],
               ),
               If(
-                rFire & ~mw.rdataErr,
+                rFire & ~rdErr,
                 then: [
                   If(
                     fetchHi,
@@ -2609,7 +2621,7 @@ class HarborSdioController extends BridgeModule
                 ],
               ),
               If(
-                rFire & ~mw.rdataErr,
+                rFire & ~rdErr,
                 then: [
                   dataReg < rdWord,
                   dataValid < Const(1),
