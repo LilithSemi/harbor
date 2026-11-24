@@ -1242,38 +1242,78 @@ class Ddr3Scheduler extends Module {
         [for (final ph in odtPh) ph.rconcat()].rconcat();
 
     // Read data: two beats per valid slot, four slots per burst. At most one
-    // burst ends in a cycle.
-    final g = [
-      for (var k = 0; k < 3; k++) Logic(name: 'rd_g$k', width: pairBits),
+    // burst ends in a cycle. Bursts go in turn to two banks of four beat
+    // registers, so the beats of the next burst never write the burst that
+    // ended. A beat register takes the slot of its position, one pick for
+    // both banks. `rd_ret_data` is the bank of the last burst that ended,
+    // and holds it in the cycle of `rd_ret_valid`.
+    final bank = [
+      for (var b = 0; b < 2; b++)
+        [
+          for (var k = 0; k < 4; k++)
+            Logic(name: 'rd_b${b}_$k', width: pairBits),
+        ],
     ];
     final gPos = Logic(name: 'rd_gpos', width: 2);
+    final gBank = Logic(name: 'rd_gbank');
     var pos = gPos;
-    var cur = List<Logic>.of(g);
-    Logic done = Const(0);
-    Logic out = Const(0, width: burstBits);
+    Logic ended = Const(0);
+    final at = [for (var k = 0; k < 4; k++) <Logic>[]];
+    final atBank = [for (var k = 0; k < 4; k++) <Logic>[]];
     for (var p = 0; p < ratio; p++) {
       final vp = rddataValid[p];
-      final xp = rddata.getRange(p * pairBits, (p + 1) * pairBits);
-      final end = (vp & pos.eq(3)).named('rd_end$p');
-      out = harborBitMux(end, [cur[0], cur[1], cur[2], xp].rconcat(), out);
-      done = done | end;
-      cur = [
-        for (var k = 0; k < 3; k++) harborBitMux(vp & pos.eq(k), xp, cur[k]),
-      ];
+      for (var k = 0; k < 4; k++) {
+        at[k].add(vp & pos.eq(k));
+        atBank[k].add(ended);
+      }
+      ended = ended | (vp & pos.eq(3)).named('rd_end$p');
       pos = mux<Logic>(vp, pos + 1, pos);
     }
+    final done = ended;
     retDone <= done;
+    final slots = [
+      for (var p = 0; p < ratio; p++)
+        rddata.getRange(p * pairBits, (p + 1) * pairBits),
+    ];
+    // A mux tree on the slot number is one LUT6 for each bit at ratio 4.
+    final slw = _w(ratio);
+    Logic pickSlot(Logic idx, int lo, int n, int bit) => n == 1
+        ? slots[lo]
+        : mux<Logic>(
+            idx[bit],
+            pickSlot(idx, lo + n ~/ 2, n - n ~/ 2, bit - 1),
+            pickSlot(idx, lo, n ~/ 2, bit - 1),
+          );
+    final beatWr = <Conditional>[];
+    for (var k = 0; k < 4; k++) {
+      final any = at[k].reduce((a, b) => a | b);
+      final slot = ddr3AndOr(at[k], [
+        for (var p = 0; p < ratio; p++) Const(p, width: slw),
+      ]);
+      final x = pickSlot(slot, 0, ratio, slw - 1);
+      // The beat goes to the other bank when a burst ended before its slot.
+      final other = ddr3AndOr(at[k], atBank[k]);
+      beatWr.addAll([
+        If(any & ~(gBank ^ other), then: [bank[0][k] < x]),
+        If(any & (gBank ^ other), then: [bank[1][k] < x]),
+      ]);
+    }
     final retV = Logic(name: 'ret_v');
-    final retD = Logic(name: 'ret_d', width: burstBits);
+    final retBank = Logic(name: 'ret_bank');
     final retT = Logic(name: 'ret_t', width: tagWidth);
     Sequential(clk, [
-      If(reset, then: [gPos < 0, retV < 0], orElse: [gPos < pos, retV < done]),
-      for (var k = 0; k < 3; k++) g[k] < cur[k],
-      If(done, then: [retD < out, retT < tagFifo.popData]),
+      If(
+        reset,
+        then: [gPos < 0, gBank < 0, retV < 0],
+        orElse: [gPos < pos, gBank < gBank ^ done, retV < done],
+      ),
+      ...beatWr,
+      If(done, then: [retBank < gBank, retT < tagFifo.popData]),
     ]);
     addOutput('rd_ret_valid') <= retV;
     addOutput('rd_ret_tag', width: tagWidth) <= retT;
-    addOutput('rd_ret_data', width: burstBits) <= retD;
+    addOutput('rd_ret_data', width: burstBits) <=
+        harborBitMux(retBank, bank[1].rconcat(), bank[0].rconcat());
 
     addOutput('ctrlupd_req') <= isU(_Upd.ctrlReq);
     addOutput('phyupd_ack') <= isU(_Upd.phyAck);
