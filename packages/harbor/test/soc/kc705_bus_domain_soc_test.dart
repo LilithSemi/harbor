@@ -6,9 +6,6 @@ import 'package:rohd/rohd.dart';
 import 'package:rohd_bridge/rohd_bridge.dart';
 import 'package:test/test.dart';
 
-import '../peripherals/ddr3_fast_bench.dart'
-    show Ddr3PhyWordModel, ax7203, ax7203CkPs, ax7203Params;
-
 const _ddrPads = [
   'sdram_ck',
   'sdram_ck_n',
@@ -26,15 +23,6 @@ const _ddrPads = [
   'sdram_odt',
   'sdram_reset_n',
 ];
-
-/// The KC705 names the one-rank DDR3 control pads with an index.
-const _ddrExtra = {
-  'sdram_ck': 'AG10 DIFF_SSTL15',
-  'sdram_ck_n': 'AH10 DIFF_SSTL15',
-  'sdram_cke': 'AF10 SSTL15',
-  'sdram_cs_n': 'AC12 SSTL15',
-  'sdram_odt': 'AD8 SSTL15',
-};
 
 const _ddrBase = 0x80000000;
 const _uartBase = 0x10000000;
@@ -133,9 +121,9 @@ HarborSoC _kc705Soc(
   final shape = soc.memoryBusShape();
   final ddr = soc.addPeripheral(
     HarborDdr3(
-      config: ax7203,
+      board: HarborDdr3Board.kc705(),
       baseAddress: _ddrBase,
-      clockHz: tree.controllerMhz.round() * 1000000,
+      clockHz: (tree.controllerClkMhz * 1e6).round(),
       busAddressWidth: 32,
       busDataWidth: 32,
       protocol: HarborFabricKind.axi4,
@@ -143,12 +131,12 @@ HarborSoC _kc705Soc(
       exclusive: shape.exclusive,
       sameClock: true,
       target: target,
-      ckPeriodPs: (1000000 / tree.ddrCkMhz).round(),
+      useSpd: false,
     ),
+    clockDomainName: 'bus',
   );
   ddr.input('ddr_ck_fast').srcConnection! <= tree.ddrCk;
   ddr.input('ddr_ck90_fast').srcConnection! <= tree.ddrCk90;
-  ddr.input('ddr_ck_dqs_fast').srcConnection! <= tree.ddrCkDqs;
   ddr.input('ddr_idelay_ref').srcConnection! <= tree.idelayRef;
   for (final pad in _ddrPads) {
     soc.exposePin(ddr, pad, externalName: pad);
@@ -164,8 +152,8 @@ HarborSoC _kc705Soc(
   return soc;
 }
 
-/// The same shape on a simulation target. The DDR3 controller runs its fast
-/// simulation, and the bus clock comes in on a pin, as the sim target has no
+/// The same shape on a simulation target. The DDR3 runs on the fast sim
+/// device, and the bus clock comes in on a pin, as the sim target has no
 /// clock tree.
 class _Sim {
   final HarborSoC soc;
@@ -201,7 +189,7 @@ class _Sim {
     final shape = soc.memoryBusShape();
     final ddr = soc.addPeripheral(
       HarborDdr3(
-        config: ax7203,
+        board: HarborDdr3Board.kc705(),
         baseAddress: _ddrBase,
         clockHz: 83333333,
         busAddressWidth: 32,
@@ -211,23 +199,22 @@ class _Sim {
         exclusive: shape.exclusive,
         fastSim: true,
         sameClock: true,
-        target: const HarborFpgaTarget.artix7(
-          device: 'xc7a200t',
-          package: 'fbg484',
+        target: const HarborFpgaTarget.kintex7(
+          device: 'xc7k325t',
+          package: 'ffg900',
         ),
-        ckPeriodPs: ax7203CkPs,
+        useSpd: false,
       ),
+      clockDomainName: 'bus',
     );
     for (final p in [
-      'ddr_ck_fast',
-      'ddr_ck90_fast',
-      'ddr_ck_dqs_fast',
-      'ddr_idelay_ref',
+      'init_done',
+      'cal_done',
+      'cal_failed',
+      'bus_error',
+      'sched_err',
     ]) {
-      ddr.input(p).srcConnection! <= Const(0);
-    }
-    for (final p in ['phy_cmd', 'phy_data', 'phy_dm', 'phy_iserdes_data']) {
-      soc.pullUpPort(ddr.port(p), newPortName: p);
+      soc.pullUpPort(ddr.port(p), newPortName: 'ddr_$p');
     }
     final uart = soc.addPeripheral(_uart());
     uart.input('rx').srcConnection! <= Const(1);
@@ -250,10 +237,7 @@ void main() {
 
     setUpAll(() async {
       dir = Directory.systemTemp.createTempSync('harbor_kc705_bus_domain_');
-      final target = board.fpgaTarget(
-        useHimbaechel: true,
-        extraPins: _ddrExtra,
-      );
+      final target = board.fpgaTarget(useHimbaechel: true);
       soc = _kc705Soc(target);
       await soc.generateAll(dir);
       xdcText = File('${dir.path}/Kc705BusDomain.xdc').readAsStringSync();
@@ -280,18 +264,21 @@ void main() {
     }
 
     test('the DDR3 controller has no crossing', () {
-      final ddrDef = soc.peripherals
-          .firstWhere((p) => p is HarborDdr3)
-          .definitionName;
-      final body = moduleBody(ddrDef);
-      for (final name in [
-        'HarborMemoryWaistCdc',
-        'status_sync',
-        'cal_state_cdc',
-      ]) {
-        expect(body, isNot(contains(name)), reason: name);
-      }
+      final ddr = soc.peripherals.whereType<HarborDdr3>().single;
+      expect(ddr.sameClock, isTrue);
+      expect(ddr.tryInput('ddr_clk'), isNull);
+      final body = moduleBody(ddr.definitionName);
+      expect(body, isNot(contains('Cdc')));
       expect(body, isNot(contains('ddr_clk')));
+    });
+
+    test('the fabric domain has source ddr3Controller', () {
+      expect(soc.fabricDomain!.config.source, HarborClockSource.ddr3Controller);
+      expect(
+        identical(soc.fabricDomain!.clk, soc.xilinxDdr3Clocks!.controllerClk),
+        isTrue,
+      );
+      expect(soc.xilinxDdr3Clocks!.ddrCkMhz, closeTo(333.33, 0.01));
     });
 
     test('the CPU master has its crossing', () {
@@ -390,30 +377,20 @@ void main() {
       soc.input('cpu_${e.key}').srcConnection! <= e.value;
       e.value.inject(0);
     }
-    soc.input('phy_iserdes_data').srcConnection!.put(0);
     soc.buildFabric();
     await soc.build();
-    final model = Ddr3PhyWordModel(
-      ax7203Params,
-      clk: busClk,
-      cmd: soc.output('phy_cmd'),
-      data: soc.output('phy_data'),
-      dm: soc.output('phy_dm'),
-      iserdes: soc.input('phy_iserdes_data').srcConnection!,
-    );
+    expect(sim.ddr.tryInput('ddr_clk'), isNull);
     Simulator.setMaxSimTime(1 << 50);
     unawaited(Simulator.run());
     for (var i = 0; i < 8; i++) {
       await coreClk.nextPosedge;
     }
     reset.inject(0);
-    final ctrl = sim.ddr.controller!;
+    bool ddrHigh(String n) => soc.output('ddr_$n').value == LogicValue.one;
     for (var i = 0; ; i++) {
       await busClk.nextPosedge;
-      final v = ctrl.debug1.value.getRange(0, 7);
-      // DONE_CALIBRATE and reset_done.
-      if (v.isValid && v.toInt() == 23 + 64) break;
-      if (i > 200000) throw StateError('the controller never opened its bus');
+      if (ddrHigh('init_done') && ddrHigh('cal_done')) break;
+      if (i > 200000) throw StateError('the DDR3 never finished its init');
     }
 
     bool high(String n) {
@@ -471,7 +448,11 @@ void main() {
     // The line status register reads transmitter empty after reset.
     final lsr = await read(_uartBase + 5 * 4);
     expect(lsr & 0x60, 0x60);
+    final errs = [
+      for (final n in ['cal_failed', 'bus_error', 'sched_err'])
+        if (ddrHigh(n)) n,
+    ];
     await Simulator.endSimulation();
-    expect(model.errors, isEmpty);
+    expect(errs, isEmpty);
   });
 }
