@@ -167,6 +167,9 @@ class AdmaBench {
   final int burstBeats;
   final int writeBatch;
   final bool sampleFall;
+
+  /// DAT lines on the controller and the card model, 4 or 8.
+  final int busWidth;
   final int errBase;
   late final HarborSdioController sdio;
   late final BridgeModule top;
@@ -176,7 +179,7 @@ class AdmaBench {
   late final AdmaProbe probe;
   final List<String> errors = [];
   final Logic cmdIn = Logic(name: 'tb_cmd_in');
-  final Logic datIn = Logic(name: 'tb_dat_in', width: 4);
+  late final Logic datIn = Logic(name: 'tb_dat_in', width: busWidth);
 
   AdmaBench(
     this.kind,
@@ -187,6 +190,7 @@ class AdmaBench {
     this.burstBeats = 8,
     this.writeBatch = 4,
     this.sampleFall = false,
+    this.busWidth = 4,
     this.errBase = admaErrBase,
     this.onFabric = false,
   });
@@ -213,6 +217,9 @@ class AdmaBench {
         maxSpeed: sampleFall
             ? HarborSdioSpeed.defaultSpeed
             : HarborSdioSpeed.highSpeed,
+        maxBusWidth: busWidth == 8
+            ? HarborSdioBusWidth.eight
+            : HarborSdioBusWidth.four,
         sampleReadOnFall: sampleFall,
       ),
       dmaBurstBeats: burstBeats,
@@ -308,7 +315,7 @@ class AdmaBench {
       await top.build();
       bus.idle();
       cmdIn.inject(1);
-      datIn.inject(0xF);
+      datIn.inject((1 << busWidth) - 1);
       Simulator.setMaxSimTime(4000000);
       unawaited(Simulator.run());
       for (var i = 0; i < 12; i++) {
@@ -324,7 +331,7 @@ class AdmaBench {
     }
     bus.idle();
     cmdIn.inject(1);
-    datIn.inject(0xF);
+    datIn.inject((1 << busWidth) - 1);
     probe = AdmaProbe(sdio.dmaPort.waist, sim.clk, irq);
     await wr(admaClkDiv, 0);
     await wr(admaCtrl, 0x01 | (1 << 4)); // enable, 4-bit bus

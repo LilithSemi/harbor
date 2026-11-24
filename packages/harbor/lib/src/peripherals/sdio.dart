@@ -899,9 +899,11 @@ class HarborSdioController extends BridgeModule
     // access is two or more clocks after the one before it, because ACK
     // blocks the next access for one clock. So the product of a BLK_SIZE or
     // BLK_COUNT write is ready for the CMD write after it.
+    final blkBytesNow =
+        blkCount.zeroExtend(descBytesW) * blkSize.zeroExtend(descBytesW);
     final blkBytes = flop(
       clk,
-      blkCount.zeroExtend(descBytesW) * blkSize.zeroExtend(descBytesW),
+      blkBytesNow,
       reset: reset,
       resetValue: Const(512, width: descBytesW),
     ).named('blk_bytes');
@@ -1085,7 +1087,8 @@ class HarborSdioController extends BridgeModule
     // (the start-bit hunt, the data shift, the CRC shift, and the RX FIFO push
     // strobe) MUST share this so the byte counter and the FIFO push stay in
     // lockstep. Rising is the default, falling shifts the sample half a period
-    // later for round-trip margin.
+    // later for round-trip margin. A CTRL[8] change during a read data phase
+    // is undefined, as is a width change during a transfer.
     // The strobes are two cycles late: the output register puts the SD clock
     // edge on the pin one cycle late, and the input register samples the pad
     // at that pin edge. The logic thus sees each pad value at the pin edge it
@@ -1126,9 +1129,10 @@ class HarborSdioController extends BridgeModule
     final byteDoneNow = bitsInByte
         .eq(laneCount.zeroExtend(4))
         .named('dat_byte_done_now');
-    // The inputs change only on a read edge, an SD clock fall or a refill.
-    // The next edge that reads the registers comes two or more clocks after
-    // each of these, so the registers are current on that edge.
+    // The inputs change only on a read edge, an SD clock fall, a refill, a
+    // CTRL width change, a CMD handoff or a DAT reset. The next edge that
+    // reads the registers comes two or more clocks after each of these, so
+    // the registers are current on that edge.
     final byteDone = flop(
       clk,
       byteDoneNow,
@@ -1196,6 +1200,31 @@ class HarborSdioController extends BridgeModule
 
     // Register index: the byte offset >> 3 in the 0x1000 window.
     final regIndex = bus.windowAddr(0x1000).getRange(3).named('reg_index');
+
+    // Simulation check: stop when a CMD write is accepted while the product
+    // register differs from BLK_COUNT * BLK_SIZE.
+    final cmdAccept =
+        (busAccess &
+                bus.we &
+                regIndex.eq(Const(0x03, width: 9)) &
+                bus.selAny(0x18, 2) &
+                ~busy &
+                ~dmaInFlight)
+            .named('cmd_accept');
+    final blkBytesBad = cmdAccept & blkBytes.neq(blkBytesNow);
+    clk.glitch.listen((args) {
+      if (LogicValue.isPosedge(
+            args.previousValue,
+            args.newValue,
+            ignoreInvalid: true,
+          ) &&
+          blkBytesBad.value == LogicValue.one) {
+        Simulator.throwException(
+          Exception('sdio blk_bytes stale at a CMD write'),
+          StackTrace.current,
+        );
+      }
+    });
 
     // Pop strobes. The ADMA retires its word or words on the WDATA handshake.
     // The CPU retires one by reading DATA during a card read. A walker that
