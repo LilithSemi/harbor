@@ -239,23 +239,27 @@ class Ddr3TopRun {
     Logic? ddrClock,
   }) async {
     final fabricClk = fabricClock ?? SimpleClockGenerator(fabricPeriod).clk;
-    final ddrClk = ddrClock ?? SimpleClockGenerator(ddrPeriod).clk;
+    // A sameClock build has no `ddr_clk`: the controller runs on `clk`.
+    final split = top.tryInput('ddr_clk') != null;
+    final ddrClk = split
+        ? ddrClock ?? SimpleClockGenerator(ddrPeriod).clk
+        : fabricClk;
     for (final input in top.inputs.values) {
       if (input.name != 'clk' && input.name != 'ddr_clk') {
         input.srcConnection!.put(drive[input.name] ?? 0);
       }
     }
     top.input('clk').srcConnection! <= fabricClk;
-    top.input('ddr_clk').srcConnection! <= ddrClk;
+    if (split) top.input('ddr_clk').srcConnection! <= ddrClk;
     await top.build();
     top.input('reset').srcConnection!.put(1);
-    top.input('ddr_reset').srcConnection!.put(1);
+    if (split) top.input('ddr_reset').srcConnection!.put(1);
     Simulator.setMaxSimTime(maxTime);
     unawaited(Simulator.run());
     for (var i = 0; i < 8; i++) {
       await ddrClk.nextPosedge;
     }
-    top.input('ddr_reset').srcConnection!.inject(0);
+    if (split) top.input('ddr_reset').srcConnection!.inject(0);
     await fabricClk.nextNegedge;
     top.input('reset').srcConnection!.inject(0);
     for (var i = 0; i < 4; i++) {

@@ -36,11 +36,17 @@ export 'harbor_ddr3_board.dart';
 ///
 /// The controller runs on `ddr_clk`, CK / 4, with `ddr_reset`. The native
 /// ports run on `clk` and `reset`, the fabric clock. A port layer crossing
-/// joins the two, so a SoC may drive both from one clock. Writes are not
-/// posted: a write response comes when every burst of the write is in a bank
-/// queue. Each port answers in acceptance order per direction. The ports are
-/// `bus`, and `bus_r1` and up with [readChannels] over 1. Those are read
-/// only AXI4 ports, and a write to one ends with an error response.
+/// joins the two, so a SoC may drive both from one clock. With [sameClock]
+/// on a hardware target the module has no `ddr_clk` and no `ddr_reset`: the
+/// controller, the PHY control logic and the training window run on `clk`
+/// and `reset`, and no crossing is built. Then `clk` must be the controller
+/// clock of the DDR3 clock tree, and `reset` must be synchronous to it.
+///
+/// Writes are not posted: a write response comes when every burst of the
+/// write is in a bank queue. Each port answers in acceptance order per
+/// direction. The ports are `bus`, and `bus_r1` and up with [readChannels]
+/// over 1. Those are read only AXI4 ports, and a write to one ends with an
+/// error response.
 ///
 /// The PHY comes from [board]. A 7-series board has the inputs
 /// `ddr_ck_fast`, `ddr_ck90_fast` and `ddr_idelay_ref`, from
@@ -134,6 +140,10 @@ class HarborDdr3 extends BridgeModule
   /// the port layer.
   final int? cdcDepth;
 
+  /// The controller runs on `clk`, with no crossing. A [HarborSimTarget]
+  /// build ignores it.
+  final bool sameClock;
+
   /// The device model in place of the PHY and pads.
   final bool fastSim;
 
@@ -201,6 +211,7 @@ class HarborDdr3 extends BridgeModule
     this.wishboneBurstBeats = 8,
     this.readChannels = 1,
     this.cdcDepth,
+    this.sameClock = false,
     bool fastSim = false,
     this.phyStandIn = false,
     this.useSpd = true,
@@ -251,6 +262,7 @@ class HarborDdr3 extends BridgeModule
            wishboneBurstBeats: wishboneBurstBeats,
            readChannels: readChannels,
            cdcDepth: cdcDepth,
+           sameClock: sameClock,
            fastSim: fastSim,
            hostSim: target is HarborSimTarget,
            simExternalMem: simExternalMem,
@@ -265,9 +277,13 @@ class HarborDdr3 extends BridgeModule
     _validate();
     final clk = addInput('clk', Logic());
     final reset = addInput('reset', Logic());
-    final ddrClk = addInput('ddr_clk', Logic());
-    final ddrReset = addInput('ddr_reset', Logic());
-    _build(clk, reset, ddrClk, ddrReset);
+    if (_oneClock) {
+      _build(clk, reset, clk, reset);
+    } else {
+      final ddrClk = addInput('ddr_clk', Logic());
+      final ddrReset = addInput('ddr_reset', Logic());
+      _build(clk, reset, ddrClk, ddrReset);
+    }
   }
 
   static HarborDdrConfig _config(HarborDdrConfig? c, HarborDdr3Board? b) {
@@ -343,6 +359,7 @@ class HarborDdr3 extends BridgeModule
     required int wishboneBurstBeats,
     required int readChannels,
     required int? cdcDepth,
+    required bool sameClock,
     required bool fastSim,
     required bool hostSim,
     required bool simExternalMem,
@@ -385,6 +402,7 @@ class HarborDdr3 extends BridgeModule
         if (!fastSim) board.tag,
         if (fastSim) 't${board.tCkPs}',
         if (cdcDepth != null) 'q$cdcDepth',
+        if (sameClock && !hostSim) 'sc',
         if (phyStandIn) 'stand',
         if (fastInit && !fastSim) 'fi',
         if (xilinxFault != Ddr3PhyXilinxFault.none) 'xf${xilinxFault.index}',
@@ -436,6 +454,7 @@ class HarborDdr3 extends BridgeModule
         'the board PHY is built for a CK period of ${board.tCkPs} ps',
       );
     }
+    if (_oneClock) _validateSameClock();
     if (simExternalMem && !_hostSim) {
       throw ArgumentError('simExternalMem needs a HarborSimTarget');
     }
@@ -452,6 +471,28 @@ class HarborDdr3 extends BridgeModule
           'the board PHY is for ${board.ecp5 != null ? 'ECP5' : '7-series'}',
         );
       }
+    }
+  }
+
+  /// The refused [sameClock] builds. The PHY and the training engine are
+  /// built for a controller clock of CK / 4, so `clk` must run at that rate.
+  /// [cdcDepth] sets a crossing, and this build has none.
+  void _validateSameClock() {
+    final ckDiv4 = 1e12 / (4 * ckPeriodPs);
+    if ((clockHz - ckDiv4).abs() > ckDiv4 / 100) {
+      throw ArgumentError.value(
+        clockHz,
+        'clockHz',
+        'with sameClock the controller runs on clk, which must be CK / 4, '
+            '${(ckDiv4 / 1e6).toStringAsFixed(3)} MHz',
+      );
+    }
+    if (cdcDepth != null) {
+      throw ArgumentError.value(
+        cdcDepth,
+        'cdcDepth',
+        'sameClock builds no crossing',
+      );
     }
   }
 
@@ -472,8 +513,7 @@ class HarborDdr3 extends BridgeModule
   /// Address of the training register window.
   int get trainBase => baseAddress + usableSize;
 
-  /// The device side always runs on `ddr_clk` behind a clock crossing.
-  bool get sameClock => false;
+  bool get _oneClock => sameClock && !_hostSim;
 
   /// Byte lanes of the DRAM data bus.
   int get lanes => config.dataWidth ~/ 8;
@@ -494,7 +534,7 @@ class HarborDdr3 extends BridgeModule
       _buildHostSim(clk, reset);
       return;
     }
-    final fabric = HarborFabricClock(clk: clk, reset: reset);
+    final fabric = _oneClock ? null : HarborFabricClock(clk: clk, reset: reset);
     bus = HarborMemorySlavePort.create(
       module: this,
       name: 'bus',
@@ -684,7 +724,7 @@ class HarborDdr3 extends BridgeModule
   HarborRegisterWaist? _trainWindow(
     Logic ddrClk,
     Logic ddrReset,
-    HarborFabricClock fabric,
+    HarborFabricClock? fabric,
   ) {
     if (!_hasWindow) return null;
     // The port has the widths of the bus so a fabric can join it. The
