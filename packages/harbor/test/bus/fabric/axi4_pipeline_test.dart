@@ -599,6 +599,56 @@ void main() {
           );
         });
 
+        // s0 has 4 slave IDs for 8 requests and keeps one for each of the
+        // real-time masters ra and rb. ra breaks the one-ID rule with 3 IDs
+        // in flight. Every response must still reach the master and ID that
+        // sent the request, and rb and m0 must still finish.
+        test('a real-time master with several IDs keeps the responses right '
+            'at two kept slave IDs', () async {
+          final b = await Bench.start(
+            t,
+            pipeline: p,
+            stall: 0,
+            masters: const [
+              MasterCfg('ra', 2, 8, realtime: true),
+              MasterCfg('rb', 2, 4, realtime: true),
+              MasterCfg('m0', 2, 8),
+            ],
+            slaves: const [SlaveCfg('s0', 2, 8, 0x00000, 0x10000)],
+          );
+          for (var i = 0; i < 120; i++) {
+            b.managers['ra']!.read(_rdLen(i % 3, (i % 32) * 0x40, 3));
+          }
+          for (var i = 0; i < 24; i++) {
+            b.managers['m0']!.read(_rdLen(i % 4, 0x4000 + i * 0x40, 3));
+          }
+          for (var i = 0; i < 12; i++) {
+            b.managers['rb']!.read(_rdLen(i % 2, 0x8000 + i * 0x40, 3));
+          }
+          await b.drain(limit: 20000);
+          await b.sim.stop();
+          must(b.errors, isEmpty);
+          final mem = b.memories['s0']!.mem;
+          for (final n in ['ra', 'rb', 'm0']) {
+            final m = b.managers[n]!;
+            must(
+              checkReads(
+                n,
+                m.arOrder,
+                m.rBeats,
+                (x) => (
+                  0,
+                  [
+                    for (final a in beatAddrs(x.addr, x.len, x.size, x.burst))
+                      mem.read(a),
+                  ],
+                ),
+              ),
+              isEmpty,
+            );
+          }
+        });
+
         test('a freed slot of outstanding 2 is used again', () async {
           final b = await Bench.start(
             t,

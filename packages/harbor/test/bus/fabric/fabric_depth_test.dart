@@ -81,9 +81,23 @@ final _kc705Slaves = [
     ),
 ];
 
+// Two real-time masters reach s0, which has 4 slave IDs for 8 requests,
+// so it keeps 2 slave IDs.
+const _rt2Masters = [
+  MasterCfg('m0', 4, 8),
+  MasterCfg('m1', 4, 8),
+  MasterCfg('m2', 4, 4, realtime: true),
+  MasterCfg('m3', 4, 4, realtime: true),
+];
+const _rt2Slaves = [
+  SlaveCfg('s0', 2, 8, 0x00000, 0x10000),
+  SlaveCfg('s1', 6, 4, 0x10000, 0x10000),
+];
+
 final _configs = {
   'kc705': (_kc705Masters, _kc705Slaves),
   '2x3': (masters3.sublist(0, 2), slaves3),
+  'rt2': (_rt2Masters, _rt2Slaves),
 };
 
 // The compact worst depth per config and topology. A change in the fabric
@@ -93,6 +107,8 @@ const _compact = {
   ('kc705', HarborFabricTopology.crossbar): 21,
   ('2x3', HarborFabricTopology.shared): 16,
   ('2x3', HarborFabricTopology.crossbar): 15,
+  ('rt2', HarborFabricTopology.shared): 21,
+  ('rt2', HarborFabricTopology.crossbar): 20,
 };
 
 // The worst depth of the whole fabric at the balanced level. It is on the
@@ -102,6 +118,8 @@ const _balanced = {
   ('kc705', HarborFabricTopology.crossbar): 15,
   ('2x3', HarborFabricTopology.shared): 16,
   ('2x3', HarborFabricTopology.crossbar): 15,
+  ('rt2', HarborFabricTopology.shared): 12,
+  ('rt2', HarborFabricTopology.crossbar): 11,
 };
 
 // The worst depth of the crossing and memory master in front of m5.
@@ -127,7 +145,8 @@ final _requestCell = RegExp(
   r'_(aw|ar)_(head_.*|issued_.*|pop_q|fire_q|non_final_q|split_.*|order_.*|'
   r'rr|grant_reg|elig|slot_elig|slot_elig_shared|slot_wait_q|want_q|'
   r'rt_want_q|grant_used|remap_used|grant_pop_q|'
-  r'remap_.*|grant_(wr|rd|count|ram))$|_prefer_read$|_inflight$',
+  r'remap_.*|grant_(wr|rd|count|ram))$|_prefer_read$|_inflight$|'
+  r'_(aw|ar)_m\d+_slot_(held|took1|took2)$',
 );
 
 // The cells of the slave side, the responses and W, by target (s<i>,

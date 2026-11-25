@@ -93,10 +93,12 @@ class HarborFabricMaster {
   /// capped (see [HarborFabric.build]).
   ///
   /// On AXI4, a slave with fewer slave IDs than requests in flight keeps one
-  /// slave ID for each real-time master that reaches it. [HarborFabric.realtimeWaitBound]
-  /// holds only when each real-time master has one ID in flight at such a
-  /// slave. A real-time master that has more IDs in flight there can wait
-  /// for its own earlier requests.
+  /// slave ID for each real-time master that reaches it.
+  /// [HarborFabric.realtimeWaitBound] holds for a real-time master that has
+  /// one ID in flight at such a slave. A real-time master that has more IDs
+  /// in flight there takes a second slave ID only from the slave IDs the
+  /// other masters share, so it can wait for its own earlier requests, and
+  /// the other real-time masters keep their bound.
   final bool realtime;
 
   /// True when this master never stalls its write data inside a burst: it
