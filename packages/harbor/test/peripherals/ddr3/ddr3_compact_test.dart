@@ -144,6 +144,8 @@ void main() {
     final c1 = r.bench.cycle;
     await r.drive(reads);
     final c2 = r.bench.cycle;
+    final wrRate = bytes / (c1 - c0);
+    final rdRate = bytes / (c2 - c1);
     await r.finish();
     final ops = r.opCounts();
     final cas = (ops[Ddr3Op.rd] ?? 0) + (ops[Ddr3Op.wr] ?? 0);
@@ -152,12 +154,16 @@ void main() {
     print(
       'cmp_stream: ops $ops row hit '
       '${(100 * (1 - acts / cas)).toStringAsFixed(1)}% '
-      'write ${(bytes / (c1 - c0)).toStringAsFixed(2)} B/cycle '
-      'read ${(bytes / (c2 - c1)).toStringAsFixed(2)} B/cycle',
+      'write ${wrRate.toStringAsFixed(2)} B/cycle '
+      'read ${rdRate.toStringAsFixed(2)} B/cycle',
     );
     expect(r.errors, isEmpty);
     // The stream fills one row of each bank. Only a refresh closes them.
     expect(acts, lessThanOrEqualTo(r.t.config.banks * (preas + 1)));
+    // A floor a little under the rates of the first build: 2.05 B/cycle
+    // write and 1.50 B/cycle read.
+    expect(wrRate, greaterThan(1.9));
+    expect(rdRate, greaterThan(1.4));
     // One WR per burst, and one RD per burst.
     expect(ops[Ddr3Op.wr], bytes ~/ r.t.config.dataWidth);
     expect(ops[Ddr3Op.rd], bytes ~/ r.t.config.dataWidth);
@@ -198,6 +204,9 @@ void main() {
       stall: 0,
     );
     // Waist 1 keeps reads in flight all the time, all hits on one burst.
+    await r.drive([
+      (0, _wr(0x40, [0x5a5a0001])),
+    ]);
     var sent = 0;
     var worst = 0;
     for (var i = 0; i < 20; i++) {
@@ -225,6 +234,12 @@ void main() {
     await r.finish();
     print('cmp_fair: worst WRESP wait $worst cycles, $sent reads on waist 1');
     expect(r.errors, isEmpty);
+    final w1 = r.req[1].readResp.where((x) => x.isNotEmpty).toList();
+    expect(w1, hasLength(sent));
+    for (final b in w1) {
+      expect(b.single.$2, 0x5a5a0001);
+      expect(b.single.$3, 0);
+    }
     expect(
       [for (final b in r.req[0].readResp.single) b.$2],
       [for (var i = 0; i < 20; i++) i + 1],

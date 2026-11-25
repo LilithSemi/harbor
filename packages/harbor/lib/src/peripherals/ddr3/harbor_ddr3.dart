@@ -56,6 +56,10 @@ export 'harbor_ddr3_board.dart';
 /// [readChannels] over 1. Those are read only AXI4 ports, and a write to one
 /// ends with an error response.
 ///
+/// The Arty S7 board defaults to the compact in-order scheduler
+/// ([HarborDdr3Scheduler.compact]): one burst at the DRAM at a time, with
+/// less bandwidth. `scheduler: HarborDdr3Scheduler.full` gives the full path.
+///
 /// The PHY comes from [board]. A 7-series board has the inputs
 /// `ddr_ck_fast`, `ddr_ck90_fast` and `ddr_idelay_ref`, from
 /// [buildXilinxDdr3ClockTree]. An ECP5 board has `ddr_ck_fast` and
