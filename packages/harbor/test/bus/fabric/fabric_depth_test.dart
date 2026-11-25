@@ -125,8 +125,8 @@ const _requestBudget = 6;
 final _requestCell = RegExp(
   r'^m\d+_(aw|ar)_(wr|rd|has|full|ram)$|'
   r'_(aw|ar)_(head_.*|issued_.*|pop_q|fire_q|non_final_q|split_.*|order_.*|'
-  r'rr|grant_reg|elig|slot_elig|want_q|rt_want_q|grant_used|remap_used|'
-  r'grant_pop_q|'
+  r'rr|grant_reg|elig|slot_elig|slot_elig_shared|want_q|rt_want_q|'
+  r'grant_used|remap_used|grant_pop_q|'
   r'remap_.*|grant_(wr|rd|count|ram))$|_prefer_read$|_inflight$',
 );
 

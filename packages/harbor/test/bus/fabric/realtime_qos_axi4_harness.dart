@@ -260,6 +260,9 @@ Future<void> rtTiming(
     ),
     pipeline: harnessPipeline,
     liteSlave: lite,
+    fewIdSlave: slaves.any(
+      (s) => !s.lite && min(1 << s.idWidth, s.outstanding) < s.outstanding,
+    ),
   );
   final worst = waits.values.map((w) => w.waits.reduce(max)).reduce(max);
   // ignore: avoid_print

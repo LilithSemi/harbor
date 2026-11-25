@@ -86,6 +86,17 @@ class _Remap {
 
   Logic ok(Logic f) => anyOf(_match(f)) | anyOf([for (final v in _valid) ~v]);
 
+  /// High when [f] holds a slot or two slots are free, so a request that
+  /// takes a slot leaves one free.
+  Logic okLeavingOne(Logic f) {
+    final free = [for (final v in _valid) ~v];
+    return anyOf(_match(f)) |
+        anyOf([
+          for (var i = 1; i < free.length; i++)
+            free[i] & anyOf(free.sublist(0, i)),
+        ]);
+  }
+
   /// High when [f] holds a slot.
   Logic has(Logic f) => anyOf(_match(f));
 
@@ -571,6 +582,25 @@ class HarborAxi4Fabric extends HarborFabricModule {
     // as bursts of at most the cap (see [HarborFabric.build]).
     final rt = [for (final m in masters) m.realtime];
     final hasRt = rt.contains(true);
+    // A target that a real-time master reaches, with fewer slave IDs than
+    // requests in flight, keeps one slave ID for the real-time masters. The
+    // other masters use the rest.
+    final reserve = [
+      for (var t = 0; t < nt; t++)
+        tRemap[t] &&
+            t < nst &&
+            remap[t]![0].fid.length < tN[t] &&
+            masters.any((m) => m.realtime && m.reaches(slaves[tSlave[t]].name)),
+    ];
+    for (var t = 0; t < nt; t++) {
+      if (reserve[t] && remap[t]![0].fid.length < 2) {
+        throw ArgumentError(
+          '${tName[t]}: a real-time master reaches it and its ID remap has 1 '
+          'slave ID for ${tN[t]} requests, so no slave ID is left for the '
+          'other masters. Give it 1 or more ID bits, or outstanding 1.',
+        );
+      }
+    }
     final cap = realtimeBurstCap;
     const lenW = Axi4Interface.lenWidth;
     final splitOn = hasRt && cap < (1 << lenW);
@@ -794,7 +824,11 @@ class HarborAxi4Fabric extends HarborFabricModule {
                   ok &
                   tgt[t] &
                   inReady[t][dir] &
-                  (tRemap[t] ? remap[t]![dir].ok(full) : Const(1)),
+                  (!tRemap[t]
+                      ? Const(1)
+                      : reserve[t] && !rt[m]
+                      ? remap[t]![dir].okLeavingOne(full)
+                      : remap[t]![dir].ok(full)),
           ]);
         }
       }
@@ -1273,9 +1307,12 @@ class HarborAxi4Fabric extends HarborFabricModule {
         for (var m = 0; m < nm; m++)
           if (!rtOnly || rt[m]) hValid[m][dir] & hOk[m][dir] & hTgt[m][dir][t],
       ]);
-      Logic wantSlot(int t, int dir) => anyOf([
+      // [rtOnly] true takes the real-time heads, false the others, null
+      // all.
+      Logic wantSlot(int t, int dir, [bool? rtOnly]) => anyOf([
         for (var m = 0; m < nm; m++)
-          hValid[m][dir] & hOk[m][dir] & hTgt[m][dir][t] & ~hFound[m][dir],
+          if (rtOnly == null || rt[m] == rtOnly)
+            hValid[m][dir] & hOk[m][dir] & hTgt[m][dir][t] & ~hFound[m][dir],
       ]);
       // The remap slot credit of a target with few slave IDs.
       final slotElig = [
@@ -1289,10 +1326,27 @@ class HarborAxi4Fabric extends HarborFabricModule {
                   : Const(1),
           ],
       ];
+      // The same credit with one slot kept for the real-time masters.
+      final sharedElig = [
+        for (var t = 0; t < nt; t++)
+          [
+            for (var dir = 0; dir < 2; dir++)
+              reserve[t]
+                  ? Logic(
+                      name:
+                          '${tName[t]}_${dir == 0 ? 'aw' : 'ar'}_slot_elig_shared',
+                    )
+                  : null,
+          ],
+      ];
       // A head may take target [t] when the target is eligible and, on a
       // target with few slave IDs, its ID holds a slot or a slot is free.
       Logic open(int m, int dir, int t) => few[t][dir]
-          ? elig[t][dir] & (hFound[m][dir] | slotElig[t][dir])
+          ? elig[t][dir] &
+                (hFound[m][dir] |
+                    (rt[m]
+                        ? slotElig[t][dir]
+                        : sharedElig[t][dir] ?? slotElig[t][dir]))
           : elig[t][dir];
       final charged = [
         for (var t = 0; t < nt; t++) [Logic(), Logic()],
@@ -1529,10 +1583,21 @@ class HarborAxi4Fabric extends HarborFabricModule {
                       free.$1.zeroExtend(rw) -
                       free.$3.zeroExtend(rw),
             ]);
-            final mayTake = (elig[t][dir] & slotElig[t][dir] & wantSlot(t, dir))
-                .named('${tn}_${d}_may_take_slot');
+            // A grant that may take a slot now. A head that is not
+            // real-time needs the shared credit at a target with a kept slot.
+            final shared = sharedElig[t][dir];
+            final mayTake =
+                (elig[t][dir] &
+                        (shared == null
+                            ? slotElig[t][dir] & wantSlot(t, dir)
+                            : (slotElig[t][dir] & wantSlot(t, dir, true)) |
+                                  (shared & wantSlot(t, dir, false))))
+                    .named('${tn}_${d}_may_take_slot');
             Sequential(c, reset: r, [
               slotElig[t][dir] < _fits(ru, [charged[t][dir], mayTake], k, 1),
+              if (sharedElig[t][dir] != null)
+                sharedElig[t][dir]! <
+                    _fits(ru, [charged[t][dir], mayTake], k - 1, 1),
             ]);
             harborSimWatch(
               c,

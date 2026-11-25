@@ -394,7 +394,15 @@ abstract final class HarborFabric {
   ///   register, and one cycle for the last slot, which a real-time request
   ///   takes from registered wants. With [liteSlave] at those levels, `g`
   ///   and `e` grow by 3 more: the 2 cycles of checks of each AXI4-Lite
-  ///   request and the cycle of its response FIFO.
+  ///   request and the cycle of its response FIFO. With [fewIdSlave] (the
+  ///   slave has fewer slave IDs than requests in flight, so the fabric keeps
+  ///   one slave ID for the real-time masters), each real-time request adds
+  ///   `f` cycles: the kept ID can be held by the request of another
+  ///   real-time master ahead or by the last request of the same master,
+  ///   and at the `balanced` and `fast` levels it comes back 3 cycles after
+  ///   the request ends plus one cycle for its credit flag. `f` is 0 at
+  ///   `compact` and 4 at the other levels. The kept ID needs each
+  ///   real-time master to have one ID in flight at that slave.
   /// - TileLink: `(shared * outstanding + r) * (max(maxMessage, rt) * bc +
   ///   ac) + ac + 8`. A message cannot be cut, so the cap does not apply.
   ///
@@ -421,6 +429,7 @@ abstract final class HarborFabric {
     bool allowUnproven = false,
     HarborFabricPipeline pipeline = HarborFabricPipeline.balanced,
     bool liteSlave = false,
+    bool fewIdSlave = false,
   }) {
     if (cap < 1) {
       throw ArgumentError.value(cap, 'cap', 'must be >= 1');
@@ -471,12 +480,14 @@ abstract final class HarborFabric {
         final int piece = max<int>(max<int>(cap, 16), rt);
         final compact = pipeline == HarborFabricPipeline.compact;
         final lite = liteSlave && !compact ? 3 : 0;
+        final keptId = fewIdSlave && !compact ? 4 : 0;
         return sharedSlaves *
                 (slaveOutstanding + r - 1) *
                 (piece * beatCycles + ac + (compact ? 4 : 6) + lite) +
             ac +
             (compact ? 8 : 11) +
-            lite;
+            lite +
+            r * keptId;
       case HarborFabricKind.tilelink:
         final int message =
             maxMessageBeats ?? _tileLinkMaxMessageBeats(masters);
@@ -574,6 +585,7 @@ abstract final class HarborFabric {
     bool allowUnproven = false,
     HarborFabricPipeline pipeline = HarborFabricPipeline.balanced,
     bool liteSlave = false,
+    bool fewIdSlave = false,
   }) =>
       realtimeWaitBound(
         kind: kind,
@@ -607,6 +619,7 @@ abstract final class HarborFabric {
         allowUnproven: allowUnproven,
         pipeline: pipeline,
         liteSlave: liteSlave,
+        fewIdSlave: fewIdSlave,
       ) -
       (accessCycles + pathCycles);
 

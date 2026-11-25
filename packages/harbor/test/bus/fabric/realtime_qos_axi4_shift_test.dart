@@ -23,18 +23,14 @@ void main() {
       );
     }
     for (final t in HarborFabricTopology.values) {
-      test(
-        'axi4 ${t.name}, a slave with fewer IDs than requests',
-        () async {
-          await rtTiming(t, rtMasters, rtFewIdSlaves, rtCap);
-        },
-        // A real-time read with a new ID waits until a slave ID frees, and
-        // the other masters hold both slave IDs through their long bursts.
-        // The bound has no term for that: 416 against 213 at compact.
-        skip:
-            'the bound has no ID remap term; Ross decides the fix: a remap '
-            'term in the bound or a reserved real-time slave ID',
-      );
+      // The slave keeps one slave ID for the real-time masters.
+      test('axi4 ${t.name}, a slave with fewer IDs than requests', () async {
+        await rtTiming(t, rtMasters, rtFewIdSlaves, rtCap);
+      });
+      test('axi4 ${t.name}, two real-time masters share the kept slave '
+          'ID', () async {
+        await rtTiming(t, rtMasters2, rtFewIdSlaves, rtCap);
+      });
     }
     for (var shift = 1; shift <= 6; shift++) {
       test('axi4 shared, 2 slaves, reads moved by $shift cycles', () async {
