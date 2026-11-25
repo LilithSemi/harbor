@@ -229,6 +229,12 @@ Future<void> runGenip(HarborFabricKind kind, {bool pipeline = false}) async {
   await waitUntil(sim, () => cpuReq.done && dmaReq.done, limit: 300000);
   await sim.stop();
 
+  int? fullIdOf(String fabric) =>
+      switch (soc.fabrics.firstWhere((x) => x.name == fabric)) {
+        final HarborAxi4Fabric f => f.fullIdWidth,
+        _ => null,
+      };
+
   FabricMasters of(String fabric) {
     final f = soc.fabrics.firstWhere((x) => x.name == fabric) as dynamic;
     return (
@@ -258,6 +264,8 @@ Future<void> runGenip(HarborFabricKind kind, {bool pipeline = false}) async {
         : null,
     beatCycles: beatCycles,
     slaveIdWidth: _idWidth(convSlaves.first),
+    fullIdWidth: fullIdOf('converge_mem'),
+    channelFullIdWidth: fullIdOf('fabric_primary'),
     channelSlaveIdWidth: _idWidth(
       chanSlaves.firstWhere((s) => s.name == convSlaves.first.name),
     ),

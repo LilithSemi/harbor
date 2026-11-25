@@ -274,6 +274,42 @@ void main() {
     must(path(HarborFabricKind.tilelink), 8);
   });
 
+  // Five masters, of which two reach s0. The fabric gives its slaves 6 ID
+  // bits from all five, so s0 with 4 ID bits and 32 requests remaps IDs and
+  // keeps one for the real-time master, although the two masters that
+  // reach it need only 4 bits.
+  test('axi4: the kept ID term counts every master of the fabric', () async {
+    final masters = [
+      const MasterCfg('rt', 3, 4, realtime: true, reach: {'s0', 's1'}),
+      const MasterCfg('a', 3, 4, reach: {'s0', 's1'}),
+      for (final n in ['c', 'd', 'e']) MasterCfg(n, 3, 4, reach: const {'s1'}),
+    ];
+    const slaves = [
+      SlaveCfg('s0', 4, 32, 0x00000, 0x10000),
+      SlaveCfg('s1', 6, 4, 0x10000, 0x10000),
+    ];
+    final shell = FabricShell(
+      HarborFabricTopology.shared,
+      masters: masters,
+      slaves: slaves,
+      pipeline: HarborFabricPipeline.balanced,
+    );
+    await shell.build();
+    final fabric = shell.fabric as HarborAxi4Fabric;
+    must(fabric.fullIdWidth, 6);
+    must(fabric.signals.any((x) => x.name == 's0_ar_slot_elig_shared'), isTrue);
+    final reach = [for (final m in masters.take(2)) rtFabricMaster(m)];
+    int bound(int slaveIdWidth) => HarborFabric.realtimeWaitBound(
+      kind: HarborFabricKind.axi4,
+      masters: reach,
+      cap: rtCap,
+      slaveOutstanding: 32,
+      slaveIdWidth: slaveIdWidth,
+      fullIdWidth: fabric.fullIdWidth,
+    );
+    must(bound(4), bound(6) + 4);
+  });
+
   forEachPipeline((p) {
     test(
       'axi4: a 256 beat stream with the cap on and no real-time traffic',

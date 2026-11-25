@@ -395,6 +395,49 @@ void main() {
           }
         });
 
+        // The real-time master holds one of the 2 slave IDs of s0 while it
+        // streams on ID 0. The kept ID is the one it holds, so m0 and m1
+        // share the other one and still make progress.
+        test('masters make progress while a real-time master streams at a '
+            'kept slave ID', () async {
+          final b = await Bench.start(
+            t,
+            pipeline: p,
+            stall: 0,
+            masters: const [
+              MasterCfg('rt', 2, 2, realtime: true),
+              MasterCfg('m0', 2, 8),
+              MasterCfg('m1', 2, 8),
+            ],
+            slaves: const [SlaveCfg('s0', 1, 4, 0x00000, 0x10000)],
+          );
+          final rtm = b.managers['rt']!;
+          for (var i = 0; i < 400; i++) {
+            rtm.read(_rdLen(0, (i % 64) * 0x40, 3));
+          }
+          await b.sim.cycles(20);
+          for (final (k, n) in ['m0', 'm1'].indexed) {
+            for (var i = 0; i < 4; i++) {
+              b.managers[n]!.read(_rdLen(i, 0x4000 * (k + 1) + i * 0x40, 3));
+            }
+          }
+          await waitUntil(
+            b.sim,
+            () =>
+                b.managers['m0']!.rBeats.length == 16 &&
+                b.managers['m1']!.rBeats.length == 16,
+            limit: 600,
+          );
+          must(rtm.rBeats.length, lessThan(400 * 4));
+          await b.drain(limit: 20000);
+          await b.sim.stop();
+          must(b.errors, isEmpty);
+          for (final n in ['rt', 'm0', 'm1']) {
+            final m = b.managers[n]!;
+            must(checkReads(n, m.arOrder, m.rBeats, (_) => (0, null)), isEmpty);
+          }
+        });
+
         test('a freed slot of outstanding 2 is used again', () async {
           final b = await Bench.start(
             t,

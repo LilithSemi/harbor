@@ -414,9 +414,12 @@ abstract final class HarborFabric {
   ///   takes from registered wants. With [liteSlave] at those levels, `g`
   ///   and `e` grow by 3 more: the 2 cycles of checks of each AXI4-Lite
   ///   request and the cycle of its response FIFO. [slaveIdWidth] is the ID
-  ///   width of the slave port, and an AXI4 bound needs it. When the slave
-  ///   has fewer slave IDs than [slaveOutstanding] and fewer ID bits than
-  ///   the masters need (an ID remap with few IDs), the fabric keeps one
+  ///   width of the slave port and [fullIdWidth] the ID width the fabric
+  ///   gives its slaves ([HarborAxi4Fabric.fullIdWidth], from all masters of
+  ///   the fabric, also those that do not reach the slave). An AXI4 bound
+  ///   needs both. When the slave has fewer slave IDs than
+  ///   [slaveOutstanding] and [slaveIdWidth] is below [fullIdWidth] (an ID
+  ///   remap with few IDs), the fabric keeps one
   ///   slave ID for the real-time masters, and each real-time request adds
   ///   `f` cycles: the kept ID can be held by the request of another
   ///   real-time master ahead or by the last request of the same master,
@@ -451,6 +454,7 @@ abstract final class HarborFabric {
     HarborFabricPipeline pipeline = HarborFabricPipeline.balanced,
     bool liteSlave = false,
     int? slaveIdWidth,
+    int? fullIdWidth,
   }) {
     if (cap < 1) {
       throw ArgumentError.value(cap, 'cap', 'must be >= 1');
@@ -501,13 +505,14 @@ abstract final class HarborFabric {
         final int piece = max<int>(max<int>(cap, 16), rt);
         final compact = pipeline == HarborFabricPipeline.compact;
         final lite = liteSlave && !compact ? 3 : 0;
-        if (slaveIdWidth == null) {
+        if (slaveIdWidth == null || fullIdWidth == null) {
           throw ArgumentError(
-            'an AXI4 bound needs slaveIdWidth, the ID width of the slave port',
+            'an AXI4 bound needs slaveIdWidth, the ID width of the slave '
+            'port, and fullIdWidth, the full ID width of the fabric',
           );
         }
         final fewId =
-            slaveIdWidth < HarborAxi4Fabric.fullIdWidthOf(masters) &&
+            slaveIdWidth < fullIdWidth &&
             (1 << min(slaveIdWidth, 16)) < slaveOutstanding;
         final keptId = fewId && !compact ? 4 : 0;
         return sharedSlaves *
@@ -593,9 +598,10 @@ abstract final class HarborFabric {
   /// `fabrics: 2`). [channelSharedSlaves] and [convergeSharedSlaves] are the
   /// [sharedSlaves] of each fabric, and [slaveOutstanding] and
   /// [channelSlaveOutstanding] are the limits at the slave and at the leg
-  /// (the same by default), and [slaveIdWidth] and [channelSlaveIdWidth]
-  /// their ID widths. The other parameters are those of
-  /// [realtimeWaitBound].
+  /// (the same by default), [slaveIdWidth] and [channelSlaveIdWidth] their
+  /// ID widths, and [fullIdWidth] and [channelFullIdWidth] the full ID
+  /// widths of the converge and the channel fabric. The other parameters
+  /// are those of [realtimeWaitBound].
   static int realtimeWaitBoundThrough({
     required HarborFabricKind kind,
     required List<HarborFabricMaster> channelMasters,
@@ -617,6 +623,8 @@ abstract final class HarborFabric {
     bool liteSlave = false,
     int? slaveIdWidth,
     int? channelSlaveIdWidth,
+    int? fullIdWidth,
+    int? channelFullIdWidth,
   }) =>
       realtimeWaitBound(
         kind: kind,
@@ -634,6 +642,7 @@ abstract final class HarborFabric {
         allowUnproven: allowUnproven,
         pipeline: pipeline,
         slaveIdWidth: channelSlaveIdWidth,
+        fullIdWidth: channelFullIdWidth,
       ) +
       realtimeWaitBound(
         kind: kind,
@@ -652,6 +661,7 @@ abstract final class HarborFabric {
         pipeline: pipeline,
         liteSlave: liteSlave,
         slaveIdWidth: slaveIdWidth,
+        fullIdWidth: fullIdWidth,
       ) -
       (accessCycles + pathCycles);
 
