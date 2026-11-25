@@ -558,8 +558,8 @@ class Ddr3TrainAlu extends Module {
 /// shorter than [Ddr3TrainConfig.minEye]. A failed run starts again from
 /// `base`, up to [Ddr3TrainConfig.maxAttempts] runs, then `cal_failed` sets.
 /// Done or failed, the engine releases the bus. A lane passes when it has no
-/// fail code and its rank ended the last step. `cal_bad` is high from a
-/// failed hardware sequence until a later one passes.
+/// fail code and its rank ended the last step. After `cal_failed` the bus is
+/// released and stays failed until reset.
 ///
 /// The pattern goes to bank 0, row 0, columns 0, 8 and 16 of each rank, so
 /// training changes those bursts.
@@ -1796,8 +1796,6 @@ class Ddr3Train extends Module {
     final attempts = Logic(name: 'cal_attempts_q', width: 4);
     final calDone = Logic(name: 'cal_done_q');
     final calFailed = Logic(name: 'cal_failed_q');
-    // Set by a failed hardware sequence, cleared when a later one passes.
-    final calBad = Logic(name: 'cal_bad_q');
     final failCode = Logic(name: 'cal_fail_code_q', width: fw);
     final failLane = Logic(name: 'cal_fail_lane_q', width: lw);
     final failRank = Logic(name: 'cal_fail_rank_q', width: rw);
@@ -2756,7 +2754,6 @@ class Ddr3Train extends Module {
           attempts < 0,
           calDone < 0,
           calFailed < 0,
-          calBad < 0,
           failCode < 0,
           failLane < 0,
           failRank < 0,
@@ -2845,7 +2842,7 @@ class Ddr3Train extends Module {
             ],
           ),
           If(failAny & atts, then: [attempts < attempts + 1, ...clearRun()]),
-          If(failAny & ~atts, then: [hwOn < 0, calFailed < 1, calBad < 1]),
+          If(failAny & ~atts, then: [hwOn < 0, calFailed < 1]),
           If(goEv & isH(_H.fin), then: recordFin()),
           If(
             latRetry,
@@ -2873,7 +2870,7 @@ class Ddr3Train extends Module {
                   If(rankIs(r), then: [rDone[r * lanes + l] < 1]),
             ],
           ),
-          If(finOk, then: [hwOn < 0, calDone < 1, calBad < 0]),
+          If(finOk, then: [hwOn < 0, calDone < 1]),
           If(hwOn, then: [wd < wd + 1]),
           wdHitQ < wdNear,
           If(
@@ -2886,7 +2883,6 @@ class Ddr3Train extends Module {
               quit < 1,
               hwOn < 0,
               calFailed < 1,
-              calBad < 1,
             ],
           ),
         ],
@@ -3117,7 +3113,6 @@ class Ddr3Train extends Module {
     addOutput('released') <= relQ;
     addOutput('cal_done') <= calDone;
     addOutput('cal_failed') <= calFailed;
-    addOutput('cal_bad') <= calBad;
     addOutput('cal_state', width: sw) <= calState;
     addOutput('cal_attempts', width: 4) <= attempts;
     addOutput('cal_phyupd_ignored') <= phyIgnSeen;

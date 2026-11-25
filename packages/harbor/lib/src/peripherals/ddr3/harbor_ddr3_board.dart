@@ -125,8 +125,9 @@ class HarborDdr3Board {
   /// sequence waits for firmware. The xc7s50 is small, so the default
   /// [scheduler] is [HarborDdr3Scheduler.compact]. [odt] sets MR1 Rtt_Nom,
   /// and then the controller drives the ODT pin high for each write burst
-  /// and low for reads. The FPGA pins have no termination, so a write has
-  /// termination only from the DRAM. The default is off.
+  /// and low for reads. The FPGA pins have no termination: a write has
+  /// termination only from the DRAM, and a read has none, since Rtt_Nom is
+  /// off for reads. The default is off.
   factory HarborDdr3Board.artyS7({
     int tCkPs = 3000,
     bool runtimeTrain = false,

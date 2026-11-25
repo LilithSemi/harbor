@@ -21,23 +21,21 @@ void main() {
   for (final k in HarborDdr3Scheduler.values) {
     test('${k.name}: Arty hw with Rtt_Nom RZQ/6 drives ODT for each write '
         'burst', () async {
+      // The sim setup comes from the board factory.
+      final b = HarborDdr3Board.artyS7(odt: Ddr3Rtt.rzq6, scheduler: k);
       final setup = Ddr3CoreSetup(
         'arty_odt_${k.name}',
-        config: const HarborDdrConfig.artyS7(),
+        config: b.config,
         waistBits: 64,
         idWidth: 2,
-        rttNom: Ddr3Rtt.rzq6,
+        rttNom: b.rttNom,
+        rttWr: b.rttWr,
         perBitRead: true,
         capPads: true,
         pads: const Ddr3PadParams(),
-        train: const Ddr3TrainConfig(),
-        xilinx: const Ddr3PhyXilinxConfig(
-          bank: Ddr3XilinxBank.hr,
-          tCkPs: 3000,
-          maxRoundTripPs: 2000,
-          fixedWriteShift: true,
-        ),
-        scheduler: k,
+        train: b.train,
+        xilinx: b.xilinx,
+        scheduler: b.scheduler,
       );
       final r = await trainRun(setup, seed: 1);
       expect(r.high('cal_done'), isTrue);

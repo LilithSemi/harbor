@@ -39,9 +39,9 @@ import 'ddr3_train.dart';
 /// `cal_win_*` register waist.
 ///
 /// The waists take no request until the scheduler runs. After a failed
-/// hardware calibration (`cal_failed`, until a later run passes) every
-/// request gets an error response and sends no DRAM command. This does not
-/// set the address error bit of `sched_err_cause`.
+/// hardware calibration (`cal_failed`, until reset) every request gets an
+/// error response and sends no DRAM command. This does not set the address
+/// error bit of `sched_err_cause`.
 ///
 /// [geometry] is the address map at reset. With no SPD load it stays.
 ///
@@ -463,7 +463,7 @@ class Ddr3Controller extends Module {
     final tr = trainer;
     final run = tr == null ? init.done : tr.released;
     open <= run;
-    calBad <= (tr == null ? Const(0) : tr.output('cal_bad'));
+    calBad <= (tr == null ? Const(0) : tr.output('cal_failed'));
     // Training reads are not the scheduler's.
     final rdValid = tr == null
         ? d.rddataValid
