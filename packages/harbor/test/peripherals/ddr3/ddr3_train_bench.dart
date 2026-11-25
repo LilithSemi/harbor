@@ -3,6 +3,7 @@ library;
 
 import 'dart:math';
 
+import 'package:harbor/src/peripherals/ddr3/ddr3_compact.dart';
 import 'package:harbor/src/peripherals/ddr3/ddr3_config.dart';
 import 'package:harbor/src/peripherals/ddr3/ddr3_dfi.dart';
 import 'package:harbor/src/peripherals/ddr3/ddr3_jedec.dart';
@@ -52,8 +53,10 @@ Ddr3CoreSetup hrSetup(
   Set<Ddr3CalState> skip = const {},
   Set<int> phyupdAt = const {},
   bool phyupdStuck = false,
+  HarborDdr3Scheduler scheduler = HarborDdr3Scheduler.full,
 }) => Ddr3CoreSetup(
   name,
+  scheduler: scheduler,
   config: small
       ? const HarborDdrConfig.artyS7()
       : const HarborDdrConfig.ax7203(),

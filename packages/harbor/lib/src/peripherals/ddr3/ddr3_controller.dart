@@ -38,6 +38,11 @@ import 'ddr3_train.dart';
 /// [Ddr3TrainConfig.runtimeTrainable] the register window is the
 /// `cal_win_*` register waist.
 ///
+/// The waists take no request until the scheduler runs. After a failed
+/// hardware calibration (`cal_failed`, until a later run passes) every
+/// request gets an error response and sends no DRAM command. This does not
+/// set the address error bit of `sched_err_cause`.
+///
 /// [geometry] is the address map at reset. With no SPD load it stays.
 ///
 /// Status outputs: `init_done`, `init_failed`, `refresh_debt` (4 bits per
@@ -372,6 +377,17 @@ class Ddr3Controller extends Module {
     );
 
     final full = kind == HarborDdr3Scheduler.full;
+    // The waists take requests only once the bus is released. After a failed
+    // calibration the size is 0, so every burst answers with an error and
+    // sends no command.
+    final open = Logic(name: 'bus_open');
+    final calBad = Logic(name: 'cal_bad');
+    final sizeMb = mux<Logic>(
+      calBad,
+      Const(0, width: Ddr3GeomField.sizeMb.width),
+      timers.geo(Ddr3GeomField.sizeMb),
+    ).named('size_mb_used');
+    final gw = [for (final w in ws) _gate(w, open)];
     final tagW = Ddr3Front.tagWidthFor(ws.length, frontConfig);
     late final Logic enqReady;
     late final Logic fetchTag;
@@ -391,7 +407,7 @@ class Ddr3Controller extends Module {
       front = Ddr3Front(
         clk,
         reset,
-        waist: ws,
+        waist: gw,
         enqReady: enqReady,
         wrFetchTag: fetchTag,
         wrFree: wrFree,
@@ -402,7 +418,7 @@ class Ddr3Controller extends Module {
         geoColWidth: timers.geo(Ddr3GeomField.colWidth),
         geoRowWidth: timers.geo(Ddr3GeomField.rowWidth),
         geoRanks: timers.geo(Ddr3GeomField.ranks),
-        geoSizeMb: timers.geo(Ddr3GeomField.sizeMb),
+        geoSizeMb: sizeMb,
         dfi: c,
         front: frontConfig,
       );
@@ -446,6 +462,8 @@ class Ddr3Controller extends Module {
     }
     final tr = trainer;
     final run = tr == null ? init.done : tr.released;
+    open <= run;
+    calBad <= (tr == null ? Const(0) : tr.output('cal_bad'));
     // Training reads are not the scheduler's.
     final rdValid = tr == null
         ? d.rddataValid
@@ -495,7 +513,8 @@ class Ddr3Controller extends Module {
         reset,
         enable: run,
         timers: timers,
-        waist: ws,
+        waist: gw,
+        geoSizeMb: sizeMb,
         rddata: d.rddata,
         rddataValid: rdValid,
         ctrlupdAck: d.ctrlupdAck,
@@ -587,7 +606,10 @@ class Ddr3Controller extends Module {
         reset,
         then: [addrErr < 0],
         orElse: [
-          If(full ? front.addrErr : s.output('addr_err'), then: [addrErr < 1]),
+          If(
+            (full ? front.addrErr : s.output('addr_err')) & ~calBad,
+            then: [addrErr < 1],
+          ),
         ],
       ),
     ]);
@@ -625,5 +647,22 @@ class Ddr3Controller extends Module {
       addOutput('train_refresh_debt', width: tr.output('refresh_debt').width) <=
           tr.output('refresh_debt');
     }
+  }
+
+  /// [w] with the request handshake held off while [open] is low.
+  static HarborMemoryWaist _gate(HarborMemoryWaist w, Logic open) {
+    final g = HarborMemoryWaist(w.config);
+    for (final MapEntry(:key, :value) in w.getPorts({
+      PairDirection.fromProvider,
+    }).entries) {
+      g.port(key) <= (identical(value, w.reqValid) ? value & open : value);
+    }
+    for (final MapEntry(:key, :value) in w.getPorts({
+      PairDirection.fromConsumer,
+    }).entries) {
+      value <=
+          (identical(value, w.reqReady) ? g.port(key) & open : g.port(key));
+    }
+    return g;
   }
 }

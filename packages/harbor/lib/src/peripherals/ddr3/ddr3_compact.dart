@@ -79,6 +79,7 @@ class Ddr3Compact extends Module {
     required Logic enable,
     required Ddr3Timers timers,
     required List<HarborMemoryWaist> waist,
+    Logic? geoSizeMb,
     required Logic rddata,
     required Logic rddataValid,
     required Logic ctrlupdAck,
@@ -140,7 +141,13 @@ class Ddr3Compact extends Module {
     final gCol = g(Ddr3GeomField.colWidth);
     final gRow = g(Ddr3GeomField.rowWidth);
     final gRanks = g(Ddr3GeomField.ranks);
-    final gSize = g(Ddr3GeomField.sizeMb);
+    final gSize = geoSizeMb == null
+        ? g(Ddr3GeomField.sizeMb)
+        : addInput(
+            Ddr3GeomField.sizeMb.portName,
+            geoSizeMb,
+            width: Ddr3GeomField.sizeMb.width,
+          );
     rddata = addInput('rddata', rddata, width: 2 * d * ratio);
     rddataValid = addInput('rddata_valid', rddataValid, width: ratio);
     ctrlupdAck = addInput('ctrlupd_ack', ctrlupdAck);
