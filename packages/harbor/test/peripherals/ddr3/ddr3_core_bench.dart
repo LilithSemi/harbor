@@ -373,6 +373,7 @@ class Ddr3CoreTop extends BridgeModule {
       downs.add(down);
     }
     final Ddr3Dfi d;
+    Module? xPhy;
     if (t.ecp5 != null) {
       d = Ddr3Dfi(dfi.config);
       final phy = Ddr3PhyEcp5(
@@ -403,6 +404,7 @@ class Ddr3CoreTop extends BridgeModule {
         fault: t.phyFault,
       );
       _simPorts(phy);
+      xPhy = phy;
     }
     HarborRegisterWaist? win;
     if (t.window) {
@@ -451,6 +453,8 @@ class Ddr3CoreTop extends BridgeModule {
           train: t.train,
           trainWindow: win,
           initReadyTimeout: t.initReadyTimeout,
+          phyInitTimeout: xPhy?.output('phy_init_timeout'),
+          phyIdelayRdy: xPhy?.output('phy_idelay_rdy'),
         );
     if (win != null) {
       addOutput('win_rdata', width: 32) <= win.rdata;
@@ -554,6 +558,8 @@ Ddr3Controller Function(
   Ddr3TrainConfig? train,
   HarborRegisterWaist? trainWindow,
   int initReadyTimeout,
+  Logic? phyInitTimeout,
+  Logic? phyIdelayRdy,
 })
 _skip(Set<Ddr3CalState> skip, bool leadCheck) =>
     (
@@ -584,6 +590,8 @@ _skip(Set<Ddr3CalState> skip, bool leadCheck) =>
       train,
       trainWindow,
       initReadyTimeout = 1 << 24,
+      phyInitTimeout,
+      phyIdelayRdy,
     }) => Ddr3SkipController(
       clk,
       reset,
@@ -614,6 +622,8 @@ _skip(Set<Ddr3CalState> skip, bool leadCheck) =>
       train: train,
       trainWindow: trainWindow,
       initReadyTimeout: initReadyTimeout,
+      phyInitTimeout: phyInitTimeout,
+      phyIdelayRdy: phyIdelayRdy,
     );
 
 /// A controller whose training leaves out [skip], for tests that prove a
@@ -652,6 +662,8 @@ class Ddr3SkipController extends Ddr3Controller {
     super.train,
     super.trainWindow,
     super.initReadyTimeout,
+    super.phyInitTimeout,
+    super.phyIdelayRdy,
   });
 
   @override

@@ -578,7 +578,9 @@ class Ddr3TrainAlu extends Module {
 ///   window (sticky, also on `cal_phyupd_ignored`), [11:8] [Ddr3CalFail]
 ///   of the last window command, [15:12] `cal_state`, [19:16]
 ///   `cal_attempts`, [23:20] `cal_fail_code`, [26:24] `cal_fail_lane`, [27]
-///   `cal_fail_rank`.
+///   `cal_fail_rank`, [28] `init_done`, [29] `init_failed`, [30]
+///   `phy_init_timeout`, [31] `phy_idelay_rdy`. The PHY bits read 0 when
+///   the PHY has no such signal.
 /// - `resp` (0x08): lane response of the last primitive, the gate response
 ///   over the whole read or the leveling sample.
 /// - `pass0` and `pass1` (0x0C, 0x10): pass per DQ bit of the last read,
@@ -849,6 +851,9 @@ class Ddr3Train extends Module {
     required Logic rdlvlResp,
     required Logic dlyAck,
     required Logic phyupdReq,
+    Logic? initFailed,
+    Logic? phyInitTimeout,
+    Logic? phyIdelayRdy,
     required this.tCkPs,
     Ddr3Clocks? preset,
     HarborRegisterWaist? window,
@@ -967,6 +972,10 @@ class Ddr3Train extends Module {
     rdlvlResp = addInput('rdlvl_resp', rdlvlResp, width: c.lanes);
     dlyAck = addInput('dly_ack', dlyAck);
     phyupdReq = addInput('phyupd_req', phyupdReq);
+    Logic diag(String n, Logic? v) => v == null ? Const(0) : addInput(n, v);
+    final initFailedIn = diag('init_failed', initFailed);
+    final phyTimeoutIn = diag('phy_init_timeout', phyInitTimeout);
+    final phyRdyIn = diag('phy_idelay_rdy', phyIdelayRdy);
 
     final ranks = c.ranks;
     final lanes = c.lanes;
@@ -3004,7 +3013,11 @@ class Ddr3Train extends Module {
         failCode.zeroExtend(4),
         failLane.zeroExtend(3),
         failRank.zeroExtend(1),
-      ].rconcat().zeroExtend(32);
+        start,
+        initFailedIn,
+        phyTimeoutIn,
+        phyRdyIn,
+      ].rconcat();
       Logic word32(Logic v) =>
           v.width >= 32 ? v.getRange(0, 32) : v.zeroExtend(32);
       final rdata = [

@@ -36,7 +36,8 @@ import 'ddr3_train.dart';
 /// `cal_lane_pass`, `cal_lane_done`, `cal_lane_code`, `cal_lane_wlat` and
 /// `cal_lane_taps` (rank 0 lanes first), and `train_refresh_debt`. With
 /// [Ddr3TrainConfig.runtimeTrainable] the register window is the
-/// `cal_win_*` register waist.
+/// `cal_win_*` register waist. `phy_init_timeout_in` and
+/// `phy_idelay_rdy_in`, when given, go to the window status.
 ///
 /// The waists take no request until the scheduler runs. After a failed
 /// hardware calibration (`cal_failed`, until reset) every request gets an
@@ -171,6 +172,8 @@ class Ddr3Controller extends Module {
     HarborRegisterWaist? spdWindow,
     int deviceWidth = 16,
     int initReadyTimeout = 1 << 24,
+    Logic? phyInitTimeout,
+    Logic? phyIdelayRdy,
     super.name = 'ddr3_controller',
   }) : dfiConfig = dfi.config,
        super(
@@ -438,6 +441,13 @@ class Ddr3Controller extends Module {
         rdlvlResp: d.rdlvlResp,
         dlyAck: d.dlyAck,
         phyupdReq: d.phyupdReq,
+        initFailed: init.failed,
+        phyInitTimeout: phyInitTimeout == null
+            ? null
+            : addInput('phy_init_timeout_in', phyInitTimeout),
+        phyIdelayRdy: phyIdelayRdy == null
+            ? null
+            : addInput('phy_idelay_rdy_in', phyIdelayRdy),
         tCkPs: tCkPs,
         preset: preset,
         window: trainWindow == null

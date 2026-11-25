@@ -681,6 +681,11 @@ class HarborDdr3 extends BridgeModule
     }
     final sched = board.sched;
     final trained = !fastSim;
+    // The 7-series PHY is built after the controller. Its init flags go to
+    // the training window status.
+    final xPhy = !fastSim && board.xilinx != null;
+    final phyTimeout = xPhy ? Logic(name: 'phy_init_timeout_w') : null;
+    final phyRdy = xPhy ? Logic(name: 'phy_idelay_rdy_w') : null;
     controller = Ddr3Controller(
       ddrClk,
       bus.reset,
@@ -714,12 +719,16 @@ class HarborDdr3 extends BridgeModule
       trainWindow: reg,
       spdWindow: spdWin,
       deviceWidth: config.deviceWidth,
+      phyInitTimeout: phyTimeout,
+      phyIdelayRdy: phyRdy,
     );
 
     if (fastSim) {
       simDevice = Ddr3SimDevice(ddrClk, bus.reset, dfi: dfi);
     } else if (board.xilinx != null) {
       _xilinxPhy(ddrClk, dfi);
+      phyTimeout! <= phyModule!.output('phy_init_timeout');
+      phyRdy! <= phyModule!.output('phy_idelay_rdy');
     } else {
       _ecp5Phy(ddrClk, dfi);
     }
