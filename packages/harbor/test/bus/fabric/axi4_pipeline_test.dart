@@ -508,9 +508,10 @@ void main() {
         });
 
         // The W of a burst waits until its AW is in the slave side queue
-        // (axi4_grant_register_test checks that queue). At the port, the
-        // slave sees AWVALID before the first W beat.
-        test('the slave sees AWVALID before the first W beat', () async {
+        // (axi4_grant_register_test checks that queue). At the port, each
+        // cycle with WVALID has AWVALID up or more AWs taken than W bursts
+        // ended.
+        test('no W beat reaches a slave before its AW', () async {
           final b = await Bench.start(
             t,
             pipeline: p,
@@ -519,12 +520,21 @@ void main() {
             slaves: const [SlaveCfg('s0', 4, 8, 0x00000, 0x10000)],
           );
           var cycle = 0;
-          int? firstAw;
-          int? firstW;
+          var aws = 0;
+          var bursts = 0;
+          final early = <int>[];
           b.sim.onRise(() {
             cycle++;
-            if (b.sim.pre('s0_AWVALID') == 1) firstAw ??= cycle;
-            if (b.sim.pre('s0_WVALID') == 1) firstW ??= cycle;
+            final awValid = b.sim.pre('s0_AWVALID') == 1;
+            if (b.sim.pre('s0_WVALID') == 1 && !awValid && aws <= bursts) {
+              early.add(cycle);
+            }
+            if (awValid && b.sim.pre('s0_AWREADY') == 1) aws++;
+            if (b.sim.pre('s0_WVALID') == 1 &&
+                b.sim.pre('s0_WREADY') == 1 &&
+                b.sim.pre('s0_WLAST') == 1) {
+              bursts++;
+            }
           });
           // The slave takes no AW for 30 cycles, and the W of each burst is
           // ready at the master first.
@@ -536,8 +546,39 @@ void main() {
           await b.drain(limit: 20000);
           await b.sim.stop();
           must(b.errors, isEmpty);
-          must(firstW, greaterThan(firstAw!));
+          must(early, isEmpty);
         });
+
+        for (final two in [false, true]) {
+          test(
+            'two 8-beat write bursts from ${two ? 'two masters' : 'one '
+                      'master'} reach one slave on 16 cycles',
+            () async {
+              final b = await Bench.start(
+                t,
+                pipeline: p,
+                stall: 0,
+                masters: const [MasterCfg('m0', 2, 8), MasterCfg('m1', 2, 8)],
+                slaves: const [SlaveCfg('s0', 4, 8, 0x00000, 0x10000)],
+              );
+              final seen = <int>[];
+              var cycle = 0;
+              b.sim.onRise(() {
+                cycle++;
+                if (b.sim.pre('s0_WVALID') == 1 &&
+                    b.sim.pre('s0_WREADY') == 1) {
+                  seen.add(cycle);
+                }
+              });
+              b.managers['m0']!.write(_wrLen(1, 0x100, 7));
+              b.managers[two ? 'm1' : 'm0']!.write(_wrLen(2, 0x400, 7));
+              await b.drain(limit: 20000);
+              await b.sim.stop();
+              must(b.errors, isEmpty);
+              _consecutive(seen, 16);
+            },
+          );
+        }
 
         test('two masters writing one slave keep the AW order for W', () async {
           await _writes(t, p);

@@ -1551,7 +1551,9 @@ class HarborAxi4Fabric extends HarborFabricModule {
             tReq[t].add(_Req(tFire[t][dir], busFull, busRest));
             tMaster[t].add(busMaster);
           }
-          if (dir == 0) {
+          // The global W order of the shared fabric. The fast level routes
+          // W per target and has none.
+          if (dir == 0 && !fast) {
             awBusTarget.add(
               pick(oh, [for (var m = 0; m < nm; m++) iTgt[m][0]]),
             );
@@ -1847,10 +1849,15 @@ class HarborAxi4Fabric extends HarborFabricModule {
     // With a real-time master the fabric ends each write piece itself: the
     // last beat of a piece is the one the piece length names. A piece of a
     // request that did not split ends with the beat the master marks.
-    final pieceLen = [for (var m = 0; m < nm; m++) Logic(width: lenW)];
+    // The fast level counts pieces with its own route registers.
+    final pieceLen = [
+      if (!fast)
+        for (var m = 0; m < nm; m++) Logic(width: lenW),
+    ];
     final wCount = [
-      for (var m = 0; m < nm; m++)
-        Logic(name: '${masters[m].name}_w_count', width: lenW),
+      if (!fast)
+        for (var m = 0; m < nm; m++)
+          Logic(name: '${masters[m].name}_w_count', width: lenW),
     ];
     final wPieceEnd = [for (var m = 0; m < nm; m++) Logic()];
     Logic withLast(Logic data, Logic last) =>
