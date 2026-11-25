@@ -15,6 +15,7 @@ import 'package:harbor/src/bus/tilelink/tilelink_interface.dart';
 import 'package:harbor/src/bus/tilelink/tilelink_memory_port.dart';
 import 'package:harbor/src/bus/wishbone/wishbone_interface.dart';
 import 'package:harbor/src/bus/wishbone/wishbone_memory_port.dart';
+import 'package:harbor/src/peripherals/ddr3/ddr3_compact.dart';
 import 'package:harbor/src/peripherals/ddr3/ddr3_config.dart';
 import 'package:harbor/src/peripherals/ddr3/ddr3_jedec.dart';
 import 'package:harbor/src/peripherals/ddr3/ddr3_controller.dart';
@@ -60,6 +61,9 @@ class Ddr3CoreSetup {
   final int tRefiPs;
   final Ddr3SchedConfig sched;
   final Ddr3FrontConfig front;
+
+  /// The request path of the controller.
+  final HarborDdr3Scheduler scheduler;
   final Set<int> phyupdAt;
   final bool phyupdStuck;
   final bool phyupdToggle;
@@ -160,6 +164,7 @@ class Ddr3CoreSetup {
     this.tRefiPs = 1600000,
     this.sched = const Ddr3SchedConfig(),
     this.front = const Ddr3FrontConfig(),
+    this.scheduler = HarborDdr3Scheduler.full,
     this.phyupdAt = const {},
     this.phyupdStuck = false,
     this.phyupdToggle = false,
@@ -434,6 +439,7 @@ class Ddr3CoreTop extends BridgeModule {
           rttWr: t.rttWr,
           sched: t.sched,
           frontConfig: t.front,
+          kind: t.scheduler,
           load: t.geoLoad == null ? null : input('load'),
           loadIndex: t.geoLoad == null ? null : input('load_index'),
           loadValue: t.geoLoad == null ? null : input('load_value'),
@@ -536,6 +542,7 @@ Ddr3Controller Function(
   Ddr3RttWr rttWr,
   Ddr3SchedConfig sched,
   Ddr3FrontConfig frontConfig,
+  HarborDdr3Scheduler kind,
   Logic? load,
   Logic? loadIndex,
   Logic? loadValue,
@@ -565,6 +572,7 @@ _skip(Set<Ddr3CalState> skip, bool leadCheck) =>
       rttWr = Ddr3RttWr.off,
       sched = const Ddr3SchedConfig(),
       frontConfig = const Ddr3FrontConfig(),
+      kind = HarborDdr3Scheduler.full,
       load,
       loadIndex,
       loadValue,
@@ -594,6 +602,7 @@ _skip(Set<Ddr3CalState> skip, bool leadCheck) =>
       rttWr: rttWr,
       sched: sched,
       frontConfig: frontConfig,
+      kind: kind,
       load: load,
       loadIndex: loadIndex,
       loadValue: loadValue,
@@ -631,6 +640,7 @@ class Ddr3SkipController extends Ddr3Controller {
     super.rttWr,
     super.sched,
     super.frontConfig,
+    super.kind,
     super.load,
     super.loadIndex,
     super.loadValue,

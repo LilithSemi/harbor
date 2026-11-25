@@ -2,6 +2,7 @@
 /// they give for fixed seeds.
 library;
 
+import 'package:harbor/src/peripherals/ddr3/ddr3_compact.dart';
 import 'package:harbor/src/peripherals/ddr3/ddr3_config.dart';
 import 'package:harbor/src/peripherals/ddr3/ddr3_phy_xilinx.dart';
 import 'package:harbor/src/peripherals/ddr3/ddr3_train.dart';
@@ -12,8 +13,12 @@ import 'ddr3_pad_model.dart';
 import 'ddr3_train_bench.dart';
 
 /// Arty S7 as built with hardware training only: HR bank, fixed write shift.
-Ddr3CoreSetup artyHwSetup(String name) => Ddr3CoreSetup(
+Ddr3CoreSetup artyHwSetup(
+  String name, {
+  HarborDdr3Scheduler scheduler = HarborDdr3Scheduler.full,
+}) => Ddr3CoreSetup(
   name,
+  scheduler: scheduler,
   config: const HarborDdrConfig.artyS7(),
   perBitRead: true,
   capPads: true,
@@ -29,8 +34,12 @@ Ddr3CoreSetup artyHwSetup(String name) => Ddr3CoreSetup(
 
 /// Arty S7 with the training window: the write shift is not fixed. The
 /// hardware sequence starts at once.
-Ddr3CoreSetup artyRtSetup(String name) => Ddr3CoreSetup(
+Ddr3CoreSetup artyRtSetup(
+  String name, {
+  HarborDdr3Scheduler scheduler = HarborDdr3Scheduler.full,
+}) => Ddr3CoreSetup(
   name,
+  scheduler: scheduler,
   config: const HarborDdrConfig.artyS7(),
   perBitRead: true,
   capPads: true,
@@ -126,7 +135,8 @@ String goldenText(List<List<int>> v) =>
     '[\n${v.map((e) => '    $e,\n').join()}  ]';
 
 /// Trains [setup] on [seed] and checks the lane results, the per-bit delays
-/// and the seam values against [want], [bits] and [seam].
+/// and the seam values against [want], [bits] and [seam]. Then [traffic]
+/// bursts go through the trained PHY, and every read is checked.
 Future<void> checkGolden(
   Ddr3CoreSetup setup, {
   required int seed,
@@ -134,6 +144,7 @@ Future<void> checkGolden(
   required List<List<int>> bits,
   required List<int> seam,
   required int attempts,
+  int traffic = 0,
 }) async {
   final r = await trainRun(setup, seed: seed);
   expect(r.bench.violation, isNull, reason: '${r.bench.violation}');
@@ -155,4 +166,10 @@ Future<void> checkGolden(
     );
   }
   expect(got, bits, reason: 'readDq x8 then writeDq x9');
+  if (traffic > 0) {
+    await r.drive(trainTraffic(r, traffic));
+    await r.finish();
+    expect(r.errors, isEmpty);
+    expect(r.liveBeats, greaterThan(4));
+  }
 }

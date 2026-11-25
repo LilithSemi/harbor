@@ -1,4 +1,5 @@
 import 'package:harbor/src/bus/port/fabric_kind.dart';
+import 'package:harbor/src/peripherals/ddr3/ddr3_compact.dart';
 import 'package:harbor/src/peripherals/ddr3/ddr3_config.dart';
 import 'package:harbor/src/peripherals/ddr3/ddr3_front.dart';
 import 'package:harbor/src/peripherals/ddr3/ddr3_scheduler.dart';
@@ -49,6 +50,12 @@ void _report(Ddr3CoreRun r, {int cause = 0}) {
 }
 
 const _addrCause = 1 << 5;
+
+/// The resolved scheduler options of the run.
+Ddr3SchedConfig _schedOf(Ddr3CoreRun r) {
+  final c = (r.s.dut as Ddr3CoreTop).ctrl;
+  return c.compact?.sched ?? c.scheduler.sched;
+}
 
 /// Cycle of the first WR to the burst of [addr] at or after [from].
 int? _wrAt(Ddr3CoreRun r, int addr, int from) {
@@ -309,181 +316,201 @@ void main() {
     expect(lat[1023]!, greaterThan(lat[32]!));
   });
 
-  test('a PHY that holds dfi_phyupd_req does not stop refresh', () async {
-    final r = await Ddr3CoreRun.start(
-      const Ddr3CoreSetup(
-        'phy_stuck',
-        config: _arty,
-        outstanding: 8,
-        phyupdAt: {400},
-        phyupdStuck: true,
-      ),
-    );
-    final c0 = r.bench.cycle;
-    await r.drive([
-      for (var i = 0; i < 500; i++)
-        (0, _rd(r.at(0, i % 8, i % 3, i ~/ 8 % 64), len: 3)),
-    ], inFlight: 8);
-    await r.s.cycles(2000);
-    final cycles = r.bench.cycle - c0;
-    await r.finish();
-    final refs = r.opCounts()[Ddr3Op.ref] ?? 0;
-    print('phy stuck: $cycles cycles, $refs REF, max debt ${r.maxDebt}');
-    expect(
-      (r.s.dut as Ddr3CoreTop).ctrl.scheduler.sched.zqPeriod,
-      128000000000 ~/ (r.t.config.tCkPs * 4),
-    );
-    _report(r, cause: 1 << Ddr3SchedErr.phyupdAck.index);
-    expect(refs, greaterThan(cycles ~/ 133 - 9));
-  });
+  for (final k in HarborDdr3Scheduler.values) {
+    final x = k == HarborDdr3Scheduler.full ? '' : '_cmp';
 
-  test('a PHY that keeps asking for updates does not stop refresh', () async {
-    final r = await Ddr3CoreRun.start(
-      const Ddr3CoreSetup(
-        'phy_toggle',
-        config: _arty,
-        outstanding: 8,
-        phyupdAt: {1200},
-        phyupdToggle: true,
-      ),
+    test(
+      '${k.name}: a PHY that holds dfi_phyupd_req does not stop refresh',
+      () async {
+        final r = await Ddr3CoreRun.start(
+          Ddr3CoreSetup(
+            'phy_stuck$x',
+            scheduler: k,
+            config: _arty,
+            outstanding: 8,
+            phyupdAt: const {400},
+            phyupdStuck: true,
+          ),
+        );
+        final c0 = r.bench.cycle;
+        await r.drive([
+          for (var i = 0; i < 500; i++)
+            (0, _rd(r.at(0, i % 8, i % 3, i ~/ 8 % 64), len: 3)),
+        ], inFlight: 8);
+        await r.s.cycles(2000);
+        final cycles = r.bench.cycle - c0;
+        await r.finish();
+        final refs = r.opCounts()[Ddr3Op.ref] ?? 0;
+        print('phy stuck: $cycles cycles, $refs REF, max debt ${r.maxDebt}');
+        expect(_schedOf(r).zqPeriod, 128000000000 ~/ (r.t.config.tCkPs * 4));
+        _report(r, cause: 1 << Ddr3SchedErr.phyupdAck.index);
+        expect(refs, greaterThan(cycles ~/ 133 - 9));
+      },
     );
-    await r.drive([
-      for (var i = 0; i < 100; i++)
-        (0, _rd(r.at(0, i % 8, i % 3, i ~/ 8 % 64), len: 3)),
-    ], inFlight: 8);
-    final c0 = r.bench.cycle;
-    final refs0 = r.opCounts()[Ddr3Op.ref] ?? 0;
-    // From here the PHY holds dfi_phyupd_req for tUpdMax, drops it for one
-    // cycle and asks again, for ever.
-    await r.s.cycles(12000);
-    final cycles = r.bench.cycle - c0;
-    await r.finish();
-    final refs = (r.opCounts()[Ddr3Op.ref] ?? 0) - refs0;
-    print('phy toggle: $cycles cycles, $refs REF, max debt ${r.maxDebt}');
-    expect(r.errors, isEmpty);
-    expect(r.maxDebt, lessThanOrEqualTo(8));
-    expect(refs, greaterThanOrEqualTo(cycles ~/ 133 - 9));
-  });
 
-  test('ZQCS runs by default and on a short period', () async {
-    final r = await Ddr3CoreRun.start(
-      const Ddr3CoreSetup(
-        'zq',
-        config: _arty,
-        sched: Ddr3SchedConfig(zqPeriod: 400),
-      ),
+    test(
+      '${k.name}: a PHY that keeps asking for updates does not stop refresh',
+      () async {
+        final r = await Ddr3CoreRun.start(
+          Ddr3CoreSetup(
+            'phy_toggle$x',
+            scheduler: k,
+            config: _arty,
+            outstanding: 8,
+            phyupdAt: const {1200},
+            phyupdToggle: true,
+          ),
+        );
+        await r.drive([
+          for (var i = 0; i < 100; i++)
+            (0, _rd(r.at(0, i % 8, i % 3, i ~/ 8 % 64), len: 3)),
+        ], inFlight: 8);
+        final c0 = r.bench.cycle;
+        final refs0 = r.opCounts()[Ddr3Op.ref] ?? 0;
+        // From here the PHY holds dfi_phyupd_req for tUpdMax, drops it for one
+        // cycle and asks again, for ever.
+        await r.s.cycles(12000);
+        final cycles = r.bench.cycle - c0;
+        await r.finish();
+        final refs = (r.opCounts()[Ddr3Op.ref] ?? 0) - refs0;
+        print('phy toggle: $cycles cycles, $refs REF, max debt ${r.maxDebt}');
+        expect(r.errors, isEmpty);
+        expect(r.maxDebt, lessThanOrEqualTo(8));
+        expect(refs, greaterThanOrEqualTo(cycles ~/ 133 - 9));
+      },
     );
-    await r.drive([
-      for (var i = 0; i < 300; i++) (0, _rd(r.at(0, i % 8, 0, i % 64), len: 3)),
-    ]);
-    await r.s.cycles(1500);
-    final cycles = r.bench.cycle - r.initCycle;
-    await r.finish();
-    final zq = r.opCounts()[Ddr3Op.zqcs] ?? 0;
-    print('zq: $cycles cycles, $zq ZQCS');
-    _report(r);
-    expect(zq, greaterThanOrEqualTo(cycles ~/ 400 - 1));
-    final period = const Ddr3SchedConfig()
-        .resolved(odt: false, zqPeriod: 128000000000 ~/ (3000 * 4))
-        .zqPeriod;
-    expect(period, 10666666);
-  });
 
-  test('refresh keeps up under load', () async {
-    final r = await Ddr3CoreRun.start(
-      const Ddr3CoreSetup('refresh', config: _arty, outstanding: 8),
-    );
-    final c0 = r.bench.cycle;
-    await r.drive([
-      for (var i = 0; i < 600; i++)
-        (0, _rd(r.at(0, i % 8, 0, i ~/ 8 % 64), len: 3)),
-    ], inFlight: 8);
-    final cycles = r.bench.cycle - c0;
-    await r.finish();
-    final refs = r.opCounts()[Ddr3Op.ref] ?? 0;
-    final period = r.t.timings.clocks().tRefi ~/ 4;
-    print(
-      'refresh: $cycles cycles, $refs REF, tREFI $period cycles, '
-      'max debt ${r.maxDebt}',
-    );
-    _report(r);
-    expect(refs, greaterThanOrEqualTo(cycles ~/ period - 9));
-  });
-
-  test('wishbone single requests', () async {
-    final r = await Ddr3CoreRun.start(
-      const Ddr3CoreSetup(
-        'wb_single',
-        config: _arty,
-        kind: HarborFabricKind.wishbone,
-      ),
-    );
-    final c0 = r.bench.cycle;
-    await r.drive([
-      (0, _wr(0x40, [0x12345678])),
-    ]);
-    final c1 = r.bench.cycle;
-    await r.drive([(0, _rd(0x40))]);
-    final c2 = r.bench.cycle;
-    await r.drive([(0, _rd(0x80040))]);
-    final c3 = r.bench.cycle;
-    await r.finish();
-    print(
-      'wishbone: write ${c1 - c0} cycles, read ${c2 - c1} cycles, '
-      'row miss read ${c3 - c2} cycles',
-    );
-    _report(r);
-    expect(r.req[0].readResp[0].single.$2, 0x12345678);
-  });
-
-  test('axi4 exclusive pairs', () async {
-    final r = await Ddr3CoreRun.start(
-      const Ddr3CoreSetup('excl', config: _arty, idWidth: 2, exclusive: true),
-    );
-    final rdOk = <int>[];
-    final wrOk = <int>[];
-    r.s.onRise(() {
-      if (r.s.pre('up0_RDATA_VALID') == 1 && r.s.pre('up0_RDATA_READY') == 1) {
-        rdOk.add(r.s.pre('up0_RDATA_EXOKAY'));
-      }
-      if (r.s.pre('up0_WRESP_VALID') == 1 && r.s.pre('up0_WRESP_READY') == 1) {
-        wrOk.add(r.s.pre('up0_WRESP_EXOKAY'));
-      }
+    test('${k.name}: ZQCS runs by default and on a short period', () async {
+      final r = await Ddr3CoreRun.start(
+        Ddr3CoreSetup(
+          'zq$x',
+          scheduler: k,
+          config: _arty,
+          sched: const Ddr3SchedConfig(zqPeriod: 400),
+        ),
+      );
+      await r.drive([
+        for (var i = 0; i < 300; i++)
+          (0, _rd(r.at(0, i % 8, 0, i % 64), len: 3)),
+      ]);
+      await r.s.cycles(1500);
+      final cycles = r.bench.cycle - r.initCycle;
+      await r.finish();
+      final zq = r.opCounts()[Ddr3Op.zqcs] ?? 0;
+      print('zq: $cycles cycles, $zq ZQCS');
+      _report(r);
+      expect(zq, greaterThanOrEqualTo(cycles ~/ 400 - 1));
+      final period = const Ddr3SchedConfig()
+          .resolved(odt: false, zqPeriod: 128000000000 ~/ (3000 * 4))
+          .zqPeriod;
+      expect(period, 10666666);
     });
-    Future<void> step(Burst b, {required bool excl}) async {
-      r.s.onFall(() => r.s.set('up0_REQ_EXCLUSIVE', excl ? 1 : 0));
-      await r.s.cycles(2);
-      await r.drive([(0, b)]);
-    }
 
-    await step(_rd(0x100), excl: true);
-    await step(_wr(0x100, [0xaaaa]), excl: true);
-    await step(_rd(0x100), excl: true);
-    await step(_wr(0x100, [0xbbbb], id: 1), excl: false);
-    await step(_wr(0x100, [0xcccc]), excl: true);
-    await step(_rd(0x100, id: 2), excl: false);
-    await r.finish();
-    expect(rdOk, [1, 1, 0]);
-    expect(wrOk, [1, 0, 0]);
-    expect(r.req[0].readResp.last.single.$2, 0xbbbb);
-  });
+    test('${k.name}: refresh keeps up under load', () async {
+      final r = await Ddr3CoreRun.start(
+        Ddr3CoreSetup('refresh$x', scheduler: k, config: _arty, outstanding: 8),
+      );
+      final c0 = r.bench.cycle;
+      await r.drive([
+        for (var i = 0; i < 600; i++)
+          (0, _rd(r.at(0, i % 8, 0, i ~/ 8 % 64), len: 3)),
+      ], inFlight: 8);
+      final cycles = r.bench.cycle - c0;
+      await r.finish();
+      final refs = r.opCounts()[Ddr3Op.ref] ?? 0;
+      final period = r.t.timings.clocks().tRefi ~/ 4;
+      print(
+        'refresh: $cycles cycles, $refs REF, tREFI $period cycles, '
+        'max debt ${r.maxDebt}',
+      );
+      _report(r);
+      expect(refs, greaterThanOrEqualTo(cycles ~/ period - 9));
+    });
 
-  test('an address past the size is a bus error', () async {
-    final r = await Ddr3CoreRun.start(
-      const Ddr3CoreSetup('size', config: _arty),
-    );
-    final size = r.t.size;
-    expect(r.out('sched_err'), 0);
-    await r.drive([
-      (0, _wr(size, [1, 2])),
-      (0, _rd(size - 8, len: 1)),
-      (0, _rd(size + 0x40)),
-    ]);
-    await r.finish();
-    expect(r.req[0].writeResp.single.$2, 1);
-    expect([for (final b in r.req[0].readResp[0]) b.$3], [0, 0]);
-    expect(r.req[0].readResp[1].single.$3, 1);
-    expect(r.out('sched_err'), 1);
-    _report(r, cause: _addrCause);
-  });
+    test('${k.name}: wishbone single requests', () async {
+      final r = await Ddr3CoreRun.start(
+        Ddr3CoreSetup(
+          'wb_single$x',
+          scheduler: k,
+          config: _arty,
+          kind: HarborFabricKind.wishbone,
+        ),
+      );
+      final c0 = r.bench.cycle;
+      await r.drive([
+        (0, _wr(0x40, [0x12345678])),
+      ]);
+      final c1 = r.bench.cycle;
+      await r.drive([(0, _rd(0x40))]);
+      final c2 = r.bench.cycle;
+      await r.drive([(0, _rd(0x80040))]);
+      final c3 = r.bench.cycle;
+      await r.finish();
+      print(
+        'wishbone: write ${c1 - c0} cycles, read ${c2 - c1} cycles, '
+        'row miss read ${c3 - c2} cycles',
+      );
+      _report(r);
+      expect(r.req[0].readResp[0].single.$2, 0x12345678);
+    });
+
+    test('${k.name}: axi4 exclusive pairs', () async {
+      final r = await Ddr3CoreRun.start(
+        Ddr3CoreSetup(
+          'excl$x',
+          scheduler: k,
+          config: _arty,
+          idWidth: 2,
+          exclusive: true,
+        ),
+      );
+      final rdOk = <int>[];
+      final wrOk = <int>[];
+      r.s.onRise(() {
+        if (r.s.pre('up0_RDATA_VALID') == 1 &&
+            r.s.pre('up0_RDATA_READY') == 1) {
+          rdOk.add(r.s.pre('up0_RDATA_EXOKAY'));
+        }
+        if (r.s.pre('up0_WRESP_VALID') == 1 &&
+            r.s.pre('up0_WRESP_READY') == 1) {
+          wrOk.add(r.s.pre('up0_WRESP_EXOKAY'));
+        }
+      });
+      Future<void> step(Burst b, {required bool excl}) async {
+        r.s.onFall(() => r.s.set('up0_REQ_EXCLUSIVE', excl ? 1 : 0));
+        await r.s.cycles(2);
+        await r.drive([(0, b)]);
+      }
+
+      await step(_rd(0x100), excl: true);
+      await step(_wr(0x100, [0xaaaa]), excl: true);
+      await step(_rd(0x100), excl: true);
+      await step(_wr(0x100, [0xbbbb], id: 1), excl: false);
+      await step(_wr(0x100, [0xcccc]), excl: true);
+      await step(_rd(0x100, id: 2), excl: false);
+      await r.finish();
+      expect(rdOk, [1, 1, 0]);
+      expect(wrOk, [1, 0, 0]);
+      expect(r.req[0].readResp.last.single.$2, 0xbbbb);
+    });
+
+    test('${k.name}: an address past the size is a bus error', () async {
+      final r = await Ddr3CoreRun.start(
+        Ddr3CoreSetup('size$x', scheduler: k, config: _arty),
+      );
+      final size = r.t.size;
+      expect(r.out('sched_err'), 0);
+      await r.drive([
+        (0, _wr(size, [1, 2])),
+        (0, _rd(size - 8, len: 1)),
+        (0, _rd(size + 0x40)),
+      ]);
+      await r.finish();
+      expect(r.req[0].writeResp.single.$2, 1);
+      expect([for (final b in r.req[0].readResp[0]) b.$3], [0, 0]);
+      expect(r.req[0].readResp[1].single.$3, 1);
+      expect(r.out('sched_err'), 1);
+      _report(r, cause: _addrCause);
+    });
+  }
 }

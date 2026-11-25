@@ -1,3 +1,4 @@
+import 'package:harbor/src/peripherals/ddr3/ddr3_compact.dart';
 import 'package:test/test.dart';
 
 import 'ddr3_golden.dart';
@@ -27,6 +28,21 @@ void main() {
       bits: _bits,
       seam: const [96, 36, 6, 7, 7, 8],
       attempts: 1,
+    ),
+    timeout: const Timeout(Duration(minutes: 20)),
+  );
+
+  test(
+    'Arty rt seed 1 with the compact scheduler gives the golden lane '
+    'results and passes traffic',
+    () => checkGolden(
+      artyRtSetup('gold_arty_rt_cmp', scheduler: HarborDdr3Scheduler.compact),
+      seed: 1,
+      want: _want,
+      bits: _bits,
+      seam: const [96, 36, 6, 7, 7, 8],
+      attempts: 1,
+      traffic: 40,
     ),
     timeout: const Timeout(Duration(minutes: 20)),
   );

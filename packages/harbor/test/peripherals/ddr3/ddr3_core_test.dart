@@ -1,4 +1,5 @@
 import 'package:harbor/src/bus/port/fabric_kind.dart';
+import 'package:harbor/src/peripherals/ddr3/ddr3_compact.dart';
 import 'package:harbor/src/peripherals/ddr3/ddr3_config.dart';
 import 'package:harbor/src/peripherals/ddr3/ddr3_jedec.dart';
 import 'package:harbor/src/peripherals/ddr3/ddr3_scheduler.dart';
@@ -96,56 +97,63 @@ Future<void> traffic(Ddr3CoreSetup t, {int n = 160, int seed = 1}) async {
 void main() {
   tearDown(() async => endAndReset());
 
-  group('random traffic against a reference memory', () {
-    test('wishbone, 1:4, one rank', () async {
-      await traffic(
-        const Ddr3CoreSetup(
-          'wb_x4_r1',
-          config: arty,
-          kind: HarborFabricKind.wishbone,
-        ),
-      );
-    });
+  for (final k in HarborDdr3Scheduler.values) {
+    final x = k == HarborDdr3Scheduler.full ? '' : '_cmp';
+    group('${k.name}: random traffic against a reference memory', () {
+      test('wishbone, 1:4, one rank', () async {
+        await traffic(
+          Ddr3CoreSetup(
+            'wb_x4_r1$x',
+            config: arty,
+            kind: HarborFabricKind.wishbone,
+            scheduler: k,
+          ),
+        );
+      });
 
-    test('wishbone, 1:8, two ranks, mirror, Rtt_Nom', () async {
-      await traffic(
-        const Ddr3CoreSetup(
-          'wb_x8_r2',
-          config: arty2,
-          kind: HarborFabricKind.wishbone,
-          ratio: 8,
-          mirror: true,
-          rttNom: Ddr3Rtt.rzq4,
-        ),
-      );
-    });
+      test('wishbone, 1:8, two ranks, mirror, Rtt_Nom', () async {
+        await traffic(
+          Ddr3CoreSetup(
+            'wb_x8_r2$x',
+            config: arty2,
+            kind: HarborFabricKind.wishbone,
+            ratio: 8,
+            mirror: true,
+            rttNom: Ddr3Rtt.rzq4,
+            scheduler: k,
+          ),
+        );
+      });
 
-    test('axi4, 4 ids, 2 read channels, 1:4, one rank, updates', () async {
-      await traffic(
-        const Ddr3CoreSetup(
-          'axi_x4_r1',
-          config: arty,
-          idWidth: 2,
-          readChannels: 2,
-          phyupdAt: {900, 2500},
-          sched: Ddr3SchedConfig(ctrlupdPeriod: 700),
-        ),
-      );
-    });
+      test('axi4, 4 ids, 2 read channels, 1:4, one rank, updates', () async {
+        await traffic(
+          Ddr3CoreSetup(
+            'axi_x4_r1$x',
+            config: arty,
+            idWidth: 2,
+            readChannels: 2,
+            phyupdAt: const {900, 2500},
+            sched: const Ddr3SchedConfig(ctrlupdPeriod: 700),
+            scheduler: k,
+          ),
+        );
+      });
 
-    test('axi4, 4 ids, 2 read channels, 1:8, two ranks, Rtt_WR', () async {
-      await traffic(
-        const Ddr3CoreSetup(
-          'axi_x8_r2',
-          config: arty2,
-          idWidth: 2,
-          readChannels: 2,
-          ratio: 8,
-          mirror: true,
-          rttWr: Ddr3RttWr.rzq2,
-          sched: Ddr3SchedConfig(zqPeriod: 500),
-        ),
-      );
+      test('axi4, 4 ids, 2 read channels, 1:8, two ranks, Rtt_WR', () async {
+        await traffic(
+          Ddr3CoreSetup(
+            'axi_x8_r2$x',
+            config: arty2,
+            idWidth: 2,
+            readChannels: 2,
+            ratio: 8,
+            mirror: true,
+            rttWr: Ddr3RttWr.rzq2,
+            sched: const Ddr3SchedConfig(zqPeriod: 500),
+            scheduler: k,
+          ),
+        );
+      });
     });
-  });
+  }
 }

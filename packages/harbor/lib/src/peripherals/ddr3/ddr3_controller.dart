@@ -6,6 +6,7 @@ import 'package:rohd/rohd.dart';
 
 import '../../bus/port/memory_waist.dart';
 import '../../bus/port/register_waist.dart';
+import 'ddr3_compact.dart';
 import 'ddr3_config.dart';
 import 'ddr3_dfi.dart';
 import 'ddr3_front.dart';
@@ -20,6 +21,9 @@ import 'ddr3_train.dart';
 /// The controller side of a [Ddr3Dfi], with memory slave waists in front.
 ///
 /// [Ddr3Init] drives the DFI until `init_done`, then [Ddr3Scheduler] does.
+/// With [kind] [HarborDdr3Scheduler.compact], [Ddr3Compact] takes the place
+/// of [Ddr3Front] and [Ddr3Scheduler]. Then `queue_count` is 1 bit and
+/// `age_cap` does nothing.
 /// [Ddr3AddrMirror] sits at the command output, with `mirror` from the SPD
 /// or the board. With no [train] the DFI training signals stay low.
 ///
@@ -88,8 +92,16 @@ class Ddr3Controller extends Module {
 
   late final Ddr3Timers timers;
   late final Ddr3Init init;
+
+  /// The request path, [Ddr3Front] and [Ddr3Scheduler] or [Ddr3Compact].
+  final HarborDdr3Scheduler kind;
+
+  /// Set when [kind] is [HarborDdr3Scheduler.full].
   late final Ddr3Front front;
   late final Ddr3Scheduler scheduler;
+
+  /// Set when [kind] is [HarborDdr3Scheduler.compact].
+  Ddr3Compact? compact;
   Ddr3Train? trainer;
 
   /// Training steps to leave out. Only a test subclass changes it.
@@ -139,6 +151,7 @@ class Ddr3Controller extends Module {
     Ddr3Drive drive = Ddr3Drive.rzq6,
     Ddr3SchedConfig sched = const Ddr3SchedConfig(),
     Ddr3FrontConfig frontConfig = const Ddr3FrontConfig(),
+    this.kind = HarborDdr3Scheduler.full,
     Logic? load,
     Logic? loadIndex,
     Logic? loadValue,
@@ -167,7 +180,8 @@ class Ddr3Controller extends Module {
                '_e${extendedTemp ? 1 : 0}'
                '${train == null ? '' : '_tr${train.tag}'}'
                '${spdWindow == null ? '' : '_si$deviceWidth'}'
-               '${initReadyTimeout == 1 << 24 ? '' : '_o$initReadyTimeout'}',
+               '${initReadyTimeout == 1 << 24 ? '' : '_o$initReadyTimeout'}'
+               '${kind == HarborDdr3Scheduler.compact ? '_cmp' : ''}',
          ),
        ) {
     final c = dfi.config;
@@ -357,32 +371,42 @@ class Ddr3Controller extends Module {
       extendedTemp: extendedTemp,
     );
 
+    final full = kind == HarborDdr3Scheduler.full;
     final tagW = Ddr3Front.tagWidthFor(ws.length, frontConfig);
-    final enqReady = Logic(name: 'enq_ready');
-    final fetchTag = Logic(name: 'wr_fetch_tag', width: tagW);
-    final wrFree = Logic(name: 'wr_free');
-    final wrFreeTag = Logic(name: 'wr_free_tag', width: tagW);
-    final retValid = Logic(name: 'rd_ret_valid');
-    final retTag = Logic(name: 'rd_ret_tag', width: tagW);
-    final retData = Logic(name: 'rd_ret_data', width: 8 * c.dataWidth);
-    front = Ddr3Front(
-      clk,
-      reset,
-      waist: ws,
-      enqReady: enqReady,
-      wrFetchTag: fetchTag,
-      wrFree: wrFree,
-      wrFreeTag: wrFreeTag,
-      rdRetValid: retValid,
-      rdRetTag: retTag,
-      rdRetData: retData,
-      geoColWidth: timers.geo(Ddr3GeomField.colWidth),
-      geoRowWidth: timers.geo(Ddr3GeomField.rowWidth),
-      geoRanks: timers.geo(Ddr3GeomField.ranks),
-      geoSizeMb: timers.geo(Ddr3GeomField.sizeMb),
-      dfi: c,
-      front: frontConfig,
-    );
+    late final Logic enqReady;
+    late final Logic fetchTag;
+    late final Logic wrFree;
+    late final Logic wrFreeTag;
+    late final Logic retValid;
+    late final Logic retTag;
+    late final Logic retData;
+    if (full) {
+      enqReady = Logic(name: 'enq_ready');
+      fetchTag = Logic(name: 'wr_fetch_tag', width: tagW);
+      wrFree = Logic(name: 'wr_free');
+      wrFreeTag = Logic(name: 'wr_free_tag', width: tagW);
+      retValid = Logic(name: 'rd_ret_valid');
+      retTag = Logic(name: 'rd_ret_tag', width: tagW);
+      retData = Logic(name: 'rd_ret_data', width: 8 * c.dataWidth);
+      front = Ddr3Front(
+        clk,
+        reset,
+        waist: ws,
+        enqReady: enqReady,
+        wrFetchTag: fetchTag,
+        wrFree: wrFree,
+        wrFreeTag: wrFreeTag,
+        rdRetValid: retValid,
+        rdRetTag: retTag,
+        rdRetData: retData,
+        geoColWidth: timers.geo(Ddr3GeomField.colWidth),
+        geoRowWidth: timers.geo(Ddr3GeomField.rowWidth),
+        geoRanks: timers.geo(Ddr3GeomField.ranks),
+        geoSizeMb: timers.geo(Ddr3GeomField.sizeMb),
+        dfi: c,
+        front: frontConfig,
+      );
+    }
     final odt = rttNom != Ddr3Rtt.off || rttWr != Ddr3RttWr.off;
     if (train != null) {
       trainer = Ddr3Train(
@@ -422,45 +446,64 @@ class Ddr3Controller extends Module {
     }
     final tr = trainer;
     final run = tr == null ? init.done : tr.released;
-    scheduler = Ddr3Scheduler(
-      clk,
-      reset,
-      enable: run,
-      ageCap: ageCap,
-      timers: timers,
-      enqValid: front.enqValid,
-      enqNull: front.enqNull,
-      enqWrite: front.enqWrite,
-      enqRank: front.enqRank,
-      enqBank: front.enqBank,
-      enqRow: front.enqRow,
-      enqCol: front.enqCol,
-      enqTag: front.enqTag,
-      wrData: front.wrData,
-      wrMask: front.wrMask,
-      rddata: d.rddata,
-      // Training reads are not the scheduler's.
-      rddataValid: tr == null
-          ? d.rddataValid
-          : (d.rddataValid & run.replicate(c.ratio)).named('sched_rd_valid'),
-      ctrlupdAck: d.ctrlupdAck,
-      phyupdReq: d.phyupdReq,
-      geoRanks: timers.geo(Ddr3GeomField.ranks),
-      dfi: c,
-      tagWidth: tagW,
-      sched: sched.resolved(
-        odt: odt,
-        zqPeriod: 128000000000 ~/ (tCkPs * c.ratio),
-      ),
+    // Training reads are not the scheduler's.
+    final rdValid = tr == null
+        ? d.rddataValid
+        : (d.rddataValid & run.replicate(c.ratio)).named('sched_rd_valid');
+    final resolved = sched.resolved(
+      odt: odt,
+      zqPeriod: 128000000000 ~/ (tCkPs * c.ratio),
     );
-    final s = scheduler;
-    enqReady <= s.enqReady;
-    fetchTag <= s.wrFetchTag;
-    wrFree <= s.wrFree;
-    wrFreeTag <= s.wrFreeTag;
-    retValid <= s.rdRetValid;
-    retTag <= s.rdRetTag;
-    retData <= s.rdRetData;
+    final Module s;
+    if (full) {
+      scheduler = Ddr3Scheduler(
+        clk,
+        reset,
+        enable: run,
+        ageCap: ageCap,
+        timers: timers,
+        enqValid: front.enqValid,
+        enqNull: front.enqNull,
+        enqWrite: front.enqWrite,
+        enqRank: front.enqRank,
+        enqBank: front.enqBank,
+        enqRow: front.enqRow,
+        enqCol: front.enqCol,
+        enqTag: front.enqTag,
+        wrData: front.wrData,
+        wrMask: front.wrMask,
+        rddata: d.rddata,
+        rddataValid: rdValid,
+        ctrlupdAck: d.ctrlupdAck,
+        phyupdReq: d.phyupdReq,
+        geoRanks: timers.geo(Ddr3GeomField.ranks),
+        dfi: c,
+        tagWidth: tagW,
+        sched: resolved,
+      );
+      s = scheduler;
+      enqReady <= scheduler.enqReady;
+      fetchTag <= scheduler.wrFetchTag;
+      wrFree <= scheduler.wrFree;
+      wrFreeTag <= scheduler.wrFreeTag;
+      retValid <= scheduler.rdRetValid;
+      retTag <= scheduler.rdRetTag;
+      retData <= scheduler.rdRetData;
+    } else {
+      s = compact = Ddr3Compact(
+        clk,
+        reset,
+        enable: run,
+        timers: timers,
+        waist: ws,
+        rddata: d.rddata,
+        rddataValid: rdValid,
+        ctrlupdAck: d.ctrlupdAck,
+        phyupdReq: d.phyupdReq,
+        dfi: c,
+        sched: resolved,
+      );
+    }
 
     Logic rep(Logic x) => [for (var p = 0; p < c.ratio; p++) x].rconcat();
     Logic phase0(Logic x, Logic idle) =>
@@ -544,18 +587,19 @@ class Ddr3Controller extends Module {
         reset,
         then: [addrErr < 0],
         orElse: [
-          If(front.addrErr, then: [addrErr < 1]),
+          If(full ? front.addrErr : s.output('addr_err'), then: [addrErr < 1]),
         ],
       ),
     ]);
-    final cause = [s.err, addrErr].rconcat();
+    final cause = [s.output('err'), addrErr].rconcat();
     addOutput('init_done') <= init.done;
     addOutput('init_failed') <= init.failed;
     addOutput('geo_ok') <= timers.geoOk;
     addOutput('load_err') <=
         (spdFailed == null ? timers.loadErr : timers.loadErr | spdFailed);
-    addOutput('refresh_debt', width: s.refreshDebt.width) <= s.refreshDebt;
-    addOutput('queue_count', width: s.queueCount.width) <= s.queueCount;
+    for (final n in ['refresh_debt', 'queue_count']) {
+      addOutput(n, width: s.output(n).width) <= s.output(n);
+    }
     addOutput('sched_err_cause', width: errWidth) <= cause;
     addOutput('sched_err') <= cause.or();
     addOutput('mode_write') <= s.output('mode_write');

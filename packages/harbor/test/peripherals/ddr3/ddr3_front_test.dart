@@ -1,3 +1,4 @@
+import 'package:harbor/src/peripherals/ddr3/ddr3_compact.dart';
 import 'package:harbor/src/peripherals/ddr3/ddr3_config.dart';
 import 'package:harbor/src/peripherals/ddr3/ddr3_front.dart';
 import 'package:harbor/src/peripherals/ddr3/ddr3_scheduler.dart';
@@ -29,253 +30,291 @@ Burst _wr(int addr, List<int> data, {int id = 0, int size = 2, int? strb}) =>
 void main() {
   tearDown(() async => endAndReset());
 
-  test('a read after WRESP never sees old data from any waist', () async {
-    final r = await Ddr3CoreRun.start(
-      const Ddr3CoreSetup(
-        'xwaist',
-        config: _arty,
-        readChannels: 3,
-        outstanding: 8,
-        sched: Ddr3SchedConfig(queueDepth: 1, drainHigh: 1),
-      ),
-      idle: 0,
-      stall: 0,
+  for (final k in HarborDdr3Scheduler.values) {
+    final x = k == HarborDdr3Scheduler.full ? '' : '_cmp';
+
+    test(
+      '${k.name}: a read after WRESP never sees old data from any waist',
+      () async {
+        final r = await Ddr3CoreRun.start(
+          Ddr3CoreSetup(
+            'xwaist$x',
+            scheduler: k,
+            config: _arty,
+            readChannels: 3,
+            outstanding: 8,
+            sched: const Ddr3SchedConfig(queueDepth: 1, drainHigh: 1),
+          ),
+          idle: 0,
+          stall: 0,
+        );
+        // The four words of one burst in bank 0, row 0. Waist 0 writes them
+        // now and then, waist 1 reads them all the time, and waist 2 keeps bank
+        // 0 full with other columns, so the stage backs up and a waist 1 read
+        // can reach the bank before an older waist 0 write.
+        final words = [for (var w = 0; w < 4; w++) r.at(0, 0, 0, 0) + 4 * w];
+        // Per word: (value, sent cycle, WRESP cycle or null), in write order.
+        final hist = {
+          for (final a in words) a: <(int, int, int?)>[(0, -1, -1)],
+        };
+        final wrAddr = <int>[];
+        final rdSent = <(int, int)>[];
+        var wrDone = 0;
+        final rng = r.rng;
+        const writes = 120;
+        var nextWrite = 0;
+        var reads = 0;
+        var filler = 0;
+        for (var n = 0; wrDone < writes && n < 40000; n++) {
+          await r.s.cycles(1);
+          final now = r.bench.cycle;
+          final w0 = r.req[0];
+          while (wrDone < w0.writeResp.length) {
+            final a = wrAddr[wrDone];
+            final h = hist[a]!;
+            final i = h.indexWhere((e) => e.$3 == null);
+            h[i] = (h[i].$1, h[i].$2, now);
+            wrDone++;
+          }
+          if (w0.writes.length < writes &&
+              w0.writes.length == wrDone &&
+              now >= nextWrite) {
+            nextWrite = now + 20 + rng.nextInt(20);
+            final a = words[rng.nextInt(words.length)];
+            final v = rng.nextInt(1 << 32);
+            hist[a]!.add((v, now, null));
+            wrAddr.add(a);
+            w0.send(_wr(a, [v]));
+          }
+          final w1 = r.req[1];
+          if (reads - w1.readResp.where((x) => x.isNotEmpty).length < 6) {
+            final a = words[rng.nextInt(words.length)];
+            rdSent.add((a, now));
+            w1.send(_rd(a));
+            reads++;
+          }
+          final w2 = r.req[2];
+          if (filler - w2.readResp.where((x) => x.isNotEmpty).length < 6) {
+            w2.send(_rd(r.at(0, 0, 0, 2 + rng.nextInt(60)), len: 3));
+            filler++;
+          }
+        }
+        await r.s.cycles(400);
+        await r.finish();
+        var strict = 0;
+        var bad = 0;
+        for (var i = 0; i < rdSent.length; i++) {
+          final resp = r.req[1].readResp[i];
+          if (resp.isEmpty) continue;
+          final (a, t) = rdSent[i];
+          final h = hist[a]!;
+          // The newest write with its WRESP before the read was sent, and every
+          // write after it.
+          var j0 = 0;
+          for (var j = 0; j < h.length; j++) {
+            final rt = h[j].$3;
+            if (rt != null && rt <= t) j0 = j;
+          }
+          final allowed = {for (var j = j0; j < h.length; j++) h[j].$1};
+          if (j0 > 0) strict++;
+          if (!allowed.contains(resp.single.$2)) {
+            bad++;
+            if (bad < 4) {
+              r.errors.add(
+                'read $i of 0x${a.toRadixString(16)} at $t got '
+                '${resp.single.$2.toRadixString(16)}, allowed $allowed',
+              );
+            }
+          }
+        }
+        final rds = r.opCounts()[Ddr3Op.rd] ?? 0;
+        print(
+          'cross waist: ${rdSent.length} reads, $strict with a WRESP before, '
+          '$bad stale, $rds RD',
+        );
+        expect(r.errors, isEmpty);
+        expect(strict, greaterThan(50));
+      },
     );
-    // The four words of one burst in bank 0, row 0. Waist 0 writes them
-    // now and then, waist 1 reads them all the time, and waist 2 keeps bank
-    // 0 full with other columns, so the stage backs up and a waist 1 read
-    // can reach the bank before an older waist 0 write.
-    final words = [for (var w = 0; w < 4; w++) r.at(0, 0, 0, 0) + 4 * w];
-    // Per word: (value, sent cycle, WRESP cycle or null), in write order.
-    final hist = {
-      for (final a in words) a: <(int, int, int?)>[(0, -1, -1)],
-    };
-    final wrAddr = <int>[];
-    final rdSent = <(int, int)>[];
-    var wrDone = 0;
-    final rng = r.rng;
-    const writes = 120;
-    var nextWrite = 0;
-    var reads = 0;
-    var filler = 0;
-    for (var n = 0; wrDone < writes && n < 40000; n++) {
-      await r.s.cycles(1);
-      final now = r.bench.cycle;
-      final w0 = r.req[0];
-      while (wrDone < w0.writeResp.length) {
-        final a = wrAddr[wrDone];
-        final h = hist[a]!;
-        final i = h.indexWhere((e) => e.$3 == null);
-        h[i] = (h[i].$1, h[i].$2, now);
-        wrDone++;
-      }
-      if (w0.writes.length < writes &&
-          w0.writes.length == wrDone &&
-          now >= nextWrite) {
-        nextWrite = now + 20 + rng.nextInt(20);
-        final a = words[rng.nextInt(words.length)];
-        final v = rng.nextInt(1 << 32);
-        hist[a]!.add((v, now, null));
-        wrAddr.add(a);
-        w0.send(_wr(a, [v]));
-      }
-      final w1 = r.req[1];
-      if (reads - w1.readResp.where((x) => x.isNotEmpty).length < 6) {
-        final a = words[rng.nextInt(words.length)];
-        rdSent.add((a, now));
-        w1.send(_rd(a));
-        reads++;
-      }
-      final w2 = r.req[2];
-      if (filler - w2.readResp.where((x) => x.isNotEmpty).length < 6) {
-        w2.send(_rd(r.at(0, 0, 0, 2 + rng.nextInt(60)), len: 3));
-        filler++;
-      }
-    }
-    await r.s.cycles(400);
-    await r.finish();
-    var strict = 0;
-    var bad = 0;
-    for (var i = 0; i < rdSent.length; i++) {
-      final resp = r.req[1].readResp[i];
-      if (resp.isEmpty) continue;
-      final (a, t) = rdSent[i];
-      final h = hist[a]!;
-      // The newest write with its WRESP before the read was sent, and every
-      // write after it.
-      var j0 = 0;
-      for (var j = 0; j < h.length; j++) {
-        final rt = h[j].$3;
-        if (rt != null && rt <= t) j0 = j;
-      }
-      final allowed = {for (var j = j0; j < h.length; j++) h[j].$1};
-      if (j0 > 0) strict++;
-      if (!allowed.contains(resp.single.$2)) {
-        bad++;
-        if (bad < 4) {
-          r.errors.add(
-            'read $i of 0x${a.toRadixString(16)} at $t got '
-            '${resp.single.$2.toRadixString(16)}, allowed $allowed',
+
+    test(
+      '${k.name}: the fitted KC705 module maps 0x10000 apart from 0x0',
+      () async {
+        final r = await Ddr3CoreRun.start(
+          Ddr3CoreSetup(
+            'kc705_fitted$x',
+            scheduler: k,
+            config: HarborDdrConfig.kc705(),
+            waistBits: 64,
+            geometry: const Ddr3Geometry(
+              colWidth: 10,
+              rowWidth: 14,
+              ranks: 1,
+              sizeMb: 1024,
+            ),
+            device: const Ddr3DeviceGeometry(
+              rowWidth: 14,
+              colWidth: 10,
+              dataWidth: 64,
+            ),
+          ),
+        );
+        await r.drive([
+          (0, _wr(0x0, [0x1111], size: 3)),
+          (0, _wr(0x10000, [0x2222], size: 3)),
+          (0, _wr(0x3fffffc0, [0x3333], size: 3)),
+          (0, _rd(0x0, size: 3)),
+          (0, _rd(0x10000, size: 3)),
+          (0, _rd(0x3fffffc0, size: 3)),
+          (0, _rd(0x40000000, size: 3)),
+        ]);
+        await r.finish();
+        expect(r.errors, isEmpty);
+        final got = [for (final x in r.req[0].readResp) x.single];
+        expect([for (final g in got.take(3)) g.$2], [0x1111, 0x2222, 0x3333]);
+        expect(got.last.$3, 1);
+        final m = Ddr3AddressMap(r.t.dfi, colWidth: 10, rowWidth: 14, ranks: 1);
+        expect(m.decode(0x10000), (0, 0, 1, 0));
+      },
+    );
+
+    test(
+      '${k.name}: the 16 GB two-rank KC705 geometry reaches both ranks',
+      () async {
+        final r = await Ddr3CoreRun.start(
+          Ddr3CoreSetup(
+            'kc705_2r$x',
+            scheduler: k,
+            config: HarborDdrConfig.kc705(),
+            waistBits: 64,
+            sizeBytes: 1 << 34,
+            mirror: true,
+          ),
+        );
+        final a0 = r.at(0, 2, 77, 5);
+        final a1 = r.at(1, 2, 77, 5);
+        expect(a1 - a0, 1 << 33);
+        await r.drive([
+          (0, _wr(a0, [0xaaaa], size: 3)),
+          (0, _wr(a1, [0x5555], size: 3)),
+          (0, _rd(a0, size: 3)),
+          (0, _rd(a1, size: 3)),
+        ]);
+        await r.finish();
+        expect(r.errors, isEmpty);
+        expect(
+          [for (final b in r.req[0].readResp) b.single.$2],
+          [0xaaaa, 0x5555],
+        );
+        for (final rank in [0, 1]) {
+          expect(
+            r.bench.commands.where(
+              (e) => e.$2.isWrite && e.$2.rank == rank && e.$2.row == 0,
+            ),
+            isNotEmpty,
+          );
+          expect(
+            r.device.peek(2, 77, 5 << 3, rank: rank),
+            rank == 0 ? 0xaaaa : 0x5555,
           );
         }
-      }
-    }
-    final rds = r.opCounts()[Ddr3Op.rd] ?? 0;
-    print(
-      'cross waist: ${rdSent.length} reads, $strict with a WRESP before, '
-      '$bad stale, $rds RD',
+      },
     );
-    expect(r.errors, isEmpty);
-    expect(strict, greaterThan(50));
-  });
 
-  test('the fitted KC705 module maps 0x10000 apart from 0x0', () async {
-    final r = await Ddr3CoreRun.start(
-      const Ddr3CoreSetup(
-        'kc705_fitted',
-        config: HarborDdrConfig.kc705(),
-        waistBits: 64,
-        geometry: Ddr3Geometry(
-          colWidth: 10,
-          rowWidth: 14,
-          ranks: 1,
-          sizeMb: 1024,
+    test('${k.name}: a refused start shows on geo_ok and load_err', () async {
+      // Row width 13 holds 128 MB, half of the 256 MB size.
+      final r = await Ddr3CoreRun.start(
+        Ddr3CoreSetup(
+          'geo_refuse$x',
+          scheduler: k,
+          config: _arty,
+          geoLoad: [(Ddr3GeomField.rowWidth.loadIndex, 13)],
         ),
-        device: Ddr3DeviceGeometry(rowWidth: 14, colWidth: 10, dataWidth: 64),
-      ),
-    );
-    await r.drive([
-      (0, _wr(0x0, [0x1111], size: 3)),
-      (0, _wr(0x10000, [0x2222], size: 3)),
-      (0, _wr(0x3fffffc0, [0x3333], size: 3)),
-      (0, _rd(0x0, size: 3)),
-      (0, _rd(0x10000, size: 3)),
-      (0, _rd(0x3fffffc0, size: 3)),
-      (0, _rd(0x40000000, size: 3)),
-    ]);
-    await r.finish();
-    expect(r.errors, isEmpty);
-    final got = [for (final x in r.req[0].readResp) x.single];
-    expect([for (final g in got.take(3)) g.$2], [0x1111, 0x2222, 0x3333]);
-    expect(got.last.$3, 1);
-    final m = Ddr3AddressMap(r.t.dfi, colWidth: 10, rowWidth: 14, ranks: 1);
-    expect(m.decode(0x10000), (0, 0, 1, 0));
-  });
-
-  test('the 16 GB two-rank KC705 geometry reaches both ranks', () async {
-    final r = await Ddr3CoreRun.start(
-      const Ddr3CoreSetup(
-        'kc705_2r',
-        config: HarborDdrConfig.kc705(),
-        waistBits: 64,
-        sizeBytes: 1 << 34,
-        mirror: true,
-      ),
-    );
-    final a0 = r.at(0, 2, 77, 5);
-    final a1 = r.at(1, 2, 77, 5);
-    expect(a1 - a0, 1 << 33);
-    await r.drive([
-      (0, _wr(a0, [0xaaaa], size: 3)),
-      (0, _wr(a1, [0x5555], size: 3)),
-      (0, _rd(a0, size: 3)),
-      (0, _rd(a1, size: 3)),
-    ]);
-    await r.finish();
-    expect(r.errors, isEmpty);
-    expect([for (final b in r.req[0].readResp) b.single.$2], [0xaaaa, 0x5555]);
-    for (final rank in [0, 1]) {
-      expect(
-        r.bench.commands.where(
-          (e) => e.$2.isWrite && e.$2.rank == rank && e.$2.row == 0,
-        ),
-        isNotEmpty,
+        waitInit: false,
       );
-      expect(
-        r.device.peek(2, 77, 5 << 3, rank: rank),
-        rank == 0 ? 0xaaaa : 0x5555,
-      );
-    }
-  });
+      await r.s.cycles(2000);
+      expect(r.high('geo_ok'), isFalse);
+      expect(r.high('load_err'), isTrue);
+      expect(r.high('init_done'), isFalse);
+      expect(r.bench.commands, isEmpty);
+    });
 
-  test('a refused start shows on geo_ok and load_err', () async {
-    // Row width 13 holds 128 MB, half of the 256 MB size.
-    final r = await Ddr3CoreRun.start(
-      Ddr3CoreSetup(
-        'geo_refuse',
-        config: _arty,
-        geoLoad: [(Ddr3GeomField.rowWidth.loadIndex, 13)],
-      ),
-      waitInit: false,
-    );
-    await r.s.cycles(2000);
-    expect(r.high('geo_ok'), isFalse);
-    expect(r.high('load_err'), isTrue);
-    expect(r.high('init_done'), isFalse);
-    expect(r.bench.commands, isEmpty);
-  });
-
-  test('a fitting load starts with geo_ok high and no load_err', () async {
-    final r = await Ddr3CoreRun.start(
-      Ddr3CoreSetup(
-        'geo_fit',
-        config: _arty,
-        geoLoad: [(Ddr3GeomField.sizeMb.loadIndex, 128)],
-      ),
-    );
-    await r.drive([
-      (0, _wr(0x40, [5, 6, 7, 8])),
-      (0, _rd(0x40, len: 3)),
-    ]);
-    await r.finish();
-    expect(r.high('geo_ok'), isTrue);
-    expect(r.high('load_err'), isFalse);
-  });
-
-  test('a write on a read-only waist gets WRESP_ERR', () async {
-    final r = await Ddr3CoreRun.start(
-      const Ddr3CoreSetup('ro_write', config: _arty, readChannels: 2),
-    );
-    r.req[1].send(_wr(0x80, [1, 2, 3, 4]));
-    for (var n = 0; n < 200 && r.req[1].writeResp.isEmpty; n++) {
-      await r.s.cycles(1);
-    }
-    await r.drive([(0, _rd(0x80, len: 3))]);
-    await r.finish();
-    expect(r.req[1].writeResp, [(0, 1)]);
-    expect([for (final b in r.req[0].readResp.single) b.$2], [0, 0, 0, 0]);
-  });
-
-  test('a byte store stream fills one burst per 16 stores', () async {
-    final r = await Ddr3CoreRun.start(
-      const Ddr3CoreSetup('bytes', config: _arty),
-    );
-    const n = 32;
-    await r.drive([
-      for (var i = 0; i < n; i++)
-        (
-          0,
-          Burst(
-            id: 0,
-            write: true,
-            addr: 0x400 + 16 * i,
-            len: 15,
-            size: 0,
-            burst: 1,
-            data: [for (var b = 0; b < 16; b++) (i * 16 + b) << (8 * (b % 4))],
-            strb: [for (var b = 0; b < 16; b++) 1 << (b % 4)],
+    test(
+      '${k.name}: a fitting load starts with geo_ok high and no load_err',
+      () async {
+        final r = await Ddr3CoreRun.start(
+          Ddr3CoreSetup(
+            'geo_fit$x',
+            scheduler: k,
+            config: _arty,
+            geoLoad: [(Ddr3GeomField.sizeMb.loadIndex, 128)],
           ),
-        ),
-      for (var i = 0; i < n; i++) (0, _rd(0x400 + 16 * i, len: 3)),
-    ]);
-    await r.finish();
-    final wr = r.opCounts()[Ddr3Op.wr] ?? 0;
-    print(
-      'byte stores: ${16 * n} stores, $wr bursts, ${wr / (16 * n)} per store',
+        );
+        await r.drive([
+          (0, _wr(0x40, [5, 6, 7, 8])),
+          (0, _rd(0x40, len: 3)),
+        ]);
+        await r.finish();
+        expect(r.high('geo_ok'), isTrue);
+        expect(r.high('load_err'), isFalse);
+      },
     );
-    expect(r.errors, isEmpty);
-    expect(wr, n);
-  });
+
+    test('${k.name}: a write on a read-only waist gets WRESP_ERR', () async {
+      final r = await Ddr3CoreRun.start(
+        Ddr3CoreSetup(
+          'ro_write$x',
+          scheduler: k,
+          config: _arty,
+          readChannels: 2,
+        ),
+      );
+      r.req[1].send(_wr(0x80, [1, 2, 3, 4]));
+      for (var n = 0; n < 200 && r.req[1].writeResp.isEmpty; n++) {
+        await r.s.cycles(1);
+      }
+      await r.drive([(0, _rd(0x80, len: 3))]);
+      await r.finish();
+      expect(r.req[1].writeResp, [(0, 1)]);
+      expect([for (final b in r.req[0].readResp.single) b.$2], [0, 0, 0, 0]);
+    });
+
+    test(
+      '${k.name}: a byte store stream fills one burst per 16 stores',
+      () async {
+        final r = await Ddr3CoreRun.start(
+          Ddr3CoreSetup('bytes$x', scheduler: k, config: _arty),
+        );
+        const n = 32;
+        await r.drive([
+          for (var i = 0; i < n; i++)
+            (
+              0,
+              Burst(
+                id: 0,
+                write: true,
+                addr: 0x400 + 16 * i,
+                len: 15,
+                size: 0,
+                burst: 1,
+                data: [
+                  for (var b = 0; b < 16; b++) (i * 16 + b) << (8 * (b % 4)),
+                ],
+                strb: [for (var b = 0; b < 16; b++) 1 << (b % 4)],
+              ),
+            ),
+          for (var i = 0; i < n; i++) (0, _rd(0x400 + 16 * i, len: 3)),
+        ]);
+        await r.finish();
+        final wr = r.opCounts()[Ddr3Op.wr] ?? 0;
+        print(
+          'byte stores: ${16 * n} stores, $wr bursts, ${wr / (16 * n)} per store',
+        );
+        expect(r.errors, isEmpty);
+        expect(wr, n);
+      },
+    );
+  }
 
   test('write bursts group by FIXED, WRAP and INCR rules', () async {
     final r = await Ddr3CoreRun.start(

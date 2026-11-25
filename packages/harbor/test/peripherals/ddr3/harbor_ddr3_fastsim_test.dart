@@ -7,6 +7,7 @@ import 'harbor_ddr3_bench.dart';
 Future<void> memtest(
   HarborFabricKind kind, {
   HarborDdrConfig config = const HarborDdrConfig.artyS7(),
+  HarborDdr3Scheduler? scheduler,
 }) async {
   final ddr = HarborDdr3(
     config: config,
@@ -15,6 +16,7 @@ Future<void> memtest(
     protocol: kind,
     ckPeriodPs: 2500,
     fastSim: true,
+    scheduler: scheduler,
   );
   final top = Ddr3MemtestTop(ddr);
   final run = await Ddr3TopRun.start(top, drive: {'start': 1});
@@ -33,6 +35,11 @@ void main() {
   tearDown(Simulator.reset);
 
   for (final kind in HarborFabricKind.values) {
-    test('fast sim memtest on ${kind.name}', () => memtest(kind));
+    for (final k in HarborDdr3Scheduler.values) {
+      test(
+        'fast sim memtest on ${kind.name}, ${k.name}',
+        () => memtest(kind, scheduler: k),
+      );
+    }
   }
 }

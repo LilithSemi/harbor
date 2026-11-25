@@ -16,6 +16,7 @@ import '../../soc/svd.dart';
 import '../../soc/target.dart';
 import '../memory_waist_beats.dart';
 import '../sim_dram.dart';
+import 'ddr3_compact.dart';
 import 'ddr3_config.dart';
 import 'ddr3_controller.dart';
 import 'ddr3_dram_store.dart';
@@ -28,6 +29,7 @@ import 'ddr3_spd_info.dart' show Ddr3SpdInfo;
 import 'ddr3_timers.dart';
 import 'harbor_ddr3_board.dart';
 
+export 'ddr3_compact.dart' show HarborDdr3Scheduler;
 export 'harbor_ddr3_board.dart';
 
 /// SoC wrapper for the DDR3 controller.
@@ -48,10 +50,11 @@ export 'harbor_ddr3_board.dart';
 /// clock of the DDR3 clock tree, and `reset` must be synchronous to it.
 ///
 /// Writes are not posted: a write response comes when every burst of the
-/// write is in a bank queue. Each port answers in acceptance order per
-/// direction. The ports are `bus`, and `bus_r1` and up with [readChannels]
-/// over 1. Those are read only AXI4 ports, and a write to one ends with an
-/// error response.
+/// write is in a bank queue, or with [HarborDdr3Scheduler.compact] when the
+/// last burst and its data are at the DRAM. Each port answers in acceptance
+/// order per direction. The ports are `bus`, and `bus_r1` and up with
+/// [readChannels] over 1. Those are read only AXI4 ports, and a write to one
+/// ends with an error response.
 ///
 /// The PHY comes from [board]. A 7-series board has the inputs
 /// `ddr_ck_fast`, `ddr_ck90_fast` and `ddr_idelay_ref`, from
@@ -140,6 +143,10 @@ class HarborDdr3 extends BridgeModule
   /// The IDs of the AXI4 exclusive monitor on `bus`, or null for no monitor.
   final HarborAxi4Exclusive? exclusive;
 
+  /// The request path of the controller. It comes from [board] when not
+  /// given.
+  final HarborDdr3Scheduler scheduler;
+
   /// Requests each bus port keeps in flight. A Wishbone port has one.
   final int outstanding;
 
@@ -227,6 +234,7 @@ class HarborDdr3 extends BridgeModule
     this.busDataWidth = 32,
     this.idWidth = 1,
     this.exclusive,
+    HarborDdr3Scheduler? scheduler,
     int? outstanding,
     this.wishboneBurstBeats = 8,
     this.readChannels = 1,
@@ -259,6 +267,15 @@ class HarborDdr3 extends BridgeModule
          lenient: fastSim || phyStandIn,
        ),
        busAddressWidth = busAddressWidth ?? 32,
+       scheduler =
+           scheduler ??
+           _board(
+             config,
+             board,
+             target,
+             _period(ckPeriodPs, ddrCkMhz),
+             lenient: fastSim || phyStandIn,
+           ).scheduler,
        outstanding =
            outstanding ?? (protocol == HarborFabricKind.wishbone ? 1 : 8),
        fastSim = fastSim,
@@ -292,6 +309,15 @@ class HarborDdr3 extends BridgeModule
            useSpd: useSpd,
            fastInit: fastInit || fastSim,
            exclusive: exclusive,
+           scheduler:
+               scheduler ??
+               _board(
+                 config,
+                 board,
+                 target,
+                 _period(ckPeriodPs, ddrCkMhz),
+                 lenient: fastSim || phyStandIn,
+               ).scheduler,
            xilinxFault: xilinxFault,
            ecp5Fault: ecp5Fault,
          ),
@@ -410,6 +436,7 @@ class HarborDdr3 extends BridgeModule
     required bool useSpd,
     required bool fastInit,
     required HarborAxi4Exclusive? exclusive,
+    required HarborDdr3Scheduler scheduler,
     required Ddr3PhyXilinxFault xilinxFault,
     required Ddr3PhyEcp5Fault ecp5Fault,
   }) {
@@ -452,6 +479,7 @@ class HarborDdr3 extends BridgeModule
         if (xilinxFault != Ddr3PhyXilinxFault.none) 'xf${xilinxFault.index}',
         if (ecp5Fault != Ddr3PhyEcp5Fault.none) 'ef${ecp5Fault.index}',
         ?exclusive?.tag,
+        if (scheduler == HarborDdr3Scheduler.compact && !hostSim) 'cmp',
       ],
     );
   }
@@ -672,6 +700,7 @@ class HarborDdr3 extends BridgeModule
       drive: board.drive,
       sched: sched,
       frontConfig: board.front,
+      kind: scheduler,
       spd: spd,
       spdSimClockHz: fastSim && spd != null ? 200000 : null,
       sclIn: sclIn,

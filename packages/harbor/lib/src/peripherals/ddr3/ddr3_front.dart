@@ -20,7 +20,7 @@ int _log2(int n) => n.bitLength - 1;
 /// Stops the simulation on a WRAP request that breaks the AXI rules: a
 /// length other than 2, 4, 8 or 16 beats, or a beat wider than the waist.
 /// The hardware does not check this.
-void _checkWrap(Logic clk, Logic reset, HarborMemoryWaist w, int k) {
+void ddr3CheckWrap(Logic clk, Logic reset, HarborMemoryWaist w, int k) {
   final busSize = _log2(w.config.dataWidth ~/ 8);
   clk.glitch.listen((a) {
     if (!LogicValue.isPosedge(
@@ -242,7 +242,7 @@ class Ddr3Front extends Module {
     ];
 
     for (var k = 0; k < waists; k++) {
-      _checkWrap(clk, reset, ws[k], k);
+      ddr3CheckWrap(clk, reset, ws[k], k);
     }
 
     // Size in bursts, registered.

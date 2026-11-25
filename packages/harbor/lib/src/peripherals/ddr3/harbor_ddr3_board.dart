@@ -1,6 +1,7 @@
 /// Board options of [HarborDdr3]: the PHY, training and termination.
 library;
 
+import 'ddr3_compact.dart';
 import 'ddr3_config.dart';
 import 'ddr3_front.dart';
 import 'ddr3_jedec.dart';
@@ -36,6 +37,10 @@ class HarborDdr3Board {
   /// Read reorder and write slot depths of the front end.
   final Ddr3FrontConfig front;
 
+  /// The request path. [sched] and [front] apply only to
+  /// [HarborDdr3Scheduler.full].
+  final HarborDdr3Scheduler scheduler;
+
   /// MR1 Rtt_Nom, MR2 Rtt_WR and the output drive.
   final Ddr3Rtt rttNom;
   final Ddr3RttWr rttWr;
@@ -49,6 +54,7 @@ class HarborDdr3Board {
     this.train = const Ddr3TrainConfig(),
     this.sched = const Ddr3SchedConfig(),
     this.front = const Ddr3FrontConfig(),
+    this.scheduler = HarborDdr3Scheduler.full,
     this.rttNom = Ddr3Rtt.off,
     this.rttWr = Ddr3RttWr.off,
   }) : assert((xilinx == null) != (ecp5 == null));
@@ -62,6 +68,7 @@ class HarborDdr3Board {
     Ddr3TrainConfig train = const Ddr3TrainConfig(),
     Ddr3SchedConfig sched = const Ddr3SchedConfig(),
     Ddr3FrontConfig front = const Ddr3FrontConfig(),
+    HarborDdr3Scheduler scheduler = HarborDdr3Scheduler.full,
     Ddr3Rtt rttNom = Ddr3Rtt.off,
     Ddr3RttWr rttWr = Ddr3RttWr.off,
   }) {
@@ -76,6 +83,7 @@ class HarborDdr3Board {
       train: train,
       sched: sched,
       front: front,
+      scheduler: scheduler,
       rttNom: rttNom,
       rttWr: rttWr,
     );
@@ -114,11 +122,13 @@ class HarborDdr3Board {
   /// Arty S7-50: one x16 part on an HR bank, bank 34 of the xc7s50. CK is
   /// 333.33 MHz: DS189 Table 16 gives 667 Mb/s for DDR3L at speed grade -1.
   /// With [runtimeTrain] the training register window is built and the hardware
-  /// sequence waits for firmware.
+  /// sequence waits for firmware. The xc7s50 is small, so the default
+  /// [scheduler] is [HarborDdr3Scheduler.compact].
   factory HarborDdr3Board.artyS7({
     int tCkPs = 3000,
     bool runtimeTrain = false,
     HarborDdrConfig config = const HarborDdrConfig.artyS7(),
+    HarborDdr3Scheduler scheduler = HarborDdr3Scheduler.compact,
   }) => HarborDdr3Board._(
     name: runtimeTrain ? 'arty-s7-runtime' : 'arty-s7',
     config: config,
@@ -131,6 +141,7 @@ class HarborDdr3Board {
     ),
     train: _xilinxTrain(runtimeTrain),
     sched: _sched,
+    scheduler: scheduler,
   );
 
   /// AX7203: two x16 parts on a 32-bit HR bus, bank 35 of the xc7a200t.
