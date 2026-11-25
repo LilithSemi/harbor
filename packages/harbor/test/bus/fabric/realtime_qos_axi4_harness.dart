@@ -147,6 +147,27 @@ class RtWait {
   }
 }
 
+// Waits of the reads of one master that has more than one read in flight,
+// from the first ARVALID of each read to its first R beat, by ID.
+class RtWaitById {
+  int now = 0;
+  final Map<int, int> start = {};
+  final List<int> waits = [];
+
+  RtWaitById(Sim s, String p) {
+    s.onRise(() {
+      now++;
+      if (s.pre('${p}_ARVALID') == 1) {
+        start.putIfAbsent(s.pre('${p}_ARID'), () => now);
+      }
+      if (s.pre('${p}_RVALID') == 1 && s.pre('${p}_RREADY') == 1) {
+        final t0 = start.remove(s.pre('${p}_RID'));
+        if (t0 != null) waits.add(now - t0);
+      }
+    });
+  }
+}
+
 HarborFabricMaster rtFabricMaster(MasterCfg m) => HarborFabricMaster(
   name: m.name,
   interface: Axi4Interface(
@@ -164,6 +185,7 @@ Future<void> rtTiming(
   List<SlaveCfg> slaves,
   int cap, {
   int shift = 0,
+  int rtIds = 1,
 }) async {
   final shell = FabricShell(
     t,
@@ -210,7 +232,12 @@ Future<void> rtTiming(
     for (final m in masters)
       if (!m.realtime) m.name,
   ];
-  final waits = {for (final n in rtNames) n: RtWait(sim, n)};
+  // [rtIds] reads of each real-time master go out at once, each with its
+  // own ID.
+  final waits = {
+    for (final n in rtNames)
+      n: rtIds == 1 ? RtWait(sim, n).waits : RtWaitById(sim, n).waits,
+  };
   await sim.start();
   Simulator.setMaxSimTime(8000000);
 
@@ -229,11 +256,16 @@ Future<void> rtTiming(
     await sim.cycles(37 + (i * 11) % 29 + shift);
     final s = slaves[i % slaves.length];
     for (final (k, n) in rtNames.indexed) {
-      mgr[n]!.read(rtRead(i % 4, s.base + 0x8000 + k * 0x1000 + i * 0x40, 15));
+      for (var j = 0; j < rtIds; j++) {
+        final x = i * rtIds + j;
+        mgr[n]!.read(
+          rtRead(x % 4, s.base + 0x8000 + k * 0x1000 + x * 0x40, 15),
+        );
+      }
     }
     await waitUntil(
       sim,
-      () => rtNames.every((n) => mgr[n]!.rBeats.length == (i + 1) * 16),
+      () => rtNames.every((n) => mgr[n]!.rBeats.length == (i + 1) * 16 * rtIds),
       limit: 20000,
     );
   }
@@ -260,18 +292,21 @@ Future<void> rtTiming(
     ),
     pipeline: harnessPipeline,
     liteSlave: lite,
-    fewIdSlave: slaves.any(
-      (s) => !s.lite && min(1 << s.idWidth, s.outstanding) < s.outstanding,
-    ),
+    // The ID width of a slave with fewer slave IDs than requests, if any.
+    slaveIdWidth: [
+      for (final s in slaves)
+        if (!s.lite && 1 << s.idWidth < s.outstanding) s.idWidth,
+    ].fold<int>(slaves.map((s) => s.idWidth).reduce(max), min),
   );
-  final worst = waits.values.map((w) => w.waits.reduce(max)).reduce(max);
+  final worst = waits.values.map((w) => w.reduce(max)).reduce(max);
   // ignore: avoid_print
   print(
     'axi4 ${harnessPipeline.name} ${t.name} ${slaves.length} slaves '
-    '${rtNames.length} rt shift $shift: worst wait $worst, bound $bound',
+    '${rtNames.length} rt${rtIds > 1 ? ' $rtIds ids' : ''} shift $shift: '
+    'worst wait $worst, bound $bound',
   );
   for (final w in waits.values) {
-    must(w.waits.length, reads);
+    must(w.length, reads * rtIds);
   }
   must(liteErrors, isEmpty);
   expect(worst, lessThanOrEqualTo(bound));

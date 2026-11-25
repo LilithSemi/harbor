@@ -237,7 +237,7 @@ Future<void> runGenip(HarborFabricKind kind, {bool pipeline = false}) async {
     );
   }
 
-  final (chan, _) = of('fabric_primary');
+  final (chan, chanSlaves) = of('fabric_primary');
   final (conv, convSlaves) = of('converge_mem');
   final bound = HarborFabric.realtimeWaitBoundThrough(
     kind: kind,
@@ -257,6 +257,10 @@ Future<void> runGenip(HarborFabricKind kind, {bool pipeline = false}) async {
         ? harborDefaultWishboneGrantCap
         : null,
     beatCycles: beatCycles,
+    slaveIdWidth: _idWidth(convSlaves.first),
+    channelSlaveIdWidth: _idWidth(
+      chanSlaves.firstWhere((s) => s.name == convSlaves.first.name),
+    ),
   );
   final worst = waits.reduce(max);
   // ignore: avoid_print
@@ -271,3 +275,9 @@ Future<void> runGenip(HarborFabricKind kind, {bool pipeline = false}) async {
 }
 
 typedef FabricMasters = (List<HarborFabricMaster>, List<HarborFabricSlave>);
+
+// The ID width of an AXI4 slave port, or null on another kind.
+int? _idWidth(HarborFabricSlave s) => switch (s.interface) {
+  final Axi4Interface a => a.idWidth,
+  _ => null,
+};

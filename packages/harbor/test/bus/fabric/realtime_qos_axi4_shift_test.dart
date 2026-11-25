@@ -31,6 +31,13 @@ void main() {
           'ID', () async {
         await rtTiming(t, rtMasters2, rtFewIdSlaves, rtCap);
       });
+      // The bound assumes one ID in flight per real-time master at a slave
+      // with a kept slave ID. This case sends two and checks the bound
+      // anyway.
+      test('axi4 ${t.name}, a real-time master with two IDs in flight at '
+          'a kept slave ID', () async {
+        await rtTiming(t, rtMasters, rtFewIdSlaves, rtCap, rtIds: 2);
+      });
     }
     for (var shift = 1; shift <= 6; shift++) {
       test('axi4 shared, 2 slaves, reads moved by $shift cycles', () async {

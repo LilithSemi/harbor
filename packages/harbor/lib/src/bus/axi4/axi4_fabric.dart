@@ -86,11 +86,11 @@ class _Remap {
 
   Logic ok(Logic f) => anyOf(_match(f)) | anyOf([for (final v in _valid) ~v]);
 
-  /// High when [f] holds a slot or two slots are free, so a request that
-  /// takes a slot leaves one free.
-  Logic okLeavingOne(Logic f) {
+  /// High when [f] holds a slot and [wait] is low, or two slots are free,
+  /// so a request that takes a slot leaves one free.
+  Logic okLeavingOne(Logic f, Logic wait) {
     final free = [for (final v in _valid) ~v];
-    return anyOf(_match(f)) |
+    return (anyOf(_match(f)) & ~wait) |
         anyOf([
           for (var i = 1; i < free.length; i++)
             free[i] & anyOf(free.sublist(0, i)),
@@ -661,6 +661,20 @@ class HarborAxi4Fabric extends HarborFabricModule {
     final List<Logic> awBusLen;
     final List<List<Logic>> tSid;
     final grantPopQ = <List<Logic>>[];
+    // At a target with a kept slave ID, a master that is not real-time and
+    // waits for a slave ID stops the other masters that are not real-time
+    // from sending more requests on the IDs they hold. Those IDs drain and
+    // free their slave IDs. The flag is one cycle late.
+    final slotWait = [
+      for (var t = 0; t < nt; t++)
+        [
+          for (final d in ['aw', 'ar'])
+            reserve[t] ? Logic(name: '${tName[t]}_${d}_slot_wait_q') : null,
+        ],
+    ];
+    final slotWaiters = [
+      for (var t = 0; t < nt; t++) [<Logic>[], <Logic>[]],
+    ];
     if (!headOn) {
       final mIdle = [
         for (var m = 0; m < nm; m++) <Logic?>[null, null],
@@ -827,9 +841,16 @@ class HarborAxi4Fabric extends HarborFabricModule {
                   (!tRemap[t]
                       ? Const(1)
                       : reserve[t] && !rt[m]
-                      ? remap[t]![dir].okLeavingOne(full)
+                      ? remap[t]![dir].okLeavingOne(full, slotWait[t][dir]!)
                       : remap[t]![dir].ok(full)),
           ]);
+          for (var t = 0; t < nt; t++) {
+            if (reserve[t] && !rt[m]) {
+              slotWaiters[t][dir].add(
+                f.valid & ok & tgt[t] & ~remap[t]![dir].has(full),
+              );
+            }
+          }
         }
       }
 
@@ -1341,9 +1362,16 @@ class HarborAxi4Fabric extends HarborFabricModule {
       ];
       // A head may take target [t] when the target is eligible and, on a
       // target with few slave IDs, its ID holds a slot or a slot is free.
+      for (var t = 0; t < nt; t++) {
+        for (var dir = 0; dir < 2; dir++) {
+          if (reserve[t]) slotWaiters[t][dir].add(wantSlot(t, dir, false));
+        }
+      }
       Logic open(int m, int dir, int t) => few[t][dir]
           ? elig[t][dir] &
-                (hFound[m][dir] |
+                ((reserve[t] && !rt[m]
+                        ? hFound[m][dir] & ~slotWait[t][dir]!
+                        : hFound[m][dir]) |
                     (rt[m]
                         ? slotElig[t][dir]
                         : sharedElig[t][dir] ?? slotElig[t][dir]))
@@ -1611,6 +1639,15 @@ class HarborAxi4Fabric extends HarborFabricModule {
         }
         grantPopQ.add(gPopQ);
       }
+    }
+
+    if (reserve.contains(true)) {
+      Sequential(c, reset: r, [
+        for (var t = 0; t < nt; t++)
+          for (var dir = 0; dir < 2; dir++)
+            if (slotWait[t][dir] != null)
+              slotWait[t][dir]! < anyOf(slotWaiters[t][dir]),
+      ]);
     }
 
     // The grant goes through a register stage into each target, so no path

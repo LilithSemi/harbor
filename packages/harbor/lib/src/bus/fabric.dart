@@ -87,6 +87,12 @@ class HarborFabricMaster {
   /// True for a real-time master. Its requests win arbitration, and while
   /// one waits, the bursts of the other masters toward the same slave are
   /// capped (see [HarborFabric.build]).
+  ///
+  /// On AXI4, a slave with fewer slave IDs than requests in flight keeps one
+  /// slave ID for the real-time masters. [HarborFabric.realtimeWaitBound]
+  /// holds only when each real-time master has one ID in flight at such a
+  /// slave. A real-time master that has more IDs in flight there can wait
+  /// for its own earlier requests.
   final bool realtime;
 
   /// True when this master never stalls its write data inside a burst: it
@@ -138,6 +144,14 @@ class HarborFabricSlave {
   final BusAddressRange range;
 
   /// The native interface the slave device answers on.
+  ///
+  /// On AXI4, a slave with fewer ID bits than the masters need (see
+  /// [HarborAxi4Fabric.fullIdWidthOf]) gets IDs remapped: each master ID in
+  /// flight holds one slave ID. When the slave has fewer slave IDs than
+  /// [outstanding] and a real-time master reaches it, the fabric keeps one
+  /// slave ID for the real-time masters, so the other masters share one
+  /// slave ID less. With 1 ID bit they share one slave ID, one master ID at
+  /// a time.
   final PairInterface interface;
 
   /// Most requests in flight at the slave, both directions together. The
@@ -251,7 +265,12 @@ abstract final class HarborFabric {
   /// - AXI4: a burst longer than the cap goes to the slave as bursts of up
   ///   to [realtimeBurstCap] beats, each with its own grant. The master
   ///   still sees one burst. Only INCR bursts split: a FIXED or WRAP burst
-  ///   has 16 beats or fewer and goes whole.
+  ///   has 16 beats or fewer and goes whole. A slave with an ID remap and
+  ///   fewer slave IDs than requests in flight keeps one slave ID for the
+  ///   real-time masters, so the other masters use one slave ID less there.
+  ///   While a master that is not real-time waits for a slave ID there, the
+  ///   other masters that are not real-time send no more requests on the
+  ///   IDs they hold, so those IDs drain and the slave IDs go round.
   /// - TileLink: a message cannot be cut, so the cap does not apply. A
   ///   real-time message waits for the message that holds the target. The
   ///   largest message of the other masters sets the bound.
@@ -394,9 +413,11 @@ abstract final class HarborFabric {
   ///   register, and one cycle for the last slot, which a real-time request
   ///   takes from registered wants. With [liteSlave] at those levels, `g`
   ///   and `e` grow by 3 more: the 2 cycles of checks of each AXI4-Lite
-  ///   request and the cycle of its response FIFO. With [fewIdSlave] (the
-  ///   slave has fewer slave IDs than requests in flight, so the fabric keeps
-  ///   one slave ID for the real-time masters), each real-time request adds
+  ///   request and the cycle of its response FIFO. [slaveIdWidth] is the ID
+  ///   width of the slave port, and an AXI4 bound needs it. When the slave
+  ///   has fewer slave IDs than [slaveOutstanding] and fewer ID bits than
+  ///   the masters need (an ID remap with few IDs), the fabric keeps one
+  ///   slave ID for the real-time masters, and each real-time request adds
   ///   `f` cycles: the kept ID can be held by the request of another
   ///   real-time master ahead or by the last request of the same master,
   ///   and at the `balanced` and `fast` levels it comes back 3 cycles after
@@ -429,7 +450,7 @@ abstract final class HarborFabric {
     bool allowUnproven = false,
     HarborFabricPipeline pipeline = HarborFabricPipeline.balanced,
     bool liteSlave = false,
-    bool fewIdSlave = false,
+    int? slaveIdWidth,
   }) {
     if (cap < 1) {
       throw ArgumentError.value(cap, 'cap', 'must be >= 1');
@@ -480,7 +501,15 @@ abstract final class HarborFabric {
         final int piece = max<int>(max<int>(cap, 16), rt);
         final compact = pipeline == HarborFabricPipeline.compact;
         final lite = liteSlave && !compact ? 3 : 0;
-        final keptId = fewIdSlave && !compact ? 4 : 0;
+        if (slaveIdWidth == null) {
+          throw ArgumentError(
+            'an AXI4 bound needs slaveIdWidth, the ID width of the slave port',
+          );
+        }
+        final fewId =
+            slaveIdWidth < HarborAxi4Fabric.fullIdWidthOf(masters) &&
+            (1 << min(slaveIdWidth, 16)) < slaveOutstanding;
+        final keptId = fewId && !compact ? 4 : 0;
         return sharedSlaves *
                 (slaveOutstanding + r - 1) *
                 (piece * beatCycles + ac + (compact ? 4 : 6) + lite) +
@@ -564,7 +593,8 @@ abstract final class HarborFabric {
   /// `fabrics: 2`). [channelSharedSlaves] and [convergeSharedSlaves] are the
   /// [sharedSlaves] of each fabric, and [slaveOutstanding] and
   /// [channelSlaveOutstanding] are the limits at the slave and at the leg
-  /// (the same by default). The other parameters are those of
+  /// (the same by default), and [slaveIdWidth] and [channelSlaveIdWidth]
+  /// their ID widths. The other parameters are those of
   /// [realtimeWaitBound].
   static int realtimeWaitBoundThrough({
     required HarborFabricKind kind,
@@ -585,7 +615,8 @@ abstract final class HarborFabric {
     bool allowUnproven = false,
     HarborFabricPipeline pipeline = HarborFabricPipeline.balanced,
     bool liteSlave = false,
-    bool fewIdSlave = false,
+    int? slaveIdWidth,
+    int? channelSlaveIdWidth,
   }) =>
       realtimeWaitBound(
         kind: kind,
@@ -602,6 +633,7 @@ abstract final class HarborFabric {
         wishboneGrantCap: wishboneGrantCap,
         allowUnproven: allowUnproven,
         pipeline: pipeline,
+        slaveIdWidth: channelSlaveIdWidth,
       ) +
       realtimeWaitBound(
         kind: kind,
@@ -619,7 +651,7 @@ abstract final class HarborFabric {
         allowUnproven: allowUnproven,
         pipeline: pipeline,
         liteSlave: liteSlave,
-        fewIdSlave: fewIdSlave,
+        slaveIdWidth: slaveIdWidth,
       ) -
       (accessCycles + pathCycles);
 

@@ -355,6 +355,46 @@ void main() {
           );
         });
 
+        // s0 has 2 slave IDs for 4 requests and a real-time master reaches
+        // it, so one slave ID is kept and m0 and m1 share the other. m0
+        // streams on one ID; m1 must still get the slave ID.
+        test('a master that streams on one ID does not shut out another at '
+            'a kept slave ID', () async {
+          final b = await Bench.start(
+            t,
+            pipeline: p,
+            stall: 0,
+            masters: const [
+              MasterCfg('rt', 2, 4, realtime: true),
+              MasterCfg('m0', 2, 8),
+              MasterCfg('m1', 2, 8),
+            ],
+            slaves: const [SlaveCfg('s0', 1, 4, 0x00000, 0x10000)],
+          );
+          var cycle = 0;
+          b.sim.onRise(() => cycle++);
+          final m0 = b.managers['m0']!;
+          final m1 = b.managers['m1']!;
+          for (var i = 0; i < 400; i++) {
+            m0.read(_rdLen(0, (i % 64) * 0x40, 3));
+          }
+          await b.sim.cycles(20);
+          for (var i = 0; i < 4; i++) {
+            m1.read(_rdLen(i, 0x8000 + i * 0x40, 3));
+          }
+          final start = cycle;
+          await waitUntil(b.sim, () => m1.rBeats.length == 16, limit: 400);
+          final m1Done = cycle - start;
+          must(m0.rBeats.length, lessThan(400 * 4));
+          await b.drain(limit: 20000);
+          await b.sim.stop();
+          must(b.errors, isEmpty);
+          must(m1Done, lessThan(400));
+          for (final (n, m) in [('m0', m0), ('m1', m1)]) {
+            must(checkReads(n, m.arOrder, m.rBeats, (_) => (0, null)), isEmpty);
+          }
+        });
+
         test('a freed slot of outstanding 2 is used again', () async {
           final b = await Bench.start(
             t,
