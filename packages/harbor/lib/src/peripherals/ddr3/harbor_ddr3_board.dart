@@ -123,12 +123,16 @@ class HarborDdr3Board {
   /// 333.33 MHz: DS189 Table 16 gives 667 Mb/s for DDR3L at speed grade -1.
   /// With [runtimeTrain] the training register window is built and the hardware
   /// sequence waits for firmware. The xc7s50 is small, so the default
-  /// [scheduler] is [HarborDdr3Scheduler.compact].
+  /// [scheduler] is [HarborDdr3Scheduler.compact]. [odt] sets MR1 Rtt_Nom,
+  /// and then the controller drives the ODT pin high for each write burst
+  /// and low for reads. The FPGA pins have no termination, so a write has
+  /// termination only from the DRAM. The default is off.
   factory HarborDdr3Board.artyS7({
     int tCkPs = 3000,
     bool runtimeTrain = false,
     HarborDdrConfig config = const HarborDdrConfig.artyS7(),
     HarborDdr3Scheduler scheduler = HarborDdr3Scheduler.compact,
+    Ddr3Rtt odt = Ddr3Rtt.off,
   }) => HarborDdr3Board._(
     name: runtimeTrain ? 'arty-s7-runtime' : 'arty-s7',
     config: config,
@@ -142,6 +146,7 @@ class HarborDdr3Board {
     train: _xilinxTrain(runtimeTrain),
     sched: _sched,
     scheduler: scheduler,
+    rttNom: odt,
   );
 
   /// AX7203: two x16 parts on a 32-bit HR bus, bank 35 of the xc7a200t.
