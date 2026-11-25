@@ -1810,16 +1810,114 @@ class HarborAxi4Fabric extends HarborFabricModule {
     final wPieceEnd = [for (var m = 0; m < nm; m++) Logic()];
     Logic withLast(Logic data, Logic last) =>
         [last, data.getRange(0, data.width - 1)].concat();
+    // At the fast level a flop says that the next beat of a master ends
+    // its piece.
+    final wLastQ = [
+      for (var m = 0; m < nm; m++) Logic(name: '${masters[m].name}_w_last_q'),
+    ];
     final wLast = [
       for (var m = 0; m < nm; m++)
-        hasRt ? wCount[m].eq(pieceLen[m]) : wHead[m].data[-1],
+        hasRt
+            ? (fast ? wLastQ[m] : wCount[m].eq(pieceLen[m]))
+            : wHead[m].data[-1],
     ];
     final wData = [
       for (var m = 0; m < nm; m++)
         hasRt ? withLast(wHead[m].data, wLast[m]) : wHead[m].data,
     ];
     final tBeat = <_WBeat>[];
-    if (topology == HarborFabricTopology.crossbar) {
+    if (fast) {
+      // Each master has a register with the target of its current burst,
+      // and each target a register with the master of its current burst.
+      // Both load the next entry of their order FIFO when the burst ends,
+      // so a transfer needs only flops and the FIFO heads it reads.
+      final xfer = [
+        for (var m = 0; m < nm; m++) [for (var t = 0; t < nt; t++) Logic()],
+      ];
+      final burstEnd = [for (var m = 0; m < nm; m++) wPop[m] & wLast[m]];
+      final routeTgt = <Logic>[];
+      final routeOn = <Logic>[];
+      for (var m = 0; m < nm; m++) {
+        final mn = masters[m].name;
+        final load = Logic();
+        final route = HarborRegFifo(
+          name: '${mn}_w_route',
+          clk: c,
+          reset: r,
+          depth: masters[m].outstandingOn(HarborFabricKind.axi4),
+          pushValid: hasRt ? mFire[m][0] : mPop[m][0],
+          pushData: hasRt
+              ? harborPack([mTgtIdx[m][0], mPieceLen[m][0]])
+              : mTgtIdx[m][0],
+          popReady: load,
+        );
+        final [idx, ...len] = harborUnpack(route.popData, [
+          tW,
+          if (hasRt) lenW,
+        ]);
+        final on = Logic(name: '${mn}_w_route_on');
+        final tgt = Logic(name: '${mn}_w_route_tgt', width: nt);
+        load <= (~on | burstEnd[m]) & route.popValid;
+        Sequential(c, reset: r, [
+          on < harborLoad(on, ~on | burstEnd[m], route.popValid),
+          tgt < harborLoad(tgt, load, decodeIndex(idx, nt).rconcat()),
+        ]);
+        if (hasRt) {
+          // Beats of the piece left after the next one.
+          final left = Logic(name: '${mn}_w_route_left', width: lenW);
+          final step = wPop[m] & ~wLast[m];
+          Sequential(c, reset: r, [
+            left <
+                harborLoad(harborLoad(left, step, left - 1), load, len.first),
+            wLastQ[m] <
+                harborLoad(
+                  harborLoad(wLastQ[m], step, left.eq(1)),
+                  load,
+                  len.first.eq(0),
+                ),
+          ]);
+          wPieceEnd[m] <= burstEnd[m];
+        }
+        routeOn.add(on);
+        routeTgt.add(tgt);
+      }
+      for (var t = 0; t < nt; t++) {
+        final tn = tName[t];
+        final from = [for (var m = 0; m < nm; m++) xfer[m][t]];
+        final beat = _WBeat(anyOf(from), pick(from, wData), pick(from, wLast));
+        final load = Logic();
+        final src = HarborRegFifo(
+          name: '${tn}_w_source',
+          clk: c,
+          reset: r,
+          depth: tN[t],
+          pushValid: tFire[t][0],
+          pushData: tMaster[t][0],
+          popReady: load,
+        );
+        final on = Logic(name: '${tn}_w_next_on');
+        final next = Logic(name: '${tn}_w_next', width: nm);
+        final end = beat.valid & beat.last;
+        load <= (~on | end) & src.popValid;
+        Sequential(c, reset: r, [
+          on < harborLoad(on, ~on | end, src.popValid),
+          next < harborLoad(next, load, decodeIndex(src.popData, nm).rconcat()),
+        ]);
+        for (var m = 0; m < nm; m++) {
+          xfer[m][t] <=
+              wHead[m].valid &
+                  routeOn[m] &
+                  routeTgt[m][t] &
+                  on &
+                  next[m] &
+                  wReady[t];
+        }
+        tBeat.add(beat);
+      }
+      for (var m = 0; m < nm; m++) {
+        wPop[m] <= anyOf(xfer[m]);
+      }
+    } else if (topology == HarborFabricTopology.crossbar) {
       final xfer = [
         for (var m = 0; m < nm; m++) [for (var t = 0; t < nt; t++) Logic()],
       ];
@@ -1930,7 +2028,7 @@ class HarborAxi4Fabric extends HarborFabricModule {
 
     if (hasRt) {
       for (var m = 0; m < nm; m++) {
-        if (topology == HarborFabricTopology.crossbar) {
+        if (!fast && topology == HarborFabricTopology.crossbar) {
           Sequential(c, reset: r, [
             If(
               wPop[m],
@@ -2709,14 +2807,22 @@ class HarborAxi4Fabric extends HarborFabricModule {
     final gbeat = [
       for (var i = 0; i < n; i++) Logic(name: '${p}_rec${i}_beat', width: lenW),
     ];
+    // With [cutStaged], each record keeps a mask of the records of its ID
+    // and direction ahead of it, in place of their count. A mask takes no
+    // adder.
     final ahead = [
       for (var i = 0; i < n; i++)
-        Logic(name: '${p}_rec${i}_ahead', width: aheadW),
+        Logic(name: '${p}_rec${i}_ahead', width: cutStaged ? n : aheadW),
     ];
     final wdone = [
       for (var i = 0; i < n; i++) Logic(name: '${p}_rec${i}_wdone'),
     ];
-    final first = [for (var i = 0; i < n; i++) ahead[i].eq(0)];
+    final first = [
+      for (var i = 0; i < n; i++)
+        cutStaged
+            ? ~anyOf([for (var j = 0; j < n; j++) ahead[i][j]])
+            : ahead[i].eq(0),
+    ];
     final free = [for (final v in ev) ~v];
     final awSlot = lowestOf(free);
     final arSlot = highestOf(free);
@@ -2762,11 +2868,29 @@ class HarborAxi4Fabric extends HarborFabricModule {
       for (var i = 0; i < n; i++)
         mux(anyStarted, rFirstStarted[i], rFirstCand[i]),
     ];
+    // The cut register takes the pick in AND and OR terms, with the last
+    // beat check of each record before the pick.
+    List<Logic> pickQ() => [
+      for (var i = 0; i < n; i++)
+        (anyStarted & rFirstStarted[i]) | (~anyStarted & rFirstCand[i]),
+    ];
     final rCut = cutStaged
-        ? _cutStage(c, r, '${p}_cut_r', dead, rd.ready, anyOf(rCand), rPick, [
-            pick(rPick, gid),
-            pick(rPick, gbeat).eq(pick(rPick, glen)),
-          ])
+        ? () {
+            final q = pickQ();
+            return _cutStage(
+              c,
+              r,
+              '${p}_cut_r',
+              dead,
+              rd.ready,
+              anyOf(rCand),
+              q,
+              [
+                pick(q, gid),
+                pick(q, [for (var i = 0; i < n; i++) gbeat[i].eq(glen[i])]),
+              ],
+            );
+          }()
         : null;
     final rSel = [
       for (var i = 0; i < n; i++)
@@ -2794,14 +2918,23 @@ class HarborAxi4Fabric extends HarborFabricModule {
     // of it. A record that ends lets the others of its ID move up.
     final awLen = aw.rest.getRange(innerW, innerW + lenW);
     final arLen = ar.rest.getRange(innerW, innerW + lenW);
-    final awAhead = countOf([
+    final awAheadOf = [
       for (var i = 0; i < n; i++)
         ev[i] & isW[i] & gid[i].eq(awSid) & ~bDoneOh[i],
-    ], aheadW);
-    final arAhead = countOf([
+    ];
+    final arAheadOf = [
       for (var i = 0; i < n; i++)
         ev[i] & ~isW[i] & gid[i].eq(arSid) & ~rDoneOh[i],
-    ], aheadW);
+    ];
+    final awAhead = cutStaged
+        ? awAheadOf.rconcat()
+        : countOf(awAheadOf, aheadW);
+    final arAhead = cutStaged
+        ? arAheadOf.rconcat()
+        : countOf(arAheadOf, aheadW);
+    final doneMask = cutStaged
+        ? [for (var i = 0; i < n; i++) bDoneOh[i] | rDoneOh[i]].rconcat()
+        : null;
     final move = [
       for (var i = 0; i < n; i++)
         ev[i] &
@@ -2871,7 +3004,10 @@ class HarborAxi4Fabric extends HarborFabricModule {
             If(bDoneOh[i] | rDoneOh[i], then: [ev[i] < 0]),
             If(rBeatOh[i], then: [gbeat[i] < gbeat[i] + 1]),
             If(wDoneSet[i], then: [wdone[i] < 1]),
-            If(move[i], then: [ahead[i] < ahead[i] - 1]),
+            if (cutStaged)
+              ahead[i] < ahead[i] & ~doneMask!
+            else
+              If(move[i], then: [ahead[i] < ahead[i] - 1]),
           ]),
         ]),
     ]);

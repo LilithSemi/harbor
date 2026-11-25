@@ -95,12 +95,12 @@ const _realtimeGolden = {
     957818,
   ),
   (HarborFabricPipeline.fast, HarborFabricTopology.shared): (
-    -3774348401287510945,
-    1015948,
+    -4761735400883180077,
+    1137286,
   ),
   (HarborFabricPipeline.fast, HarborFabricTopology.crossbar): (
-    -4196453084492496843,
-    1062438,
+    -4210250333579756155,
+    1158998,
   ),
 };
 

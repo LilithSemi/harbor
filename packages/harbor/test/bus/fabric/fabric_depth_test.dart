@@ -140,10 +140,10 @@ final _otherCell = RegExp(
   '^${_target}_(aw|ar|w|req)_shown\$|'
   '^${_target}_lite_.*\$|^${_target}_req_(valid|entry)\$|'
   '^${_target}_(timer|cut_off|cut_(b|r)_(v|sel|fields))\$|^${_target}_rec\\d+_.*\$|'
-  '^${_target}_w_(aw_held|source_$_fifo|order_$_fifo)\$|'
+  '^${_target}_w_(aw_held|next|next_on|source_$_fifo|order_$_fifo)\$|'
   '^err_(r_beat|w_done)\$|'
   '^m\\d+_(b|r|w)_$_fifo\$|^m\\d+_(b|r)_(pieces|worst|resp_rr)\$|'
-  '^m\\d+_w_(count|pieces|route_$_fifo)\$|'
+  '^m\\d+_w_(count|pieces|last_q|route_(on|tgt|left)|route_$_fifo)\$|'
   '^bus_(b|r)_resp_rr\$|^bus_w_(count|order_$_fifo)\$|$_responseStage',
 );
 
@@ -161,6 +161,11 @@ final _responseCell = RegExp(
   '^bus_(b|r)_resp_rr\$|'
   '_(aw|ar)_(order_completed|order_completed_id|split_busy)\$',
 );
+
+// The cells of the write data path: the master W stages, routes, counts
+// and heads, the target W queues and AW counts, and the W order of a shared
+// fabric.
+final _wCell = RegExp('^m\\d+_w_.*\$|^${_target}_w_.*\$|^bus_w_.*\$');
 
 // The cells of the slave paths: the slave queues, the grant FIFOs, the
 // AXI4-Lite entries and checks, and the W stages of each target.
@@ -465,11 +470,21 @@ void main() {
           expect(p.levels, _balanced[(config, t)]);
         });
 
+        test('fast W path fits $_requestBudget levels', () async {
+          final f = await _fabric(config, t, HarborFabricPipeline.fast);
+          final p = harborWorstDepth(
+            f,
+            endIn: (c) => _cellNames(c).any(_wCell.hasMatch),
+          );
+          printOnFailure('$p');
+          expect(p.levels, lessThanOrEqualTo(_requestBudget));
+        });
+
         test('fast fits 6 levels', () async {
           final p = await _fabricDepth(config, t, HarborFabricPipeline.fast);
           printOnFailure('$p');
           expect(p.levels, lessThanOrEqualTo(6));
-        }, skip: 'responses and W are not registered yet');
+        });
       });
     }
   }

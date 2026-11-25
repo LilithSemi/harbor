@@ -34,8 +34,10 @@ enum HarborFabricPipeline {
   /// A register at each master head, and at the read port of each CDC FIFO.
   balanced,
 
-  /// The [balanced] stages, and a response stage at each target with a
-  /// response arbiter that sees only registers.
+  /// The [balanced] stages, a response stage at each target with a
+  /// response arbiter that sees only registers, and write data routed from
+  /// registers that hold the target of each master and the master of each
+  /// target.
   fast,
 }
 
@@ -43,7 +45,9 @@ enum HarborFabricPipeline {
 /// device, for example an `Axi4Interface` on an AXI4 fabric.
 ///
 /// A master must not make its write data wait for the response of a later
-/// request. On a shared fabric, write data moves in one global order.
+/// request. On a shared AXI4 fabric at the compact and balanced levels,
+/// write data moves in one global order. At the fast level, and on a
+/// crossbar, each slave takes write data in the order of its AWs.
 class HarborFabricMaster {
   /// Unique name. The fabric ports for this master are `<name>_*`.
   final String name;

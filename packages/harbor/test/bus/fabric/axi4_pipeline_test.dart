@@ -142,6 +142,52 @@ Future<void> _mixed(
   }
 }
 
+// Writes of [masters] to s0 and s1, each master in its own address range,
+// with bursts of 1 to 8 beats. The memories must equal the writes in AW
+// order. [setUp] can gate the test side.
+Future<Bench> _writes(
+  HarborFabricTopology t,
+  HarborFabricPipeline p, {
+  double stall = 0.3,
+  void Function(Bench b)? setUp,
+}) async {
+  final b = await Bench.start(
+    t,
+    pipeline: p,
+    stall: stall,
+    seed: 9,
+    masters: const [MasterCfg('m0', 2, 8), MasterCfg('m1', 2, 8)],
+    slaves: const [
+      SlaveCfg('s0', 4, 8, 0x00000, 0x10000),
+      SlaveCfg('s1', 4, 8, 0x10000, 0x10000),
+    ],
+  );
+  setUp?.call(b);
+  for (final (k, name) in ['m0', 'm1'].indexed) {
+    for (var i = 0; i < 16; i++) {
+      final slave = (i >> 2) & 1;
+      b.managers[name]!.write(
+        _wrLen(i & 3, slave * 0x10000 + k * 0x4000 + i * 0x40, i % 8),
+      );
+    }
+  }
+  await b.drain(limit: 40000);
+  await b.sim.stop();
+  must(b.errors, isEmpty);
+  final golden = b.golden();
+  for (final (i, s) in ['s0', 's1'].indexed) {
+    final mem = b.memories[s]!.mem;
+    for (final e in golden[i].words.entries) {
+      must(mem.words[e.key], e.value, reason: '$s word ${e.key}');
+    }
+  }
+  for (final name in ['m0', 'm1']) {
+    final m = b.managers[name]!;
+    must(checkWrites(name, m.awOrder, m.bResp, (_) => 0), isEmpty);
+  }
+  return b;
+}
+
 void _consecutive(List<int> seen, int n) {
   must(seen.length, n);
   for (var i = 1; i < seen.length; i++) {
@@ -436,6 +482,80 @@ void main() {
             final m = b.managers[n]!;
             must(checkReads(n, m.arOrder, m.rBeats, (_) => (0, null)), isEmpty);
           }
+        });
+
+        test('16 W beats of one burst reach the slave on 16 cycles', () async {
+          final b = await Bench.start(
+            t,
+            pipeline: p,
+            stall: 0,
+            masters: const [MasterCfg('m0', 2, 16)],
+            slaves: const [SlaveCfg('s0', 4, 8, 0x00000, 0x10000)],
+          );
+          var cycle = 0;
+          final seen = <int>[];
+          b.sim.onRise(() {
+            cycle++;
+            if (b.sim.pre('s0_WVALID') == 1 && b.sim.pre('s0_WREADY') == 1) {
+              seen.add(cycle);
+            }
+          });
+          b.managers['m0']!.write(_wrLen(1, 0x100, 15));
+          await b.drain(limit: 20000);
+          await b.sim.stop();
+          must(b.errors, isEmpty);
+          _consecutive(seen, 16);
+        });
+
+        // The W of a burst waits until its AW is in the slave side queue
+        // (axi4_grant_register_test checks that queue). At the port, the
+        // slave sees AWVALID before the first W beat.
+        test('the slave sees AWVALID before the first W beat', () async {
+          final b = await Bench.start(
+            t,
+            pipeline: p,
+            stall: 0,
+            masters: const [MasterCfg('m0', 2, 8), MasterCfg('m1', 2, 8)],
+            slaves: const [SlaveCfg('s0', 4, 8, 0x00000, 0x10000)],
+          );
+          var cycle = 0;
+          int? firstAw;
+          int? firstW;
+          b.sim.onRise(() {
+            cycle++;
+            if (b.sim.pre('s0_AWVALID') == 1) firstAw ??= cycle;
+            if (b.sim.pre('s0_WVALID') == 1) firstW ??= cycle;
+          });
+          // The slave takes no AW for 30 cycles, and the W of each burst is
+          // ready at the master first.
+          b.memories['s0']!.aw.gate = () => cycle >= 30;
+          for (var i = 0; i < 4; i++) {
+            b.managers['m0']!.write(_wrLen(i, 0x100 + i * 0x40, 3));
+            b.managers['m1']!.write(_wrLen(i, 0x800 + i * 0x40, 3));
+          }
+          await b.drain(limit: 20000);
+          await b.sim.stop();
+          must(b.errors, isEmpty);
+          must(firstW, greaterThan(firstAw!));
+        });
+
+        test('two masters writing one slave keep the AW order for W', () async {
+          await _writes(t, p);
+        });
+
+        test('a slave with WREADY low for 10 cycles loses no beat', () async {
+          await _writes(
+            t,
+            p,
+            stall: 0,
+            setUp: (b) {
+              var cycle = 0;
+              b.sim.onRise(() => cycle++);
+              for (final m in b.memories.values) {
+                m.w.gate = () => cycle < 20 || cycle >= 30;
+              }
+            },
+          );
         });
 
         test('a freed slot of outstanding 2 is used again', () async {
