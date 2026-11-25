@@ -1812,15 +1812,20 @@ class HarborAxi4Fabric extends HarborFabricModule {
               if (own == null) continue;
               final mn = masters[m].name;
               final held = Logic(name: '${tn}_${d}_${mn}_slot_held');
-              final took = charged[t][dir] & grantOh[t][dir][m];
-              final took1 = Logic(name: '${tn}_${d}_${mn}_slot_took1');
-              final took2 = Logic(name: '${tn}_${d}_${mn}_slot_took2');
+              // A grant of m shows in its grant register bit, then in took1
+              // to took3, until the lookup, the table update and the held
+              // flop show its slot. A longer lookup needs a longer chain.
+              final took = [
+                for (var i = 1; i <= 3; i++)
+                  Logic(name: '${tn}_${d}_${mn}_slot_took$i'),
+              ];
               Sequential(c, reset: r, [
                 held < remap[t]![dir].heldBy(keptIndex(t, m)),
-                took1 < took,
-                took2 < took1,
+                took[0] < tFire[t][dir] & grantOh[t][dir][m],
+                took[1] < took[0],
+                took[2] < took[1],
               ]);
-              own <= ~held & ~took & ~took1 & ~took2;
+              own <= ~held & ~grantOh[t][dir][m] & ~anyOf(took);
             }
             harborSimWatch(
               c,

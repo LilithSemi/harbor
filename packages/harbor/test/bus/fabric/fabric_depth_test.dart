@@ -146,7 +146,7 @@ final _requestCell = RegExp(
   r'rr|grant_reg|elig|slot_elig|slot_elig_shared|slot_wait_q|want_q|'
   r'rt_want_q|grant_used|remap_used|grant_pop_q|'
   r'remap_.*|grant_(wr|rd|count|ram))$|_prefer_read$|_inflight$|'
-  r'_(aw|ar)_m\d+_slot_(held|took1|took2)$',
+  r'_(aw|ar)_m\d+_slot_(held|took\d)$',
 );
 
 // The cells of the slave side, the responses and W, by target (s<i>,
