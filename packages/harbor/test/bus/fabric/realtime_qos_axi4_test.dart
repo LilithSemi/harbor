@@ -310,6 +310,25 @@ void main() {
     must(bound(4), bound(6) + 4);
   });
 
+  // Two real-time masters reach s1, which has 2 slave IDs for 4 requests.
+  // Both slave IDs would be kept, so the build fails.
+  test('axi4: a few-ID slave needs a slave ID for the other masters', () {
+    expect(
+      () => FabricShell(
+        HarborFabricTopology.shared,
+        masters: rtMasters2,
+        slaves: rtFewIdSlaves,
+      ),
+      throwsA(
+        isA<ArgumentError>().having(
+          (e) => e.message,
+          'message',
+          contains('none is left for the other masters'),
+        ),
+      ),
+    );
+  });
+
   forEachPipeline((p) {
     test(
       'axi4: a 256 beat stream with the cap on and no real-time traffic',

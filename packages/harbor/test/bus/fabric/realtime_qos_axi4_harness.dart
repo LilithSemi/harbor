@@ -48,6 +48,13 @@ const rtFewIdSlaves = [
   SlaveCfg('s1', 1, 4, 0x10000, 0x10000),
 ];
 
+// s1 has 4 slave IDs for 8 requests: one kept for each of two real-time
+// masters, and two for the other masters.
+const rtFewIdSlaves2 = [
+  SlaveCfg('s0', 5, 4, 0x00000, 0x10000),
+  SlaveCfg('s1', 2, 8, 0x10000, 0x10000),
+];
+
 Burst rtRead(int id, int addr, int len, {int burst = 1}) =>
     Burst(id: id, write: false, addr: addr, len: len, size: 2, burst: burst);
 
@@ -322,6 +329,86 @@ Future<void> rtTiming(
   }
 }
 
+/// Real-time master `ra` streams back-to-back reads on ID 0, and master `a`
+/// on IDs 0 to 2, at s0, which has 4 slave IDs for 8 requests. They hold
+/// their slave IDs for as long as they stream. Real-time master `rb` sends
+/// reads with new IDs, one at a time, and each must reach its first beat
+/// within the bound.
+Future<void> rtStreamTiming(HarborFabricTopology t) async {
+  const masters = [
+    MasterCfg('ra', 3, 2, realtime: true),
+    MasterCfg('rb', 3, 4, realtime: true),
+    MasterCfg('a', 3, 8),
+  ];
+  const slaves = [SlaveCfg('s0', 2, 8, 0x00000, 0x10000)];
+  final shell = FabricShell(
+    t,
+    masters: masters,
+    slaves: slaves,
+    realtimeBurstCap: rtCap,
+  );
+  final sim = Sim(shell);
+  final rng = Random(5);
+  final mgr = {
+    for (final m in masters)
+      m.name: AxiManager(
+        sim,
+        m.name,
+        rng,
+        awIdle: 0,
+        wIdle: 0,
+        arIdle: 0,
+        stall: 0,
+      ),
+  };
+  DetMem(sim, 's0', rng);
+  final wait = RtWait(sim, 'rb');
+  await sim.start();
+  Simulator.setMaxSimTime(8000000);
+  for (var i = 0; i < 400; i++) {
+    mgr['ra']!.read(rtRead(0, 0x1000 + (i % 32) * 0x40, 15));
+    mgr['a']!.read(rtRead(i % 3, 0x4000 + (i % 32) * 0x40, 7));
+  }
+  const reads = 12;
+  for (var i = 0; i < reads; i++) {
+    await sim.cycles(29 + (i * 7) % 17);
+    mgr['rb']!.read(rtRead(1 + i % 3, 0x8000 + i * 0x40, 15));
+    await waitUntil(
+      sim,
+      () => mgr['rb']!.rBeats.length == (i + 1) * 16,
+      limit: 20000,
+    );
+  }
+  must(mgr['ra']!.rBeats.length, lessThan(400 * 16));
+  must(mgr['a']!.rBeats.length, lessThan(400 * 8));
+  await sim.stop();
+  final bound = HarborFabric.realtimeWaitBound(
+    kind: HarborFabricKind.axi4,
+    masters: [for (final m in masters) rtFabricMaster(m)],
+    cap: rtCap,
+    slaveOutstanding: 8,
+    realtimeBeats: 16,
+    pathCycles: HarborFabric.pathCyclesOf(
+      kind: HarborFabricKind.axi4,
+      pipeline: harnessPipeline,
+      memoryPorts: 0,
+    ),
+    pipeline: harnessPipeline,
+    slaveIdWidth: 2,
+    fullIdWidth: HarborAxi4Fabric.fullIdWidthOf([
+      for (final m in masters) rtFabricMaster(m),
+    ]),
+  );
+  final worst = wait.waits.reduce(max);
+  // ignore: avoid_print
+  print(
+    'axi4 ${harnessPipeline.name} ${t.name} rt stream: worst wait $worst, '
+    'bound $bound',
+  );
+  must(wait.waits.length, reads);
+  expect(worst, lessThanOrEqualTo(bound));
+}
+
 /// Registers the real-time timing cases of level [p]: the real-time read
 /// wait under the bound with an AXI4-Lite slave, with a slave that keeps a
 /// slave ID, and with the real-time reads moved against the long bursts of
@@ -348,9 +435,13 @@ void rtTimingSuite(HarborFabricPipeline p) {
       test('axi4 ${t.name}, a slave with fewer IDs than requests', () async {
         await rtTiming(t, rtMasters, rtFewIdSlaves, rtCap);
       });
-      test('axi4 ${t.name}, two real-time masters share the kept slave '
+      test('axi4 ${t.name}, two real-time masters each keep a slave '
           'ID', () async {
-        await rtTiming(t, rtMasters2, rtFewIdSlaves, rtCap);
+        await rtTiming(t, rtMasters2, rtFewIdSlaves2, rtCap);
+      });
+      test('axi4 ${t.name}, a real-time master with new IDs while another '
+          'streams on one ID', () async {
+        await rtStreamTiming(t);
       });
       // The bound assumes one ID in flight per real-time master at a slave
       // with a kept slave ID. This case sends two and checks the bound

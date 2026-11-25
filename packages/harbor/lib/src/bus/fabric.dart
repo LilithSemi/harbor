@@ -93,7 +93,7 @@ class HarborFabricMaster {
   /// capped (see [HarborFabric.build]).
   ///
   /// On AXI4, a slave with fewer slave IDs than requests in flight keeps one
-  /// slave ID for the real-time masters. [HarborFabric.realtimeWaitBound]
+  /// slave ID for each real-time master that reaches it. [HarborFabric.realtimeWaitBound]
   /// holds only when each real-time master has one ID in flight at such a
   /// slave. A real-time master that has more IDs in flight there can wait
   /// for its own earlier requests.
@@ -152,10 +152,11 @@ class HarborFabricSlave {
   /// On AXI4, a slave with fewer ID bits than the masters need (see
   /// [HarborAxi4Fabric.fullIdWidthOf]) gets IDs remapped: each master ID in
   /// flight holds one slave ID. When the slave has fewer slave IDs than
-  /// [outstanding] and a real-time master reaches it, the fabric keeps one
-  /// slave ID for the real-time masters, so the other masters share one
-  /// slave ID less. With 1 ID bit they share one slave ID, one master ID at
-  /// a time.
+  /// [outstanding] and real-time masters reach it, the fabric keeps one
+  /// slave ID for each of them, free or held by a real-time master, so the
+  /// other masters share the rest. With 1 ID bit and one real-time master
+  /// they share one slave ID, one master ID at a time. A build with no slave
+  /// ID left for the other masters fails.
   final PairInterface interface;
 
   /// Most requests in flight at the slave, both directions together. The
@@ -270,8 +271,8 @@ abstract final class HarborFabric {
   ///   to [realtimeBurstCap] beats, each with its own grant. The master
   ///   still sees one burst. Only INCR bursts split: a FIXED or WRAP burst
   ///   has 16 beats or fewer and goes whole. A slave with an ID remap and
-  ///   fewer slave IDs than requests in flight keeps one slave ID for the
-  ///   real-time masters, so the other masters use one slave ID less there.
+  ///   fewer slave IDs than requests in flight keeps one slave ID for each
+  ///   real-time master that reaches it, so the other masters use the rest.
   ///   While a master that is not real-time waits for a slave ID there, the
   ///   other masters that are not real-time send no more requests on the
   ///   IDs they hold, so those IDs drain and the slave IDs go round.
@@ -423,13 +424,12 @@ abstract final class HarborFabric {
   ///   the fabric, also those that do not reach the slave). An AXI4 bound
   ///   needs both. When the slave has fewer slave IDs than
   ///   [slaveOutstanding] and [slaveIdWidth] is below [fullIdWidth] (an ID
-  ///   remap with few IDs), the fabric keeps one
-  ///   slave ID for the real-time masters, and each real-time request adds
-  ///   `f` cycles: the kept ID can be held by the request of another
-  ///   real-time master ahead or by the last request of the same master,
-  ///   and at the `balanced` and `fast` levels it comes back 3 cycles after
-  ///   the request ends plus one cycle for its credit flag. `f` is 0 at
-  ///   `compact` and 4 at the other levels. The kept ID needs each
+  ///   remap with few IDs), the fabric keeps one slave ID for each
+  ///   real-time master, and each real-time request adds `f` cycles: the
+  ///   slave ID can be held by the last request of the same master, and at
+  ///   the `balanced` and `fast` levels it comes back 3 cycles after the
+  ///   request ends plus one cycle for its credit flag. `f` is 0 at
+  ///   `compact` and 4 at the other levels. The kept IDs need each
   ///   real-time master to have one ID in flight at that slave.
   /// - TileLink: `(shared * outstanding + r) * (max(maxMessage, rt) * bc +
   ///   ac) + ac + 8`. A message cannot be cut, so the cap does not apply.

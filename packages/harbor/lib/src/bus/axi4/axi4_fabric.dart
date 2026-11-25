@@ -21,6 +21,19 @@ Logic _respKey(Logic r) =>
 
 Logic _resp(Axi4RespField f) => Const(f.value, width: Axi4Interface.respWidth);
 
+// High when [x] or more of [bits] are high, in AND and OR terms.
+Logic _atLeast(List<Logic> bits, int x) {
+  final memo = <(int, int), Logic>{};
+  Logic go(int i, int need) {
+    if (need <= 0) return Const(1);
+    if (bits.length - i < need) return Const(0);
+    return memo[(i, need)] ??=
+        (bits[i] & go(i + 1, need - 1)) | go(i + 1, need);
+  }
+
+  return go(0, x);
+}
+
 // A request on its way to one target.
 class _Req {
   final Logic valid;
@@ -66,12 +79,17 @@ class _Remap {
   final Logic Function(Logic f)? isRt;
   final List<Logic> rt;
 
+  /// The slots kept for real-time masters: one for each real-time master
+  /// that reaches the slave.
+  final int keep;
+
   _Remap(
     this.name,
     int fullIdWidth,
     this.slaveIdWidth,
     int outstanding, {
     this.isRt,
+    this.keep = 0,
   }) : fid = [],
        cnt = [],
        rt = [],
@@ -84,9 +102,12 @@ class _Remap {
     }
   }
 
-  /// High when a real-time master holds a slot.
-  Logic get rtHeld =>
-      anyOf([for (var i = 0; i < rt.length; i++) cnt[i].neq(0) & rt[i]]);
+  List<Logic> get _rtHeldBits => [
+    for (var i = 0; i < rt.length; i++) cnt[i].neq(0) & rt[i],
+  ];
+
+  /// High when real-time masters hold [x] or more slots.
+  Logic rtHeld(int x) => x == 1 ? anyOf(_rtHeldBits) : _atLeast(_rtHeldBits, x);
 
   List<Logic> get _valid => [for (final c in cnt) c.neq(0)];
 
@@ -104,15 +125,20 @@ class _Remap {
   Logic ok(Logic f) => anyOf(_match(f)) | anyOf([for (final v in _valid) ~v]);
 
   /// High when a request of a master that is not real-time can take a free
-  /// slot and still leave one slot free or held by a real-time master: two
-  /// slots are free, or one is free and a real-time master holds one.
+  /// slot and still leave [keep] slots free or held by real-time masters.
   Logic get room {
     final free = [for (final v in _valid) ~v];
+    if (keep > 1) {
+      final rth = _rtHeldBits;
+      return _atLeast([
+        for (var i = 0; i < free.length; i++) free[i] | rth[i],
+      ], keep + 1);
+    }
     return anyOf([
           for (var i = 1; i < free.length; i++)
             free[i] & anyOf(free.sublist(0, i)),
         ]) |
-        (anyOf(free) & rtHeld);
+        (anyOf(free) & rtHeld(1));
   }
 
   /// High when [f] holds a slot and [wait] is low, or [room] is high.
@@ -580,12 +606,23 @@ class HarborAxi4Fabric extends HarborFabricModule {
             min(1 << min(tIdW[t], 16), tN[t]) < tN[t] &&
             masters.any((m) => m.realtime && m.reaches(slaves[tSlave[t]].name)),
     ];
+    // One slave ID is kept for each real-time master that reaches it.
+    final keep = [
+      for (var t = 0; t < nt; t++)
+        reserve[t]
+            ? masters
+                  .where((m) => m.realtime && m.reaches(slaves[tSlave[t]].name))
+                  .length
+            : 0,
+    ];
     for (var t = 0; t < nt; t++) {
-      if (reserve[t] && min(1 << min(tIdW[t], 16), tN[t]) < 2) {
+      final k = min(1 << min(tIdW[t], 16), tN[t]);
+      if (reserve[t] && k <= keep[t]) {
         throw ArgumentError(
-          '${tName[t]}: a real-time master reaches it and its ID remap has 1 '
-          'slave ID for ${tN[t]} requests, so no slave ID is left for the '
-          'other masters. Give it 1 or more ID bits, or outstanding 1.',
+          '${tName[t]}: ${keep[t]} real-time master(s) reach it and its ID '
+          'remap has $k slave IDs for ${tN[t]} requests. It keeps one slave '
+          'ID for each real-time master, so none is left for the other '
+          'masters. Give it more ID bits, or outstanding $k or less.',
         );
       }
     }
@@ -613,6 +650,7 @@ class HarborAxi4Fabric extends HarborFabricModule {
                     tIdW[t],
                     tN[t],
                     isRt: reserve[t] ? isRt : null,
+                    keep: keep[t],
                   ),
               ]
             : null,
@@ -1672,13 +1710,20 @@ class HarborAxi4Fabric extends HarborFabricModule {
                     .named('${tn}_${d}_may_take_slot');
             Sequential(c, reset: r, [
               slotElig[t][dir] < _fits(ru, [charged[t][dir], mayTake], k, 1),
-              // The other masters leave one slot free, or any slot when a
-              // real-time master holds one.
+              // The other masters leave one slot free for each real-time
+              // master, less the slots the real-time masters hold.
               if (sharedElig[t][dir] != null)
                 sharedElig[t][dir]! <
-                    _fits(ru, [charged[t][dir], mayTake], k - 1, 1) |
-                        (remap[t]![dir].rtHeld &
-                            _fits(ru, [charged[t][dir], mayTake], k, 1)),
+                    anyOf([
+                      for (var h = 0; h <= keep[t]; h++)
+                        (h == 0 ? Const(1) : remap[t]![dir].rtHeld(h)) &
+                            _fits(
+                              ru,
+                              [charged[t][dir], mayTake],
+                              k - keep[t] + h,
+                              1,
+                            ),
+                    ]),
             ]);
             harborSimWatch(
               c,
