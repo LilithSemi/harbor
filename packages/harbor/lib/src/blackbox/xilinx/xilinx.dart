@@ -1036,6 +1036,41 @@ class XilinxDsp48e1 extends BridgeModule {
   }
 }
 
+/// Xilinx 7-series FDSE: fabric flip-flop with a synchronous set. [q]
+/// powers up to [init] and goes to 1 at a clock edge while [s] is high.
+class XilinxFdse extends BridgeModule {
+  Logic get q => output('Q');
+
+  XilinxFdse({
+    required Logic c,
+    required Logic d,
+    required Logic s,
+    Logic? ce,
+    int init = 1,
+    super.name = 'fdse',
+  }) : super('FDSE', isSystemVerilogLeaf: true) {
+    createParameter('INIT', "1'b$init");
+    addInput('C', c);
+    addInput('CE', ce ?? Const(1));
+    addInput('D', d);
+    addInput('S', s);
+    final q = addOutput('Q');
+    // Sim only: the power-up value, then a set or a load at each rise.
+    final qr = Logic(name: '${name}_sim_q');
+    Simulator.injectAction(() => qr.put(LogicValue.ofInt(init, 1)));
+    Sequential(input('C'), [
+      If(
+        input('S'),
+        then: [qr < Const(1)],
+        orElse: [
+          If(input('CE'), then: [qr < input('D')]),
+        ],
+      ),
+    ]);
+    q <= qr;
+  }
+}
+
 /// Xilinx 7-series ODDR: 1:2 gearing DDR output register.
 ///
 /// With [ddrClkEdge] `"SAME_EDGE"`, [d1] launches on the rising edge of [c]

@@ -17,19 +17,19 @@ const _blkSize = 0x50;
 const _intStatus = 0x60;
 const _intEnable = 0x68;
 
-/// One cell instance of the emitted SystemVerilog: its type and the net on
-/// each port, with outer parentheses removed.
-typedef _Cell = ({String type, Map<String, String> ports});
+/// One cell instance of the emitted SystemVerilog: its type, its parameter
+/// text and the net on each port, with outer parentheses removed.
+typedef _Cell = ({String type, String params, Map<String, String> ports});
 
 /// Finds the one-line cell instances in [sv], by instance name.
 Map<String, _Cell> _cells(String sv) {
   final cells = <String, _Cell>{};
-  final head = RegExp(r'^(\w+)\s+(?:#\(.*?\)\)\s*)?(\w+)\((\..*)\);\s*$');
+  final head = RegExp(r'^(\w+)\s+(#\(.*?\)\))?\s*(\w+)\((\..*)\);\s*$');
   for (final line in sv.split('\n')) {
     final m = head.firstMatch(line.trim());
     if (m == null) continue;
     final ports = <String, String>{};
-    final body = m.group(3)!;
+    final body = m.group(4)!;
     var i = 0;
     while (i < body.length) {
       final dot = body.indexOf('.', i);
@@ -49,7 +49,11 @@ Map<String, _Cell> _cells(String sv) {
       ports[name] = net;
       i = j + 1;
     }
-    cells[m.group(2)!] = (type: m.group(1)!, ports: ports);
+    cells[m.group(3)!] = (
+      type: m.group(1)!,
+      params: m.group(2) ?? '',
+      ports: ports,
+    );
   }
   return cells;
 }
@@ -104,8 +108,13 @@ void main() {
         expect(iddr.ports['C'], 'clk', reason: n);
         expect(iddr.ports['D'], iobuf.ports['O'], reason: n);
         expect(_uses(cells, iobuf.ports['O']!), 2, reason: n);
-        // The tristate comes from a fabric flop, not from a cell.
-        expect(iobuf.ports['T'], '${n}_t', reason: n);
+        // The tristate comes from a fabric FDSE that powers up released.
+        final t = cells['${n}_t_fdse']!;
+        expect(t.type, 'FDSE', reason: n);
+        expect(t.params, contains(".INIT(1'b1)"), reason: n);
+        expect(t.ports['C'], 'clk', reason: n);
+        expect(iobuf.ports['T'], t.ports['Q'], reason: n);
+        expect(_uses(cells, t.ports['Q']!), 2, reason: n);
       }
       expect(cells['sd_cmd_iddr']!.ports['Q1'], 'cmd_in_q');
     });
@@ -259,8 +268,10 @@ List<int> _fourBitBlock(List<int> words) {
 
 /// A line the card drives. Each value goes on the line [launch] time units
 /// after a launch edge of the SD clock pin and stays until [hold] after the
-/// next sample edge. Then the line carries the inverted value until the next
-/// launch. Only the system clock edge at the pin sample edge reads the value.
+/// next sample edge. Then the line carries the inverse of the next value
+/// until that value goes on the line. Only the system clock edge at the pin
+/// sample edge reads a value, and a sample one system clock early reads the
+/// inverse of every value.
 class _CardLine {
   final Logic line;
   final int mask;
@@ -289,12 +300,14 @@ class _CardLine {
   }
 
   void onSample() {
-    final v = _current;
-    if (v == null) return;
-    final last = _sent == _bits.length;
+    if (_current == null) return;
     Simulator.registerAction(Simulator.time + hold, () {
-      line.inject(last ? mask : ~v & mask);
-      if (last) _current = null;
+      if (_sent == _bits.length) {
+        line.inject(mask);
+        _current = null;
+      } else {
+        line.inject(~_bits[_sent] & mask);
+      }
     });
   }
 }

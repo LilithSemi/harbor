@@ -1293,7 +1293,8 @@ class HarborSdioController extends BridgeModule
     };
     // The pad tristate register, high when the pad is released. On Xilinx it
     // is a fabric flop, because openXC7 writes no bitstream bits for the
-    // OLOGIC tristate register. Only the turnaround uses it.
+    // OLOGIC tristate register. Only the turnaround uses it. It powers up
+    // high, so no pad is driven before the first reset clock.
     Logic padT(Logic oe, String n) => switch (ioReg) {
       _SdIoReg.ecp5 => Ecp5Ofs1p3bx(
         d: ~oe,
@@ -1301,7 +1302,13 @@ class HarborSdioController extends BridgeModule
         keep: true,
         name: '${n}_t_ofs',
       ).q,
-      _ => flop(clk, ~oe, reset: reset, resetValue: 1).named('${n}_t'),
+      _SdIoReg.xilinx => XilinxFdse(
+        c: clk,
+        d: ~oe,
+        s: reset,
+        name: '${n}_t_fdse',
+      ).q,
+      _SdIoReg.flop => flop(clk, ~oe, reset: reset, resetValue: 1),
     };
     output('sd_clk') <=
         padOut(sdClkReg & ctrlEnable, 'sd_clk', idleHigh: false);
