@@ -92,6 +92,13 @@ class Ddr3PhyXilinxConfig {
   /// HR bank, and a board with no training window.
   final bool fixedWriteShift;
 
+  /// An HR bank with no write delay lines whose `writeDqs` moves the whole
+  /// lane write by half a tCK for each [halfTaps] taps, 0 to 3 steps, on top
+  /// of the write latency. Training sweeps it as write leveling, since the
+  /// CK to DQS delay of each lane can differ. Needs a write shift that is
+  /// not fixed.
+  final bool writePhase;
+
   const Ddr3PhyXilinxConfig({
     required this.bank,
     required this.tCkPs,
@@ -104,6 +111,7 @@ class Ddr3PhyXilinxConfig {
     this.maxRoundTripPs = 2500,
     this.readSlack = 0,
     this.fixedWriteShift = false,
+    this.writePhase = false,
   });
 
   bool get hasOdelay => bank == Ddr3XilinxBank.hp;
@@ -154,7 +162,7 @@ class Ddr3PhyXilinxConfig {
   String get tag =>
       '${bank.name}_t${tCkPs}_r${refClkMhz}_y${rdyTimeout}_b${idelayBanks}'
       '_s${idelayRstCycles}_m${maxRoundTripPs}_k${readSlack}'
-      '_f${fixedWriteShift ? 1 : 0}_$iodelayGroup'
+      '_f${fixedWriteShift ? 1 : 0}${writePhase ? '_wp' : ''}_$iodelayGroup'
       '${idelayLocs.isEmpty ? '' : '_${idelayLocs.join('_')}'}';
 
   void validate() {
@@ -191,6 +199,11 @@ class Ddr3PhyXilinxConfig {
     }
     if (fixedWriteShift && hasOdelay) {
       throw ArgumentError('a fixed write shift needs an HR bank');
+    }
+    if (writePhase && (hasOdelay || fixedWriteShift)) {
+      throw ArgumentError(
+        'a write phase needs an HR bank and a write shift that is not fixed',
+      );
     }
     if (readSlack < 0 || readSlack > 1) {
       throw ArgumentError.value(readSlack, 'readSlack', 'not 0 or 1');
@@ -436,6 +449,7 @@ class Ddr3PhyXilinx extends Module {
       hasOdelay: p.hasOdelay,
       perBitRead: true,
       perBitWrite: p.hasOdelay,
+      writePhase: p.writePhase,
       gateTaps: gt,
       // A delay value must hold every gate value.
       delayWidth: gt > 256 ? 9 : 8,
@@ -613,6 +627,9 @@ class Ddr3PhyXilinx extends Module {
     final dw = c.dataWidth;
     final rw = c.rankWidth;
     final hp = p.hasOdelay;
+    // HR with a write phase keeps a write DQS value: the half tCK steps of
+    // the lane write.
+    final hasWdqs = hp || p.writePhase;
     final multi = ranks > 1;
     final gw = _bits(c.gateTaps);
     final geo = _ReadGeo(p, c.gateTaps);
@@ -731,7 +748,7 @@ class Ddr3PhyXilinx extends Module {
     }
 
     final lRdDq = isRdDq & dlyBit.lt(8);
-    final lWrDqs = hp ? isWrDqs : Const(0);
+    final lWrDqs = hasWdqs ? isWrDqs : Const(0);
     final lWrDq = hp ? isWrDq & dlyBit.lte(8) : Const(0);
     final lLat = hasLat ? isLat : Const(0);
     final cRdDq = live(lRdDq, 'dly_c_rddq');
@@ -817,7 +834,7 @@ class Ddr3PhyXilinx extends Module {
     // fields of a DQ pin. [fRd] to [fWr] hold the words of the request.
     final fDqs = Logic(name: 'dly_f_dqs', width: 5);
     final fGate = Logic(name: 'dly_f_gate', width: gw);
-    final fWdqs = hp ? Logic(name: 'dly_f_wdqs', width: 6) : null;
+    final fWdqs = hasWdqs ? Logic(name: 'dly_f_wdqs', width: 6) : null;
     final fLat = hasLat ? Logic(name: 'dly_f_lat', width: 3) : null;
     final fRd = Logic(name: 'dly_f_rd', width: 5);
     final fWr = hp ? Logic(name: 'dly_f_wr', width: 6) : null;
@@ -878,7 +895,7 @@ class Ddr3PhyXilinx extends Module {
         bitRd0.getRange(0, 5).zeroExtend(wN),
         laneRdF[0].zeroExtend(wN),
         laneRdF[1].zeroExtend(wN),
-        hp ? laneRdF[2].zeroExtend(wN) : Const(0, width: wN),
+        hasWdqs ? laneRdF[2].zeroExtend(wN) : Const(0, width: wN),
         hp ? bitRd0.getRange(5, 11).zeroExtend(wN) : Const(0, width: wN),
       ],
     );
@@ -945,7 +962,7 @@ class Ddr3PhyXilinx extends Module {
         If(idle, then: [laneFields[i] < laneRdF[i]]),
       If(t1 & cRdDqs, then: [fDqs < nextV.getRange(0, 5)]),
       If(t1 & cGate, then: [fGate < nextV.getRange(0, gw)]),
-      if (hp) If(t1 & cWrDqs, then: [fWdqs! < nextV.getRange(0, 6)]),
+      if (hasWdqs) If(t1 & cWrDqs, then: [fWdqs! < nextV.getRange(0, 6)]),
       if (hasLat) If(t1 & cLat, then: [fLat! < nextLat!]),
       If(bitRd, then: [fRd < bitRd0.getRange(0, 5)]),
       If(t1 & cRdDq, then: [fRd < nextV.getRange(0, 5)]),
@@ -1003,6 +1020,15 @@ class Ddr3PhyXilinx extends Module {
         final th = 16 + (2 * t - 1) * ht ~/ 2;
         if (th > 63) break;
         cc = mux<Logic>(dqs6.gte(th), k(t, 2), cc);
+      }
+      return cc;
+    }
+
+    // HR write phase: one half tCK step for each half tCK of taps.
+    Logic phaseSteps(Logic dqs6) {
+      var cc = k(0, 2);
+      for (var t = 1; t <= 3; t++) {
+        cc = mux<Logic>(dqs6.gte(t * ht), k(t, 2), cc);
       }
       return cc;
     }
@@ -1109,7 +1135,12 @@ class Ddr3PhyXilinx extends Module {
         cI < bI,
         dV < (cV & ~flush),
         dI < cI,
-        ccQ < (hp ? coarse(fWdqs!) : k(0, 2)),
+        ccQ <
+            (hp
+                ? coarse(fWdqs!)
+                : p.writePhase
+                ? phaseSteps(fWdqs!)
+                : k(0, 2)),
         gC < gateCoarse(fGate),
         cntQ < t5,
         kfQ < kfNow,

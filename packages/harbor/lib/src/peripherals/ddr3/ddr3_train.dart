@@ -531,6 +531,9 @@ class Ddr3TrainAlu extends Module {
 /// 5. `wlane` (PHY with a write delay): sweep the lane write DQ delay above
 ///    DQS, a pattern write and read per tap, pass on the prime DQ. A lane
 ///    with no eye gets write latency +1, then -1, and the sweep runs again.
+///    A PHY with a write phase and no write delay sweeps the lane write
+///    DQS in the same way, which moves the whole lane write in half tCK
+///    steps, so the lane meets tDQSS whatever its CK to DQS delay.
 /// 6. `patInit`: write the pattern to [patCols] columns, at the lane write
 ///    delay less [patStep], at it, and above it, then load the lane delay
 ///    again. Each bit then has a good copy before write centering.
@@ -658,7 +661,7 @@ class Ddr3Train extends Module {
       if (dfi.hasOdelay) Ddr3CalState.wrInit,
       if (dfi.gateTaps > 0) Ddr3CalState.gate,
       Ddr3CalState.mprCenter,
-      if (dfi.hasOdelay) Ddr3CalState.wlane,
+      if (dfi.hasOdelay || dfi.writePhase) Ddr3CalState.wlane,
       Ddr3CalState.patInit,
       if (dfi.perBitRead) Ddr3CalState.deskew,
       Ddr3CalState.center,
@@ -1855,9 +1858,10 @@ class Ddr3Train extends Module {
     // Base step: every swept delay of a rank to 0.
     final baseSels = <(Ddr3DlySel, int, bool)>[
       // (sel, bit, per bit)
-      if (c.hasOdelay) (Ddr3DlySel.writeDqs, ddr3DlyBitDqs, false),
+      if (c.hasOdelay || c.writePhase)
+        (Ddr3DlySel.writeDqs, ddr3DlyBitDqs, false),
       if (c.hasOdelay) (Ddr3DlySel.writeDq, 0, pbw),
-      if (c.hasOdelay) (Ddr3DlySel.writeLat, 0, false),
+      if (c.hasOdelay || c.writePhase) (Ddr3DlySel.writeLat, 0, false),
       if (c.gateTaps > 0) (Ddr3DlySel.readGate, 0, false),
       (Ddr3DlySel.readDqs, ddr3DlyBitDqs, false),
       (Ddr3DlySel.readDq, 0, c.perBitRead),
@@ -1896,10 +1900,14 @@ class Ddr3Train extends Module {
       Ddr3CalState.wcenter => pbw ? 9 : 1,
       _ => 1,
     };
+    // With a write phase and no write delay, wlane sweeps the lane write
+    // DQS, which moves the whole lane write.
+    final phaseLane = c.writePhase && !c.hasOdelay;
     bool dqsBitOf(Ddr3CalState s) =>
         s == Ddr3CalState.wrlvl ||
         s == Ddr3CalState.mprCenter ||
-        s == Ddr3CalState.center;
+        s == Ddr3CalState.center ||
+        (phaseLane && s == Ddr3CalState.wlane);
     final stepIs = ddr3Decode(step, 1 << sw);
     Logic rom(String name, int w, int Function(Ddr3CalState s) f) => ddr3AndOr(
       [for (final s in steps) stepIs[s.index]],
@@ -1910,6 +1918,7 @@ class Ddr3Train extends Module {
       3,
       (s) => switch (s) {
         Ddr3CalState.wrlvl => Ddr3DlySel.writeDqs,
+        Ddr3CalState.wlane when phaseLane => Ddr3DlySel.writeDqs,
         Ddr3CalState.wrInit ||
         Ddr3CalState.wlane ||
         Ddr3CalState.patInit ||

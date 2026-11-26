@@ -237,6 +237,12 @@ class Ddr3XilinxPinBench implements Ddr3BenchView {
   /// Test knob: IDELAYCTRL RDY never rises.
   bool rdyNever = false;
 
+  /// HR only: per lane, the half tCK beats by which the DQS of the lane
+  /// must come after the nominal beat to meet tDQSS at the DRAM, from a CK
+  /// to DQS delay that differs per lane. A write burst at another beat
+  /// writes random data on the lane. Empty means 0 on every lane.
+  List<int> hrLaneBeats = const [];
+
   /// Cycles with an IDELAYE2 load, and with an ODELAYE2 load.
   int readLoads = 0;
   int writeLoads = 0;
@@ -763,7 +769,8 @@ class Ddr3XilinxPinBench implements Ddr3BenchView {
         masks[j] |= (o.dm >> l & 1) << l;
       }
       if (!phy.hasOdelay) {
-        if (b != nominal) bad.add(l);
+        final want = l < hrLaneBeats.length ? hrLaneBeats[l] : 0;
+        if (b != nominal + want) bad.add(l);
         continue;
       }
       for (final x in _oChange[l]) {

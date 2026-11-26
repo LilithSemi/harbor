@@ -123,7 +123,10 @@ class HarborDdr3Board {
   /// 333.33 MHz: DS189 Table 16 gives 667 Mb/s for DDR3L at speed grade -1.
   /// With [runtimeTrain] the training register window is built and the hardware
   /// sequence waits for firmware. The xc7s50 is small, so the default
-  /// [scheduler] is [HarborDdr3Scheduler.compact]. [odt] sets MR1 Rtt_Nom,
+  /// [scheduler] is [HarborDdr3Scheduler.compact]. With [writePhase] the PHY
+  /// has a write phase, so training levels each lane write in half tCK
+  /// steps in both train modes. That costs about 540 LUT in the PHY, the
+  /// write shift of each lane. [odt] sets MR1 Rtt_Nom,
   /// and then the controller drives the ODT pin high for each write burst
   /// and low for reads. The FPGA pins have no termination: a write has
   /// termination only from the DRAM, and a read has none, since Rtt_Nom is
@@ -134,6 +137,7 @@ class HarborDdr3Board {
     HarborDdrConfig config = const HarborDdrConfig.artyS7(),
     HarborDdr3Scheduler scheduler = HarborDdr3Scheduler.compact,
     Ddr3Rtt odt = Ddr3Rtt.off,
+    bool writePhase = true,
   }) => HarborDdr3Board._(
     name: runtimeTrain ? 'arty-s7-runtime' : 'arty-s7',
     config: config,
@@ -142,7 +146,8 @@ class HarborDdr3Board {
       tCkPs: tCkPs,
       maxRoundTripPs: 2000,
       idelayLocs: const ['IDELAYCTRL_X1Y0'],
-      fixedWriteShift: !runtimeTrain,
+      fixedWriteShift: !writePhase && !runtimeTrain,
+      writePhase: writePhase,
     ),
     train: _xilinxTrain(runtimeTrain),
     sched: _sched,

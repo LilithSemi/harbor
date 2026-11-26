@@ -34,6 +34,10 @@ class Ddr3DfiConfig {
   /// The PHY has a write delay per lane (sel 0 and 1).
   final bool hasOdelay;
 
+  /// The PHY has no write delay, and a `writeDqs` value moves the whole
+  /// lane write in steps of half a tCK. Training then sweeps it.
+  final bool writePhase;
+
   /// The PHY has a read delay per DQ bit, not only per lane. Read training
   /// steps each bit on its own only when this is set.
   final bool perBitRead;
@@ -96,6 +100,7 @@ class Ddr3DfiConfig {
     required this.dataWidth,
     this.writeLeveling = false,
     this.hasOdelay = false,
+    this.writePhase = false,
     this.perBitRead = false,
     this.perBitWrite = false,
     this.gateTaps = 0,
@@ -119,6 +124,7 @@ class Ddr3DfiConfig {
     int ratio = 4,
     bool writeLeveling = false,
     bool hasOdelay = false,
+    bool writePhase = false,
     bool perBitRead = false,
     bool perBitWrite = false,
     int gateTaps = 0,
@@ -141,6 +147,7 @@ class Ddr3DfiConfig {
     dataWidth: c.dataWidth,
     writeLeveling: writeLeveling,
     hasOdelay: hasOdelay,
+    writePhase: writePhase,
     perBitRead: perBitRead,
     perBitWrite: perBitWrite,
     gateTaps: gateTaps,
@@ -189,7 +196,8 @@ class Ddr3DfiConfig {
       '_d${dataWidth}_wl${writeLeveling ? 1 : 0}_od${hasOdelay ? 1 : 0}'
       '_pr${perBitRead ? 1 : 0}_pw${perBitWrite ? 1 : 0}_g$gateTaps'
       '_tw${tphyWrlat}_wd${wrdataLead}_tr${tphyRdlat}_dl${delayWidth}'
-      '_u${tUpdMax}_p${tPhyupdResp}_k${rankGap}_t${rdWrGap}_${wrRdGap}_a$dlyAckMax';
+      '_u${tUpdMax}_p${tPhyupdResp}_k${rankGap}_t${rdWrGap}_${wrRdGap}_a$dlyAckMax'
+      '${writePhase ? '_wp' : ''}';
 
   void validate() {
     if (ratio != 4 && ratio != 8) {
