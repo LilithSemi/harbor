@@ -1291,9 +1291,10 @@ class HarborSdioController extends BridgeModule
         .named('dma_w_room');
     // Beats of the request: the fewest of the burst cap, the words ready, the
     // descriptor bytes left and the beats to the next 4 KB boundary. Three
-    // register stages compute them. The inputs hold for the whole window
-    // because the RX FIFO only fills, and a pop, a running write or a state
-    // change restarts it, so the issue waits for [sizeOk].
+    // register stages compute them. A push, a pop, a running write or a state
+    // change restarts the window, so the inputs hold for the whole window and
+    // the issue waits for [sizeOk]. The request goes out three clocks after
+    // the push that fills the batch.
     const cw = descBytesW + 1;
     final capW = dmaBurstBeats.bitLength;
     // A term with a bit set above the width of the cap is larger than the cap.
@@ -1349,9 +1350,11 @@ class HarborSdioController extends BridgeModule
     final sizeNz = flop(clk, beats.neq(Const(0, width: capW)), reset: reset);
     final sizePair = flop(clk, pair, reset: reset);
     final sizeBase =
-        (admaState.eq(Const(aMemWrite, width: 3)) & ~wActive & ~rxPop).named(
-          'dma_size_base',
-        );
+        (admaState.eq(Const(aMemWrite, width: 3)) &
+                ~wActive &
+                ~rxPopCpu &
+                ~rxPush)
+            .named('dma_size_base');
     final sizeAge1 = flop(clk, sizeBase, reset: reset);
     final sizeAge2 = flop(clk, sizeAge1 & sizeBase, reset: reset);
     final sizeOk = (flop(clk, sizeAge2 & sizeBase, reset: reset) & sizeNz)
