@@ -6,6 +6,7 @@ import 'package:rohd/rohd.dart';
 
 import '../../bus/port/memory_waist.dart';
 import '../../bus/port/register_waist.dart';
+import 'ddr3_bank_machine.dart' show ddr3AndOr;
 import 'ddr3_compact.dart';
 import 'ddr3_config.dart';
 import 'ddr3_dfi.dart';
@@ -654,6 +655,98 @@ class Ddr3Controller extends Module {
     addOutput('rd_cmd_count', width: 16) <= rdCnt;
     addOutput('wr_cmd_count', width: 16) <= wrCnt;
 
+    // Debug: the whole command group (cs_n, ras_n, cas_n, we_n, bank and
+    // address of every phase) of the first ACT and the first RD after
+    // init_done, and a sticky flag for a RD or WR to a bank with no open
+    // row, from a bank state tracker at the DFI command output. A read in
+    // MPR mode needs no row.
+    final cmdBits = [
+      d.csN,
+      d.rasN,
+      d.casN,
+      d.weN,
+      d.bank,
+      d.address,
+    ].rconcat().named('dbg_cmd_bits');
+    final firstAct = Logic(name: 'dbg_first_act_q', width: cmdBits.width);
+    final firstRd = Logic(name: 'dbg_first_rd_q', width: cmdBits.width);
+    final gotAct = Logic(name: 'dbg_got_act');
+    final gotRd = Logic(name: 'dbg_got_rd');
+    final openQ = Logic(name: 'dbg_open', width: c.ranks * c.banks);
+    final noRow = Logic(name: 'dbg_cas_no_row');
+    // MPR reads need no open row: MR3 A2 turns MPR mode on.
+    final mprQ = Logic(name: 'dbg_mpr');
+    Logic mpr = mprQ;
+    Logic anyAct = Const(0);
+    Logic anyRd = Const(0);
+    Logic opn = openQ;
+    Logic bad = Const(0);
+    for (var p = 0; p < c.ratio; p++) {
+      final ras = d.rasN[p];
+      final cas = d.casN[p];
+      final we = d.weN[p];
+      final ba = d.bank.getRange(p * c.bankWidth, (p + 1) * c.bankWidth);
+      final a10 = d.address[p * c.addressWidth + 10];
+      final act = ~ras & cas & we;
+      final pre = ~ras & cas & ~we;
+      final col = ras & ~cas;
+      final mrs = ~ras & ~cas & ~we;
+      final pAll = ~d.csN.getRange(p * c.ranks, (p + 1) * c.ranks).and();
+      final mprNow = mux<Logic>(
+        pAll & mrs & ba.eq(3),
+        d.address[p * c.addressWidth + 2],
+        mpr,
+      );
+      for (var r = 0; r < c.ranks; r++) {
+        final cs = ~d.csN[p * c.ranks + r];
+        final bits = [for (var b = 0; b < c.banks; b++) opn[r * c.banks + b]];
+        final hitB = [for (var b = 0; b < c.banks; b++) ba.eq(b)];
+        bad = bad | (cs & col & ~mpr & ~ddr3AndOr(hitB, bits));
+        final next = [
+          for (var b = 0; b < c.banks; b++)
+            mux<Logic>(
+              cs & act & hitB[b],
+              Const(1),
+              mux<Logic>(cs & pre & (a10 | hitB[b]), Const(0), bits[b]),
+            ),
+        ];
+        opn = [
+          for (var i = 0; i < c.ranks * c.banks; i++)
+            i ~/ c.banks == r ? next[i % c.banks] : opn[i],
+        ].rconcat();
+        anyAct = anyAct | (cs & act);
+        anyRd = anyRd | (cs & col & we);
+      }
+      mpr = mprNow;
+    }
+    Sequential(clk, [
+      If(
+        reset,
+        then: [
+          gotAct < 0,
+          gotRd < 0,
+          openQ < 0,
+          noRow < 0,
+          mprQ < 0,
+          firstAct < 0,
+          firstRd < 0,
+        ],
+        orElse: [
+          If(
+            init.done & anyAct & ~gotAct,
+            then: [firstAct < cmdBits, gotAct < 1],
+          ),
+          If(init.done & anyRd & ~gotRd, then: [firstRd < cmdBits, gotRd < 1]),
+          openQ < opn,
+          mprQ < mpr,
+          If(init.done & bad, then: [noRow < 1]),
+        ],
+      ),
+    ]);
+    addOutput('dbg_first_act', width: cmdBits.width) <= firstAct;
+    addOutput('dbg_first_rd', width: cmdBits.width) <= firstRd;
+    addOutput('dbg_cas_no_row') <= noRow;
+
     final addrErr = Logic(name: 'addr_err_q');
     Sequential(clk, [
       If(
@@ -701,6 +794,8 @@ class Ddr3Controller extends Module {
         'cal_wlane_len',
         'cal_wlane_bits',
         'cal_wlane_word',
+        'cal_rd_valid_count',
+        'cal_wlane_rd_count',
       ]) {
         addOutput(n, width: tr.output(n).width) <= tr.output(n);
       }

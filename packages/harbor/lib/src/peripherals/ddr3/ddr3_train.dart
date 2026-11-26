@@ -1321,6 +1321,10 @@ class Ddr3Train extends Module {
         [for (var j = 0; j < 4; j++) Logic(name: 'wl_rd_b${l}_$j', width: 8)],
     ];
     final capWr = <Conditional>[];
+    // Debug: read data beats (valid slots) of every training read, and of
+    // the wlane pattern reads only.
+    Logic validNow = Const(0, width: 16);
+    Logic capNow = Const(0, width: 16);
     for (var p = 0; p < ratio; p++) {
       final pos = (rdPos.zeroExtend(4) + below).named('rd_pos$p');
       final take = (rdValid0[p] & pos.lt(4)).named('rd_take$p');
@@ -1356,14 +1360,24 @@ class Ddr3Train extends Module {
       );
       anyTake = anyTake | take;
       below = below + rdValid0[p].zeroExtend(4);
+      validNow = validNow + rdValid0[p].zeroExtend(16);
+      capNow = capNow + (capOn & take).zeroExtend(16);
     }
+    final rdValidCnt = Logic(name: 'dbg_rd_valid_count', width: 16);
+    final wlRdCnt = Logic(name: 'dbg_wlane_rd_count', width: 16);
     Sequential(clk, [
       If(
         reset,
         then: [
           for (final b in capB) ...[for (final x in b) x < 0],
+          rdValidCnt < 0,
+          wlRdCnt < 0,
         ],
-        orElse: capWr,
+        orElse: [
+          ...capWr,
+          rdValidCnt < rdValidCnt + validNow,
+          wlRdCnt < wlRdCnt + capNow,
+        ],
       ),
     ]);
     final rdSum = (rdPos.zeroExtend(4) + below).named('rd_pos_sum');
@@ -3325,6 +3339,8 @@ class Ddr3Train extends Module {
     addOutput('cal_wlane_lo', width: nrl * 3 * wlw) <= wlLo.rconcat();
     addOutput('cal_wlane_len', width: nrl * 3 * wlw) <= wlLen.rconcat();
     addOutput('cal_wlane_bits', width: nrl * 8) <= wlBits.rconcat();
+    addOutput('cal_rd_valid_count', width: 16) <= rdValidCnt;
+    addOutput('cal_wlane_rd_count', width: 16) <= wlRdCnt;
     addOutput('cal_wlane_word', width: lanes * 32) <=
         [for (final b in capB) b.rconcat()].rconcat();
     addOutput('cal_lane_taps', width: nrl * tapsBits) <=

@@ -484,6 +484,8 @@ class Ddr3CoreTop extends BridgeModule {
         'cal_wlane_len',
         'cal_wlane_bits',
         'cal_wlane_word',
+        'cal_rd_valid_count',
+        'cal_wlane_rd_count',
         'train_refresh_debt',
       ]) {
         addOutput(n, width: ctrl.output(n).width) <= ctrl.output(n);
@@ -520,6 +522,9 @@ class Ddr3CoreTop extends BridgeModule {
       'mr3',
       'rd_cmd_count',
       'wr_cmd_count',
+      'dbg_first_act',
+      'dbg_first_rd',
+      'dbg_cas_no_row',
     ]) {
       addOutput(n, width: ctrl.output(n).width) <= ctrl.output(n);
     }

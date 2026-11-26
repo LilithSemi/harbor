@@ -183,6 +183,25 @@ void main() {
         ' wr $wr0 rd $rd0 word ${word.toRadixString(16)}',
       );
       expect(word & 0xFFFFFFFF, isNot(0));
+      // Read data came back, in wlane too, and no RD or WR met a closed bank.
+      expect(r.out('cal_rd_valid_count'), greaterThan(0));
+      expect(r.out('cal_wlane_rd_count'), greaterThan(0));
+      expect(r.out('dbg_cas_no_row'), 0);
+      // The first ACT and RD: phase 0 of cs_n, ras_n, cas_n, we_n (one rank,
+      // 4 phases, so bits 0, 4, 8 and 12).
+      int cmd(String n, int b) => r.out(n) >> b & 1;
+      expect(
+        [
+          for (final b in [0, 4, 8, 12]) cmd('dbg_first_act', b),
+        ],
+        [0, 0, 1, 1],
+      );
+      expect(
+        [
+          for (final b in [0, 4, 8, 12]) cmd('dbg_first_rd', b),
+        ],
+        [0, 1, 0, 1],
+      );
       await r.drive(trainTraffic(r, 10));
       expect(r.out('wr_cmd_count'), greaterThan(wr0));
       expect(r.out('rd_cmd_count'), greaterThan(rd0));
