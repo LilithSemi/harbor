@@ -22,6 +22,8 @@ void main() {
       idWidth: 4,
     );
     await ddr.build();
+    // The flow sets keep on the flop cells of every preserved module.
+    expect(harborSynthesisMarks(ddr).preserve, contains('Ddr3KeepFlop_i1'));
     final sv = SynthBuilder(
       ddr,
       SystemVerilogSynthesizer(),

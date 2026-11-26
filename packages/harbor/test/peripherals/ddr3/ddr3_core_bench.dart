@@ -260,6 +260,7 @@ class Ddr3CoreSetup {
           writeLeveling: c.writeLeveling,
           hasOdelay: c.hasOdelay,
           writePhase: c.writePhase,
+          writePhaseTaps: c.writePhaseTaps,
           perBitRead: c.perBitRead,
           perBitWrite: c.perBitWrite,
           gateTaps: c.gateTaps,

@@ -273,6 +273,53 @@ class Ddr3XilinxPads {
   });
 }
 
+/// One flop with a synchronous reset to [init], kept by synthesis: the
+/// SystemVerilog has a `keep` attribute on it, and it is a
+/// [HarborPreserveRegisters] module, so the FPGA flow sets `keep` on its
+/// flop cell and yosys does not merge it with equal flops.
+class Ddr3KeepFlop extends Module
+    with SystemVerilog
+    implements HarborPreserveRegisters {
+  final int init;
+
+  Logic get q => output('q');
+
+  Ddr3KeepFlop(
+    Logic clk,
+    Logic reset,
+    Logic d, {
+    this.init = 0,
+    super.name = 'ddr3_keep_flop',
+  }) : super(
+         definitionName: 'Ddr3KeepFlop_i$init',
+         reserveDefinitionName: true,
+       ) {
+    clk = addInput('clk', clk);
+    reset = addInput('reset', reset);
+    d = addInput('d', d);
+    final qr = Logic(name: 'q_r');
+    Sequential(clk, reset: reset, resetValues: {qr: init}, [qr < d]);
+    addOutput('q') <= qr;
+  }
+
+  @override
+  String? definitionVerilog(String definitionType) =>
+      '''
+module $definitionType (
+  input logic clk,
+  input logic reset,
+  input logic d,
+  output logic q
+);
+  (* keep = "true" *) logic q_r;
+  always_ff @(posedge clk) begin
+    if (reset) q_r <= 1'b$init;
+    else q_r <= d;
+  end
+  assign q = q_r;
+endmodule''';
+}
+
 /// DDR3 PHY on 7-series OSERDESE2, ISERDESE2, IDELAYE2 and, on HP banks,
 /// ODELAYE2, at DFI ratio 4.
 ///
@@ -369,49 +416,6 @@ class Ddr3XilinxPads {
 ///
 /// With [standIn] the primitives are left out: their inputs go to `sim_*`
 /// outputs and the ISERDESE2 data comes in on `sim_*` inputs, so a bench
-/// One flop with a synchronous reset to [init], kept by synthesis: the
-/// SystemVerilog has a `keep` attribute on it, and it is a
-/// [HarborPreserveRegisters] module for the FPGA flow.
-class Ddr3KeepFlop extends Module
-    with SystemVerilog
-    implements HarborPreserveRegisters {
-  final int init;
-
-  Logic get q => output('q');
-
-  Ddr3KeepFlop(
-    Logic clk,
-    Logic reset,
-    Logic d, {
-    this.init = 0,
-    super.name = 'ddr3_keep_flop',
-  }) : super(definitionName: 'Ddr3KeepFlop_i$init') {
-    clk = addInput('clk', clk);
-    reset = addInput('reset', reset);
-    d = addInput('d', d);
-    final qr = Logic(name: 'q_r');
-    Sequential(clk, reset: reset, resetValues: {qr: init}, [qr < d]);
-    addOutput('q') <= qr;
-  }
-
-  @override
-  String? definitionVerilog(String definitionType) =>
-      '''
-module $definitionType (
-  input logic clk,
-  input logic reset,
-  input logic d,
-  output logic q
-);
-  (* keep = "true" *) logic q_r;
-  always_ff @(posedge clk) begin
-    if (reset) q_r <= 1'b$init;
-    else q_r <= d;
-  end
-  assign q = q_r;
-endmodule''';
-}
-
 /// can model the primitives and the pads.
 class Ddr3PhyXilinx extends Module {
   final Ddr3DfiConfig dfiConfig;
@@ -501,6 +505,7 @@ class Ddr3PhyXilinx extends Module {
       perBitRead: true,
       perBitWrite: p.hasOdelay,
       writePhase: p.writePhase,
+      writePhaseTaps: p.writePhase ? p.halfTaps : 0,
       gateTaps: gt,
       // A delay value must hold every gate value.
       delayWidth: gt > 256 ? 9 : 8,
@@ -1174,9 +1179,7 @@ class Ddr3PhyXilinx extends Module {
       resetValues: {
         for (final q in codeQ) q: ex0,
         if (!fixedShift)
-          for (var i = 0; i < ranks * lanes; i++) ...{
-            shiftOf[i]: sh0,
-          },
+          for (var i = 0; i < ranks * lanes; i++) ...{shiftOf[i]: sh0},
       },
       [
         bV < (issue & ~flush),
@@ -1209,11 +1212,7 @@ class Ddr3PhyXilinx extends Module {
           if (hp)
             for (var b = 0; b < 10; b++)
               If(wOdly & rlOne[i] & bI.eq(b), then: [odlyQ[i * 10 + b] < t5]),
-          if (!fixedShift)
-            If(
-              shiftWr & rlOne[i],
-              then: [shiftOf[i] < shNow],
-            ),
+          if (!fixedShift) If(shiftWr & rlOne[i], then: [shiftOf[i] < shNow]),
           if (dqsPhys.isNotEmpty)
             If(t2 & cRdDqs & rlOne[i], then: [dqsPhys[i] < fDqs]),
         ],
@@ -1521,9 +1520,7 @@ class Ddr3PhyXilinx extends Module {
       final dqsValW = window(dqsValS, 1);
       dqD.add(reg(dqW, 'dq_d_$l'));
       dmD.add(
-        p.forceDmLow
-            ? Const(0, width: dmW.width)
-            : reg(dmW & enW, 'dm_d_$l'),
+        p.forceDmLow ? Const(0, width: dmW.width) : reg(dmW & enW, 'dm_d_$l'),
       );
       dqsD.add(reg(dqsValW, 'dqs_d_$l'));
       // On HP the ODELAYE2 delays the data but not the tristate, so the

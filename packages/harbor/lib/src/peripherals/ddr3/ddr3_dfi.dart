@@ -39,6 +39,10 @@ class Ddr3DfiConfig {
   /// 0 and 1, plus a write latency of -1 to +1 tCK.
   final bool writePhase;
 
+  /// With [writePhase]: the `writeDqs` taps of one half tCK step, the
+  /// PHY `halfTaps`.
+  final int writePhaseTaps;
+
   /// The PHY has a read delay per DQ bit, not only per lane. Read training
   /// steps each bit on its own only when this is set.
   final bool perBitRead;
@@ -102,6 +106,7 @@ class Ddr3DfiConfig {
     this.writeLeveling = false,
     this.hasOdelay = false,
     this.writePhase = false,
+    this.writePhaseTaps = 0,
     this.perBitRead = false,
     this.perBitWrite = false,
     this.gateTaps = 0,
@@ -126,6 +131,7 @@ class Ddr3DfiConfig {
     bool writeLeveling = false,
     bool hasOdelay = false,
     bool writePhase = false,
+    int writePhaseTaps = 0,
     bool perBitRead = false,
     bool perBitWrite = false,
     int gateTaps = 0,
@@ -149,6 +155,7 @@ class Ddr3DfiConfig {
     writeLeveling: writeLeveling,
     hasOdelay: hasOdelay,
     writePhase: writePhase,
+    writePhaseTaps: writePhaseTaps,
     perBitRead: perBitRead,
     perBitWrite: perBitWrite,
     gateTaps: gateTaps,
@@ -198,9 +205,16 @@ class Ddr3DfiConfig {
       '_pr${perBitRead ? 1 : 0}_pw${perBitWrite ? 1 : 0}_g$gateTaps'
       '_tw${tphyWrlat}_wd${wrdataLead}_tr${tphyRdlat}_dl${delayWidth}'
       '_u${tUpdMax}_p${tPhyupdResp}_k${rankGap}_t${rdWrGap}_${wrRdGap}_a$dlyAckMax'
-      '${writePhase ? '_wp' : ''}';
+      '${writePhase ? '_wp$writePhaseTaps' : ''}';
 
   void validate() {
+    if (writePhase && writePhaseTaps < 1) {
+      throw ArgumentError.value(
+        writePhaseTaps,
+        'writePhaseTaps',
+        'a write phase needs the taps of a half tCK step',
+      );
+    }
     if (ratio != 4 && ratio != 8) {
       throw ArgumentError.value(ratio, 'ratio', 'not 4 or 8');
     }
