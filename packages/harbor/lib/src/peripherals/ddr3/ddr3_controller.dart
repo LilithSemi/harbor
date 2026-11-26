@@ -33,8 +33,11 @@ import 'ddr3_train.dart';
 /// `cal_done`, `cal_failed`, `cal_state` ([Ddr3CalState]), `cal_attempts`,
 /// `cal_phyupd_ignored`, `cal_fail_code` ([Ddr3CalFail]), `cal_fail_lane`,
 /// `cal_fail_rank`,
-/// `cal_lane_pass`, `cal_lane_done`, `cal_lane_code`, `cal_lane_wlat` and
-/// `cal_lane_taps` (rank 0 lanes first), and `train_refresh_debt`. With
+/// `cal_lane_pass`, `cal_lane_done`, `cal_lane_code`, `cal_lane_wlat`,
+/// `cal_lane_taps`, `cal_lane_deskew_pass` and `cal_lane_wphase_both` (rank 0
+/// lanes first), the lane write sweep debug `cal_wlane_lo`, `cal_wlane_len`
+/// (per lane, 3 latency tries of [Ddr3Train]) and `cal_wlane_bits`, and
+/// `train_refresh_debt`. With
 /// [Ddr3TrainConfig.runtimeTrainable] the register window is the
 /// `cal_win_*` register waist. `phy_init_timeout_in` and
 /// `phy_idelay_rdy_in`, when given, go to the window status.
@@ -652,6 +655,10 @@ class Ddr3Controller extends Module {
         'cal_lane_wlat',
         'cal_lane_taps',
         'cal_lane_deskew_pass',
+        'cal_lane_wphase_both',
+        'cal_wlane_lo',
+        'cal_wlane_len',
+        'cal_wlane_bits',
       ]) {
         addOutput(n, width: tr.output(n).width) <= tr.output(n);
       }

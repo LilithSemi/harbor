@@ -478,6 +478,10 @@ class Ddr3CoreTop extends BridgeModule {
         'cal_lane_wlat',
         'cal_lane_taps',
         'cal_lane_deskew_pass',
+        'cal_lane_wphase_both',
+        'cal_wlane_lo',
+        'cal_wlane_len',
+        'cal_wlane_bits',
         'train_refresh_debt',
       ]) {
         addOutput(n, width: ctrl.output(n).width) <= ctrl.output(n);

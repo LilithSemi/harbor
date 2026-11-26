@@ -125,8 +125,10 @@ class HarborDdr3Board {
   /// sequence waits for firmware. The xc7s50 is small, so the default
   /// [scheduler] is [HarborDdr3Scheduler.compact]. With [writePhase] the PHY
   /// has a write phase, so training levels each lane write in half tCK
-  /// steps in both train modes. That costs about 540 LUT in the PHY, the
-  /// write shift of each lane. [odt] sets MR1 Rtt_Nom,
+  /// steps in both train modes, from -1 to +1.5 tCK. That costs 594 LUT on
+  /// the Arty hw build, most of it the write shift of each lane in the PHY.
+  /// [forceDmLow] is for bring-up only: DM stays 0, so partial writes
+  /// break ([Ddr3PhyXilinxConfig.forceDmLow]). [odt] sets MR1 Rtt_Nom,
   /// and then the controller drives the ODT pin high for each write burst
   /// and low for reads. The FPGA pins have no termination: a write has
   /// termination only from the DRAM, and a read has none, since Rtt_Nom is
@@ -138,6 +140,7 @@ class HarborDdr3Board {
     HarborDdr3Scheduler scheduler = HarborDdr3Scheduler.compact,
     Ddr3Rtt odt = Ddr3Rtt.off,
     bool writePhase = true,
+    bool forceDmLow = false,
   }) => HarborDdr3Board._(
     name: runtimeTrain ? 'arty-s7-runtime' : 'arty-s7',
     config: config,
@@ -148,6 +151,7 @@ class HarborDdr3Board {
       idelayLocs: const ['IDELAYCTRL_X1Y0'],
       fixedWriteShift: !writePhase && !runtimeTrain,
       writePhase: writePhase,
+      forceDmLow: forceDmLow,
     ),
     train: _xilinxTrain(runtimeTrain),
     sched: _sched,

@@ -35,7 +35,8 @@ class Ddr3DfiConfig {
   final bool hasOdelay;
 
   /// The PHY has no write delay, and a `writeDqs` value moves the whole
-  /// lane write in steps of half a tCK. Training then sweeps it.
+  /// lane write in steps of half a tCK. Training sweeps it over the phases
+  /// 0 and 1, plus a write latency of -1 to +1 tCK.
   final bool writePhase;
 
   /// The PHY has a read delay per DQ bit, not only per lane. Read training

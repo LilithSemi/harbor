@@ -7,6 +7,7 @@ import '../../blackbox/xilinx/xilinx.dart';
 import 'ddr3_bank_machine.dart' show ddr3AndOr, ddr3Pick;
 import 'ddr3_config.dart';
 import 'ddr3_dfi.dart';
+import '../../soc/target.dart' show HarborPreserveRegisters;
 import 'ddr3_train.dart' show Ddr3TrainRam;
 
 int _bits(int n) => n <= 2 ? 1 : (n - 1).bitLength;
@@ -93,11 +94,16 @@ class Ddr3PhyXilinxConfig {
   final bool fixedWriteShift;
 
   /// An HR bank with no write delay lines whose `writeDqs` moves the whole
-  /// lane write by half a tCK for each [halfTaps] taps, 0 to 3 steps, on top
-  /// of the write latency. Training sweeps it as write leveling, since the
-  /// CK to DQS delay of each lane can differ. Needs a write shift that is
-  /// not fixed.
+  /// lane write by half a tCK for each [halfTaps] taps, up to 3 steps, on
+  /// top of the write latency. Training sweeps 32 taps of it, the phases 0
+  /// and 1 at 3000 ps, and the write latency retry adds whole tCK, so a lane
+  /// moves -1 to +1.5 tCK. Needs a write shift that is not fixed.
   final bool writePhase;
+
+  /// Bring-up only: DM is 0 on every lane, so no byte is ever masked. A
+  /// write with byte enables then writes whole bursts and a partial write
+  /// changes bytes it must not. Calibration does not need DM on HR.
+  final bool forceDmLow;
 
   const Ddr3PhyXilinxConfig({
     required this.bank,
@@ -112,6 +118,7 @@ class Ddr3PhyXilinxConfig {
     this.readSlack = 0,
     this.fixedWriteShift = false,
     this.writePhase = false,
+    this.forceDmLow = false,
   });
 
   bool get hasOdelay => bank == Ddr3XilinxBank.hp;
@@ -162,7 +169,8 @@ class Ddr3PhyXilinxConfig {
   String get tag =>
       '${bank.name}_t${tCkPs}_r${refClkMhz}_y${rdyTimeout}_b${idelayBanks}'
       '_s${idelayRstCycles}_m${maxRoundTripPs}_k${readSlack}'
-      '_f${fixedWriteShift ? 1 : 0}${writePhase ? '_wp' : ''}_$iodelayGroup'
+      '_f${fixedWriteShift ? 1 : 0}${writePhase ? '_wp' : ''}'
+      '${forceDmLow ? '_dm0' : ''}_$iodelayGroup'
       '${idelayLocs.isEmpty ? '' : '_${idelayLocs.join('_')}'}';
 
   void validate() {
@@ -361,6 +369,49 @@ class Ddr3XilinxPads {
 ///
 /// With [standIn] the primitives are left out: their inputs go to `sim_*`
 /// outputs and the ISERDESE2 data comes in on `sim_*` inputs, so a bench
+/// One flop with a synchronous reset to [init], kept by synthesis: the
+/// SystemVerilog has a `keep` attribute on it, and it is a
+/// [HarborPreserveRegisters] module for the FPGA flow.
+class Ddr3KeepFlop extends Module
+    with SystemVerilog
+    implements HarborPreserveRegisters {
+  final int init;
+
+  Logic get q => output('q');
+
+  Ddr3KeepFlop(
+    Logic clk,
+    Logic reset,
+    Logic d, {
+    this.init = 0,
+    super.name = 'ddr3_keep_flop',
+  }) : super(definitionName: 'Ddr3KeepFlop_i$init') {
+    clk = addInput('clk', clk);
+    reset = addInput('reset', reset);
+    d = addInput('d', d);
+    final qr = Logic(name: 'q_r');
+    Sequential(clk, reset: reset, resetValues: {qr: init}, [qr < d]);
+    addOutput('q') <= qr;
+  }
+
+  @override
+  String? definitionVerilog(String definitionType) =>
+      '''
+module $definitionType (
+  input logic clk,
+  input logic reset,
+  input logic d,
+  output logic q
+);
+  (* keep = "true" *) logic q_r;
+  always_ff @(posedge clk) begin
+    if (reset) q_r <= 1'b$init;
+    else q_r <= d;
+  end
+  assign q = q_r;
+endmodule''';
+}
+
 /// can model the primitives and the pads.
 class Ddr3PhyXilinx extends Module {
   final Ddr3DfiConfig dfiConfig;
@@ -1469,7 +1520,11 @@ class Ddr3PhyXilinx extends Module {
       final dqsOeW = window(dqsOeS, 1);
       final dqsValW = window(dqsValS, 1);
       dqD.add(reg(dqW, 'dq_d_$l'));
-      dmD.add(reg(dmW & enW, 'dm_d_$l'));
+      dmD.add(
+        p.forceDmLow
+            ? Const(0, width: dmW.width)
+            : reg(dmW & enW, 'dm_d_$l'),
+      );
       dqsD.add(reg(dqsValW, 'dqs_d_$l'));
       // On HP the ODELAYE2 delays the data but not the tristate, so the
       // drive holds one cycle more for the delayed end of a burst.
@@ -1481,10 +1536,15 @@ class Ddr3PhyXilinx extends Module {
       // with no inverter after the flop. The OSERDESE2 sends a word 2 cycles
       // after it, so the last flop takes the tristate of that word and of
       // the next one: the drive starts a cycle early and stops on time.
+      // The last flop is its own kept cell for each lane and DQS, so
+      // synthesis does not merge the equal flops of the lanes into one that
+      // drives every T1 over a long untimed path.
       void tq(Logic t, String n, List<Logic> src, List<Logic> io) {
         src.add(reg(t, n, init: 1));
         final p = reg(src.last, '${n}_p', init: 1);
-        io.add(reg(p & src.last, '${n}_io', init: 1));
+        io.add(
+          Ddr3KeepFlop(clk, reset, p & src.last, init: 1, name: '${n}_io').q,
+        );
       }
 
       tq(~(dqOe | dqHold), 'dq_t_$l', dqTSrc, dqT);

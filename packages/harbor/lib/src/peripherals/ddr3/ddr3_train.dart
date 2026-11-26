@@ -533,8 +533,11 @@ class Ddr3TrainAlu extends Module {
 ///    DQS, a pattern write and read per tap, pass on the prime DQ. A lane
 ///    with no eye gets write latency +1, then -1, and the sweep runs again.
 ///    A PHY with a write phase and no write delay sweeps the lane write
-///    DQS in the same way, which moves the whole lane write in half tCK
-///    steps, so the lane meets tDQSS whatever its CK to DQS delay.
+///    DQS over [Ddr3TrainConfig.taps] taps in the same way. At 3000 ps that
+///    is the phases 0 and 1 (32 taps, less than 2 x 19), and the write
+///    latency retry adds whole tCK, so a lane can move -1 to +1.5 tCK in
+///    half tCK steps. When both phases pass, the middle of the run gives
+///    phase 0, and `result` [8] and `cal_lane_wphase_both` are set.
 /// 6. `patInit`: write the pattern to [patCols] columns, at the lane write
 ///    delay less [patStep], at it, and above it, then load the lane delay
 ///    again. Each bit then has a good copy before write centering.
@@ -592,7 +595,8 @@ class Ddr3TrainAlu extends Module {
 /// - `resultSel` (0x14): [2:0] lane, [8] rank for `result`, `taps` and
 ///   `deskew`, [14:12] DQ bit for `deskew`. Only a full word write sets it.
 /// - `result` (0x18): [3:0] fail code, [4] pass, [5] done, [7:6] write
-///   latency added, two's complement.
+///   latency added, two's complement, [8] on a write phase build: the
+///   lane write passed in both phases of its sweep.
 /// - `taps` (0x1C): [7:0] write DQS, [15:8] gate, [23:16] read DQS,
 ///   [31:24] write DQ delay.
 /// - `debt` (0x20): refresh debt, 4 bits per rank.
@@ -1846,6 +1850,20 @@ class Ddr3Train extends Module {
     final rRd = regs('res_rd', tf);
     final rWr = regs('res_wr', dlw);
     final rLat = regs('res_lat', 2);
+    // Write phase builds: the wlane run of the lane passed in both half tCK
+    // phases of the sweep, so the lane has margin on each side.
+    final rBoth = regs('res_wp_both', 1);
+    // Debug of the lane write sweep: the pass run start and length of each
+    // write latency try (0, +1, -1), 6 bits each since the sweep has at
+    // most 32 taps, and the DQ pass bits of the lane at the last tap of the
+    // last try.
+    final wlLo = [
+      for (var i = 0; i < nrl * 3; i++) Logic(name: 'wl_dbg_lo$i', width: 6),
+    ];
+    final wlLen = [
+      for (var i = 0; i < nrl * 3; i++) Logic(name: 'wl_dbg_len$i', width: 6),
+    ];
+    final wlBits = regs('wl_dbg_bits', 8);
     // Deskew result of each DQ bit: an eye of at least minEye, kept in
     // flops, and the eye start and length in a LUT RAM.
     final dPass = [
@@ -2766,8 +2784,32 @@ class Ddr3Train extends Module {
     ]);
 
     List<Conditional> clearRun() => [
-      for (final x in [...rCode, ...rDone, ...rLat, ...dPass]) x < 0,
+      for (final x in [
+        ...rCode,
+        ...rDone,
+        ...rLat,
+        ...dPass,
+        ...rBoth,
+        ...wlLo,
+        ...wlLen,
+        ...wlBits,
+      ])
+        x < 0,
     ];
+    final wlEval = (hwOn & evalALast & isS(Ddr3CalState.wlane)).named(
+      'wl_dbg_eval',
+    );
+    // Taps of half a tCK, the write phase step of the PHY.
+    final phaseTaps = (tCkPs / 2 / train.tapPs).round();
+    final wpEval =
+        (hwOn & evalALast & isS(Ddr3CalState.wlane) & Const(phaseLane ? 1 : 0))
+            .named('wp_eval');
+    final wpBoth =
+        (eLo.zeroExtend(tw + 1).lt(k0(phaseTaps, tw + 1)) &
+                (eLo.zeroExtend(tw + 1) + eLen.zeroExtend(tw + 1)).gt(
+                  k0(phaseTaps, tw + 1),
+                ))
+            .named('wp_both_now');
     final deskEval = (hwOn & evalALast & isS(Ddr3CalState.deskew)).named(
       'desk_eval',
     );
@@ -2789,6 +2831,29 @@ class Ddr3Train extends Module {
       name: 'desk_eye_ram',
     );
     final deskRec = <Conditional>[
+      for (var r = 0; r < ranks; r++)
+        for (var l = 0; l < lanes; l++) ...[
+          for (var t = 0; t < 3; t++)
+            If(
+              wlEval & rankIs(r) & li.eq(k0(l, lw)) & wlRetry.eq(k0(t, 2)),
+              then: [
+                wlLo[(r * lanes + l) * 3 + t] <
+                    eLo.zeroExtend(8).getRange(0, 6),
+                wlLen[(r * lanes + l) * 3 + t] <
+                    eLen.zeroExtend(8).getRange(0, 6),
+              ],
+            ),
+          If(
+            wlEval & rankIs(r) & li.eq(k0(l, lw)),
+            then: [wlBits[r * lanes + l] < passAcc.getRange(8 * l, 8 * l + 8)],
+          ),
+        ],
+      for (var r = 0; r < ranks; r++)
+        for (var l = 0; l < lanes; l++)
+          If(
+            wpEval & rankIs(r) & li.eq(k0(l, lw)),
+            then: [rBoth[r * lanes + l] < wpBoth],
+          ),
       for (var i = 0; i < nrl * 8; i++)
         If(
           deskEval &
@@ -3057,14 +3122,19 @@ class Ddr3Train extends Module {
             resSel.getRange(0, lw),
             if (ranks > 1) resSel.getRange(8, 8 + rw),
           ].rconcat();
+      // A lane past the last one reads 0, as the mask does.
+      final laneOk = lanes == 1 << lw
+          ? Const(1)
+          : resSel.getRange(0, lw).lt(lanes);
       final eye = deskRam.rdData;
-      final deskLo = eye.getRange(0, tw);
       final deskLen = eye.getRange(tw, 2 * tw);
+      final deskLo = mux<Logic>(laneOk, eye.getRange(0, tw), k0(0, tw));
       final deskHi = mux<Logic>(
-        deskLen.eq(0),
+        deskLen.eq(0) | ~laneOk,
         k0(0, tw),
-        deskLo + deskLen - k0(1, tw),
+        eye.getRange(0, tw) + deskLen - k0(1, tw),
       );
+      final selBoth = pickSel(rBoth, 'win_sel_both_q');
       final selDone = pickSel(rDone, 'win_sel_done_q');
       final selLat = pickSel(rLat, 'win_sel_lat_q');
       final selTaps = [
@@ -3106,6 +3176,7 @@ class Ddr3Train extends Module {
           selCode.eq(0) & selDone,
           selDone,
           selLat,
+          selBoth,
         ].rconcat().zeroExtend(32),
         [for (final v in selTaps) v.zeroExtend(8)].rconcat(),
         refresh.debt.zeroExtend(32),
@@ -3217,6 +3288,10 @@ class Ddr3Train extends Module {
         [for (var i = 0; i < nrl; i++) rCode[i].eq(0) & rDone[i]].rconcat();
     addOutput('cal_lane_wlat', width: nrl * 2) <= rLat.rconcat();
     addOutput('cal_lane_deskew_pass', width: nrl * 8) <= dPass.rconcat();
+    addOutput('cal_lane_wphase_both', width: nrl) <= rBoth.rconcat();
+    addOutput('cal_wlane_lo', width: nrl * 3 * 6) <= wlLo.rconcat();
+    addOutput('cal_wlane_len', width: nrl * 3 * 6) <= wlLen.rconcat();
+    addOutput('cal_wlane_bits', width: nrl * 8) <= wlBits.rconcat();
     addOutput('cal_lane_taps', width: nrl * tapsBits) <=
         [
           for (var i = 0; i < nrl; i++)

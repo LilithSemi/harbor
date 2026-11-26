@@ -243,6 +243,10 @@ class Ddr3XilinxPinBench implements Ddr3BenchView {
   /// writes random data on the lane. Empty means 0 on every lane.
   List<int> hrLaneBeats = const [];
 
+  /// HR only: lanes that also write right one beat after their
+  /// [hrLaneBeats] beat, a lane with margin for two write phases.
+  Set<int> hrLaneWide = const {};
+
   /// Cycles with an IDELAYE2 load, and with an ODELAYE2 load.
   int readLoads = 0;
   int writeLoads = 0;
@@ -770,7 +774,10 @@ class Ddr3XilinxPinBench implements Ddr3BenchView {
       }
       if (!phy.hasOdelay) {
         final want = l < hrLaneBeats.length ? hrLaneBeats[l] : 0;
-        if (b != nominal + want) bad.add(l);
+        final ok =
+            b == nominal + want ||
+            (hrLaneWide.contains(l) && b == nominal + want + 1);
+        if (!ok) bad.add(l);
         continue;
       }
       for (final x in _oChange[l]) {
