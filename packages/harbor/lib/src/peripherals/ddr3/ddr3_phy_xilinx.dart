@@ -115,6 +115,13 @@ class Ddr3PhyXilinxConfig {
   /// the normal window. Both turnaround gaps grow by a cycle.
   final bool writeDriveWiden;
 
+  /// Bring-up only: moves the DQS of a write, its D pattern and its drive,
+  /// by -2, 0 or +2 beats (one tCK) against DQ, into the next or the last
+  /// CLKDIV word as needed. DQS is clocked by CK, edge aligned with CLKDIV,
+  /// and UG471 (OSERDESE2 latencies) says the latency can then vary by one
+  /// cycle, while DQ on the 90 degree CK has the table latency.
+  final int dqsBeatSlip;
+
   const Ddr3PhyXilinxConfig({
     required this.bank,
     required this.tCkPs,
@@ -131,6 +138,7 @@ class Ddr3PhyXilinxConfig {
     this.forceDmLow = false,
     this.writeDriveSlip = 0,
     this.writeDriveWiden = false,
+    this.dqsBeatSlip = 0,
   });
 
   bool get hasOdelay => bank == Ddr3XilinxBank.hp;
@@ -184,7 +192,8 @@ class Ddr3PhyXilinxConfig {
       '_f${fixedWriteShift ? 1 : 0}${writePhase ? '_wp' : ''}'
       '${forceDmLow ? '_dm0' : ''}'
       '${writeDriveSlip == 0 ? '' : '_ds$writeDriveSlip'}'
-      '${writeDriveWiden ? '_dw' : ''}_$iodelayGroup'
+      '${writeDriveWiden ? '_dw' : ''}'
+      '${dqsBeatSlip == 0 ? '' : '_qs$dqsBeatSlip'}_$iodelayGroup'
       '${idelayLocs.isEmpty ? '' : '_${idelayLocs.join('_')}'}';
 
   void validate() {
@@ -228,6 +237,9 @@ class Ddr3PhyXilinxConfig {
         'writeDriveSlip',
         'not -1 to 1',
       );
+    }
+    if (dqsBeatSlip != 0 && dqsBeatSlip != 2 && dqsBeatSlip != -2) {
+      throw ArgumentError.value(dqsBeatSlip, 'dqsBeatSlip', 'not -2, 0 or 2');
     }
     if (writePhase && (hasOdelay || fixedWriteShift)) {
       throw ArgumentError(
@@ -486,7 +498,9 @@ class Ddr3PhyXilinx extends Module {
   /// postamble must be off the pins before that.
   static int rdWrGapSlots(Ddr3PhyXilinxConfig p, int gateTaps) {
     final g = (19 + _ReadGeo(p, gateTaps).rtHi + 1) ~/ 2 - 7;
-    final early = p.writeDriveWiden || p.writeDriveSlip < 0 ? 4 : 0;
+    final early = p.writeDriveWiden || p.writeDriveSlip < 0 || p.dqsBeatSlip < 0
+        ? 4
+        : 0;
     return (g < 0 ? 0 : g) + 4 + early;
   }
 
@@ -496,7 +510,9 @@ class Ddr3PhyXilinx extends Module {
   static int wrRdGapSlots(Ddr3PhyXilinxConfig p, int gateTaps) {
     final end = 23 + (p.hasOdelay ? 8 : 0);
     final g = (end + 2 - _ReadGeo(p, gateTaps).rtLo + 1) ~/ 2 - 6;
-    final late = p.writeDriveWiden || p.writeDriveSlip > 0 ? 4 : 0;
+    final late = p.writeDriveWiden || p.writeDriveSlip > 0 || p.dqsBeatSlip > 0
+        ? 4
+        : 0;
     return (g < 0 ? 0 : g) + late;
   }
 
@@ -1367,6 +1383,29 @@ class Ddr3PhyXilinx extends Module {
     final dqsValS = [
       for (var j = 0; j < 24; j++) (j.isOdd ? enS[j] : Const(0)) | stbS[j],
     ].rconcat().named('w_dqs_val_s');
+    // With a DQS beat slip the DQS streams have one older word in front, so
+    // a window can reach 2 beats past either end of the normal one.
+    final qs = p.dqsBeatSlip;
+    final Logic dqsOeX;
+    final Logic dqsValX;
+    if (qs == 0) {
+      dqsOeX = dqsOeS;
+      dqsValX = dqsValS;
+    } else {
+      final en3 = reg(en2, 'w_en_3');
+      final stb3 = reg(stb2, 'w_stb_3');
+      final enX = [en3, en2, en1, enBeats].rconcat();
+      final stbX = [stb3, stb2, stb1, stbBeats].rconcat();
+      dqsOeX = [
+        for (var j = 0; j < 32; j++)
+          enX[j] |
+              (j < 31 ? enX[j + 1] : Const(0)) |
+              (j > 0 ? enX[j - 1] : Const(0)),
+      ].rconcat().named('w_dqs_oe_x');
+      dqsValX = [
+        for (var j = 0; j < 32; j++) (j.isOdd ? enX[j] : Const(0)) | stbX[j],
+      ].rconcat().named('w_dqs_val_x');
+    }
 
     // Burst starts and the rank of each write burst, from the WR commands.
     // This rank state runs on the seam before the input register, one cycle
@@ -1525,9 +1564,10 @@ class Ddr3PhyXilinx extends Module {
       // Output word: beat i is stream beat 8 + i - shift. A mux tree on the
       // shift bits is two LUT6 and a MUXF7 for each output bit.
       final sh = shiftOfRank(sRank).named('w_shift_$l');
-      Logic window(Logic s, int bpb) {
+      Logic window(Logic s, int bpb, {int off = 8}) {
         var legs = [
-          for (var v = 0; v < 8; v++) s.getRange((8 - v) * bpb, (16 - v) * bpb),
+          for (var v = 0; v < 8; v++)
+            s.getRange((off - v) * bpb, (off + 8 - v) * bpb),
         ];
         for (var b = 0; b < 3; b++) {
           legs = [
@@ -1541,8 +1581,10 @@ class Ddr3PhyXilinx extends Module {
       final enW = window(enS, 1).named('w_en_win_$l');
       final dqW = window(dqS, 8);
       final dmW = window(dmS, 1);
-      final dqsOeW = window(dqsOeS, 1);
-      final dqsValW = window(dqsValS, 1);
+      // A later DQS reads older beats of its stream.
+      final dqsOff = qs == 0 ? 8 : 16 - qs;
+      final dqsOeW = window(dqsOeX, 1, off: dqsOff);
+      final dqsValW = window(dqsValX, 1, off: dqsOff);
       dqD.add(reg(dqW, 'dq_d_$l'));
       dmD.add(
         p.forceDmLow ? Const(0, width: dmW.width) : reg(dmW & enW, 'dm_d_$l'),

@@ -5,20 +5,25 @@ import 'package:test/test.dart';
 import 'ddr3_core_bench.dart';
 import 'ddr3_waist_driver.dart';
 
-Ddr3CoreSetup _arty(String name, {int slip = 0, bool widen = false}) =>
-    Ddr3CoreSetup(
-      name,
-      config: const HarborDdrConfig.artyS7(),
-      perBitRead: true,
-      xilinx: Ddr3PhyXilinxConfig(
-        bank: Ddr3XilinxBank.hr,
-        tCkPs: 3000,
-        maxRoundTripPs: 2000,
-        writePhase: true,
-        writeDriveSlip: slip,
-        writeDriveWiden: widen,
-      ),
-    );
+Ddr3CoreSetup _arty(
+  String name, {
+  int slip = 0,
+  bool widen = false,
+  int dqs = 0,
+}) => Ddr3CoreSetup(
+  name,
+  config: const HarborDdrConfig.artyS7(),
+  perBitRead: true,
+  xilinx: Ddr3PhyXilinxConfig(
+    bank: Ddr3XilinxBank.hr,
+    tCkPs: 3000,
+    maxRoundTripPs: 2000,
+    writePhase: true,
+    writeDriveSlip: slip,
+    writeDriveWiden: widen,
+    dqsBeatSlip: dqs,
+  ),
+);
 
 /// First and last cycle with lane 0 DQ T low, for the T flop input and the
 /// T1 pin, over one write burst.
@@ -99,4 +104,54 @@ void main() {
     expect(wr(cfg(slip: 1)), wr(base) + 4);
     expect(rw(cfg(slip: 1)), rw(base));
   });
+
+  test(
+    'dqsBeatSlip moves only DQS by one tCK',
+    () async {
+      /// First beat with DQS high and first cycle with lane 0 DQ data.
+      Future<(int, int)> first(int dqs) async {
+        final r = await Ddr3CoreRun.start(_arty('dqs${dqs + 2}', dqs: dqs));
+        int? qBeat;
+        int? dCycle;
+        var n = 0;
+        r.s.onRise(() {
+          n++;
+          final q = r.s.dut.output('sim_dqs_d').value;
+          final d = r.s.dut.output('sim_dq_d').value;
+          if (qBeat == null && q.isValid && q.toInt() & 0xFF != 0) {
+            final v = q.toInt() & 0xFF;
+            qBeat = 8 * n + (v & -v).bitLength - 1;
+          }
+          if (dCycle == null &&
+              d.isValid &&
+              d.getRange(0, 64).toBigInt() != BigInt.zero)
+            dCycle = n;
+        });
+        r.req[0].send(
+          Burst(
+            id: 0,
+            write: true,
+            addr: 0x40,
+            len: 0,
+            size: 2,
+            burst: 1,
+            data: [0x12345678],
+            strb: [0xF],
+          ),
+        );
+        await waitUntil(r.s, () => r.req[0].writeResp.isNotEmpty, limit: 4000);
+        await r.s.cycles(20);
+        await endAndReset();
+        return (qBeat!, dCycle!);
+      }
+
+      final base = await first(0);
+      for (final dqs in [-2, 2]) {
+        final w = await first(dqs);
+        expect(w.$1 - base.$1, dqs, reason: 'DQS moves $dqs beats');
+        expect(w.$2, base.$2, reason: 'DQ stays');
+      }
+    },
+    timeout: const Timeout(Duration(minutes: 10)),
+  );
 }

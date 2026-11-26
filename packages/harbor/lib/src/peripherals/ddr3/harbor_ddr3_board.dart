@@ -130,7 +130,8 @@ class HarborDdr3Board {
   /// [forceDmLow] is for bring-up only: DM stays 0, so partial writes
   /// break ([Ddr3PhyXilinxConfig.forceDmLow]). [writeDriveSlip] and
   /// [writeDriveWiden] move or widen the DQ and DQS write drive window for
-  /// bring-up ([Ddr3PhyXilinxConfig.writeDriveSlip]). [odt] sets MR1 Rtt_Nom,
+  /// bring-up ([Ddr3PhyXilinxConfig.writeDriveSlip]). [dqsBeatSlip] moves the
+  /// write DQS by one tCK against DQ ([Ddr3PhyXilinxConfig.dqsBeatSlip]). [odt] sets MR1 Rtt_Nom,
   /// and then the controller drives the ODT pin high for each write burst
   /// and low for reads. The FPGA pins have no termination: a write has
   /// termination only from the DRAM, and a read has none, since Rtt_Nom is
@@ -145,6 +146,7 @@ class HarborDdr3Board {
     bool forceDmLow = false,
     int writeDriveSlip = 0,
     bool writeDriveWiden = false,
+    int dqsBeatSlip = 0,
   }) => HarborDdr3Board._(
     name: runtimeTrain ? 'arty-s7-runtime' : 'arty-s7',
     config: config,
@@ -158,6 +160,7 @@ class HarborDdr3Board {
       forceDmLow: forceDmLow,
       writeDriveSlip: writeDriveSlip,
       writeDriveWiden: writeDriveWiden,
+      dqsBeatSlip: dqsBeatSlip,
     ),
     train: _xilinxTrain(runtimeTrain),
     sched: _sched,
