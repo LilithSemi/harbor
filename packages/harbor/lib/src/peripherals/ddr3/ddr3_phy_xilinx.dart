@@ -1800,6 +1800,55 @@ class Ddr3PhyXilinx extends Module {
 
     addOutput('phy_dq_oe_seen', width: lanes) <=
         sticky([for (final e in oeSeen) e.$1].rconcat(), 'dq_oe_seen');
+    // Debug: the first write burst as the PHY got it and as it went to the
+    // DQ OSERDESE2, and the raw ISERDESE2 words of the first read after that
+    // write. In training that read is an array read, since the MPR reads
+    // come before any write.
+    final wrStep = Logic(name: 'dbg_wr_step', width: 2);
+    final wrEnQ = Logic(name: 'dbg_wr_en_q', width: d.wrdataEn.width);
+    final wrDataQ = [
+      for (var i = 0; i < 2; i++)
+        Logic(name: 'dbg_wr_data_q$i', width: d.wrdata.width),
+    ];
+    final dqDAll = dqD.rconcat();
+    final oeAny = [for (final e in oeSeen) e.$1].reduce((a, b) => a | b);
+    final oeQ = reg(oeAny, 'dbg_oe_q');
+    final dqDQ = [
+      for (var i = 0; i < 2; i++)
+        Logic(name: 'dbg_dq_d_q$i', width: dqDAll.width),
+    ];
+    final dqStep = Logic(name: 'dbg_dq_step', width: 2);
+    final rdArm = Logic(name: 'dbg_rd_arm');
+    final rdStep = Logic(name: 'dbg_rd_step', width: 2);
+    final rdQ = [
+      for (var i = 0; i <= hist; i++)
+        Logic(name: 'dbg_rd_q$i', width: qDq.width),
+    ];
+    final wrAny = d.wrdataEn.or();
+    Sequential(clk, reset: reset, [
+      // Write data at the seam: the first cycle with an enable and the next.
+      If(
+        wrStep.eq(0) & wrAny,
+        then: [wrEnQ < d.wrdataEn, wrDataQ[0] < d.wrdata, wrStep < 1],
+      ),
+      If(wrStep.eq(1), then: [wrDataQ[1] < d.wrdata, wrStep < 2]),
+      // OSERDESE2 D words: the cycle after the first drive and the next.
+      If(dqStep.eq(0) & oeQ, then: [dqDQ[0] < dqDAll, dqStep < 1]),
+      If(dqStep.eq(1), then: [dqDQ[1] < dqDAll, dqStep < 2, rdArm < 1]),
+      // ISERDESE2 words: the history on the first valid cycle, which holds
+      // every word the read data comes from, and the next word.
+      If(
+        rdArm & rdStep.eq(0) & enO.or(),
+        then: [for (var i = 0; i < hist; i++) rdQ[i + 1] < yDq[i], rdStep < 1],
+      ),
+      If(rdStep.eq(1), then: [rdQ[0] < qDq, rdStep < 2]),
+    ]);
+    addOutput('phy_dbg_wr_en', width: wrEnQ.width) <= wrEnQ;
+    addOutput('phy_dbg_wr_data', width: 2 * d.wrdata.width) <=
+        wrDataQ.rconcat();
+    addOutput('phy_dbg_dq_d', width: 2 * dqDAll.width) <= dqDQ.rconcat();
+    addOutput('phy_dbg_rd_q', width: rdQ.length * qDq.width) <= rdQ.rconcat();
+
     addOutput('phy_dqs_oe_seen', width: lanes) <=
         sticky([for (final e in oeSeen) e.$2].rconcat(), 'dqs_oe_seen');
 

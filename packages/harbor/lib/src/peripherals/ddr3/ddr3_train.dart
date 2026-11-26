@@ -63,6 +63,10 @@ class Ddr3TrainConfig {
   /// [Ddr3CalFail.watchdog]. Null uses a bound from the worst run.
   final int? watchdogCycles;
 
+  /// For bring-up only: the pattern write and read use all ones on every
+  /// beat. The deskew and write steps then have no edge to find.
+  final bool forceWritePattern;
+
   const Ddr3TrainConfig({
     this.taps = 32,
     this.minEye = 3,
@@ -76,6 +80,7 @@ class Ddr3TrainConfig {
     this.respTimeout = 48,
     this.allowShortLeveling = false,
     this.watchdogCycles,
+    this.forceWritePattern = false,
   });
 
   /// Write DQ start above DQS in taps: a quarter of [tCkPs].
@@ -85,7 +90,8 @@ class Ddr3TrainConfig {
       't${taps}_e${minEye}_a${maxAttempts}_p${tapPs}_c${wlConfirm}'
       '_l${writeLatSearch ? 1 : 0}_w${runtimeTrainable ? 1 : 0}'
       '_f${firmwareStart ? 1 : 0}_d${dlyTimeout}_r$respTimeout'
-      '_s${allowShortLeveling ? 1 : 0}_g${watchdogCycles ?? 0}';
+      '_s${allowShortLeveling ? 1 : 0}_g${watchdogCycles ?? 0}'
+      '${forceWritePattern ? '_k1' : ''}';
 
   void validate(Ddr3DfiConfig dfi) {
     if (taps < 2 || taps > 1 << dfi.delayWidth) {
@@ -1235,14 +1241,16 @@ class Ddr3Train extends Module {
     Logic yNext(Logic y) =>
         mux<Logic>(y.gt(ratio), y - k0(ratio, yw), k0(0, yw));
 
+    final ones = (BigInt.one << dw) - BigInt.one;
     final patPairs = [
       for (var k = 0; k < 4; k++)
         Const(
-          patternWord(2 * k, dw) | patternWord(2 * k + 1, dw) << dw,
+          train.forceWritePattern
+              ? ones | ones << dw
+              : patternWord(2 * k, dw) | patternWord(2 * k + 1, dw) << dw,
           width: 2 * dw,
         ),
     ];
-    final ones = (BigInt.one << dw) - BigInt.one;
     final mprPair = Const(ones << dw, width: 2 * dw);
     final enPh = <Logic>[];
     final dataPh = <Logic>[];

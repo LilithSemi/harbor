@@ -973,6 +973,14 @@ class HarborDdr3 extends BridgeModule
     for (final n in const ['phy_dq_oe_seen', 'phy_dqs_oe_seen']) {
       addOutput(n, width: c.lanes) <= phy.output(n);
     }
+    for (final n in const [
+      'phy_dbg_wr_en',
+      'phy_dbg_wr_data',
+      'phy_dbg_dq_d',
+      'phy_dbg_rd_q',
+    ]) {
+      addOutput(n, width: phy.output(n).width) <= phy.output(n);
+    }
     if (phyStandIn) {
       _simPorts(phy);
       return;

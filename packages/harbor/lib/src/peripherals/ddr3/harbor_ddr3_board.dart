@@ -131,7 +131,9 @@ class HarborDdr3Board {
   /// break ([Ddr3PhyXilinxConfig.forceDmLow]). [writeDriveSlip] and
   /// [writeDriveWiden] move or widen the DQ and DQS write drive window for
   /// bring-up ([Ddr3PhyXilinxConfig.writeDriveSlip]). [dqsBeatSlip] moves the
-  /// write DQS by one tCK against DQ ([Ddr3PhyXilinxConfig.dqsBeatSlip]). [odt] sets MR1 Rtt_Nom,
+  /// write DQS by one tCK against DQ ([Ddr3PhyXilinxConfig.dqsBeatSlip]).
+  /// [forceWritePattern] makes training write all ones
+  /// ([Ddr3TrainConfig.forceWritePattern]). [odt] sets MR1 Rtt_Nom,
   /// and then the controller drives the ODT pin high for each write burst
   /// and low for reads. The FPGA pins have no termination: a write has
   /// termination only from the DRAM, and a read has none, since Rtt_Nom is
@@ -147,6 +149,7 @@ class HarborDdr3Board {
     int writeDriveSlip = 0,
     bool writeDriveWiden = false,
     int dqsBeatSlip = 0,
+    bool forceWritePattern = false,
   }) => HarborDdr3Board._(
     name: runtimeTrain ? 'arty-s7-runtime' : 'arty-s7',
     config: config,
@@ -162,7 +165,7 @@ class HarborDdr3Board {
       writeDriveWiden: writeDriveWiden,
       dqsBeatSlip: dqsBeatSlip,
     ),
-    train: _xilinxTrain(runtimeTrain),
+    train: _xilinxTrain(runtimeTrain, forceWritePattern: forceWritePattern),
     sched: _sched,
     scheduler: scheduler,
     rttNom: odt,
@@ -233,8 +236,14 @@ class HarborDdr3Board {
   static const Ddr3SchedConfig _sched = Ddr3SchedConfig(queueDepth: 2);
 
   /// A window build waits for firmware to start training.
-  static Ddr3TrainConfig _xilinxTrain(bool runtime) =>
-      Ddr3TrainConfig(runtimeTrainable: runtime, firmwareStart: runtime);
+  static Ddr3TrainConfig _xilinxTrain(
+    bool runtime, {
+    bool forceWritePattern = false,
+  }) => Ddr3TrainConfig(
+    runtimeTrainable: runtime,
+    firmwareStart: runtime,
+    forceWritePattern: forceWritePattern,
+  );
 
   /// One training step is [Ddr3PhyEcp5Config.dqStep] DELAYF steps, and a
   /// delay request may wait for a long DELAYF move.
