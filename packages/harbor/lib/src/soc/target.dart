@@ -1,3 +1,4 @@
+import '../bus/fabric.dart' show HarborFabricPipeline;
 import '../bus/port/fabric_kind.dart' show HarborFabricKind;
 import '../debug/jtag_remote.dart' show JtagRemote;
 import '../pdk/fab_slot.dart';
@@ -49,6 +50,11 @@ sealed class HarborDeviceTarget {
   /// iCE40) and 8 on every other target. An explicit `outstanding:` wins.
   int defaultOutstanding(HarborFabricKind kind) =>
       kind == HarborFabricKind.wishbone ? 1 : (smallPart ? 2 : 8);
+
+  /// The default AXI4 fabric pipeline level: compact on a small part, balanced
+  /// on every other target. An explicit `axi4Pipeline:` wins.
+  HarborFabricPipeline get defaultAxi4Pipeline =>
+      smallPart ? HarborFabricPipeline.compact : HarborFabricPipeline.balanced;
 
   /// True for a part where the area of a deep outstanding queue does not fit.
   bool get smallPart => false;

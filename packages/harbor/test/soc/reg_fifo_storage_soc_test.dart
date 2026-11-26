@@ -46,7 +46,7 @@ HarborGpio _gpio(int base, String name) => HarborGpio(
   name: name,
 );
 
-Future<String> _sv(HarborFpgaTarget target, HarborFabricPipeline p) async {
+Future<String> _sv(HarborFpgaTarget target, [HarborFabricPipeline? p]) async {
   final soc = HarborSoC(
     name: 'StorageSoc',
     compatible: 'test,storage',
@@ -141,4 +141,24 @@ void main() {
       },
     );
   }
+
+  test(
+    'the default pipeline follows the target and an explicit level wins',
+    () async {
+      final arty = shapes['arty']!.$1;
+      final kc705 = shapes['kc705']!.$1;
+      final artyDefault = await _sv(arty);
+      Simulator.reset();
+      final artyCompact = await _sv(arty, HarborFabricPipeline.compact);
+      Simulator.reset();
+      final artyBalanced = await _sv(arty, HarborFabricPipeline.balanced);
+      Simulator.reset();
+      final kcDefault = await _sv(kc705);
+      Simulator.reset();
+      final kcBalanced = await _sv(kc705, HarborFabricPipeline.balanced);
+      expect(artyDefault, artyCompact);
+      expect(artyDefault, isNot(artyBalanced));
+      expect(kcDefault, kcBalanced);
+    },
+  );
 }

@@ -44,6 +44,24 @@ void main() {
     });
   });
 
+  group('defaultAxi4Pipeline', () {
+    test('small parts get compact, others balanced', () {
+      for (final t in const [
+        HarborFpgaTarget.spartan7(device: 'xc7s50', package: 'csga324'),
+        HarborFpgaTarget.ecp5(device: 'LFE5U-85F', package: 'CABGA381'),
+        HarborFpgaTarget.ice40(device: 'up5k', package: 'sg48'),
+      ]) {
+        expect(t.defaultAxi4Pipeline, HarborFabricPipeline.compact);
+      }
+      for (final t in const [
+        HarborFpgaTarget.kintex7(device: 'xc7k325t', package: 'ffg900'),
+        HarborSimTarget(),
+      ]) {
+        expect(t.defaultAxi4Pipeline, HarborFabricPipeline.balanced);
+      }
+    });
+  });
+
   group('HarborFpgaTarget.ice40', () {
     late HarborFpgaTarget target;
 
