@@ -283,7 +283,7 @@ void main() {
       expect(_sv(flops), isNot(contains('HarborRegFifoRam')));
 
       final dut = _Shell(
-        depth: 2,
+        depth: 4,
         width: 40,
         bypass: false,
         resetEntries: true,
@@ -291,12 +291,27 @@ void main() {
       );
       await dut.build();
       final sv = _sv(dut);
-      expect(sv, contains('module HarborRegFifoRam_40x2_z'));
-      expect(sv, contains('logic [39:0] mem [0:1];'));
+      expect(sv, contains('module HarborRegFifoRam_40x4_z'));
+      expect(sv, contains('logic [39:0] mem [0:3];'));
       expect(sv, contains('if (wr_en) mem[wr_addr] <= wr_data;'));
       expect(sv, contains('assign rd_data = mem[rd_addr];'));
       expect(sv, contains("mem[i] = '0;"));
       expect(sv, isNot(contains('q_e0')));
     },
   );
+
+  test('a wide two-entry FIFO keeps its head in a register', () async {
+    final dut = _Shell(
+      depth: 2,
+      width: 40,
+      bypass: false,
+      resetEntries: false,
+      inPlace: false,
+    );
+    await dut.build();
+    final sv = _sv(dut);
+    expect(sv, isNot(contains('HarborRegFifoRam')));
+    expect(sv, contains('q_head'));
+    expect(sv, contains('q_tail'));
+  });
 }

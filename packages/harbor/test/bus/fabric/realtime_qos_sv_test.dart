@@ -8,6 +8,8 @@
 // when the fabric started to count the slaves that a bus timeout cut off,
 // which is not a real-time change. The SoC hashes moved when the data
 // flops of the DMA and the memory and slave ports lost their reset.
+// All but the Wishbone shells moved again when a two-entry FIFO kept its
+// entries in flops, which is not a real-time change either.
 
 import 'package:harbor/harbor.dart';
 import 'package:rohd/rohd.dart';
@@ -159,18 +161,18 @@ Future<String> _soc(
 
 void main() {
   const golden = <String, (int, int)>{
-    'axi4_crossbar': (-1806727016848880604, 725461),
-    'axi4_shared': (-4758848597611908600, 703895),
-    'axi4_balanced_crossbar': (173297470315991894, 1043312),
-    'axi4_balanced_shared': (-3919233163272566078, 993695),
-    'axi4_fast_crossbar': (-8384464067557723815, 1268209),
-    'axi4_fast_shared': (-1419001663464405699, 1219916),
-    'soc_axi4': (4800040331666595594, 763195),
-    'soc_axi4_compact': (8620637125364609715, 717976),
-    'soc_tilelink': (-908307164826482555, 671862),
-    'soc_wishbone': (-1450686306055695253, 536064),
-    'tl_crossbar': (-5608642720268730264, 149685),
-    'tl_shared': (171527483369796812, 308006),
+    'axi4_crossbar': (9048633610761300352, 755123),
+    'axi4_shared': (587208914305476340, 730309),
+    'axi4_balanced_crossbar': (-364518964419636626, 1064638),
+    'axi4_balanced_shared': (-3144447683575098850, 1011500),
+    'axi4_fast_crossbar': (7847116608020240930, 1280899),
+    'axi4_fast_shared': (8443186588723641680, 1232606),
+    'soc_axi4': (8174719858529538183, 777303),
+    'soc_axi4_compact': (141639166731219127, 736904),
+    'soc_tilelink': (1363559888109688134, 679905),
+    'soc_wishbone': (-4535241143259648020, 536803),
+    'tl_crossbar': (6555667716849449850, 158771),
+    'tl_shared': (3393734704100136293, 315055),
     'wb_crossbar': (-3765011429854336056, 33613),
     'wb_shared': (-1007195441028053844, 33574),
   };

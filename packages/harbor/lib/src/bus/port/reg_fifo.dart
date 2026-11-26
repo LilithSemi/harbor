@@ -29,14 +29,17 @@ Logic harborLoad(Logic q, Logic load, Logic d) {
 /// [popValid] come only from registers, so the FIFO cuts every combinational
 /// path between its two sides. Depth 2 passes one entry per cycle.
 ///
-/// A FIFO of 2 or more entries and [ramBits] or more stored bits keeps its
+/// A FIFO of 3 or more entries and [ramBits] or more stored bits keeps its
 /// entries in a RAM with one write port and an asynchronous read port, which
-/// is distributed RAM on Xilinx and ECP5. The cycle timing does not change.
-/// Each entry in flops has its own write enable, so it costs a control set
-/// and a slice of flops for each 4 bits. A RAM32M holds 6 bits of up to 32
-/// entries in 4 LUTs and needs no flops.
+/// is distributed RAM on Xilinx and ECP5. A RAM32M holds 6 bits of up to 32
+/// entries in 4 LUTs and needs no flops. A two-entry FIFO of [ramBits] or
+/// more stored bits keeps a head and a tail register instead, 2 flops for
+/// each bit, so its output comes from a flop with no read-address mux. The
+/// cycle timing does not change. Each other entry in flops has its own
+/// write enable, so it costs a control set and a slice of flops for each 4
+/// bits.
 class HarborRegFifo {
-  /// Stored bits from which an entry array of 2 or more entries is a RAM.
+  /// Stored bits from which an entry array of 3 or more entries is a RAM.
   static const ramBits = 8;
 
   /// Low when the FIFO is full.
@@ -82,7 +85,7 @@ class HarborRegFifo {
   List<Logic> get entries =>
       _entries ??
       (throw StateError(
-        'the entries of this FIFO are in a RAM; build it with inPlace',
+        'this FIFO has no entry registers; build it with inPlace',
       ));
 
   /// Builds a FIFO of [depth] entries of [pushData]'s width. An entry goes
@@ -136,7 +139,18 @@ class HarborRegFifo {
 
     List<Logic>? entries;
     final Logic storedData;
-    if (ram) {
+    if (ram && depth == 2) {
+      final head = Logic(name: '${name}_head', width: width);
+      final tail = Logic(name: '${name}_tail', width: width);
+      final full = count.eq(2);
+      final loadHead = (pushFire & (empty | popFire)) | (popFire & full);
+      final loadTail = pushFire & ~empty & ~popFire;
+      Sequential(clk, reset: resetEntries ? reset : null, [
+        If(loadHead, then: [head < harborBitMux(full, tail, pushData)]),
+        If(loadTail, then: [tail < pushData]),
+      ]);
+      storedData = head;
+    } else if (ram) {
       storedData = HarborFifoRam(
         name: '${name}_ram',
         clk: clk,

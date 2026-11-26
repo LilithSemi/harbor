@@ -107,8 +107,8 @@ const _compact = {
   ('kc705', HarborFabricTopology.crossbar): 21,
   ('2x3', HarborFabricTopology.shared): 16,
   ('2x3', HarborFabricTopology.crossbar): 15,
-  ('rt2', HarborFabricTopology.shared): 21,
-  ('rt2', HarborFabricTopology.crossbar): 20,
+  ('rt2', HarborFabricTopology.shared): 20,
+  ('rt2', HarborFabricTopology.crossbar): 19,
 };
 
 // The worst depth of the whole fabric at the balanced level. It is on the
@@ -141,7 +141,7 @@ const _requestBudget = 6;
 
 // The cells of the request path, by the names of the flops they drive.
 final _requestCell = RegExp(
-  r'^m\d+_(aw|ar)_(wr|rd|has|full|ram)$|'
+  r'^m\d+_(aw|ar)_(wr|rd|has|full|ram|head|tail)$|'
   r'_(aw|ar)_(head_.*|issued_.*|pop_q|fire_q|non_final_q|split_.*|order_.*|'
   r'rr|grant_reg|elig|slot_elig|slot_elig_shared|slot_wait_q|want_q|'
   r'rt_want_q|grant_used|remap_used|grant_pop_q|'
@@ -152,7 +152,7 @@ final _requestCell = RegExp(
 // The cells of the slave side, the responses and W, by target (s<i>,
 // s<i>_r<k>, err) or master (m<i>) prefix. A FIFO counts by its internal
 // names only.
-const _fifo = r'(wr|rd|count|ram|e\d+)';
+const _fifo = r'(wr|rd|count|ram|head|tail|e\d+)';
 const _target = r'(s\d+(_r\d+)?|err)';
 final _otherCell = RegExp(
   '^${_target}_(aw|ar|w|req)_$_fifo\$|'

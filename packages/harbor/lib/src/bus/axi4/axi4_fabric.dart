@@ -2551,8 +2551,9 @@ class HarborAxi4Fabric extends HarborFabricModule {
   }
 
   // The request stage of a master channel at the balanced and fast levels:
-  // a 2 entry FIFO whose pointers and flags take no adder, or with [pass]
-  // the port itself, whose READY is then [pop].
+  // a 2 entry FIFO whose flags take no adder, or with [pass] the port
+  // itself, whose READY is then [pop]. The front entry is a register, so
+  // [data] comes from a flop.
   static ({Logic valid, Logic data}) _inStage(
     bool pass, {
     required String name,
@@ -2567,30 +2568,25 @@ class HarborAxi4Fabric extends HarborFabricModule {
       ready <= pop;
       return (valid: valid, data: data);
     }
-    final wr = Logic(name: '${name}_wr');
-    final rd = Logic(name: '${name}_rd');
     final has = Logic(name: '${name}_has');
     final full = Logic(name: '${name}_full');
+    final head = Logic(name: '${name}_head', width: data.width);
+    final tail = Logic(name: '${name}_tail', width: data.width);
     final push = valid & ~full;
     final take = pop & has;
-    final ram = HarborFifoRam(
-      name: '${name}_ram',
-      clk: clk,
-      wrEn: push,
-      wrAddr: wr,
-      wrData: data,
-      rdAddr: rd,
-      depth: 2,
-      zeroInit: false,
-    );
     Sequential(clk, reset: reset, [
-      wr < wr ^ push,
-      rd < rd ^ take,
       has < push | full | (has & ~take),
       full < (full & ~take) | (has & ~full & push & ~take),
     ]);
+    Sequential(clk, [
+      If(
+        (push & (~has | take)) | (take & full),
+        then: [head < harborBitMux(full, tail, data)],
+      ),
+      If(push & has & ~take, then: [tail < data]),
+    ]);
     ready <= ~full;
-    return (valid: has, data: ram.rdData);
+    return (valid: has, data: head);
   }
 
   // The response stage of a target at the fast level: two entries, each with
