@@ -1,4 +1,5 @@
 import 'package:harbor/src/peripherals/ddr3/ddr3_config.dart';
+import 'package:harbor/src/peripherals/ddr3/ddr3_jedec.dart';
 import 'package:harbor/src/peripherals/ddr3/ddr3_phy_xilinx.dart';
 import 'package:harbor/src/peripherals/ddr3/ddr3_train.dart';
 import 'package:test/test.dart';
@@ -153,6 +154,38 @@ void main() {
       );
       expect(r.high('cal_done'), isTrue);
       expect(dmHigh, isFalse);
+      await r.finish();
+    },
+    timeout: const Timeout(Duration(minutes: 20)),
+  );
+
+  test(
+    'the debug ports show the mode registers, commands and lane drive',
+    () async {
+      final r = await _train(_arty('hr_dbg', phase: true), [1, 0]);
+      expect(r.high('cal_done'), isTrue);
+      // The mode registers as the DRAM got them: CL 5, WR 5, BL8 and DLL
+      // reset in MR0, CWL 5 in MR2, no Rtt and RZQ/6 drive in MR1, MPR off.
+      expect(r.out('mr0'), encodeMr0(cl: 5, wr: 5));
+      expect(r.out('mr1'), encodeMr1());
+      expect(r.out('mr2'), encodeMr2(cwl: 5));
+      expect(r.out('mr3'), encodeMr3());
+      final wr0 = r.out('wr_cmd_count');
+      final rd0 = r.out('rd_cmd_count');
+      expect(wr0, greaterThan(0), reason: 'training writes');
+      expect(rd0, greaterThan(0), reason: 'training reads');
+      expect(r.out('phy_dqs_oe_seen'), 3);
+      expect(r.out('phy_dq_oe_seen'), 3);
+      // The last wlane probe read the pattern back on each lane.
+      final word = r.out('cal_wlane_word');
+      print(
+        'hr dbg: mr ${[for (var i = 0; i < 4; i++) r.out('mr$i').toRadixString(16)]}'
+        ' wr $wr0 rd $rd0 word ${word.toRadixString(16)}',
+      );
+      expect(word & 0xFFFFFFFF, isNot(0));
+      await r.drive(trainTraffic(r, 10));
+      expect(r.out('wr_cmd_count'), greaterThan(wr0));
+      expect(r.out('rd_cmd_count'), greaterThan(rd0));
       await r.finish();
     },
     timeout: const Timeout(Duration(minutes: 20)),

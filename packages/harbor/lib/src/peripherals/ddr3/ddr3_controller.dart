@@ -613,6 +613,47 @@ class Ddr3Controller extends Module {
       l <= (tr == null ? Const(0, width: l.width) : tr.output(n));
     }
 
+    // Debug at the DFI command output: the last value written to each mode
+    // register (rank 1 as mirrored), and the RD and WR commands sent.
+    final mrQ = [
+      for (var i = 0; i < 4; i++)
+        Logic(name: 'mr${i}_q', width: c.addressWidth),
+    ];
+    final rdCnt = Logic(name: 'rd_cmd_count', width: 16);
+    final wrCnt = Logic(name: 'wr_cmd_count', width: 16);
+    final mrWr = <Conditional>[];
+    Logic nRd = Const(0, width: 16);
+    Logic nWr = Const(0, width: 16);
+    for (var p = 0; p < c.ratio; p++) {
+      final cs = ~d.csN.getRange(p * c.ranks, (p + 1) * c.ranks).and();
+      final ras = d.rasN[p];
+      final cas = d.casN[p];
+      final we = d.weN[p];
+      final ba = d.bank.getRange(p * c.bankWidth, (p + 1) * c.bankWidth);
+      final ad = d.address.getRange(
+        p * c.addressWidth,
+        (p + 1) * c.addressWidth,
+      );
+      final mrs = cs & ~ras & ~cas & ~we;
+      for (var i = 0; i < 4; i++) {
+        mrWr.add(If(mrs & ba.eq(i), then: [mrQ[i] < ad]));
+      }
+      nRd = nRd + (cs & ras & ~cas & we).zeroExtend(16);
+      nWr = nWr + (cs & ras & ~cas & ~we).zeroExtend(16);
+    }
+    Sequential(clk, [
+      If(
+        reset,
+        then: [for (final q in mrQ) q < 0, rdCnt < 0, wrCnt < 0],
+        orElse: [...mrWr, rdCnt < rdCnt + nRd, wrCnt < wrCnt + nWr],
+      ),
+    ]);
+    for (var i = 0; i < 4; i++) {
+      addOutput('mr$i', width: c.addressWidth) <= mrQ[i];
+    }
+    addOutput('rd_cmd_count', width: 16) <= rdCnt;
+    addOutput('wr_cmd_count', width: 16) <= wrCnt;
+
     final addrErr = Logic(name: 'addr_err_q');
     Sequential(clk, [
       If(
@@ -659,6 +700,7 @@ class Ddr3Controller extends Module {
         'cal_wlane_lo',
         'cal_wlane_len',
         'cal_wlane_bits',
+        'cal_wlane_word',
       ]) {
         addOutput(n, width: tr.output(n).width) <= tr.output(n);
       }

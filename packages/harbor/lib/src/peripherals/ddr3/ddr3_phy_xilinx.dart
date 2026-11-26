@@ -1329,6 +1329,8 @@ class Ddr3PhyXilinx extends Module {
     // Leveling drives DQS for whole cycles with no lane shift, so DQS turns
     // on and off with the commands.
     final lvl1 = reg(wlEn, 'w_lvl_1');
+    // Per lane: DQ and DQS drive for a write burst, as (dq, dqs).
+    final oeSeen = <(Logic, Logic)>[];
     final stb1 = reg(stbBeats, 'w_stb_1');
     final stb2 = reg(stb1, 'w_stb_2');
     final enS = [en2, en1, enBeats].rconcat().named('w_en_s');
@@ -1527,6 +1529,7 @@ class Ddr3PhyXilinx extends Module {
       // drive holds one cycle more for the delayed end of a burst.
       final dqOe = enW.or().named('dq_oe_$l');
       final dqsOe = dqsOeW.or().named('dqs_oe_$l');
+      oeSeen.add((dqOe, dqsOe));
       final dqHold = hp ? reg(dqOe, 'dq_oe_hold_$l') : Const(0);
       final dqsHold = hp ? reg(dqsOe, 'dqs_oe_hold_$l') : Const(0);
       // OSERDESE2 TQ is BUF: T1 goes to the pad as it is, high for high-Z,
@@ -1709,6 +1712,17 @@ class Ddr3PhyXilinx extends Module {
       If(first.or() & isRdSel & (run | (idle & d.dlyReq)), then: [overlap < 1]),
     ]);
     addOutput('phy_dly_overlap') <= overlap;
+    // Debug: sticky per lane, set once a write burst drove DQ or DQS.
+    Logic sticky(Logic v, String n) {
+      final q = Logic(name: n, width: v.width);
+      Sequential(clk, reset: reset, [q < (q | v)]);
+      return q;
+    }
+
+    addOutput('phy_dq_oe_seen', width: lanes) <=
+        sticky([for (final e in oeSeen) e.$1].rconcat(), 'dq_oe_seen');
+    addOutput('phy_dqs_oe_seen', width: lanes) <=
+        sticky([for (final e in oeSeen) e.$2].rconcat(), 'dqs_oe_seen');
 
     final wire = _Wiring(
       cmdWords: cmdWords,

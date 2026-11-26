@@ -1314,6 +1314,13 @@ class Ddr3Train extends Module {
     Logic below = Const(0, width: 4);
     Logic mismNow = Const(0, width: dw);
     Logic anyTake = Const(0);
+    // Debug: beats 0 to 3 of each lane in the last wlane pattern read.
+    final capOn = Logic(name: 'wl_cap_on');
+    final capB = [
+      for (var l = 0; l < lanes; l++)
+        [for (var j = 0; j < 4; j++) Logic(name: 'wl_rd_b${l}_$j', width: 8)],
+    ];
+    final capWr = <Conditional>[];
     for (var p = 0; p < ratio; p++) {
       final pos = (rdPos.zeroExtend(4) + below).named('rd_pos$p');
       final take = (rdValid0[p] & pos.lt(4)).named('rd_take$p');
@@ -1329,6 +1336,19 @@ class Ddr3Train extends Module {
             ),
       );
       final x = xp ^ expect;
+      for (var l = 0; l < lanes; l++) {
+        for (var j = 0; j < 4; j++) {
+          capWr.add(
+            If(
+              capOn & take & pos.eq(j >> 1),
+              then: [
+                capB[l][j] <
+                    xp.getRange((j & 1) * dw + 8 * l, (j & 1) * dw + 8 * l + 8),
+              ],
+            ),
+          );
+        }
+      }
       mismNow = harborBitMux(
         take,
         mismNow | x.getRange(0, dw) | x.getRange(dw),
@@ -1337,6 +1357,15 @@ class Ddr3Train extends Module {
       anyTake = anyTake | take;
       below = below + rdValid0[p].zeroExtend(4);
     }
+    Sequential(clk, [
+      If(
+        reset,
+        then: [
+          for (final b in capB) ...[for (final x in b) x < 0],
+        ],
+        orElse: capWr,
+      ),
+    ]);
     final rdSum = (rdPos.zeroExtend(4) + below).named('rd_pos_sum');
     final rdPosN = mux<Logic>(
       rdSum.gte(4),
@@ -1803,6 +1832,9 @@ class Ddr3Train extends Module {
     Const hs(_H h) => k0(h.index, 4);
     Logic isH(_H h) => sub.eq(hs(h));
     Logic isS(Ddr3CalState s) => step.eq(ss(s));
+    capOn <=
+        (hwOn & isS(Ddr3CalState.wlane) & cmdIs(eCmd, Ddr3TrainCmd.patRead))
+            .named('wl_cap_en');
     final rank = Logic(name: 'hw_rank_q', width: rw);
     final k = Logic(name: 'hw_tap', width: kw);
     final li = Logic(name: 'hw_lane_q', width: lw);
@@ -3293,6 +3325,8 @@ class Ddr3Train extends Module {
     addOutput('cal_wlane_lo', width: nrl * 3 * wlw) <= wlLo.rconcat();
     addOutput('cal_wlane_len', width: nrl * 3 * wlw) <= wlLen.rconcat();
     addOutput('cal_wlane_bits', width: nrl * 8) <= wlBits.rconcat();
+    addOutput('cal_wlane_word', width: lanes * 32) <=
+        [for (final b in capB) b.rconcat()].rconcat();
     addOutput('cal_lane_taps', width: nrl * tapsBits) <=
         [
           for (var i = 0; i < nrl; i++)
