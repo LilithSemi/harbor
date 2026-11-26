@@ -8,6 +8,7 @@ import 'ddr3_golden.dart' show laneResults;
 import 'ddr3_pad_model.dart';
 import 'ddr3_phy_xilinx_bench.dart';
 import 'ddr3_train_bench.dart';
+import 'ddr3_train_window_driver.dart';
 import 'ddr3_waist_driver.dart';
 
 /// The Arty S7 HR build, with the fixed write shift or with the write phase.
@@ -44,6 +45,10 @@ void main() {
     expect(r.high('cal_failed'), isTrue);
     expect(Ddr3CalFail.values[r.out('cal_fail_code')], Ddr3CalFail.deskewNoEye);
     expect(r.out('cal_fail_lane'), 0);
+    // The deskew pass bits show the lane with random write data.
+    final desk = r.out('cal_lane_deskew_pass');
+    print('hr fixed: deskew pass ${desk.toRadixString(2)}');
+    expect(desk & 0xFF, isNot(0xFF));
     await r.finish();
   }, timeout: const Timeout(Duration(minutes: 20)));
 
@@ -77,4 +82,36 @@ void main() {
       timeout: const Timeout(Duration(minutes: 20)),
     );
   }
+
+  test(
+    'the window shows the deskew eye and the write phase of a lane',
+    () async {
+      final r = await _train(_arty('hr_win', phase: true, window: true), [
+        1,
+        0,
+      ]);
+      expect(r.high('cal_done'), isTrue);
+      expect(r.out('cal_lane_deskew_pass'), 0xFFFF);
+      final w = WinDriver(r.s);
+      final phy = r.t.xilinx!;
+      for (final (lane, steps) in [(0, 1), (1, 0)]) {
+        for (final bit in [0, 5]) {
+          await w.write(Ddr3TrainReg.resultSel, lane | bit << 12);
+          final d = await w.read(Ddr3TrainReg.deskew);
+          final lo = d >> 8 & 0xFF;
+          final hi = d >> 16 & 0xFF;
+          expect(d & 0xFF, 0xFF, reason: 'lane $lane pass mask');
+          expect(
+            hi - lo + 1,
+            greaterThanOrEqualTo(3),
+            reason: 'eye of bit $bit',
+          );
+        }
+        final taps = await w.read(Ddr3TrainReg.taps);
+        expect((taps >> 24) ~/ phy.halfTaps, steps, reason: 'lane $lane phase');
+      }
+      await r.finish();
+    },
+    timeout: const Timeout(Duration(minutes: 20)),
+  );
 }

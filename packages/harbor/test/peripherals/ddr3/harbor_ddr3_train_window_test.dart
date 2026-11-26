@@ -65,7 +65,7 @@ Future<void> check(HarborFabricKind kind) async {
   expect(bit(await status(), 4), 1, reason: 'reject sets');
 
   // An address past the window answers with ERR, and bus_error follows.
-  final bad = await bus.access(0x24, write: false);
+  final bad = await bus.access(0x28, write: false);
   expect(bad.err, isTrue);
   await run.waitFabric(() => run.high('bus_error'), limit: 20);
   final busErr = run.high('bus_error');

@@ -651,6 +651,7 @@ class Ddr3Controller extends Module {
         'cal_lane_code',
         'cal_lane_wlat',
         'cal_lane_taps',
+        'cal_lane_deskew_pass',
       ]) {
         addOutput(n, width: tr.output(n).width) <= tr.output(n);
       }

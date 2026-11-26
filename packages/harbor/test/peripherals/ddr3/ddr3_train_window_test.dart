@@ -81,10 +81,10 @@ void main() {
     int reject(int st) => st >> 4 & 1;
 
     // Bad addresses answer with ERR.
-    for (final a in [0x24, 0x3C, 0x02]) {
+    for (final a in [0x28, 0x3C, 0x02]) {
       await expectLater(w.readAt(a), throwsStateError);
     }
-    await expectLater(w.writeAt(0x24, 0), throwsStateError);
+    await expectLater(w.writeAt(0x28, 0), throwsStateError);
 
     // Reads have no side effects.
     final a = await status();

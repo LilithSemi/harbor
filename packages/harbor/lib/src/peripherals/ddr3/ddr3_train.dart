@@ -240,6 +240,7 @@ enum Ddr3TrainReg {
   result,
   taps,
   debt,
+  deskew,
 }
 
 /// A RAM with one write port and an asynchronous read, for LUT RAM.
@@ -588,15 +589,20 @@ class Ddr3TrainAlu extends Module {
 ///   over the whole read or the leveling sample.
 /// - `pass0` and `pass1` (0x0C, 0x10): pass per DQ bit of the last read,
 ///   bits 31:0 and 63:32.
-/// - `resultSel` (0x14): [2:0] lane, [8] rank for `result` and `taps`. Only
-///   a full word write sets it.
+/// - `resultSel` (0x14): [2:0] lane, [8] rank for `result`, `taps` and
+///   `deskew`, [14:12] DQ bit for `deskew`. Only a full word write sets it.
 /// - `result` (0x18): [3:0] fail code, [4] pass, [5] done, [7:6] write
 ///   latency added, two's complement.
 /// - `taps` (0x1C): [7:0] write DQS, [15:8] gate, [23:16] read DQS,
 ///   [31:24] write DQ delay.
 /// - `debt` (0x20): refresh debt, 4 bits per rank.
+/// - `deskew` (0x24): [7:0] the DQ bits of the selected lane whose deskew
+///   eye was at least [Ddr3TrainConfig.minEye], [15:8] and [23:16] the
+///   first and last tap of the eye of the selected bit, both 0 when it had
+///   none. Values of the last deskew run, cleared when a run starts.
+///   `cal_lane_deskew_pass` has the bits of every lane.
 ///
-/// A read has no side effects. An address outside 0x00 to 0x20 or not on a
+/// A read has no side effects. An address outside 0x00 to 0x24 or not on a
 /// word answers with ERR.
 class Ddr3Train extends Module {
   final Ddr3DfiConfig dfi;
@@ -1840,6 +1846,11 @@ class Ddr3Train extends Module {
     final rRd = regs('res_rd', tf);
     final rWr = regs('res_wr', dlw);
     final rLat = regs('res_lat', 2);
+    // Deskew result of each DQ bit: an eye of at least minEye, kept in
+    // flops, and the eye start and length in a LUT RAM.
+    final dPass = [
+      for (var i = 0; i < nrl * 8; i++) Logic(name: 'desk_pass$i'),
+    ];
     Logic rankIs(int r) => ranks == 1 ? Const(1) : rank.eq(k0(r, rw));
     Logic forRank(List<Logic> v, int l) =>
         ranks == 1 ? v[l] : mux<Logic>(rank[0], v[lanes + l], v[l]);
@@ -2755,7 +2766,42 @@ class Ddr3Train extends Module {
     ]);
 
     List<Conditional> clearRun() => [
-      for (final x in [...rCode, ...rDone, ...rLat]) x < 0,
+      for (final x in [...rCode, ...rDone, ...rLat, ...dPass]) x < 0,
+    ];
+    final deskEval = (hwOn & evalALast & isS(Ddr3CalState.deskew)).named(
+      'desk_eval',
+    );
+    final deskIdx = [
+      bi.getRange(0, 3),
+      li,
+      if (ranks > 1) rank,
+    ].rconcat().named('desk_idx');
+    final deskW = 3 + lw + (ranks > 1 ? rw : 0);
+    final deskRdIdx = Logic(name: 'desk_rd_idx', width: deskW);
+    final deskRam = Ddr3TrainRam(
+      clk,
+      width: 2 * tw,
+      depth: 1 << deskW,
+      wrEn: deskEval,
+      wrAddr: deskIdx,
+      wrData: [eLo, eLen].rconcat(),
+      rdAddr: deskRdIdx,
+      name: 'desk_eye_ram',
+    );
+    final deskRec = <Conditional>[
+      for (var i = 0; i < nrl * 8; i++)
+        If(
+          deskEval &
+              deskIdx.eq(
+                k0(
+                  (i % 8) |
+                      (i ~/ 8 % lanes) << 3 |
+                      (i ~/ (8 * lanes)) << (3 + lw),
+                  deskW,
+                ),
+              ),
+          then: [dPass[i] < ~failQ],
+        ),
     ];
     Sequential(clk, [
       If(
@@ -2862,6 +2908,7 @@ class Ddr3Train extends Module {
           If(failAny & atts, then: [attempts < attempts + 1, ...clearRun()]),
           If(failAny & ~atts, then: [hwOn < 0, calFailed < 1]),
           If(goEv & isH(_H.fin), then: recordFin()),
+          ...deskRec,
           If(
             latRetry,
             then: [
@@ -2933,6 +2980,7 @@ class Ddr3Train extends Module {
       winCmd <= Const(0, width: 32);
       hwStart <= Const(0);
       winRelease <= Const(0);
+      deskRdIdx <= Const(0, width: deskRdIdx.width);
     } else {
       final ackQ = Logic(name: 'win_ack_q');
       final errQ = Logic(name: 'win_err_q');
@@ -2940,7 +2988,7 @@ class Ddr3Train extends Module {
       final rejQ = Logic(name: 'win_reject');
       final selQ = <(Logic, Logic)>[];
       final lastErr = Logic(name: 'win_last_err', width: fw);
-      final resSel = Logic(name: 'win_result_sel', width: 9);
+      final resSel = Logic(name: 'win_result_sel', width: 15);
       final winPendQ = Logic(name: 'win_pending_q');
       final winCmdQ = Logic(name: 'win_cmd_q', width: 32);
       final startQ = Logic(name: 'win_start_q');
@@ -2948,7 +2996,7 @@ class Ddr3Train extends Module {
       final aWidth = win.addr.width;
       final word = win.addr.getRange(2, 6).named('win_word');
       final known =
-          (win.addr.lte(k0(4 * Ddr3TrainReg.debt.index, aWidth)) &
+          (win.addr.lte(k0(4 * Ddr3TrainReg.deskew.index, aWidth)) &
                   win.addr.getRange(0, 2).eq(0))
               .named('win_known');
       Logic at(Ddr3TrainReg r) => known & word.eq(k0(r.index, 4));
@@ -3000,6 +3048,23 @@ class Ddr3Train extends Module {
       }
 
       final selCode = pickSel(rCode, 'win_sel_code_q');
+      final selDesk = pickSel([
+        for (var i = 0; i < nrl; i++) dPass.sublist(8 * i, 8 * i + 8).rconcat(),
+      ], 'win_sel_desk_q');
+      deskRdIdx <=
+          [
+            resSel.getRange(12, 15),
+            resSel.getRange(0, lw),
+            if (ranks > 1) resSel.getRange(8, 8 + rw),
+          ].rconcat();
+      final eye = deskRam.rdData;
+      final deskLo = eye.getRange(0, tw);
+      final deskLen = eye.getRange(tw, 2 * tw);
+      final deskHi = mux<Logic>(
+        deskLen.eq(0),
+        k0(0, tw),
+        deskLo + deskLen - k0(1, tw),
+      );
       final selDone = pickSel(rDone, 'win_sel_done_q');
       final selLat = pickSel(rLat, 'win_sel_lat_q');
       final selTaps = [
@@ -3044,6 +3109,11 @@ class Ddr3Train extends Module {
         ].rconcat().zeroExtend(32),
         [for (final v in selTaps) v.zeroExtend(8)].rconcat(),
         refresh.debt.zeroExtend(32),
+        [
+          selDesk,
+          deskLo.zeroExtend(8),
+          deskHi.zeroExtend(8),
+        ].rconcat().zeroExtend(32),
       ];
       final rsel = harborBitMux(
         known,
@@ -3079,7 +3149,7 @@ class Ddr3Train extends Module {
             If(pdone & ~hwOn & ~primEndQ, then: [lastErr < eErr]),
             If(
               wr & full & at(Ddr3TrainReg.resultSel),
-              then: [resSel < win.wdata.getRange(0, 9)],
+              then: [resSel < win.wdata.getRange(0, 15)],
             ),
             If(
               cmdW,
@@ -3146,6 +3216,7 @@ class Ddr3Train extends Module {
     addOutput('cal_lane_pass', width: nrl) <=
         [for (var i = 0; i < nrl; i++) rCode[i].eq(0) & rDone[i]].rconcat();
     addOutput('cal_lane_wlat', width: nrl * 2) <= rLat.rconcat();
+    addOutput('cal_lane_deskew_pass', width: nrl * 8) <= dPass.rconcat();
     addOutput('cal_lane_taps', width: nrl * tapsBits) <=
         [
           for (var i = 0; i < nrl; i++)
