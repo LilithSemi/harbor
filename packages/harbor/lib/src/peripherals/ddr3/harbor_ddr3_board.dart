@@ -128,7 +128,9 @@ class HarborDdr3Board {
   /// steps in both train modes, from -1 to +1.5 tCK. That costs 594 LUT on
   /// the Arty hw build, most of it the write shift of each lane in the PHY.
   /// [forceDmLow] is for bring-up only: DM stays 0, so partial writes
-  /// break ([Ddr3PhyXilinxConfig.forceDmLow]). [odt] sets MR1 Rtt_Nom,
+  /// break ([Ddr3PhyXilinxConfig.forceDmLow]). [writeDriveSlip] and
+  /// [writeDriveWiden] move or widen the DQ and DQS write drive window for
+  /// bring-up ([Ddr3PhyXilinxConfig.writeDriveSlip]). [odt] sets MR1 Rtt_Nom,
   /// and then the controller drives the ODT pin high for each write burst
   /// and low for reads. The FPGA pins have no termination: a write has
   /// termination only from the DRAM, and a read has none, since Rtt_Nom is
@@ -141,6 +143,8 @@ class HarborDdr3Board {
     Ddr3Rtt odt = Ddr3Rtt.off,
     bool writePhase = true,
     bool forceDmLow = false,
+    int writeDriveSlip = 0,
+    bool writeDriveWiden = false,
   }) => HarborDdr3Board._(
     name: runtimeTrain ? 'arty-s7-runtime' : 'arty-s7',
     config: config,
@@ -152,6 +156,8 @@ class HarborDdr3Board {
       fixedWriteShift: !writePhase && !runtimeTrain,
       writePhase: writePhase,
       forceDmLow: forceDmLow,
+      writeDriveSlip: writeDriveSlip,
+      writeDriveWiden: writeDriveWiden,
     ),
     train: _xilinxTrain(runtimeTrain),
     sched: _sched,

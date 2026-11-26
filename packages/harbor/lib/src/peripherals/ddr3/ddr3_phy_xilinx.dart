@@ -105,6 +105,16 @@ class Ddr3PhyXilinxConfig {
   /// changes bytes it must not. Calibration does not need DM on HR.
   final bool forceDmLow;
 
+  /// Bring-up only: moves the DQ and DQS drive window of a write by -1, 0
+  /// or +1 controller cycles against the data, with the data unchanged.
+  /// [rdWrGapSlots] or [wrRdGapSlots] grows by a cycle on the side the
+  /// drive moves to.
+  final int writeDriveSlip;
+
+  /// Bring-up only: drives DQ and DQS one cycle before and one cycle after
+  /// the normal window. Both turnaround gaps grow by a cycle.
+  final bool writeDriveWiden;
+
   const Ddr3PhyXilinxConfig({
     required this.bank,
     required this.tCkPs,
@@ -119,6 +129,8 @@ class Ddr3PhyXilinxConfig {
     this.fixedWriteShift = false,
     this.writePhase = false,
     this.forceDmLow = false,
+    this.writeDriveSlip = 0,
+    this.writeDriveWiden = false,
   });
 
   bool get hasOdelay => bank == Ddr3XilinxBank.hp;
@@ -170,7 +182,9 @@ class Ddr3PhyXilinxConfig {
       '${bank.name}_t${tCkPs}_r${refClkMhz}_y${rdyTimeout}_b${idelayBanks}'
       '_s${idelayRstCycles}_m${maxRoundTripPs}_k${readSlack}'
       '_f${fixedWriteShift ? 1 : 0}${writePhase ? '_wp' : ''}'
-      '${forceDmLow ? '_dm0' : ''}_$iodelayGroup'
+      '${forceDmLow ? '_dm0' : ''}'
+      '${writeDriveSlip == 0 ? '' : '_ds$writeDriveSlip'}'
+      '${writeDriveWiden ? '_dw' : ''}_$iodelayGroup'
       '${idelayLocs.isEmpty ? '' : '_${idelayLocs.join('_')}'}';
 
   void validate() {
@@ -207,6 +221,13 @@ class Ddr3PhyXilinxConfig {
     }
     if (fixedWriteShift && hasOdelay) {
       throw ArgumentError('a fixed write shift needs an HR bank');
+    }
+    if (writeDriveSlip < -1 || writeDriveSlip > 1) {
+      throw ArgumentError.value(
+        writeDriveSlip,
+        'writeDriveSlip',
+        'not -1 to 1',
+      );
     }
     if (writePhase && (hasOdelay || fixedWriteShift)) {
       throw ArgumentError(
@@ -465,7 +486,8 @@ class Ddr3PhyXilinx extends Module {
   /// postamble must be off the pins before that.
   static int rdWrGapSlots(Ddr3PhyXilinxConfig p, int gateTaps) {
     final g = (19 + _ReadGeo(p, gateTaps).rtHi + 1) ~/ 2 - 7;
-    return (g < 0 ? 0 : g) + 4;
+    final early = p.writeDriveWiden || p.writeDriveSlip < 0 ? 4 : 0;
+    return (g < 0 ? 0 : g) + 4 + early;
   }
 
   /// Slots to add to the WR to RD spacing of CWL + 6 - CL. The drive ends at
@@ -474,7 +496,8 @@ class Ddr3PhyXilinx extends Module {
   static int wrRdGapSlots(Ddr3PhyXilinxConfig p, int gateTaps) {
     final end = 23 + (p.hasOdelay ? 8 : 0);
     final g = (end + 2 - _ReadGeo(p, gateTaps).rtLo + 1) ~/ 2 - 6;
-    return g < 0 ? 0 : g;
+    final late = p.writeDriveWiden || p.writeDriveSlip > 0 ? 4 : 0;
+    return (g < 0 ? 0 : g) + late;
   }
 
   /// Cycles from a delay request to its ack for the slowest class, the gate
@@ -1536,15 +1559,29 @@ class Ddr3PhyXilinx extends Module {
       // with no inverter after the flop. The OSERDESE2 sends a word 2 cycles
       // after it, so the last flop takes the tristate of that word and of
       // the next one: the drive starts a cycle early and stops on time.
+      // The 2 cycles are the bench model: the D register, then D1 on OQ 4 CK
+      // (one CLKDIV cycle) after the CLKDIV edge that loads it, for DDR at
+      // DATA_WIDTH 8, the setting here (UG471, OSERDESE2 latency). With
+      // DATA_RATE_TQ BUF, T1 reaches TQ with no clocked stage. The board
+      // has not shown these numbers yet, so [writeDriveSlip] and
+      // [writeDriveWiden] can move the window for bring-up.
       // The last flop is its own kept cell for each lane and DQS, so
       // synthesis does not merge the equal flops of the lanes into one that
       // drives every T1 over a long untimed path.
       void tq(Logic t, String n, List<Logic> src, List<Logic> io) {
         src.add(reg(t, n, init: 1));
         final p = reg(src.last, '${n}_p', init: 1);
-        io.add(
-          Ddr3KeepFlop(clk, reset, p & src.last, init: 1, name: '${n}_io').q,
-        );
+        final Logic d;
+        if (config.writeDriveWiden) {
+          d = reg(p, '${n}_p2', init: 1) & p & src.last & t;
+        } else if (config.writeDriveSlip < 0) {
+          d = src.last & t;
+        } else if (config.writeDriveSlip > 0) {
+          d = reg(p & src.last, '${n}_late', init: 1);
+        } else {
+          d = p & src.last;
+        }
+        io.add(Ddr3KeepFlop(clk, reset, d, init: 1, name: '${n}_io').q);
       }
 
       tq(~(dqOe | dqHold), 'dq_t_$l', dqTSrc, dqT);
