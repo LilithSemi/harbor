@@ -30,6 +30,7 @@ import 'ddr3_timers.dart';
 import 'harbor_ddr3_board.dart';
 
 export 'ddr3_compact.dart' show HarborDdr3Scheduler;
+export 'ddr3_read_check.dart' show Ddr3ReadCheck, Ddr3ReadCheckConfig;
 export 'harbor_ddr3_board.dart';
 
 /// SoC wrapper for the DDR3 controller.
@@ -723,6 +724,7 @@ class HarborDdr3 extends BridgeModule
       deviceWidth: config.deviceWidth,
       phyInitTimeout: phyTimeout,
       phyIdelayRdy: phyRdy,
+      readCheck: board.readCheck,
     );
 
     if (fastSim) {
@@ -978,11 +980,12 @@ class HarborDdr3 extends BridgeModule
     for (final n in const ['phy_dq_oe_seen', 'phy_dqs_oe_seen']) {
       addOutput(n, width: c.lanes) <= phy.output(n);
     }
-    for (final n in const [
+    for (final n in [
       'phy_dbg_wr_en',
       'phy_dbg_wr_data',
       'phy_dbg_dq_d',
       'phy_dbg_rd_q',
+      if (x.deskewDump) 'phy_dbg_idelay_dq',
     ]) {
       addOutput(n, width: phy.output(n).width) <= phy.output(n);
     }

@@ -124,11 +124,14 @@ class Ddr3PhyXilinxConfig {
 
   /// Clocks the DQ and DM OSERDESE2s with a CLKDIV whose edges are on CK90
   /// edges, as UG471 asks, from `ddr_clkdiv90_fast` (the controller clock
-  /// at 112.5 degrees). The D words and T1 go through one more register on
-  /// that clock, 1.25 tCK after the controller clock. The DQ windows read
-  /// 2 beats newer to keep DQ where an aligned CLKDIV at 22.5 degrees puts
-  /// it.
+  /// at 112.5 degrees). The D words and T1 leave flops on the falling edge
+  /// of the controller clock and go through one more register on that
+  /// clock, which takes them 9.75 ns later. The DQ windows read 2 beats
+  /// newer to keep DQ where an aligned CLKDIV at 22.5 degrees puts it.
   final bool alignedDqClkDiv;
+
+  /// Adds `phy_dbg_idelay_dq`: the IDELAYE2 tap of every DQ.
+  final bool deskewDump;
 
   const Ddr3PhyXilinxConfig({
     required this.bank,
@@ -148,6 +151,7 @@ class Ddr3PhyXilinxConfig {
     this.writeDriveWiden = false,
     this.dqsBeatSlip = 0,
     this.alignedDqClkDiv = false,
+    this.deskewDump = false,
   });
 
   bool get hasOdelay => bank == Ddr3XilinxBank.hp;
@@ -203,7 +207,8 @@ class Ddr3PhyXilinxConfig {
       '${writeDriveSlip == 0 ? '' : '_ds$writeDriveSlip'}'
       '${writeDriveWiden ? '_dw' : ''}'
       '${dqsBeatSlip == 0 ? '' : '_qs$dqsBeatSlip'}'
-      '${alignedDqClkDiv ? '_ad' : ''}_$iodelayGroup'
+      '${alignedDqClkDiv ? '_ad' : ''}${deskewDump ? '_dd' : ''}'
+      '_$iodelayGroup'
       '${idelayLocs.isEmpty ? '' : '_${idelayLocs.join('_')}'}';
 
   void validate() {
@@ -331,6 +336,9 @@ class Ddr3KeepFlop extends Module
     implements HarborPreserveRegisters {
   final int init;
 
+  /// The flop takes [d] on the falling edge of the clock.
+  final bool negedge;
+
   Logic get q => output('q');
 
   Ddr3KeepFlop(
@@ -338,16 +346,23 @@ class Ddr3KeepFlop extends Module
     Logic reset,
     Logic d, {
     this.init = 0,
+    this.negedge = false,
     super.name = 'ddr3_keep_flop',
   }) : super(
-         definitionName: 'Ddr3KeepFlop_i$init',
+         definitionName: 'Ddr3KeepFlop_i$init${negedge ? '_n' : ''}',
          reserveDefinitionName: true,
        ) {
     clk = addInput('clk', clk);
     reset = addInput('reset', reset);
     d = addInput('d', d);
     final qr = Logic(name: 'q_r');
-    Sequential(clk, reset: reset, resetValues: {qr: init}, [qr < d]);
+    Sequential.multi(
+      negedge ? [] : [clk],
+      negedgeTriggers: negedge ? [clk] : [],
+      reset: reset,
+      resetValues: {qr: init},
+      [qr < d],
+    );
     addOutput('q') <= qr;
   }
 
@@ -361,7 +376,7 @@ module $definitionType (
   output logic q
 );
   (* keep = "true" *) logic q_r;
-  always_ff @(posedge clk) begin
+  always_ff @(${negedge ? 'negedge' : 'posedge'} clk) begin
     if (reset) q_r <= 1'b$init;
     else q_r <= d;
   end
@@ -777,6 +792,12 @@ class Ddr3PhyXilinx extends Module {
     Logic reg(Logic v, String n, {int init = 0}) {
       final q = Logic(name: n, width: v.width);
       Sequential(clk, reset: reset, resetValues: {q: init}, [q < v]);
+      return q;
+    }
+
+    Logic regN(Logic v, String n) {
+      final q = Logic(name: n, width: v.width);
+      Sequential.multi([], negedgeTriggers: [clk], reset: reset, [q < v]);
       return q;
     }
 
@@ -1620,9 +1641,12 @@ class Ddr3PhyXilinx extends Module {
       final dqsOff = qs == 0 ? 8 : 16 - qs;
       final dqsOeW = window(dqsOeX, 1, off: dqsOff);
       final dqsValW = window(dqsValX, 1, off: dqsOff);
-      dqD.add(reg(dqW, 'dq_d_$l'));
+      // With the aligned CLKDIV, the DQ and DM flops take the word on the
+      // falling edge, 9.75 ns before the CLKDIV stage takes it.
+      final dqReg = p.alignedDqClkDiv ? regN : reg;
+      dqD.add(dqReg(dqW, 'dq_d_$l'));
       dmD.add(
-        p.forceDmLow ? Const(0, width: dmW.width) : reg(dmW & enW, 'dm_d_$l'),
+        p.forceDmLow ? Const(0, width: dmW.width) : dqReg(dmW & enW, 'dm_d_$l'),
       );
       dqsD.add(reg(dqsValW, 'dqs_d_$l'));
       // On HP the ODELAYE2 delays the data but not the tristate, so the
@@ -1645,7 +1669,13 @@ class Ddr3PhyXilinx extends Module {
       // The last flop is its own kept cell for each lane and DQS, so
       // synthesis does not merge the equal flops of the lanes into one that
       // drives every T1 over a long untimed path.
-      void tq(Logic t, String n, List<Logic> src, List<Logic> io) {
+      void tq(
+        Logic t,
+        String n,
+        List<Logic> src,
+        List<Logic> io, {
+        bool negedge = false,
+      }) {
         src.add(reg(t, n, init: 1));
         final p = reg(src.last, '${n}_p', init: 1);
         final Logic d;
@@ -1658,10 +1688,19 @@ class Ddr3PhyXilinx extends Module {
         } else {
           d = p & src.last;
         }
-        io.add(Ddr3KeepFlop(clk, reset, d, init: 1, name: '${n}_io').q);
+        io.add(
+          Ddr3KeepFlop(
+            clk,
+            reset,
+            d,
+            init: 1,
+            negedge: negedge,
+            name: '${n}_io',
+          ).q,
+        );
       }
 
-      tq(~(dqOe | dqHold), 'dq_t_$l', dqTSrc, dqT);
+      tq(~(dqOe | dqHold), 'dq_t_$l', dqTSrc, dqT, negedge: p.alignedDqClkDiv);
       tq(~(dqsOe | dqsHold | lvl1), 'dqs_t_$l', dqsTSrc, dqsT);
 
       if (hp) {
@@ -1882,6 +1921,13 @@ class Ddr3PhyXilinx extends Module {
     addOutput('phy_dbg_wr_data', width: 2 * d.wrdata.width) <=
         wrDataQ.rconcat();
     addOutput('phy_dbg_dq_d', width: 2 * dqDAll.width) <= dqDQ.rconcat();
+    if (config.deskewDump) {
+      addOutput(
+            'phy_dbg_idelay_dq',
+            width: idlyDqCnt.length * idlyDqCnt.first.width,
+          ) <=
+          idlyDqCnt.rconcat();
+    }
     addOutput('phy_dbg_rd_q', width: rdQ.length * qDq.width) <= rdQ.rconcat();
 
     addOutput('phy_dqs_oe_seen', width: lanes) <=
@@ -1980,9 +2026,24 @@ class Ddr3PhyXilinx extends Module {
     var dmD = w.dmD;
     var dqT = w.dqT;
     if (config.alignedDqClkDiv) {
+      // The reset asserts at once and releases on the second CLKDIV edge.
+      // Its source is a kept flop, so no logic is in front of the sync.
+      final src = Ddr3KeepFlop(
+        clk,
+        Const(0),
+        reset,
+        init: 1,
+        name: 'div90_rst_src',
+      ).q;
       final r1 = Logic(name: 'div90_rst_1');
       final r2 = Logic(name: 'div90_rst_2');
-      Sequential(div, [r1 < reset, r2 < r1]);
+      Sequential(
+        div,
+        [r1 < Const(0), r2 < r1],
+        reset: src,
+        asyncReset: true,
+        resetValues: {r1: Const(1), r2: Const(1)},
+      );
       divRst = r2;
       Logic stage(Logic v, String n) {
         final q = Logic(name: n, width: v.width);

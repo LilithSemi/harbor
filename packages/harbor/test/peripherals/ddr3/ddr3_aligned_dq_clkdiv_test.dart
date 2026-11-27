@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:harbor/harbor.dart';
 import 'package:harbor/src/peripherals/ddr3/ddr3_phy_xilinx.dart';
 import 'package:rohd/rohd.dart';
@@ -101,6 +103,42 @@ void main() {
         );
       }
       expect(_pin(sv, 'ck_oserdes', 'CLKDIV'), 'clk');
+      // The stage takes D and T1 from flops on the falling edge of clk.
+      bool negedgeFlop(String q) => RegExp(
+        'always_ff @\\(negedge clk\\) begin'
+        '((?!always_ff)[\\s\\S])*?\\b$q <=',
+      ).hasMatch(sv);
+      for (var l = 0; l < 2; l++) {
+        expect(negedgeFlop('dq_d_$l'), isTrue, reason: 'dq_d_$l');
+        expect(negedgeFlop('dm_d_$l'), isTrue, reason: 'dm_d_$l');
+        expect(
+          RegExp('Ddr3KeepFlop_i1_n\\s+dq_t_${l}_io\\(').hasMatch(sv),
+          isTrue,
+        );
+        expect(_pin(sv, 'dq_t90_${l}_io', 'd'), _pin(sv, 'dq_t_${l}_io', 'q'));
+        expect(
+          RegExp('Ddr3KeepFlop_i1\\s+dqs_t_${l}_io\\(').hasMatch(sv),
+          isTrue,
+          reason: 'DQS keeps its rising edge flop',
+        );
+      }
+      expect(
+        RegExp(
+          r'module Ddr3KeepFlop_i1_n \([\s\S]*?always_ff @\(negedge clk\)',
+        ).hasMatch(sv),
+        isTrue,
+      );
+      // The reset sync: a kept flop of the reset sets both stages at once,
+      // and they release on clkdiv90 with no logic in front.
+      expect(_pin(sv, 'div90_rst_src', 'd'), 'reset');
+      final src = _pin(sv, 'div90_rst_src', 'q')!;
+      final sync = RegExp(
+        'always_ff @\\(posedge clkdiv90 or posedge $src\\) begin'
+        '((?!always_ff)[\\s\\S])*?end\\s*\\nend',
+      ).firstMatch(sv)?.group(0);
+      expect(sync, isNotNull, reason: 'async set sync on clkdiv90');
+      expect(sync, contains("div90_rst_1 <= 1'h0;"));
+      expect(sync, contains('div90_rst_2 <= div90_rst_1;'));
       expect(sv, contains('input logic ddr_clkdiv90_fast'));
       await Simulator.reset();
       final base = await _sv(_ddr(HarborDdr3Board.artyS7()));
@@ -117,6 +155,7 @@ void main() {
       x = x.srcConnection;
     }
     expect(x, same(div));
+    expect(soc.xilinxDdr3Clocks!.controllerMhz, closeTo(83.333, 0.001));
     final bare = _soc(treeDiv: false);
     expect(
       () => bare.addPeripheral(_socDdr(bare), clockDomainName: 'bus'),
@@ -128,6 +167,25 @@ void main() {
         ),
       ),
     );
+  });
+
+  test('the XDC times ddr_clkdiv90 and the top RTL keeps it', () async {
+    final soc = _soc(treeDiv: true);
+    final tree = soc.xilinxDdr3Clocks!;
+    final ddr = soc.addPeripheral(_socDdr(soc), clockDomainName: 'bus');
+    ddr.input('ddr_ck_fast').srcConnection! <= tree.ddrCk;
+    ddr.input('ddr_ck90_fast').srcConnection! <= tree.ddrCk90;
+    ddr.input('ddr_idelay_ref').srcConnection! <= tree.idelayRef;
+    final dir = Directory.systemTemp.createTempSync('harbor_aligned_div_');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    await soc.generateAll(dir);
+    final xdc = File('${dir.path}/AlignedDiv.xdc').readAsStringSync();
+    expect(
+      xdc,
+      contains('create_clock -period 12.000 [get_nets ddr_clkdiv90]'),
+    );
+    final top = File('${dir.path}/rtl/AlignedDiv.sv').readAsStringSync();
+    expect(top, contains('(* keep = 1 *) logic ddr_clkdiv90;'));
   });
 
   test('the DQ drive turnaround gaps grow by one cycle', () {
@@ -151,7 +209,7 @@ void main() {
   });
 
   test(
-    'training passes with the aligned CLKDIV stage and the moved windows',
+    'training passes with the aligned CLKDIV stage, then the read check',
     () async {
       final r = await trainRun(
         Ddr3CoreSetup(
@@ -160,20 +218,43 @@ void main() {
           perBitRead: true,
           capPads: true,
           pads: const Ddr3PadParams(),
-          train: const Ddr3TrainConfig(),
+          train: const Ddr3TrainConfig(deskewDump: true),
           xilinx: const Ddr3PhyXilinxConfig(
             bank: Ddr3XilinxBank.hr,
             tCkPs: 3000,
             maxRoundTripPs: 2000,
             writePhase: true,
             alignedDqClkDiv: true,
+            deskewDump: true,
           ),
+          readCheck: const Ddr3ReadCheckConfig(bytes: 256, passes: 3),
         ),
         seed: 1,
         setup: (r) => (r.bench as Ddr3XilinxPinBench).hrLaneBeats = [1, 0],
       );
       expect(r.high('cal_done'), isTrue);
       expect(r.out('cal_fail_lane'), 0);
+      // The eye of each DQ, and the tap each DQ reads with.
+      BigInt big(String n) => r.s.dut.output(n).value.toBigInt();
+      int bits(BigInt v, int lo, int n) =>
+          (v >> lo & ((BigInt.one << n) - BigInt.one)).toInt();
+      final tw = r.s.dut.output('cal_desk_eye').width ~/ 32;
+      final eye = big('cal_desk_eye');
+      final taps = big('phy_dbg_idelay_dq');
+      final tapW = r.s.dut.output('phy_dbg_idelay_dq').width ~/ 16;
+      for (var dq = 0; dq < 16; dq++) {
+        final lo = bits(eye, dq * 2 * tw, tw);
+        final hi = bits(eye, dq * 2 * tw + tw, tw);
+        final tap = bits(taps, dq * tapW, tapW);
+        print('DQ $dq eye $lo..$hi tap $tap');
+        expect(hi, greaterThanOrEqualTo(lo), reason: 'DQ $dq');
+      }
+      await waitUntil(r.s, () => r.high('rdchk_done'), limit: 20000);
+      expect(r.high('rdchk_done'), isTrue);
+      expect(r.high('rdchk_bus_err'), isFalse);
+      for (final n in ['rdchk_total', 'rdchk_min', 'rdchk_max']) {
+        expect(big(n), BigInt.zero, reason: n);
+      }
       await r.finish();
     },
     timeout: const Timeout(Duration(minutes: 20)),

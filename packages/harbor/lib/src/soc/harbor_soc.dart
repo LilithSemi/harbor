@@ -871,6 +871,11 @@ class HarborSoC extends BridgeModule {
         ddrGearRatio: ddrSpec.ddrGearRatio,
         alignedDqClkDiv: ddrSpec.alignedDqClkDiv,
       );
+      // nextpnr times this net at its 12 MHz default, so it gets its rate
+      // like a PLL domain net, and the top RTL must keep it.
+      if (xilinxDdr3Clocks!.ddrClkDiv90 != null) {
+        _xilinxPllClockMhz['ddr_clkdiv90'] = xilinxDdr3Clocks!.controllerMhz;
+      }
     } else {
       xilinxDdr3Clocks = null;
     }

@@ -13,6 +13,7 @@ import 'ddr3_dfi.dart';
 import 'ddr3_front.dart';
 import 'ddr3_init.dart';
 import 'ddr3_jedec.dart';
+import 'ddr3_read_check.dart';
 import 'ddr3_scheduler.dart';
 import 'ddr3_spd_info.dart';
 import 'ddr3_spd_reader.dart';
@@ -178,6 +179,7 @@ class Ddr3Controller extends Module {
     int initReadyTimeout = 1 << 24,
     Logic? phyInitTimeout,
     Logic? phyIdelayRdy,
+    Ddr3ReadCheckConfig? readCheck,
     super.name = 'ddr3_controller',
   }) : dfiConfig = dfi.config,
        super(
@@ -193,7 +195,8 @@ class Ddr3Controller extends Module {
                '${train == null ? '' : '_tr${train.tag}'}'
                '${spdWindow == null ? '' : '_si$deviceWidth'}'
                '${initReadyTimeout == 1 << 24 ? '' : '_o$initReadyTimeout'}'
-               '${kind == HarborDdr3Scheduler.compact ? '_cmp' : ''}',
+               '${kind == HarborDdr3Scheduler.compact ? '_cmp' : ''}'
+               '${readCheck == null ? '' : '_${readCheck.tag}'}',
          ),
        ) {
     final c = dfi.config;
@@ -394,7 +397,21 @@ class Ddr3Controller extends Module {
       Const(0, width: Ddr3GeomField.sizeMb.width),
       timers.geo(Ddr3GeomField.sizeMb),
     ).named('size_mb_used');
+    // With a read check, the check has the first waist, the only one that
+    // writes, until it is done or calibration failed. It has no request in
+    // flight when it is done.
+    final chkWaist = readCheck == null
+        ? null
+        : HarborMemoryWaist(ws.first.config);
+    final chkDone = readCheck == null ? null : Logic(name: 'rdchk_done_w');
     final gw = [for (final w in ws) _gate(w, open)];
+    if (chkWaist != null) {
+      gw[0] = _pick(
+        gw[0],
+        _gate(chkWaist, open),
+        ~(chkDone! | calBad).named('rdchk_owns'),
+      );
+    }
     final tagW = Ddr3Front.tagWidthFor(ws.length, frontConfig);
     late final Logic enqReady;
     late final Logic fetchTag;
@@ -477,6 +494,26 @@ class Ddr3Controller extends Module {
     final tr = trainer;
     final run = tr == null ? init.done : tr.released;
     open <= run;
+    if (readCheck != null) {
+      final chk = Ddr3ReadCheck(
+        clk,
+        reset,
+        start: open & ~calBad,
+        waist: chkWaist!,
+        dqWidth: c.dataWidth,
+        config: readCheck,
+      );
+      chkDone! <= chk.output('rdchk_done');
+      for (final n in const [
+        'rdchk_done',
+        'rdchk_bus_err',
+        'rdchk_total',
+        'rdchk_min',
+        'rdchk_max',
+      ]) {
+        addOutput(n, width: chk.output(n).width) <= chk.output(n);
+      }
+    }
     calBad <= (tr == null ? Const(0) : tr.output('cal_failed'));
     // Training reads are not the scheduler's.
     final rdValid = tr == null
@@ -796,12 +833,36 @@ class Ddr3Controller extends Module {
         'cal_wlane_word',
         'cal_rd_valid_count',
         'cal_wlane_rd_count',
+        if (train!.deskewDump) 'cal_desk_eye',
       ]) {
         addOutput(n, width: tr.output(n).width) <= tr.output(n);
       }
       addOutput('train_refresh_debt', width: tr.output('refresh_debt').width) <=
           tr.output('refresh_debt');
     }
+  }
+
+  /// [a] while [selB] is low, else [b]. The side that is not picked sees
+  /// no VALID and no READY.
+  static HarborMemoryWaist _pick(
+    HarborMemoryWaist a,
+    HarborMemoryWaist b,
+    Logic selB,
+  ) {
+    final g = HarborMemoryWaist(a.config);
+    bool hs(String n) => n.endsWith('_VALID') || n.endsWith('_READY');
+    for (final MapEntry(:key, :value) in a.getPorts({
+      PairDirection.fromProvider,
+    }).entries) {
+      g.port(key) <= mux<Logic>(selB, b.port(key), value);
+    }
+    for (final MapEntry(:key, :value) in a.getPorts({
+      PairDirection.fromConsumer,
+    }).entries) {
+      value <= (hs(key) ? g.port(key) & ~selB : g.port(key));
+      b.port(key) <= (hs(key) ? g.port(key) & selB : g.port(key));
+    }
+    return g;
   }
 
   /// [w] with the request handshake held off while [open] is low.

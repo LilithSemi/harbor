@@ -67,6 +67,9 @@ class Ddr3TrainConfig {
   /// beat. The deskew and write steps then have no edge to find.
   final bool forceWritePattern;
 
+  /// Adds `cal_desk_eye`: the read deskew eye of every DQ.
+  final bool deskewDump;
+
   const Ddr3TrainConfig({
     this.taps = 32,
     this.minEye = 3,
@@ -81,6 +84,7 @@ class Ddr3TrainConfig {
     this.allowShortLeveling = false,
     this.watchdogCycles,
     this.forceWritePattern = false,
+    this.deskewDump = false,
   });
 
   /// Write DQ start above DQS in taps: a quarter of [tCkPs].
@@ -91,7 +95,7 @@ class Ddr3TrainConfig {
       '_l${writeLatSearch ? 1 : 0}_w${runtimeTrainable ? 1 : 0}'
       '_f${firmwareStart ? 1 : 0}_d${dlyTimeout}_r$respTimeout'
       '_s${allowShortLeveling ? 1 : 0}_g${watchdogCycles ?? 0}'
-      '${forceWritePattern ? '_k1' : ''}';
+      '${forceWritePattern ? '_k1' : ''}${deskewDump ? '_dd' : ''}';
 
   void validate(Ddr3DfiConfig dfi) {
     if (taps < 2 || taps > 1 << dfi.delayWidth) {
@@ -2887,6 +2891,15 @@ class Ddr3Train extends Module {
       rdAddr: deskRdIdx,
       name: 'desk_eye_ram',
     );
+    // The eye of each DQ, for train.deskewDump: first tap and length.
+    final deskEye = [
+      if (train.deskewDump)
+        for (var i = 0; i < nrl * 8; i++)
+          (
+            Logic(name: 'desk_eye_lo_$i', width: tw),
+            Logic(name: 'desk_eye_len_$i', width: tw),
+          ),
+    ];
     final deskRec = <Conditional>[
       for (var r = 0; r < ranks; r++)
         for (var l = 0; l < lanes; l++) ...[
@@ -2920,7 +2933,13 @@ class Ddr3Train extends Module {
                   deskW,
                 ),
               ),
-          then: [dPass[i] < ~failQ],
+          then: [
+            dPass[i] < ~failQ,
+            if (train.deskewDump) ...[
+              deskEye[i].$1 < eLo,
+              deskEye[i].$2 < eLen,
+            ],
+          ],
         ),
     ];
     Sequential(clk, [
@@ -3343,6 +3362,15 @@ class Ddr3Train extends Module {
         [for (var i = 0; i < nrl; i++) rCode[i].eq(0) & rDone[i]].rconcat();
     addOutput('cal_lane_wlat', width: nrl * 2) <= rLat.rconcat();
     addOutput('cal_lane_deskew_pass', width: nrl * 8) <= dPass.rconcat();
+    if (train.deskewDump) {
+      addOutput('cal_desk_eye', width: deskEye.length * 2 * tw) <=
+          [
+            for (final (lo, len) in deskEye) ...[
+              lo,
+              mux<Logic>(len.eq(0), k0(0, tw), lo + len - k0(1, tw)),
+            ],
+          ].rconcat();
+    }
     addOutput('cal_lane_wphase_both', width: nrl) <= rBoth.rconcat();
     addOutput('cal_wlane_lo', width: nrl * 3 * wlw) <= wlLo.rconcat();
     addOutput('cal_wlane_len', width: nrl * 3 * wlw) <= wlLen.rconcat();

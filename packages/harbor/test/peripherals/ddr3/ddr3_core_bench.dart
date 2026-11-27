@@ -23,6 +23,7 @@ import 'package:harbor/src/peripherals/ddr3/ddr3_dfi.dart';
 import 'package:harbor/src/peripherals/ddr3/ddr3_front.dart';
 import 'package:harbor/src/peripherals/ddr3/ddr3_phy_ecp5.dart';
 import 'package:harbor/src/peripherals/ddr3/ddr3_phy_xilinx.dart';
+import 'package:harbor/src/peripherals/ddr3/ddr3_read_check.dart';
 import 'package:harbor/src/peripherals/ddr3/ddr3_scheduler.dart';
 import 'package:harbor/src/peripherals/ddr3/ddr3_timers.dart';
 import 'package:harbor/src/peripherals/ddr3/ddr3_train.dart';
@@ -114,6 +115,9 @@ class Ddr3CoreSetup {
   /// Training steps to leave out, through [Ddr3SkipController].
   final Set<Ddr3CalState> trainSkip;
 
+  /// A read check after calibration.
+  final Ddr3ReadCheckConfig? readCheck;
+
   /// The write data lead check of the trainer, off only to show a PHY with
   /// no lead fails.
   final bool trainLeadCheck;
@@ -189,6 +193,7 @@ class Ddr3CoreSetup {
     this.delayWidth = 8,
     this.pads,
     this.trainSkip = const {},
+    this.readCheck,
     this.trainLeadCheck = true,
     this.wrdataLead,
     this.xilinx,
@@ -457,7 +462,13 @@ class Ddr3CoreTop extends BridgeModule {
           initReadyTimeout: t.initReadyTimeout,
           phyInitTimeout: xPhy?.output('phy_init_timeout'),
           phyIdelayRdy: xPhy?.output('phy_idelay_rdy'),
+          readCheck: t.readCheck,
         );
+    for (final e in ctrl.outputs.entries) {
+      if (e.key.startsWith('rdchk_') || e.key == 'cal_desk_eye') {
+        addOutput(e.key, width: e.value.width) <= e.value;
+      }
+    }
     if (win != null) {
       addOutput('win_rdata', width: 32) <= win.rdata;
       addOutput('win_ack') <= win.ack;
@@ -579,6 +590,7 @@ Ddr3Controller Function(
   int initReadyTimeout,
   Logic? phyInitTimeout,
   Logic? phyIdelayRdy,
+  Ddr3ReadCheckConfig? readCheck,
 })
 _skip(Set<Ddr3CalState> skip, bool leadCheck) =>
     (
@@ -611,6 +623,7 @@ _skip(Set<Ddr3CalState> skip, bool leadCheck) =>
       initReadyTimeout = 1 << 24,
       phyInitTimeout,
       phyIdelayRdy,
+      readCheck,
     }) => Ddr3SkipController(
       clk,
       reset,
@@ -643,6 +656,7 @@ _skip(Set<Ddr3CalState> skip, bool leadCheck) =>
       initReadyTimeout: initReadyTimeout,
       phyInitTimeout: phyInitTimeout,
       phyIdelayRdy: phyIdelayRdy,
+      readCheck: readCheck,
     );
 
 /// A controller whose training leaves out [skip], for tests that prove a
@@ -683,6 +697,7 @@ class Ddr3SkipController extends Ddr3Controller {
     super.initReadyTimeout,
     super.phyInitTimeout,
     super.phyIdelayRdy,
+    super.readCheck,
   });
 
   @override

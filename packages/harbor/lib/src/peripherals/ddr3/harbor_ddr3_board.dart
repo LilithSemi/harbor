@@ -7,6 +7,7 @@ import 'ddr3_front.dart';
 import 'ddr3_jedec.dart';
 import 'ddr3_phy_ecp5.dart';
 import 'ddr3_phy_xilinx.dart';
+import 'ddr3_read_check.dart';
 import 'ddr3_scheduler.dart';
 import 'ddr3_train.dart';
 
@@ -46,6 +47,10 @@ class HarborDdr3Board {
   final Ddr3RttWr rttWr;
   final Ddr3Drive drive = Ddr3Drive.rzq6;
 
+  /// For bring-up only: a read check after calibration, see
+  /// [Ddr3ReadCheck]. The bus opens when it is done.
+  final Ddr3ReadCheckConfig? readCheck;
+
   const HarborDdr3Board._({
     required this.name,
     required this.config,
@@ -57,6 +62,7 @@ class HarborDdr3Board {
     this.scheduler = HarborDdr3Scheduler.full,
     this.rttNom = Ddr3Rtt.off,
     this.rttWr = Ddr3RttWr.off,
+    this.readCheck,
   }) : assert((xilinx == null) != (ecp5 == null));
 
   /// A board with the given options. Give [xilinx] or [ecp5], not both.
@@ -135,7 +141,10 @@ class HarborDdr3Board {
   /// [forceWritePattern] makes training write all ones
   /// ([Ddr3TrainConfig.forceWritePattern]). [alignedDqClkDiv] clocks the
   /// DQ and DM OSERDESE2s with an aligned CLKDIV
-  /// ([Ddr3PhyXilinxConfig.alignedDqClkDiv]). [odt] sets MR1 Rtt_Nom,
+  /// ([Ddr3PhyXilinxConfig.alignedDqClkDiv]). [deskewDump] adds the read
+  /// deskew status of every DQ ([Ddr3TrainConfig.deskewDump],
+  /// [Ddr3PhyXilinxConfig.deskewDump]), and [readCheck] runs a
+  /// [Ddr3ReadCheck] before the bus opens. [odt] sets MR1 Rtt_Nom,
   /// and then the controller drives the ODT pin high for each write burst
   /// and low for reads. The FPGA pins have no termination: a write has
   /// termination only from the DRAM, and a read has none, since Rtt_Nom is
@@ -153,6 +162,8 @@ class HarborDdr3Board {
     int dqsBeatSlip = 0,
     bool forceWritePattern = false,
     bool alignedDqClkDiv = false,
+    bool deskewDump = false,
+    Ddr3ReadCheckConfig? readCheck,
   }) => HarborDdr3Board._(
     name: runtimeTrain ? 'arty-s7-runtime' : 'arty-s7',
     config: config,
@@ -168,8 +179,14 @@ class HarborDdr3Board {
       writeDriveWiden: writeDriveWiden,
       dqsBeatSlip: dqsBeatSlip,
       alignedDqClkDiv: alignedDqClkDiv,
+      deskewDump: deskewDump,
     ),
-    train: _xilinxTrain(runtimeTrain, forceWritePattern: forceWritePattern),
+    train: _xilinxTrain(
+      runtimeTrain,
+      forceWritePattern: forceWritePattern,
+      deskewDump: deskewDump,
+    ),
+    readCheck: readCheck,
     sched: _sched,
     scheduler: scheduler,
     rttNom: odt,
@@ -243,10 +260,12 @@ class HarborDdr3Board {
   static Ddr3TrainConfig _xilinxTrain(
     bool runtime, {
     bool forceWritePattern = false,
+    bool deskewDump = false,
   }) => Ddr3TrainConfig(
     runtimeTrainable: runtime,
     firmwareStart: runtime,
     forceWritePattern: forceWritePattern,
+    deskewDump: deskewDump,
   );
 
   /// One training step is [Ddr3PhyEcp5Config.dqStep] DELAYF steps, and a
@@ -264,5 +283,6 @@ class HarborDdr3Board {
   String get tag =>
       '${xilinx?.tag ?? ecp5!.tag}_${train.tag}_${sched.tag}_${front.tag}'
       '_n${rttNom.bits}'
-      '_r${rttWr.bits}_d${drive.bits}';
+      '_r${rttWr.bits}_d${drive.bits}'
+      '${readCheck == null ? '' : '_${readCheck!.tag}'}';
 }

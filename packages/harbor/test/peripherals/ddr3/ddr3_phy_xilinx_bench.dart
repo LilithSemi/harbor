@@ -247,6 +247,9 @@ class Ddr3XilinxPinBench implements Ddr3BenchView {
   /// [hrLaneBeats] beat, a lane with margin for two write phases.
   Set<int> hrLaneWide = const {};
 
+  // The last sample of the falling edge DQ words, with the aligned CLKDIV.
+  (BigInt, BigInt, int)? _negWord;
+
   /// Cycles with an IDELAYE2 load, and with an ODELAYE2 load.
   int readLoads = 0;
   int writeLoads = 0;
@@ -416,13 +419,21 @@ class Ddr3XilinxPinBench implements Ddr3BenchView {
     // CLKDIV, DQ, DM and the DQ drive go through one more register, 1.25
     // tCK after the controller clock, and the OSERDESE2 loads them 1 tCK
     // after an aligned CLKDIV at 22.5 degrees would: 2 beats later.
+    // The DQ, DM and DQ T1 flops then take their word on the falling edge,
+    // so at a sample they hold the word that a rising edge flop takes at
+    // the next one. The bench uses them one sample late.
     final ds = phy.alignedDqClkDiv ? 2 : 0;
-    final dq = _big('sim_dq_d');
-    final dqs = _big('sim_dqs_d');
-    final dm = _big('sim_dm_d');
-    final dqT = _big('sim_dq_t').toInt();
-    final dqsT = _big('sim_dqs_t').toInt();
     final all = (1 << c.lanes) - 1;
+    var dq = _big('sim_dq_d');
+    var dm = _big('sim_dm_d');
+    var dqT = _big('sim_dq_t').toInt();
+    if (phy.alignedDqClkDiv) {
+      final now = (dq, dm, dqT);
+      (dq, dm, dqT) = _negWord ?? (BigInt.zero, BigInt.zero, all);
+      _negWord = now;
+    }
+    final dqs = _big('sim_dqs_d');
+    final dqsT = _big('sim_dqs_t').toInt();
     for (var j = 0; j < 8; j++) {
       final oq = _out[8 * n + j + ds];
       final os = _out[8 * n + j];
