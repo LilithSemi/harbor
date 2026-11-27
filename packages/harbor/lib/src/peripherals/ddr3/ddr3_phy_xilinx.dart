@@ -122,6 +122,14 @@ class Ddr3PhyXilinxConfig {
   /// cycle, while DQ on the 90 degree CK has the table latency.
   final int dqsBeatSlip;
 
+  /// Clocks the DQ and DM OSERDESE2s with a CLKDIV whose edges are on CK90
+  /// edges, as UG471 asks, from `ddr_clkdiv90_fast` (the controller clock
+  /// at 112.5 degrees). The D words and T1 go through one more register on
+  /// that clock, 1.25 tCK after the controller clock. The DQ windows read
+  /// 2 beats newer to keep DQ where an aligned CLKDIV at 22.5 degrees puts
+  /// it.
+  final bool alignedDqClkDiv;
+
   const Ddr3PhyXilinxConfig({
     required this.bank,
     required this.tCkPs,
@@ -139,6 +147,7 @@ class Ddr3PhyXilinxConfig {
     this.writeDriveSlip = 0,
     this.writeDriveWiden = false,
     this.dqsBeatSlip = 0,
+    this.alignedDqClkDiv = false,
   });
 
   bool get hasOdelay => bank == Ddr3XilinxBank.hp;
@@ -193,7 +202,8 @@ class Ddr3PhyXilinxConfig {
       '${forceDmLow ? '_dm0' : ''}'
       '${writeDriveSlip == 0 ? '' : '_ds$writeDriveSlip'}'
       '${writeDriveWiden ? '_dw' : ''}'
-      '${dqsBeatSlip == 0 ? '' : '_qs$dqsBeatSlip'}_$iodelayGroup'
+      '${dqsBeatSlip == 0 ? '' : '_qs$dqsBeatSlip'}'
+      '${alignedDqClkDiv ? '_ad' : ''}_$iodelayGroup'
       '${idelayLocs.isEmpty ? '' : '_${idelayLocs.join('_')}'}';
 
   void validate() {
@@ -264,6 +274,10 @@ class Ddr3PhyXilinxClocks {
   /// CK at 90 degrees: DQ and DM OSERDESE2 CLK.
   final Logic ck90;
 
+  /// The CLKDIV of the DQ and DM OSERDESE2s with
+  /// [Ddr3PhyXilinxConfig.alignedDqClkDiv].
+  final Logic? clkDiv90;
+
   /// IDELAYCTRL reference.
   final Logic ref;
 
@@ -280,12 +294,14 @@ class Ddr3PhyXilinxClocks {
     required this.refMhz,
     required this.ckMhz,
     this.locked,
+    this.clkDiv90,
   });
 
   factory Ddr3PhyXilinxClocks.fromTree(XilinxDdr3Clocks t) =>
       Ddr3PhyXilinxClocks(
         ck: t.ddrCk,
         ck90: t.ddrCk90,
+        clkDiv90: t.ddrClkDiv90,
         ref: t.idelayRef,
         refMhz: t.idelayRefMhz,
         ckMhz: t.ddrCkMhz,
@@ -498,7 +514,13 @@ class Ddr3PhyXilinx extends Module {
   /// postamble must be off the pins before that.
   static int rdWrGapSlots(Ddr3PhyXilinxConfig p, int gateTaps) {
     final g = (19 + _ReadGeo(p, gateTaps).rtHi + 1) ~/ 2 - 7;
-    final early = p.writeDriveWiden || p.writeDriveSlip < 0 || p.dqsBeatSlip < 0
+    // The DQ words of the aligned CLKDIV start 2 beats after the CLKDIV
+    // words, so the DQ drive can start up to 6 beats earlier.
+    final early =
+        p.writeDriveWiden ||
+            p.writeDriveSlip < 0 ||
+            p.dqsBeatSlip < 0 ||
+            p.alignedDqClkDiv
         ? 4
         : 0;
     return (g < 0 ? 0 : g) + 4 + early;
@@ -510,7 +532,11 @@ class Ddr3PhyXilinx extends Module {
   static int wrRdGapSlots(Ddr3PhyXilinxConfig p, int gateTaps) {
     final end = 23 + (p.hasOdelay ? 8 : 0);
     final g = (end + 2 - _ReadGeo(p, gateTaps).rtLo + 1) ~/ 2 - 6;
-    final late = p.writeDriveWiden || p.writeDriveSlip > 0 || p.dqsBeatSlip > 0
+    final late =
+        p.writeDriveWiden ||
+            p.writeDriveSlip > 0 ||
+            p.dqsBeatSlip > 0 ||
+            p.alignedDqClkDiv
         ? 4
         : 0;
     return (g < 0 ? 0 : g) + late;
@@ -581,6 +607,9 @@ class Ddr3PhyXilinx extends Module {
     if (!standIn && (clocks == null || pads == null)) {
       throw ArgumentError('a PHY with primitives needs clocks and pads');
     }
+    if (clocks != null && config.alignedDqClkDiv && clocks.clkDiv90 == null) {
+      throw ArgumentError('alignedDqClkDiv needs clocks.clkDiv90');
+    }
     if (clocks != null) {
       if ((clocks.refMhz - config.refClkMhz).abs() > 2) {
         throw ArgumentError.value(clocks.refMhz, 'refMhz', 'not REFCLK');
@@ -597,6 +626,9 @@ class Ddr3PhyXilinx extends Module {
         : Ddr3PhyXilinxClocks(
             ck: addInput('ck', clocks.ck),
             ck90: addInput('ck90', clocks.ck90),
+            clkDiv90: config.alignedDqClkDiv
+                ? addInput('clkdiv90', clocks.clkDiv90!)
+                : null,
             ref: addInput('ref_clk', clocks.ref),
             refMhz: clocks.refMhz,
             ckMhz: clocks.ckMhz,
@@ -1578,9 +1610,12 @@ class Ddr3PhyXilinx extends Module {
         return legs.single;
       }
 
-      final enW = window(enS, 1).named('w_en_win_$l');
-      final dqW = window(dqS, 8);
-      final dmW = window(dmS, 1);
+      // The aligned CLKDIV stage sends DQ 2 beats later, so DQ reads 2
+      // beats newer.
+      final dqOff = p.alignedDqClkDiv ? 10 : 8;
+      final enW = window(enS, 1, off: dqOff).named('w_en_win_$l');
+      final dqW = window(dqS, 8, off: dqOff);
+      final dmW = window(dmS, 1, off: dqOff);
       // A later DQS reads older beats of its stream.
       final dqsOff = qs == 0 ? 8 : 16 - qs;
       final dqsOeW = window(dqsOeX, 1, off: dqsOff);
@@ -1937,6 +1972,38 @@ class Ddr3PhyXilinx extends Module {
     final dqsPIo = addInOut('ddr3_dqs_p', pads.dqsP, width: c.lanes);
     final dqsNIo = addInOut('ddr3_dqs_n', pads.dqsN, width: c.lanes);
 
+    // With the aligned CLKDIV, DQ and DM D and T1 go through one register
+    // on that clock. Its reset is the PHY reset, synchronized to it.
+    final div = config.alignedDqClkDiv ? clocks.clkDiv90! : clk;
+    var divRst = reset;
+    var dqD = w.dqD;
+    var dmD = w.dmD;
+    var dqT = w.dqT;
+    if (config.alignedDqClkDiv) {
+      final r1 = Logic(name: 'div90_rst_1');
+      final r2 = Logic(name: 'div90_rst_2');
+      Sequential(div, [r1 < reset, r2 < r1]);
+      divRst = r2;
+      Logic stage(Logic v, String n) {
+        final q = Logic(name: n, width: v.width);
+        Sequential(div, [q < v]);
+        return q;
+      }
+
+      dqD = [for (var l = 0; l < c.lanes; l++) stage(w.dqD[l], 'dq_d90_$l')];
+      dmD = [for (var l = 0; l < c.lanes; l++) stage(w.dmD[l], 'dm_d90_$l')];
+      dqT = [
+        for (var l = 0; l < c.lanes; l++)
+          Ddr3KeepFlop(
+            div,
+            divRst,
+            w.dqT[l],
+            init: 1,
+            name: 'dq_t90_${l}_io',
+          ).q,
+      ];
+    }
+
     // One CK serializer and one OBUFDS per rank, as a SODIMM has a CK pair
     // for each rank.
     final ckP = <Logic>[];
@@ -2030,13 +2097,13 @@ class Ddr3PhyXilinx extends Module {
         final pin = l * 8 + b;
         final ser = XilinxOserdese2(
           clk: clocks.ck90,
-          clkdiv: clk,
+          clkdiv: div,
           d: oserdesD(
-            [for (var j = 0; j < 8; j++) w.dqD[l][8 * j + b]].rconcat(),
+            [for (var j = 0; j < 8; j++) dqD[l][8 * j + b]].rconcat(),
           ),
-          t1: w.dqT[l],
+          t1: dqT[l],
           dataRateTq: 'BUF',
-          rst: reset,
+          rst: divRst,
           name: 'dq_oserdes_$pin',
         );
         final out = hp
@@ -2079,10 +2146,10 @@ class Ddr3PhyXilinx extends Module {
 
       final sDm = XilinxOserdese2(
         clk: clocks.ck90,
-        clkdiv: clk,
-        d: oserdesD(w.dmD[l]),
+        clkdiv: div,
+        d: oserdesD(dmD[l]),
         hasTristate: false,
-        rst: reset,
+        rst: divRst,
         name: 'dm_oserdes_$l',
       );
       final dmOut = hp

@@ -62,7 +62,9 @@ export 'harbor_ddr3_board.dart';
 ///
 /// The PHY comes from [board]. A 7-series board has the inputs
 /// `ddr_ck_fast`, `ddr_ck90_fast` and `ddr_idelay_ref`, from
-/// [buildXilinxDdr3ClockTree]. An ECP5 board has `ddr_ck_fast` and
+/// [buildXilinxDdr3ClockTree]. With [Ddr3PhyXilinxConfig.alignedDqClkDiv] it
+/// also has `ddr_clkdiv90_fast`, which [HarborSoC] connects to
+/// [XilinxDdr3Clocks.ddrClkDiv90]. An ECP5 board has `ddr_ck_fast` and
 /// `ddr_locked`, from [buildEcp5Ddr3ClockTree]. The pads are `sdram_ck`,
 /// `sdram_ck_n`, `sdram_cke`, `sdram_cs_n`, `sdram_ras_n`, `sdram_cas_n`,
 /// `sdram_we_n`, `sdram_ba`, `sdram_addr`, `sdram_dm`, `sdram_dq`,
@@ -937,6 +939,9 @@ class HarborDdr3 extends BridgeModule
       clocks = Ddr3PhyXilinxClocks(
         ck: ck,
         ck90: ck90,
+        clkDiv90: x.alignedDqClkDiv
+            ? addInput('ddr_clkdiv90_fast', Logic())
+            : null,
         ref: ref,
         refMhz: x.refClkMhz.toDouble(),
         ckMhz: 1e6 / ckPeriodPs,

@@ -133,7 +133,9 @@ class HarborDdr3Board {
   /// bring-up ([Ddr3PhyXilinxConfig.writeDriveSlip]). [dqsBeatSlip] moves the
   /// write DQS by one tCK against DQ ([Ddr3PhyXilinxConfig.dqsBeatSlip]).
   /// [forceWritePattern] makes training write all ones
-  /// ([Ddr3TrainConfig.forceWritePattern]). [odt] sets MR1 Rtt_Nom,
+  /// ([Ddr3TrainConfig.forceWritePattern]). [alignedDqClkDiv] clocks the
+  /// DQ and DM OSERDESE2s with an aligned CLKDIV
+  /// ([Ddr3PhyXilinxConfig.alignedDqClkDiv]). [odt] sets MR1 Rtt_Nom,
   /// and then the controller drives the ODT pin high for each write burst
   /// and low for reads. The FPGA pins have no termination: a write has
   /// termination only from the DRAM, and a read has none, since Rtt_Nom is
@@ -150,6 +152,7 @@ class HarborDdr3Board {
     bool writeDriveWiden = false,
     int dqsBeatSlip = 0,
     bool forceWritePattern = false,
+    bool alignedDqClkDiv = false,
   }) => HarborDdr3Board._(
     name: runtimeTrain ? 'arty-s7-runtime' : 'arty-s7',
     config: config,
@@ -164,6 +167,7 @@ class HarborDdr3Board {
       writeDriveSlip: writeDriveSlip,
       writeDriveWiden: writeDriveWiden,
       dqsBeatSlip: dqsBeatSlip,
+      alignedDqClkDiv: alignedDqClkDiv,
     ),
     train: _xilinxTrain(runtimeTrain, forceWritePattern: forceWritePattern),
     sched: _sched,

@@ -13,6 +13,7 @@ class _ClockTreeWrap extends BridgeModule {
     int ddrCkHz = 333333333,
     double dqsPhaseDeg = 180.0,
     int ddrGearRatio = 1,
+    bool alignedDqClkDiv = false,
   }) : super('ClockTreeWrap') {
     source = addInput('source', source);
     clocks = buildXilinxDdr3ClockTree(
@@ -22,7 +23,10 @@ class _ClockTreeWrap extends BridgeModule {
       ddrCkHz: ddrCkHz,
       dqsPhaseDeg: dqsPhaseDeg,
       ddrGearRatio: ddrGearRatio,
+      alignedDqClkDiv: alignedDqClkDiv,
     );
+    final div = clocks.ddrClkDiv90;
+    if (div != null) addOutput('ddr_clkdiv90') <= div;
     // Pull the clocks + LOCKED up to ports so nothing is pruned.
     addOutput('ddr_ck') <= clocks.ddrCk;
     addOutput('controller') <= clocks.controller;
@@ -172,6 +176,54 @@ void main() {
         ),
         throwsA(isA<StateError>()),
       );
+    });
+  });
+
+  group('aligned DQ CLKDIV (CLKOUT5)', () {
+    test('CLKOUT5 is the controller divide at 112.5 degrees', () async {
+      final wrap = _ClockTreeWrap(
+        source: Logic(name: 'clk100'),
+        sourceHz: 100000000,
+        alignedDqClkDiv: true,
+      );
+      await wrap.build();
+      final sv = wrap.dumpSystemVerilog();
+      final c = wrap.clocks;
+      final ctrlDiv = (c.vcoMhz / c.controllerMhz).round();
+      expect(sv, contains('.CLKOUT5_DIVIDE($ctrlDiv)'));
+      expect(sv, contains('.CLKOUT5_PHASE(112.5)'));
+      expect(sv, contains('ddr3clk_clkdiv90_bufg'));
+      expect(c.ddrClkDiv90, isNotNull);
+    });
+
+    test('a default tree has no aligned CLKDIV', () {
+      final wrap = _ClockTreeWrap(
+        source: Logic(name: 'clk100'),
+        sourceHz: 100000000,
+      );
+      expect(wrap.clocks.ddrClkDiv90, isNull);
+    });
+
+    test('CLKOUT5 taken by a core clock or the CK/8 clock throws', () {
+      for (final (core, gear) in [(50000000, 1), (null, 2)]) {
+        expect(
+          () => buildXilinxDdr3ClockTree(
+            _ClockTreeWrap(source: Logic(), sourceHz: 100000000),
+            source: Logic(name: 's'),
+            sourceHz: 100000000,
+            coreClkHz: core,
+            ddrGearRatio: gear,
+            alignedDqClkDiv: true,
+          ),
+          throwsA(
+            isA<StateError>().having(
+              (e) => e.message,
+              'message',
+              contains('alignedDqClkDiv uses CLKOUT5'),
+            ),
+          ),
+        );
+      }
     });
   });
 

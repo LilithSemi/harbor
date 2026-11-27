@@ -869,6 +869,7 @@ class HarborSoC extends BridgeModule {
         // DDR runs a CK/8 controller, CLKOUT5 becomes that gearbox clock instead.
         coreClkHz: null,
         ddrGearRatio: ddrSpec.ddrGearRatio,
+        alignedDqClkDiv: ddrSpec.alignedDqClkDiv,
       );
     } else {
       xilinxDdr3Clocks = null;
@@ -1380,7 +1381,10 @@ class HarborSoC extends BridgeModule {
     }
 
     _requireDomain(peripheral, clockDomainName);
-    if (peripheral is HarborDdr3) _checkDdr3Ck(peripheral);
+    if (peripheral is HarborDdr3) {
+      _checkDdr3Ck(peripheral);
+      _wireDdr3ClkDiv90(peripheral);
+    }
     clockDomainName = _bindDomain(peripheral, clockDomainName);
     final dt = (peripheral as HarborDeviceTreeNodeProvider).dtNode;
     _peripherals.add(
@@ -1411,6 +1415,20 @@ class HarborSoC extends BridgeModule {
       }
     }
     return peripheral;
+  }
+
+  /// Connects `ddr_clkdiv90_fast` of [ddr] to the tree. Throws when the tree
+  /// has no [XilinxDdr3Clocks.ddrClkDiv90].
+  void _wireDdr3ClkDiv90(HarborDdr3 ddr) {
+    if (!ddr.inputs.containsKey('ddr_clkdiv90_fast')) return;
+    final div = xilinxDdr3Clocks?.ddrClkDiv90;
+    if (div == null) {
+      throw StateError(
+        '${ddr.name} has alignedDqClkDiv, so it needs ddr_clkdiv90_fast, but '
+        'the SoC has no xilinxDdr3Tree with alignedDqClkDiv.',
+      );
+    }
+    ddr.input('ddr_clkdiv90_fast').srcConnection! <= div;
   }
 
   /// Throws when [ddr] does not time its parts at the CK the Xilinx DDR3

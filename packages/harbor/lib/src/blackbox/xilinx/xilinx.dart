@@ -199,6 +199,7 @@ class XilinxDdr3Clocks {
     required this.controllerClkMhz,
     this.coreClk,
     this.coreClkMhz,
+    this.ddrClkDiv90,
   });
 
   /// Fast DDR CK (~333 MHz), the ISERDESE2/OSERDESE2 CLK.
@@ -229,6 +230,11 @@ class XilinxDdr3Clocks {
   /// the DQS edge in the center of the DQ eye AND edge-frames the write off CK
   /// (JEDEC tDQSS). The phase is a build-sweepable bring-up knob.
   final Logic ddrCkDqs;
+
+  /// The controller clock at 112.5 degrees (CLKOUT5): a CLKDIV whose edges
+  /// are on [ddrCk90] edges, for the DQ and DM OSERDESE2s. Present only
+  /// with `alignedDqClkDiv`.
+  final Logic? ddrClkDiv90;
 
   /// MMCM LOCKED. On openXC7 this may not reach the fabric on silicon. Hold the
   /// core in reset with a fixed timer instead of gating on it.
@@ -279,6 +285,10 @@ class XilinxDdr3TreeSpec {
   /// the spare CLKOUT5). Forwarded to [buildXilinxDdr3ClockTree].
   final int ddrGearRatio;
 
+  /// Adds [XilinxDdr3Clocks.ddrClkDiv90]. Forwarded to
+  /// [buildXilinxDdr3ClockTree].
+  final bool alignedDqClkDiv;
+
   const XilinxDdr3TreeSpec({
     required this.sourceHz,
     required this.ddrCkHz,
@@ -286,6 +296,7 @@ class XilinxDdr3TreeSpec {
     this.idelayRefHz = 200000000,
     this.dqsPhaseDeg = 180.0,
     this.ddrGearRatio = 1,
+    this.alignedDqClkDiv = false,
   });
 
   /// The KC705 tree from its 200 MHz oscillator. [ckHz] is 333.33 MHz or 300
@@ -296,6 +307,7 @@ class XilinxDdr3TreeSpec {
   const XilinxDdr3TreeSpec.kc705({
     required this.coreClkHz,
     this.ddrCkHz = 333333333,
+    this.alignedDqClkDiv = false,
   }) : sourceHz = 200000000,
        idelayRefHz = 200000000,
        dqsPhaseDeg = 180.0,
@@ -434,9 +446,18 @@ XilinxDdr3Clocks buildXilinxDdr3ClockTree(
   // divide, same VCO -> phase-locked 2:1) and return it as [controllerClk]. The
   // CK/8 controller needs the fabric gearbox (HarborDdr3 controllerGearRatio 2).
   int ddrGearRatio = 1,
+  // The controller clock at 112.5 degrees on CLKOUT5, the CLKDIV of the DQ
+  // and DM OSERDESE2s. Its edges are on CK90 edges (UG471).
+  bool alignedDqClkDiv = false,
   String name = 'ddr3clk',
 }) {
   final geared = ddrGearRatio > 1;
+  if (alignedDqClkDiv && (geared || coreClkHz != null)) {
+    throw StateError(
+      'alignedDqClkDiv uses CLKOUT5, but '
+      '${geared ? 'the CK/8 controller clock' : 'coreClkHz'} occupies it.',
+    );
+  }
   if (geared && coreClkHz != null) {
     throw StateError(
       'DDR gearRatio $ddrGearRatio uses the spare CLKOUT5 for the CK/8 '
@@ -509,7 +530,10 @@ XilinxDdr3Clocks buildXilinxDdr3ClockTree(
       clkout4Phase: dqsPhaseDeg,
       // CLKOUT5 = slow SoC/core clock (optional) OR the CK/8 controller clock
       // when geared (mutually exclusive).
-      clkout5Divide: coreDivide ?? ctrlGearDivide,
+      clkout5Divide: alignedDqClkDiv
+          ? sol.ctrlDivide
+          : coreDivide ?? ctrlGearDivide,
+      clkout5Phase: alignedDqClkDiv ? 112.5 : 0.0,
       name: '${name}_pll',
     ),
   );
@@ -565,6 +589,9 @@ XilinxDdr3Clocks buildXilinxDdr3ClockTree(
     // together with the geared controller clock; asserted above).
     coreClk: coreDivide == null ? null : bufOut('CLKOUT5', 'core'),
     coreClkMhz: coreDivide == null ? null : sol.vco / coreDivide / 1e6,
+    ddrClkDiv90: alignedDqClkDiv
+        ? bufOut('CLKOUT5', 'clkdiv90').named('ddr_clkdiv90')
+        : null,
   );
 }
 

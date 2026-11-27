@@ -412,7 +412,11 @@ class Ddr3XilinxPinBench implements Ddr3BenchView {
       _cmd[4 * n + 7 + s] = pins;
     }
 
-    // Data: beat j of the word goes out at beat 8(n+2)+j.
+    // Data: beat j of the word goes out at beat 8(n+2)+j. With the aligned
+    // CLKDIV, DQ, DM and the DQ drive go through one more register, 1.25
+    // tCK after the controller clock, and the OSERDESE2 loads them 1 tCK
+    // after an aligned CLKDIV at 22.5 degrees would: 2 beats later.
+    final ds = phy.alignedDqClkDiv ? 2 : 0;
     final dq = _big('sim_dq_d');
     final dqs = _big('sim_dqs_d');
     final dm = _big('sim_dm_d');
@@ -420,36 +424,38 @@ class Ddr3XilinxPinBench implements Ddr3BenchView {
     final dqsT = _big('sim_dqs_t').toInt();
     final all = (1 << c.lanes) - 1;
     for (var j = 0; j < 8; j++) {
-      final o = _out[8 * n + j];
-      if (o == null) {
-        if (dqT != all || dqsT != all) _err(4 * n, 'T1 drives with no word');
-      } else if (o.dqDrive != ~dqT & all || o.dqsDrive != ~dqsT & all) {
+      final oq = _out[8 * n + j + ds];
+      final os = _out[8 * n + j];
+      if ((oq?.dqDrive ?? 0) != ~dqT & all ||
+          (os?.dqsDrive ?? 0) != ~dqsT & all) {
         _err(4 * n, 'T1 is not the drive of the words on the pads');
       }
     }
     final dqTSrc = _big('sim_dq_t_src').toInt();
     final dqsTSrc = _big('sim_dqs_t_src').toInt();
     for (var j = 0; j < 8; j++) {
-      final o = _Out()
-        ..dqWord = ~dqTSrc & all
-        ..dqsWord = ~dqsTSrc & all;
       var v = BigInt.zero;
       for (var p = 0; p < c.dataWidth; p++) {
         if (_bit(dq, p * 8 + j) == 1) v |= BigInt.one << p;
       }
-      o.dq = v;
+      var vs = 0;
+      var vm = 0;
       for (var l = 0; l < c.lanes; l++) {
-        o.dqs |= _bit(dqs, l * 8 + j) << l;
-        o.dm |= _bit(dm, l * 8 + j) << l;
+        vs |= _bit(dqs, l * 8 + j) << l;
+        vm |= _bit(dm, l * 8 + j) << l;
       }
-      _out[8 * (n + 2) + j] = o;
+      final os = _out.putIfAbsent(8 * (n + 2) + j, _Out.new)
+        ..dqsWord = ~dqsTSrc & all
+        ..dqs = vs;
+      final oq = _out.putIfAbsent(8 * (n + 2) + j + ds, _Out.new)
+        ..dqWord = ~dqTSrc & all
+        ..dq = v
+        ..dm = vm;
       // The pads of a cycle drive for its word and for the next one.
-      final cur = _out.putIfAbsent(8 * (n + 1) + j, _Out.new)
-        ..dqDrive = o.dqWord
-        ..dqsDrive = o.dqsWord;
-      cur
-        ..dqDrive |= cur.dqWord
-        ..dqsDrive |= cur.dqsWord;
+      final curS = _out.putIfAbsent(8 * (n + 1) + j, _Out.new);
+      curS.dqsDrive = os.dqsWord | curS.dqsWord;
+      final curQ = _out.putIfAbsent(8 * (n + 1) + j + ds, _Out.new);
+      curQ.dqDrive = oq.dqWord | curQ.dqWord;
     }
 
     // Delay loads in this cycle take effect at beat 8(n+1).
@@ -760,9 +766,12 @@ class Ddr3XilinxPinBench implements Ddr3BenchView {
       }
       final b = found;
       // DQS drives from the cycle before the cycle of its preamble, and DQ
-      // from the cycle before the cycle of its first beat.
+      // from the cycle before the cycle of its first beat. The DQ words of
+      // the aligned CLKDIV start 2 beats later.
+      final ds = phy.alignedDqClkDiv ? 2 : 0;
+      final dqFrom = (b - 1 - ds) ~/ 8 * 8 - 8 + ds;
       for (var x = (b - 2) ~/ 8 * 8 - 8; x < b - 1; x++) {
-        if (!dqsOn(x) || (x >= (b - 1) ~/ 8 * 8 - 8 && !dqOn(x))) {
+        if (!dqsOn(x) || (x >= dqFrom && !dqOn(x))) {
           _err(x ~/ 2, 'lane $l does not drive at beat $x, before its burst');
         }
       }
