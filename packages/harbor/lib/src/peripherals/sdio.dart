@@ -1150,11 +1150,30 @@ class HarborSdioController extends BridgeModule
       reset: reset,
       resetValue: Const(0),
     ).named('dat_wr_pick');
-    // Simulation check: stop when a flag or one of the two registers above
+    // The block count changes only on a CMD handoff, a block end or a reset.
+    // Only dRCrc and dWBusy read these registers, a block or more after each
+    // change, so they are current there.
+    final lastBlockNow = blockLeft.eq(Const(1, width: 16));
+    final lastBlock = flop(
+      clk,
+      lastBlockNow,
+      reset: reset,
+      resetValue: Const(0),
+    ).named('dat_last_block');
+    final blockLeftDecNow = blockLeft - Const(1, width: 16);
+    final blockLeftDec = flop(
+      clk,
+      blockLeftDecNow,
+      reset: reset,
+      resetValue: Const(0xFFFF, width: 16),
+    ).named('dat_block_left_dec');
+    // Simulation check: stop when a flag or one of the registers above
     // differs from the value it replaces, or when a refill and a fall occur
     // together in dWrite.
     final datCheckBad = [
       for (final (f, fs) in datFlags) f.neq(datState.eq(Const(fs, width: 4))),
+      (datIsRCrc | datState.eq(Const(dWBusy, width: 4))) &
+          (lastBlock.neq(lastBlockNow) | blockLeftDec.neq(blockLeftDecNow)),
       ((datIsRead & readEdge) | (datIsWrite & sdFall)) &
           byteDone.neq(byteDoneNow),
       datIsWrite & sdFall & (wrPick.neq(wrPickNow) | wrNeedFill),
@@ -2230,11 +2249,11 @@ class HarborSdioController extends BridgeModule
                         // latch in the same cycle.
                         If(crcBad, then: setInt(intDataCrcErr)),
                         If(
-                          blockLeft.eq(Const(1, width: 16)) & ~dmaMode,
+                          lastBlock & ~dmaMode,
                           then: setInt(intDataDone),
                         ),
                         If(
-                          blockLeft.eq(Const(1, width: 16)),
+                          lastBlock,
                           then: [
                             ...goDat(dIdle),
                             // On a DMA read the transfer ends when the ADMA has
@@ -2246,7 +2265,7 @@ class HarborSdioController extends BridgeModule
                             ),
                           ],
                           orElse: [
-                            blockLeft < (blockLeft - Const(1, width: 16)),
+                            blockLeft < blockLeftDec,
                             byteCnt < blkSize.zeroExtend(13),
                             for (final c in crc16) c < Const(0, width: 16),
                             byteInWord < Const(0, width: 2),
@@ -2518,14 +2537,14 @@ class HarborSdioController extends BridgeModule
                           datIn[0],
                       then: [
                         If(
-                          blockLeft.eq(Const(1, width: 16)),
+                          lastBlock,
                           then: [
                             ...goDat(dIdle),
                             busy < Const(0),
                             ...setInt(intDataDone),
                           ],
                           orElse: [
-                            blockLeft < (blockLeft - Const(1, width: 16)),
+                            blockLeft < blockLeftDec,
                             byteCnt < blkSize.zeroExtend(13),
                             for (final c in crc16) c < Const(0, width: 16),
                             byteInWord < Const(0, width: 2),
