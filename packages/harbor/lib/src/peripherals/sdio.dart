@@ -873,6 +873,11 @@ class HarborSdioController extends BridgeModule
     final statWaitCnt = Logic(name: 'dat_stat_wait', width: timeoutW);
     final busyW = this.writeBusyTimeout.bitLength;
     final busyCnt = Logic(name: 'dat_busy_wait', width: busyW);
+    // Every write of busyCnt also writes these, so busyInc is busyCnt + 1 and
+    // busyHit is busyCnt at the timeout. A step and a timeout check read only
+    // flops.
+    final busyInc = Logic(name: 'dat_busy_wait_inc', width: busyW);
+    final busyHit = Logic(name: 'dat_busy_wait_hit');
     // Keep the write-data start at least two SD clock cycles after the
     // command response end, even when the first DMA/PIO word is already ready.
     final wrNwrCnt = Logic(name: 'dat_wr_nwr_count', width: 2);
@@ -1174,6 +1179,10 @@ class HarborSdioController extends BridgeModule
       for (final (f, fs) in datFlags) f.neq(datState.eq(Const(fs, width: 4))),
       (datIsRCrc | datState.eq(Const(dWBusy, width: 4))) &
           (lastBlock.neq(lastBlockNow) | blockLeftDec.neq(blockLeftDecNow)),
+      busyInc.neq(busyCnt + Const(1, width: busyW)) |
+          busyHit.neq(
+            busyCnt.eq(Const(this.writeBusyTimeout, width: busyW)),
+          ),
       ((datIsRead & readEdge) | (datIsWrite & sdFall)) &
           byteDone.neq(byteDoneNow),
       datIsWrite & sdFall & (wrPick.neq(wrPickNow) | wrNeedFill),
@@ -1725,6 +1734,8 @@ class HarborSdioController extends BridgeModule
           busySeen < Const(0),
           statWaitCnt < Const(0, width: timeoutW),
           busyCnt < Const(0, width: busyW),
+          busyInc < Const(1, width: busyW),
+          busyHit < Const(0),
           wrNwrCnt < Const(0, width: 2),
           wrLineFree < Const(1),
           dmaMode < Const(0),
@@ -2029,6 +2040,8 @@ class HarborSdioController extends BridgeModule
                               state < Const(sBusy, width: 3),
                               busySeen < Const(0),
                               busyCnt < Const(0, width: busyW),
+                              busyInc < Const(1, width: busyW),
+                              busyHit < Const(0),
                               statCnt <
                                   Const(writeBusyStartClocks, width: statCntW),
                             ],
@@ -2060,9 +2073,12 @@ class HarborSdioController extends BridgeModule
                     statCnt.neq(Const(0, width: statCntW)),
                     then: [statCnt < (statCnt - Const(1, width: statCntW))],
                   ),
-                  busyCnt < (busyCnt + Const(1, width: busyW)),
+                  busyCnt < busyInc,
+                  busyInc < (busyInc + Const(1, width: busyW)),
+                  busyHit <
+                      busyInc.eq(Const(this.writeBusyTimeout, width: busyW)),
                   If(
-                    busyCnt.eq(Const(this.writeBusyTimeout, width: busyW)),
+                    busyHit,
                     then: [
                       state < Const(sIdle, width: 3),
                       busy < Const(0),
@@ -2294,6 +2310,8 @@ class HarborSdioController extends BridgeModule
                       then: [
                         ...goDat(dWLate),
                         busyCnt < Const(0, width: busyW),
+                        busyInc < Const(1, width: busyW),
+                        busyHit < Const(0),
                       ],
                     ),
                     // The line was high at the last sample edge.
@@ -2456,6 +2474,8 @@ class HarborSdioController extends BridgeModule
                         ),
                         busySeen < Const(0),
                         busyCnt < Const(0, width: busyW),
+                        busyInc < Const(1, width: busyW),
+                        busyHit < Const(0),
                       ],
                     ),
                   ],
@@ -2487,7 +2507,10 @@ class HarborSdioController extends BridgeModule
                 If(
                   readEdge,
                   then: [
-                    busyCnt < (busyCnt + Const(1, width: busyW)),
+                    busyCnt < busyInc,
+                    busyInc < (busyInc + Const(1, width: busyW)),
+                    busyHit <
+                        busyInc.eq(Const(this.writeBusyTimeout, width: busyW)),
                     If(
                       datIn[0],
                       then: [
@@ -2497,9 +2520,7 @@ class HarborSdioController extends BridgeModule
                       ],
                       orElse: [
                         If(
-                          busyCnt.eq(
-                            Const(this.writeBusyTimeout, width: busyW),
-                          ),
+                          busyHit,
                           then: [
                             ...goDat(dIdle),
                             busy < Const(0),
@@ -2523,9 +2544,12 @@ class HarborSdioController extends BridgeModule
                       statCnt.neq(Const(0, width: statCntW)),
                       then: [statCnt < (statCnt - Const(1, width: statCntW))],
                     ),
-                    busyCnt < (busyCnt + Const(1, width: busyW)),
+                    busyCnt < busyInc,
+                    busyInc < (busyInc + Const(1, width: busyW)),
+                    busyHit <
+                        busyInc.eq(Const(this.writeBusyTimeout, width: busyW)),
                     If(
-                      busyCnt.eq(Const(this.writeBusyTimeout, width: busyW)),
+                      busyHit,
                       then: [
                         ...goDat(dIdle),
                         busy < Const(0),
