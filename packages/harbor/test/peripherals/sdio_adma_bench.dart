@@ -193,12 +193,17 @@ class AdmaBench {
     this.busWidth = 4,
     this.errBase = admaErrBase,
     this.onFabric = false,
+    this.crossed = false,
   });
 
   /// Runs the controller on a [HarborSoC] whose `dma` channel reaches only a
   /// 4 KiB SRAM at [fabricSram]. Register addresses then start at
   /// [fabricSdio], and `mem` is not used.
   final bool onFabric;
+
+  /// With [onFabric], runs the controller on its own `card` clock domain, so
+  /// both of its ports cross from the fabric clock.
+  final bool crossed;
   static const fabricSdio = 0x60000000;
   static const fabricSram = 0x08000000;
   int get _regBase => onFabric ? fabricSdio : 0;
@@ -212,6 +217,7 @@ class AdmaBench {
       baseAddress: 0x60000000,
       fabricKind: kind,
       busAddressWidth: onFabric ? 32 : 12,
+      crossFabricClock: crossed,
       dmaDataWidth: dataWidth,
       config: HarborSdioConfig(
         maxSpeed: sampleFall
@@ -238,12 +244,28 @@ class AdmaBench {
         compatible: 'test,adma',
         fabricKind: kind,
         target: const HarborSimTarget(frequency: 50000000),
+        clocks: [
+          if (crossed) ...[
+            HarborClockConfig.fixed(
+              name: 'sys',
+              frequency: 50000000,
+              sourceFrequency: 50000000,
+              isPrimary: true,
+            ),
+            HarborClockConfig.fixed(
+              name: 'card',
+              frequency: 30000000,
+              sourceFrequency: 50000000,
+            ),
+          ],
+        ],
       );
       final cpu = soc.addMaster(AdmaCpu(kind));
-      soc.addPeripheral(sdio);
+      soc.addPeripheral(sdio, clockDomainName: crossed ? 'card' : null);
       soc.addMaster(
         sdio,
         busInterfaceName: 'dma',
+        clockDomainName: crossed ? 'card' : null,
         memory: true,
         outstanding: dmaOutstanding,
         channel: 'dma',
@@ -282,6 +304,9 @@ class AdmaBench {
       top = AdmaSdioMemTop(sdio, kind, cfg);
     }
     sim = Sim(top);
+    if (crossed) {
+      top.input('card_clk').srcConnection! <= SimpleClockGenerator(18).clk;
+    }
     top.input('sd_cmd_in').srcConnection! <= cmdIn;
     top.input('sd_dat_in').srcConnection! <= datIn;
     bus = onFabric

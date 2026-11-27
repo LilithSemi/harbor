@@ -559,6 +559,7 @@ class HarborSdioController extends BridgeModule
       addressWidth: busAddressWidth,
       dataWidth: dw,
       fabricClock: fabricClock,
+      registerRequest: true,
     );
     dmaPort = HarborMemoryMasterPort.create(
       module: this,

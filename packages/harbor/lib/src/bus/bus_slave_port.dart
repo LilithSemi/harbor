@@ -168,6 +168,11 @@ class BusSlavePort {
   /// [HarborWishboneCdcFifoBridge] crosses the waist to the device. An access
   /// that waits while the device side resets ends with all-ones data and an
   /// error: SLVERR, denied, or Wishbone ERR when [useErr] is set.
+  ///
+  /// With [registerRequest], a crossed port presents each access from flops
+  /// loaded one device clock after the crossing, so the crossing head drives
+  /// only those flops. Each access takes one more device clock. Without a
+  /// crossing the flag has no effect.
   static BusSlavePort create({
     required BridgeModule module,
     required String name,
@@ -178,6 +183,7 @@ class BusSlavePort {
     required Logic reset,
     bool useErr = false,
     HarborFabricClock? fabricClock,
+    bool registerRequest = false,
   }) {
     if (fabricClock != null && fabricClock.crossesFrom(clk)) {
       harborMarkCrossed(module, name, fabricClock.clk);
@@ -191,6 +197,7 @@ class BusSlavePort {
         reset,
         useErr,
         fabricClock,
+        registerRequest,
       );
     }
     final dataOut = Logic(name: '${name}_dat_out', width: dataWidth);
@@ -244,6 +251,7 @@ class BusSlavePort {
     Logic reset,
     bool useErr,
     HarborFabricClock fabric,
+    bool registerRequest,
   ) {
     const depth = crossingDepth;
     // A device reset fails the waiting access, so AXI4 and TileLink always
@@ -290,19 +298,33 @@ class BusSlavePort {
     drive('m_ack', ack);
     drive('m_dat_r', dataOut);
     drive('m_err', err ?? Const(0));
-    final stb = cdc.output('m_cyc');
+    final joined = cdc.output('m_reset_joined');
+    var stb = cdc.output('m_cyc');
+    var addr = cdc.output('m_adr');
+    var dataIn = cdc.output('m_dat_w');
+    var we = cdc.output('m_we');
+    var sel = cdc.output('m_sel');
+    if (registerRequest) {
+      // The crossing drops m_cyc one clock after ACK, so the flop stb drops
+      // on ACK to present the access once.
+      stb = flop(clk, stb & ~ack, reset: joined).named('${name}_stb_r');
+      addr = flop(clk, addr).named('${name}_adr_r');
+      dataIn = flop(clk, dataIn).named('${name}_dat_w_r');
+      we = flop(clk, we).named('${name}_we_r');
+      sel = flop(clk, sel).named('${name}_sel_r');
+    }
     return BusSlavePort._(
-      addr: cdc.output('m_adr'),
-      dataIn: cdc.output('m_dat_w'),
+      addr: addr,
+      dataIn: dataIn,
       dataOut: dataOut,
       stb: stb,
-      we: (cdc.output('m_we') & stb).named('${name}_we'),
-      sel: cdc.output('m_sel'),
+      we: (we & stb).named('${name}_we'),
+      sel: sel,
       ack: ack,
       err: err,
       kind: kind,
       interfaceRef: inner.interfaceRef,
-      reset: cdc.output('m_reset_joined'),
+      reset: joined,
       cdcDepth: depth,
     );
   }
