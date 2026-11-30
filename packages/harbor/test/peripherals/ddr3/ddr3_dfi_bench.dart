@@ -215,6 +215,9 @@ class Ddr3DfiDeviceBench implements Ddr3BenchView {
   final bool phyupdToggle;
   bool _toggleOn = false;
 
+  /// Sees the beats and DM of each write burst, as the device gets them.
+  void Function(List<int> beats, List<int> masks)? writeTap;
+
   Ddr3RuleViolation? violation;
 
   /// Pad timing, or null for ideal pads.
@@ -548,6 +551,7 @@ class Ddr3DfiDeviceBench implements Ddr3BenchView {
         : p.write(rank, List.of(_wrBeats), List.of(_wrMasks));
     // The data came wrdataLead slots early, and the PHY delays it by the
     // lead. Per lane write latency is in the pad model.
+    writeTap?.call(beats, masks);
     device.writeData(_wrStart - _cfg.tphyWrlat + _cfg.wrdataLead, beats, masks);
     _wrBeats.clear();
     _wrMasks.clear();

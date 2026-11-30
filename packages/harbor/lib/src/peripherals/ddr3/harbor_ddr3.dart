@@ -30,6 +30,7 @@ import 'ddr3_timers.dart';
 import 'harbor_ddr3_board.dart';
 
 export 'ddr3_compact.dart' show HarborDdr3Scheduler;
+export 'ddr3_front.dart' show Ddr3MaskedFill;
 export 'ddr3_read_check.dart' show Ddr3ReadCheck, Ddr3ReadCheckConfig;
 export 'harbor_ddr3_board.dart';
 

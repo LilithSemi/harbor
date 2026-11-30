@@ -1,6 +1,7 @@
 import 'package:harbor/src/peripherals/ddr3/ddr3_compact.dart';
 import 'package:harbor/src/peripherals/ddr3/ddr3_config.dart';
 import 'package:harbor/src/peripherals/ddr3/ddr3_front.dart';
+import 'package:harbor/src/peripherals/ddr3/ddr3_read_check.dart';
 import 'package:harbor/src/peripherals/ddr3/ddr3_scheduler.dart';
 import 'package:harbor/src/peripherals/ddr3/ddr3_timers.dart';
 import 'package:rohd/rohd.dart' show Module;
@@ -410,6 +411,79 @@ void main() {
       expect(r.req[0].readResp.length, 24);
     },
   );
+
+  for (final fill in Ddr3MaskedFill.values) {
+    test('masked bytes carry ${fill.name} and do not reach memory', () async {
+      final r = await Ddr3CoreRun.start(
+        Ddr3CoreSetup(
+          'fill_${fill.name}',
+          config: _arty,
+          front: Ddr3FrontConfig(writeSlots: 1, maskedFill: fill),
+        ),
+        idle: 0,
+        stall: 0,
+      );
+      final taps = <(List<int>, List<int>)>[];
+      r.dfiBench.writeTap = (b, m) => taps.add((List.of(b), List.of(m)));
+      final a = r.at(0, 0, 0, 0);
+      const full = [0x11223344, 0x55667788, 0x99AABBCC, 0x01234567];
+      await r.drive([(0, _wr(a, full))]);
+      await r.drive([
+        (0, _wr(a, [0xDEADBEEF])),
+      ]);
+      await r.drive([(0, _rd(a, len: 3))]);
+      await r.finish();
+      expect(r.errors, isEmpty);
+      // The word is new, the rest of the burst is as the first write left it.
+      expect(r.req[0].readResp.last.map((e) => e.$2).toList(), [
+        0xDEADBEEF,
+        ...full.skip(1),
+      ]);
+      // Two bytes of a DQ beat. The second write has beats 0 and 1 and masks
+      // the other six.
+      expect(taps.length, 2);
+      final (beats, masks) = taps.last;
+      final old = [
+        for (var i = 0; i < 8; i++) (full[i ~/ 2] >> (16 * (i % 2))) & 0xFFFF,
+      ];
+      for (var i = 0; i < 8; i++) {
+        expect(masks[i], i < 2 ? 0 : 3, reason: 'DM of beat $i');
+        if (i < 2) continue;
+        final want = switch (fill) {
+          Ddr3MaskedFill.zero => 0,
+          Ddr3MaskedFill.ones => 0xFFFF,
+          Ddr3MaskedFill.raw => old[i],
+        };
+        expect(beats[i], want, reason: 'DQ of masked beat $i');
+      }
+    });
+  }
+
+  test('a masked read check with blocks and first fail passes', () async {
+    final r = await Ddr3CoreRun.start(
+      const Ddr3CoreSetup(
+        'rc_masked',
+        config: _arty,
+        readCheck: Ddr3ReadCheckConfig(
+          bytes: 256,
+          passes: 2,
+          maskedWrites: true,
+          blocks: 4,
+          firstFail: true,
+        ),
+      ),
+      idle: 0,
+      stall: 0,
+    );
+    await waitUntil(r.s, () => r.high('rdchk_done'), limit: 60000);
+    expect(r.high('rdchk_done'), isTrue);
+    expect(r.high('rdchk_bus_err'), isFalse);
+    expect(r.high('rdchk_ff_valid'), isFalse);
+    for (final n in ['rdchk_total', 'rdchk_block', 'rdchk_ff_xor']) {
+      expect(r.s.dut.output(n).value.toBigInt(), BigInt.zero, reason: n);
+    }
+    await r.finish();
+  });
 
   group('read slot reuse', () {
     // A is read and retired, so its data only lives in the hold. Later

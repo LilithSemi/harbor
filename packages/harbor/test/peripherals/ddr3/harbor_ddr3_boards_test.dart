@@ -214,6 +214,30 @@ void main() {
     );
   });
 
+  test('read check options reach the HarborDdr3 ports', () async {
+    final d = _ddr(
+      HarborDdr3Board.artyS7(
+        readCheck: const Ddr3ReadCheckConfig(
+          bytes: 2097152,
+          passes: 4,
+          maskedWrites: true,
+          blocks: 16,
+          firstFail: true,
+        ),
+        maskedFill: Ddr3MaskedFill.raw,
+      ),
+      HarborFabricKind.axi4,
+    );
+    await d.build();
+    expect(d.output('rdchk_block').width, 256);
+    final wordBytes = d.output('rdchk_ff_xor').width ~/ 8;
+    expect(
+      d.output('rdchk_ff_word').width,
+      (2097152 ~/ wordBytes - 1).bitLength,
+    );
+    expect(d.output('rdchk_ff_valid').width, 1);
+  });
+
   test('a board whose CK period differs from the PHY is rejected', () {
     expect(
       () => HarborDdr3(

@@ -51,6 +51,19 @@ void ddr3CheckWrap(Logic clk, Logic reset, HarborMemoryWaist w, int k) {
   });
 }
 
+/// What the DQ lines carry in a masked byte of a write burst. DM is high in
+/// all three modes, so the DRAM does not store the byte.
+enum Ddr3MaskedFill {
+  /// 0x00.
+  zero,
+
+  /// 0xFF.
+  ones,
+
+  /// The data of the write slot, with no mask applied.
+  raw,
+}
+
 /// Build options of [Ddr3Front].
 class Ddr3FrontConfig {
   /// Read bursts each waist holds for reorder.
@@ -59,9 +72,18 @@ class Ddr3FrontConfig {
   /// Write bursts waist 0 holds until the scheduler sends them.
   final int writeSlots;
 
-  const Ddr3FrontConfig({this.robDepth = 8, this.writeSlots = 4});
+  /// The DQ data of masked bytes, for bring-up.
+  final Ddr3MaskedFill maskedFill;
 
-  String get tag => 'o${robDepth}_s$writeSlots';
+  const Ddr3FrontConfig({
+    this.robDepth = 8,
+    this.writeSlots = 4,
+    this.maskedFill = Ddr3MaskedFill.zero,
+  });
+
+  String get tag =>
+      'o${robDepth}_s$writeSlots'
+      '${maskedFill == Ddr3MaskedFill.zero ? '' : '_mf${maskedFill.name}'}';
 }
 
 /// The address map. From the low bits of a byte address: the byte in the
@@ -931,7 +953,11 @@ class Ddr3Front extends Module {
       final keepBits = [
         for (var b = 0; b < m.burstBytes; b++) (~md[b]).replicate(8),
       ].rconcat();
-      wrDataOut = (dd & keepBits).named('${p}_wr_data');
+      wrDataOut = (switch (front.maskedFill) {
+        Ddr3MaskedFill.zero => dd & keepBits,
+        Ddr3MaskedFill.ones => dd | ~keepBits,
+        Ddr3MaskedFill.raw => dd,
+      }).named('${p}_wr_data');
       wrMaskOut = md;
     } else {
       // A write here gets WRESP_ERR once its beats are in.
