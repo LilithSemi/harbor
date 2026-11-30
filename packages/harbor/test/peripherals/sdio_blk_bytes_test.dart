@@ -65,4 +65,30 @@ void main() {
     expect(st & (admaDataDone | 0xF8), admaDataDone);
     await Simulator.endSimulation();
   });
+
+  // Only the low two bits of the length decide the alignment.
+  for (final (size, count) in [(6, 1), (2, 3), (10, 1), (3, 3)]) {
+    test(
+      'a length of $count blocks of $size bytes is an align error',
+      () async {
+        final b = AdmaBench(HarborFabricKind.wishbone, 32);
+        await b.start();
+        Simulator.setMaxSimTime(400000000);
+        await b.wr(admaBlkSize, size);
+        await b.wr(_blkCount, count);
+        await b.wr(admaAdmaAddr, 0x2000);
+        await b.wr(admaCmd, admaCmdRead);
+        await b.cardReadBlocks([
+          [1, 2, 3, 4],
+        ], cycles: 4000);
+        expect(
+          await b.rd(admaIntStatus) & (admaDataDone | admaAdmaErr),
+          admaAdmaErr,
+        );
+        expect(await b.rd(admaAdmaErrStatus), 3);
+        expect(b.probe.writes, isEmpty);
+        await Simulator.endSimulation();
+      },
+    );
+  }
 }

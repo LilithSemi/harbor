@@ -3140,8 +3140,8 @@ class HarborSdioController extends BridgeModule
                               If(
                                 admaBase.getRange(0, 2).neq(Const(0, width: 2)) |
                                     (~bus.dataIn[11] &
-                                        (blkCount.getRange(0, 2) *
-                                                blkSize.getRange(0, 2))
+                                        blkBytes
+                                            .getRange(0, 2)
                                             .neq(Const(0, width: 2))),
                                 then: [
                                   descAddr < admaBase,
