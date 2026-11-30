@@ -8,19 +8,29 @@ const _cfg = HarborMemoryWaistConfig(addressWidth: 16, dataWidth: 64);
 const _check = Ddr3ReadCheckConfig(bytes: 256, passes: 3);
 
 /// Runs the check on a memory that flips the bits of [flip] (pass, word
-/// index) in a read, and returns the check.
-Future<Ddr3ReadCheck> _run(BigInt Function(int pass, int word) flip) async {
+/// index) in a read, and returns the check. [strbLog] gets the strobe of
+/// each write beat. With [dropHigh], the second write of a burst keeps the
+/// old value of the bits of DQ 4 to 7, as a memory that fails to take the
+/// data of a masked write would.
+Future<Ddr3ReadCheck> _run(
+  BigInt Function(int pass, int word) flip, {
+  Ddr3ReadCheckConfig check = _check,
+  List<int>? strbLog,
+  bool dropHigh = false,
+  HarborMemoryWaistConfig cfg = _cfg,
+}) async {
   final clk = SimpleClockGenerator(10).clk;
   final reset = Logic();
   final start = Logic();
-  final w = HarborMemoryWaist(_cfg);
+  final w = HarborMemoryWaist(cfg);
+  final wb = cfg.dataWidth ~/ 8;
   final chk = Ddr3ReadCheck(
     clk,
     reset,
     start: start,
     waist: w,
     dqWidth: 16,
-    config: _check,
+    config: check,
   );
   await chk.build();
   final mem = <int, BigInt>{};
@@ -30,7 +40,9 @@ Future<Ddr3ReadCheck> _run(BigInt Function(int pass, int word) flip) async {
   var beat = 0;
   var len = 0;
   var reads = 0;
-  const reqsPerPass = 256 ~/ 16;
+  var writes = 0;
+  var second = false;
+  final reqsPerPass = 256 ~/ 16;
   void drive() {
     w.reqReady.inject(state == 0 ? 1 : 0);
     w.wdataReady.inject(state == 1 ? 1 : 0);
@@ -38,11 +50,11 @@ Future<Ddr3ReadCheck> _run(BigInt Function(int pass, int word) flip) async {
     w.wrespErr.inject(0);
     w.wrespId.inject(0);
     w.wrespExOkay.inject(0);
-    final a = addr + beat * 8;
+    final a = addr + beat * wb;
     final pass = (reads - 1) ~/ reqsPerPass;
     w.rdataValid.inject(state == 3 ? 1 : 0);
     w.rdataData.inject(
-      state == 3 ? (mem[a] ?? BigInt.zero) ^ flip(pass, a ~/ 8) : 0,
+      state == 3 ? (mem[a] ?? BigInt.zero) ^ flip(pass, a ~/ wb) : 0,
     );
     w.rdataLast.inject(state == 3 && beat == len ? 1 : 0);
     w.rdataErr.inject(0);
@@ -64,13 +76,31 @@ Future<Ddr3ReadCheck> _run(BigInt Function(int pass, int word) flip) async {
         len = n;
         beat = 0;
         state = wr ? 1 : 3;
+        if (wr) {
+          writes++;
+          second = writes.isEven;
+        }
         if (!wr) reads++;
       };
     }
     if (state == 1 && high(w.wdataValid)) {
       final d = w.wdataData.value.toBigInt();
+      final strb = w.wdataStrb.value.toInt();
       return () {
-        mem[addr + beat * 8] = d;
+        strbLog?.add(strb);
+        final old = mem[addr + beat * wb] ?? BigInt.zero;
+        var keep = BigInt.zero;
+        for (var i = 0; i < wb; i++) {
+          if (strb >> i & 1 == 0) keep |= BigInt.from(0xFF) << (8 * i);
+        }
+        if (dropHigh && second) {
+          for (var i = 0; i < cfg.dataWidth; i++) {
+            if (i % 16 >= 4 && i % 16 < 8) keep |= BigInt.one << i;
+          }
+        }
+        mem[addr + beat * wb] =
+            (old & keep) |
+            (d & ~keep & ((BigInt.one << cfg.dataWidth) - BigInt.one));
         if (beat == len) {
           state = 2;
         } else {
@@ -142,5 +172,107 @@ void main() {
     expect(_dq(c, 'rdchk_min', 4), 0);
     expect(_dq(c, 'rdchk_max', 4), 1);
     expect(_dq(c, 'rdchk_total', 4), 1);
+  });
+  const masked = Ddr3ReadCheckConfig(bytes: 256, passes: 3, maskedWrites: true);
+
+  const w128 = HarborMemoryWaistConfig(addressWidth: 16, dataWidth: 128);
+
+  test('masked writes on a correct memory count no wrong bit', () async {
+    for (final cfg in [_cfg, w128]) {
+      final c = await _run((_, _) => BigInt.zero, check: masked, cfg: cfg);
+      for (final n in ['rdchk_total', 'rdchk_min', 'rdchk_max']) {
+        expect(c.output(n).value.toBigInt(), BigInt.zero, reason: n);
+      }
+      expect(c.output('rdchk_bus_err').value.toInt(), 0);
+      expect(c.definitionName, endsWith('_m'));
+      await Simulator.reset();
+    }
+  });
+
+  test('a dropped second write shows on DQ 4 to 7 only', () async {
+    for (final cfg in [_cfg, w128]) {
+      final c = await _run(
+        (_, _) => BigInt.zero,
+        check: masked,
+        dropHigh: true,
+        cfg: cfg,
+      );
+      for (var d = 0; d < 16; d++) {
+        final lo = _dq(c, 'rdchk_min', d);
+        expect(lo, _dq(c, 'rdchk_max', d), reason: 'DQ $d');
+        if (d >= 4 && d < 8) {
+          expect(lo, greaterThan(0), reason: 'DQ $d');
+        } else {
+          expect(lo, 0, reason: 'DQ $d');
+          expect(_dq(c, 'rdchk_total', d), 0, reason: 'DQ $d');
+        }
+      }
+      await Simulator.reset();
+    }
+  });
+
+  test('the write strobes are the halves of the burst', () async {
+    final log = <int>[];
+    await _run((_, _) => BigInt.zero, check: masked, strbLog: log);
+    // 16 bursts of 2 words: word 0 only, then word 1 only.
+    expect(log, [
+      for (var r = 0; r < 16; r++) ...[0xFF, 0x00, 0x00, 0xFF],
+    ]);
+    await Simulator.reset();
+    final wide = <int>[];
+    await _run((_, _) => BigInt.zero, check: masked, strbLog: wide, cfg: w128);
+    expect(wide, [
+      for (var r = 0; r < 16; r++) ...[0x00FF, 0xFF00],
+    ]);
+    await Simulator.reset();
+    final plain = <int>[];
+    await _run((_, _) => BigInt.zero, strbLog: plain);
+    expect(plain, everyElement(0xFF));
+    expect(plain.length, 32);
+  });
+
+  test('a burst half that is not whole bytes is refused', () {
+    expect(
+      () => Ddr3ReadCheck(
+        Logic(),
+        Logic(),
+        start: Logic(),
+        waist: HarborMemoryWaist(
+          const HarborMemoryWaistConfig(addressWidth: 16, dataWidth: 8),
+        ),
+        dqWidth: 1,
+        config: const Ddr3ReadCheckConfig(
+          bytes: 256,
+          passes: 1,
+          maskedWrites: true,
+        ),
+      ),
+      throwsA(isA<ArgumentError>().having((e) => e.name, 'name', 'dqWidth')),
+    );
+  });
+
+  test('the board size has wide enough counters', () async {
+    final chk = Ddr3ReadCheck(
+      Logic(),
+      Logic(),
+      start: Logic(),
+      waist: HarborMemoryWaist(
+        const HarborMemoryWaistConfig(addressWidth: 28, dataWidth: 64),
+      ),
+      dqWidth: 16,
+      config: const Ddr3ReadCheckConfig(
+        bytes: 2097152,
+        passes: 4,
+        maskedWrites: true,
+      ),
+    );
+    await chk.build();
+    final sv = SynthBuilder(
+      chk,
+      SystemVerilogSynthesizer(),
+    ).getSynthFileContents().map((f) => f.contents).join();
+    // 131072 bursts need 17 bits, 262144 words need 18.
+    expect(sv, contains('logic [16:0] chk_req'));
+    expect(sv, contains('logic [17:0] chk_word'));
   });
 }

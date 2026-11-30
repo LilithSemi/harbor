@@ -11,9 +11,17 @@ class Ddr3ReadCheckConfig {
   /// Reads of the bytes, 1 to 255.
   final int passes;
 
-  const Ddr3ReadCheckConfig({this.bytes = 65536, this.passes = 16});
+  /// Write each request twice, the low half of the DRAM burst and then the
+  /// high half, with the byte strobes of the other half low.
+  final bool maskedWrites;
 
-  String get tag => 'rc${bytes}_$passes';
+  const Ddr3ReadCheckConfig({
+    this.bytes = 65536,
+    this.passes = 16,
+    this.maskedWrites = false,
+  });
+
+  String get tag => 'rc${bytes}_$passes${maskedWrites ? '_m' : ''}';
 
   void validate() {
     if (bytes < 16 || bytes & (bytes - 1) != 0) {
@@ -145,6 +153,32 @@ class Ddr3ReadCheck extends Module {
     final wV = Logic(name: 'chk_wdata_valid_q');
     final wData = Logic(name: 'chk_wdata_q', width: cw);
     final wLast = Logic(name: 'chk_wdata_last_q');
+    final masked = config.maskedWrites;
+    if (masked && reqBytes.isOdd) {
+      throw ArgumentError.value(dqWidth, 'dqWidth', 'burst half is not bytes');
+    }
+    // Strobe of beat k in the write of half h: the bytes in that half of
+    // the burst.
+    Const strbOf(int h, int k) {
+      var m = 0;
+      for (var i = 0; i < wordBytes; i++) {
+        if ((k * wordBytes + i >= reqBytes ~/ 2 ? 1 : 0) == h) m |= 1 << i;
+      }
+      return Const(m, width: wordBytes);
+    }
+
+    final wStrb = Logic(name: 'chk_wdata_strb_q', width: wordBytes);
+    final half = Logic(name: 'chk_half');
+    Logic strbNext = Const(0, width: wordBytes);
+    if (masked) {
+      for (var k = 0; k < beats; k++) {
+        strbNext = mux<Logic>(
+          beat.eq(Const(k, width: bw)),
+          mux<Logic>(half, strbOf(1, k), strbOf(0, k)),
+          strbNext,
+        );
+      }
+    }
     final rRdy = Logic(name: 'chk_rdata_ready_q');
     final bRdy = Logic(name: 'chk_wresp_ready_q');
     // Input stage: transfers and response fields.
@@ -190,7 +224,8 @@ class Ddr3ReadCheck extends Module {
     w.reqExclusive <= Const(0);
     w.wdataValid <= wV;
     w.wdataData <= wData;
-    w.wdataStrb <= Const((1 << wordBytes) - 1, width: wordBytes);
+    w.wdataStrb <=
+        (masked ? wStrb : Const((1 << wordBytes) - 1, width: wordBytes));
     w.wdataLast <= wLast;
     w.rdataReady <= rRdy;
     w.wrespReady <= bRdy;
@@ -239,6 +274,7 @@ class Ddr3ReadCheck extends Module {
         wV: 0,
         rRdy: 0,
         bRdy: 0,
+        if (masked) ...{half: 0, wStrb: 0},
         for (var d = 0; d < dqWidth; d++) ...{
           cur[d]: 0,
           total[d]: 0,
@@ -273,6 +309,7 @@ class Ddr3ReadCheck extends Module {
           CaseItem(Const(sWData, width: stW), [
             wV < 1,
             wData < pat,
+            if (masked) wStrb < strbNext,
             wLast < lastBeat,
             go(sWDataWait),
           ]),
@@ -294,8 +331,24 @@ class Ddr3ReadCheck extends Module {
               bGot,
               then: [
                 busErr < busErr | bErr,
-                req < req + 1,
-                If(lastReq, then: [req < 0, go(sRReq)], orElse: [go(sWReq)]),
+                if (masked)
+                  If(
+                    ~half,
+                    then: [half < 1, go(sWReq)],
+                    orElse: [
+                      half < 0,
+                      req < req + 1,
+                      If(
+                        lastReq,
+                        then: [req < 0, go(sRReq)],
+                        orElse: [go(sWReq)],
+                      ),
+                    ],
+                  )
+                else ...[
+                  req < req + 1,
+                  If(lastReq, then: [req < 0, go(sRReq)], orElse: [go(sWReq)]),
+                ],
               ],
             ),
           ]),
