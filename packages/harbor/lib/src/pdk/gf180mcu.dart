@@ -117,6 +117,8 @@ class Gf180mcuProvider extends PdkProvider {
     siteName: 'GF018hv5v_mcu_sc7',
     tieHighCell: '${_libName}__tieh',
     tieLowCell: '${_libName}__tiel',
+    tieHighPin: 'Z',
+    tieLowPin: 'ZN',
     clockBufferCells: [
       '${_libName}__clkbuf_2',
       '${_libName}__clkbuf_4',

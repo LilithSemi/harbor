@@ -750,6 +750,31 @@ void main() {
       expect(tcl, isNot(contains('metal_fill')));
     });
 
+    test('the tie cell pins come from the PDK preset', () {
+      final sky = HarborAsicTarget(
+        provider: Sky130Provider(pdkRoot: '/pdk/sky130A'),
+        topCell: 'MySoC',
+      ).generateYosysTcl();
+      expect(
+        sky,
+        contains(
+          'hilomap -hicell sky130_fd_sc_hd__conb_1 HI '
+          '-locell sky130_fd_sc_hd__conb_1 LO',
+        ),
+      );
+      final gf = HarborAsicTarget(
+        provider: Gf180mcuProvider(pdkRoot: '/pdk/gf180mcuD'),
+        topCell: 'MySoC',
+      ).generateYosysTcl();
+      expect(
+        gf,
+        contains(
+          'hilomap -hicell gf180mcu_fd_sc_mcu7t5v0__tieh Z '
+          '-locell gf180mcu_fd_sc_mcu7t5v0__tiel ZN',
+        ),
+      );
+    });
+
     test('generateOpenroadTcl makes tracks and places pins first', () {
       final tcl = HarborAsicTarget(
         provider: Gf180mcuProvider(pdkRoot: '/pdk/gf180mcuD'),
@@ -1149,6 +1174,8 @@ class _BareCellProvider extends PdkProvider {
     siteName: 'site',
     tieHighCell: 'bare__tieh',
     tieLowCell: 'bare__tiel',
+    tieHighPin: 'Z',
+    tieLowPin: 'ZN',
   );
   @override
   AnalogBlock ioCell({required int index}) => throw UnimplementedError();

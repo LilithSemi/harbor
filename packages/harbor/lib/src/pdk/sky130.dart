@@ -52,6 +52,8 @@ class Sky130Provider extends PdkProvider {
     siteName: 'unithd',
     tieHighCell: '${_libName}__conb_1',
     tieLowCell: '${_libName}__conb_1',
+    tieHighPin: 'HI',
+    tieLowPin: 'LO',
     clockBufferCells: [
       '${_libName}__clkbuf_1',
       '${_libName}__clkbuf_2',

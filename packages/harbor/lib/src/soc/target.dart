@@ -1843,8 +1843,8 @@ class HarborAsicTarget extends HarborDeviceTarget {
     buf.writeln('dfflibmap -liberty \$::env(LIB_FILE)');
     buf.writeln('abc -liberty \$::env(LIB_FILE)');
     buf.writeln(
-      'hilomap -hicell ${lib.tieHighCell} Z '
-      '-locell ${lib.tieLowCell} ZN',
+      'hilomap -hicell ${lib.tieHighCell} ${lib.tieHighPin} '
+      '-locell ${lib.tieLowCell} ${lib.tieLowPin}',
     );
     buf.writeln('opt_clean -purge');
     buf.writeln('write_verilog -noattr ${top}_synth.v');
@@ -1878,8 +1878,8 @@ class HarborAsicTarget extends HarborDeviceTarget {
     buf.writeln('dfflibmap -liberty \$::env(LIB_FILE)');
     buf.writeln('abc -liberty \$::env(LIB_FILE)');
     buf.writeln(
-      'hilomap -hicell ${lib.tieHighCell} Z '
-      '-locell ${lib.tieLowCell} ZN',
+      'hilomap -hicell ${lib.tieHighCell} ${lib.tieHighPin} '
+      '-locell ${lib.tieLowCell} ${lib.tieLowPin}',
     );
     buf.writeln('opt_clean -purge');
     buf.writeln('write_verilog -noattr ${macro.moduleName}_synth.v');

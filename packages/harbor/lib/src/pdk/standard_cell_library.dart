@@ -32,6 +32,12 @@ class StandardCellLibrary with HarborPrettyString {
   /// Tie-low cell name.
   final String tieLowCell;
 
+  /// Output pin of [tieHighCell] that drives logic 1.
+  final String tieHighPin;
+
+  /// Output pin of [tieLowCell] that drives logic 0.
+  final String tieLowPin;
+
   /// Buffer cell names for clock tree synthesis (smallest to largest).
   final List<String> clockBufferCells;
 
@@ -81,6 +87,8 @@ class StandardCellLibrary with HarborPrettyString {
     required this.siteName,
     required this.tieHighCell,
     required this.tieLowCell,
+    required this.tieHighPin,
+    required this.tieLowPin,
     this.clockBufferCells = const [],
     this.fillCells = const [],
     this.decapCells = const [],
