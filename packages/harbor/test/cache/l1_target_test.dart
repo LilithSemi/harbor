@@ -17,7 +17,11 @@ String _tagKind(Module cache, String name) {
       .firstWhere((m) => m.name == name)
       .subModules
       .where(
-        (m) => m is Ecp5Dp16kd || m is Ice40SbRam40_4kNR || m is XilinxRamb36e1,
+        (m) =>
+            m is Ecp5Dp16kd ||
+            m is Ice40SbRam40_4kNR ||
+            m is XilinxRamb36e1 ||
+            m is XilinxRamb18e1,
       );
   return blocks.isEmpty ? 'flops' : 'bram';
 }

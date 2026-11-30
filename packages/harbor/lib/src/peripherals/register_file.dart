@@ -6,6 +6,7 @@ import '../blackbox/ice40/ice40.dart';
 import '../blackbox/ram_sim_group.dart';
 import '../blackbox/xilinx/xilinx.dart';
 import '../soc/target.dart';
+import 'xilinx_bram_plan.dart';
 
 /// What a read of an entry gives when a write to the same entry occurs on
 /// the same clock edge.
@@ -87,12 +88,6 @@ class HarborRegisterFile extends BridgeModule {
   /// other entry.
   final bool reservedZero;
 
-  /// Opt in to the 64-bit-wide RAMB36E1 simple-dual-port backend for Xilinx
-  /// register files with one write port, one bank, and at most 64 data bits.
-  /// Each read port gets one 72-bit SDP block instead of two x36 TDP blocks.
-  /// The default stays on the existing x36 backend until users select it.
-  final bool useXilinxSdp72;
-
   /// When true (the default), reset clears the entries of the flop backends.
   /// When false, the flop entries take no reset and read X until written, as
   /// block RAM does. Use false when the caller never reads an entry it did not
@@ -154,7 +149,7 @@ class HarborRegisterFile extends BridgeModule {
   /// Read latency implied by the backend the given config selects.
   ///
   /// iCE40 uses a negedge-read EBR that completes mid-cycle (latency 0). ECP5
-  /// DP16KD and the Xilinx RAMB36E1 path are posedge-registered (latency 1).
+  /// DP16KD and the Xilinx block RAM path are posedge-registered (latency 1).
   /// The Xilinx BRAM path is only used for the single-write, single-bank shape.
   /// Any other Xilinx config falls to the flop backend, which stays at latency
   /// 0 (the buffered multi-write path requires it).
@@ -218,10 +213,11 @@ class HarborRegisterFile extends BridgeModule {
   /// Name of the storage backend that [target] selects for this shape.
   static String _backendName(
     HarborDeviceTarget? target,
+    int numEntries,
     int numWritePorts,
     int numBanks,
     int dataWidth,
-    bool useXilinxSdp72,
+    bool byteWrite,
   ) {
     if (target is! HarborFpgaTarget) return 'flop';
     switch (target.vendor) {
@@ -232,7 +228,19 @@ class HarborRegisterFile extends BridgeModule {
       case HarborFpgaVendor.vivado:
       case HarborFpgaVendor.openXc7:
         if (numWritePorts != 1 || numBanks != 1) return 'flop';
-        return useXilinxSdp72 && dataWidth <= 64 ? 'xilinxSdp72' : 'xilinx';
+        final shape = xilinxBramPlan(
+          depth: numEntries,
+          width: dataWidth,
+          byteWrite: byteWrite && dataWidth % 8 == 0,
+        ).shape;
+        // The shapes from before the chooser keep their names, so their
+        // SystemVerilog does not change.
+        return switch ((shape.cell, shape.portWidth)) {
+          (XilinxBramCell.ramb36, 36) => 'xilinx',
+          (XilinxBramCell.ramb36, 72 || 18) => 'xilinxSdp72',
+          (XilinxBramCell.ramb36, final w) => 'xilinxB36x$w',
+          (XilinxBramCell.ramb18, final w) => 'xilinxB18x$w',
+        };
     }
   }
 
@@ -244,7 +252,6 @@ class HarborRegisterFile extends BridgeModule {
     this.numBanks = 1,
     this.writeBufferDepth = 0,
     this.reservedZero = true,
-    this.useXilinxSdp72 = false,
     this.byteWrite = false,
     this.resetEntries = true,
     this.readDuringWrite = HarborReadDuringWrite.writeFirst,
@@ -277,10 +284,11 @@ class HarborRegisterFile extends BridgeModule {
            reservedZero: reservedZero,
            backend: _backendName(
              target,
+             numEntries,
              numWritePorts,
              numBanks,
              dataWidth,
-             useXilinxSdp72,
+             byteWrite,
            ),
            byteWrite: byteWrite,
            resetEntries: resetEntries,
@@ -366,7 +374,6 @@ class HarborRegisterFile extends BridgeModule {
             target.vendor == HarborFpgaVendor.openXc7) &&
         numWritePorts == 1 &&
         numBanks == 1;
-    final isXilinxSdp72 = isXilinxBram && useXilinxSdp72 && dataWidth <= 64;
 
     if ((isIce40Ebr || isEcp5Ebr) && (numWritePorts != 1 || numBanks != 1)) {
       // Banked multi-write EBR is project_hdl_dualissue Phase 2.
@@ -405,8 +412,15 @@ class HarborRegisterFile extends BridgeModule {
         _buildEcp5Ebr(clk, rdAddrs, rdDatas, wrEns[0], wrAddrs[0], wrDatas[0]);
       }
       wrReadys[0] <= ~reset;
-    } else if (isXilinxSdp72) {
-      _buildXilinxSdp72(
+    } else if (isXilinxBram) {
+      final plan = xilinxBramPlan(
+        depth: numEntries,
+        width: dataWidth,
+        readPorts: numReadPorts,
+        byteWrite: byteWrite,
+      );
+      (plan.shape.sdp ? _buildXilinxSdp : _buildXilinxTdp)(
+        plan.shape,
         clk,
         rdAddrs,
         rdDatas,
@@ -414,9 +428,6 @@ class HarborRegisterFile extends BridgeModule {
         wrAddrs[0],
         wrDatas[0],
       );
-      wrReadys[0] <= ~reset;
-    } else if (isXilinxBram) {
-      _buildXilinxBram(clk, rdAddrs, rdDatas, wrEns[0], wrAddrs[0], wrDatas[0]);
       wrReadys[0] <= ~reset;
     } else if (writeBufferDepth > 0 && numWritePorts > 1) {
       // A single write port never collides, so the buffer is only built for
@@ -787,7 +798,7 @@ class HarborRegisterFile extends BridgeModule {
     }
   }
 
-  /// WRITE_MODE of the RAMB36E1 write port. With READ_FIRST a read of the
+  /// WRITE_MODE of the block RAM write port. With READ_FIRST a read of the
   /// other port on the same edge gives the old word. With WRITE_FIRST that
   /// read is not valid (UG473), which is what don't-care permits.
   String get _xilinxWriteMode =>
@@ -795,11 +806,100 @@ class HarborRegisterFile extends BridgeModule {
       ? 'WRITE_FIRST'
       : 'READ_FIRST';
 
-  /// Opt-in Xilinx 7-series RAMB36E1 simple-dual-port storage. One 72-bit
-  /// block stores each word (64 data bits plus eight unused parity bits), so
-  /// one block serves each read replica. Port A reads and port B writes. This
-  /// preserves the one-cycle synchronous-read latency of the x36 backend.
-  void _buildXilinxSdp72(
+  /// Name prefix of the cells of [s]. The shapes from before the chooser
+  /// keep their names.
+  static String _xilinxCellName(XilinxBramShape s) =>
+      switch ((s.cell, s.portWidth)) {
+        (XilinxBramCell.ramb36, 36) => 'rf_bram',
+        (XilinxBramCell.ramb36, 18) => 'rf_x18',
+        (XilinxBramCell.ramb36, 72) => 'rf_sdp72',
+        (XilinxBramCell.ramb36, final w) => 'rf_b36x$w',
+        (XilinxBramCell.ramb18, final w) => 'rf_b18x$w',
+      };
+
+  /// The address pins of a cell of [s] for word [a]. The word index sits
+  /// above the low bits that the width does not use (UG473, tables 1-11 to
+  /// 1-14). Those bits and bit 15 of a RAMB36E1 are tied high.
+  Logic _xilinxAddr(XilinxBramShape s, Logic a) {
+    final b36 = s.cell == XilinxBramCell.ramb36;
+    final low = (b36 ? 15 : 14) - s.depthBits;
+    return [
+      if (b36) Const(1, width: 1),
+      _blockAddr(a, s.depthBits, s.depthBits),
+      if (low > 0) Const((1 << low) - 1, width: low),
+    ].concat().getRange(0, b36 ? 16 : 14);
+  }
+
+  /// A new cell of [s].
+  BridgeModule _xilinxCell(
+    XilinxBramShape s,
+    String name,
+    HarborRamSimGroup? group,
+  ) {
+    final w = s.portWidth;
+    final sdp = s.sdp;
+    final cell = s.cell == XilinxBramCell.ramb36
+        ? XilinxRamb36e1(
+            name: name,
+            ramMode: sdp ? 'SDP' : 'TDP',
+            readWidthA: w,
+            writeWidthA: sdp ? 0 : w,
+            readWidthB: sdp ? 0 : w,
+            writeWidthB: w,
+            writeModeA: _xilinxWriteMode,
+            writeModeB: sdp ? _xilinxWriteMode : null,
+            simGroup: group,
+          )
+        : XilinxRamb18e1(
+            name: name,
+            ramMode: sdp ? 'SDP' : 'TDP',
+            readWidthA: w,
+            writeWidthA: sdp ? 0 : w,
+            readWidthB: sdp ? 0 : w,
+            writeWidthB: w,
+            writeModeA: _xilinxWriteMode,
+            writeModeB: sdp ? _xilinxWriteMode : null,
+            simGroup: group,
+          );
+    addSubModule(cell);
+    return cell;
+  }
+
+  /// Read port [r] output: the bypass for write-first, then x0 as zero
+  /// (only when entry 0 is reserved), delayed to match the read latency.
+  void _xilinxRead(
+    Logic clk,
+    int r,
+    Logic wrEn,
+    Logic wrAddr,
+    Logic wrData,
+    Logic rdAddr,
+    Logic rdData,
+    Logic rawBram,
+    String x0Name,
+  ) {
+    final raw = _rdwBypass(clk, r, wrEn, wrAddr, wrData, rdAddr, rawBram);
+    if (reservedZero) {
+      final isX0 = _registerN(
+        clk,
+        rdAddr.eq(Const(0, width: addrWidth)),
+        readLatency,
+        '$x0Name$r',
+      );
+      rdData <= mux(isX0, Const(0, width: dataWidth), raw);
+    } else {
+      rdData <= raw;
+    }
+  }
+
+  /// Xilinx 7-series storage in simple dual-port cells: RAMB36E1 x72 or
+  /// RAMB18E1 x36. Port A reads and port B writes, with one write enable for
+  /// each byte (UG473, table 1-15). Each read port gets its own copy. A read
+  /// of the word that is written in the same cycle is a port collision. For
+  /// write-first, READ_FIRST on the write port returns the old word and the
+  /// bypass replaces only the written bytes.
+  void _buildXilinxSdp(
+    XilinxBramShape shape,
     Logic clk,
     List<Logic> rdAddrs,
     List<Logic> rdDatas,
@@ -807,116 +907,115 @@ class HarborRegisterFile extends BridgeModule {
     Logic wrAddr,
     Logic wrData,
   ) {
-    if (dataWidth < 1 || dataWidth > 64) {
-      throw ArgumentError(
-        'RAMB36E1 SDP72 register files require dataWidth in 1..64 '
-        '(got $dataWidth).',
-      );
-    }
-    if (_useX18) {
-      _buildXilinxX18(clk, rdAddrs, rdDatas, wrEn, wrAddr, wrData);
-      return;
-    }
-
-    // A RAMB36E1 in SDP72 mode has 512 words, with the word-address field in
-    // ADDR[14:6]. Tie the unused pins high.
-    const blockBits = 9;
+    final pinBits = shape.cell == XilinxBramCell.ramb36 ? 32 : 16;
+    final blockData = shape.dataBits;
+    final blockBits = shape.depthBits;
+    final lanes = blockData ~/ 8;
+    final widthBlocks = (dataWidth + blockData - 1) ~/ blockData;
     final depthBlocks = _depthBlocks(blockBits);
-    Logic toAd(Logic a) => [
-      Const(1, width: 1),
-      _blockAddr(a, blockBits, blockBits),
-      Const(63, width: 6),
-    ].concat().getRange(0, 16);
+    final cellName = _xilinxCellName(shape);
 
-    final wrAd = toAd(wrAddr);
-    final paddedWrite = wrData.zeroExtend(64);
-    final enabledBytes = (dataWidth + 7) ~/ 8;
+    final wrAd = _xilinxAddr(shape, wrAddr);
+    final tileWrites = [
+      for (var w = 0; w < widthBlocks; w++)
+        widthBlocks == 1
+            ? wrData.zeroExtend(blockData)
+            : wrData
+                  .getRange(w * blockData, _tileEnd(w, blockData))
+                  .zeroExtend(blockData),
+    ];
 
     for (var r = 0; r < rdAddrs.length; r++) {
-      final rdAd = toAd(rdAddrs[r]);
+      final rdAd = _xilinxAddr(shape, rdAddrs[r]);
       final depthWords = <Logic>[];
 
       for (var d = 0; d < depthBlocks; d++) {
         final blockWrite = _depthWrite(wrEn, wrAddr, d, blockBits);
-        final bram = XilinxRamb36e1(
-          name: 'rf_sdp72_r${r}_d$d',
-          ramMode: 'SDP',
-          readWidthA: 72,
-          writeWidthA: 0,
-          readWidthB: 0,
-          writeWidthB: 72,
-          writeModeA: _xilinxWriteMode,
-          writeModeB: _xilinxWriteMode,
-        );
-        addSubModule(bram);
+        final slices = <Logic>[];
+        final group = _simGroup();
+        for (var w = 0; w < widthBlocks; w++) {
+          final lo = w * blockData;
+          final hi = _tileEnd(w, blockData);
+          final enabled = (hi - lo + 7) ~/ 8;
+          final bram = _xilinxCell(
+            shape,
+            widthBlocks == 1
+                ? '${cellName}_r${r}_d$d'
+                : '${cellName}_r${r}_d${d}_w$w',
+            group,
+          );
 
-        // SDP x72 maps the read port to A and write port to B. The 64 data
-        // bits span DIADI/DIBDI and DOADO/DOBDO; the parity pins carry zeros.
-        bram.input('CLKARDCLK').srcConnection! <= clk;
-        bram.input('ENARDEN').srcConnection! <= Const(1);
-        bram.input('ADDRARDADDR').srcConnection! <= rdAd;
-        bram.input('WEA').srcConnection! <= Const(0, width: 4);
-        bram.input('REGCEAREGCE').srcConnection! <= Const(0);
-        bram.input('RSTRAMARSTRAM').srcConnection! <= Const(0);
-        bram.input('DIADI').srcConnection! <= paddedWrite.getRange(0, 32);
-        bram.input('DIPADIP').srcConnection! <= Const(0, width: 4);
+          bram.input('CLKARDCLK').srcConnection! <= clk;
+          bram.input('ENARDEN').srcConnection! <= Const(1);
+          bram.input('ADDRARDADDR').srcConnection! <= rdAd;
+          bram.input('WEA').srcConnection! <=
+              Const(0, width: bram.input('WEA').width);
+          bram.input('REGCEAREGCE').srcConnection! <= Const(0);
+          bram.input('RSTRAMARSTRAM').srcConnection! <= Const(0);
+          bram.input('DIADI').srcConnection! <=
+              tileWrites[w].getRange(0, pinBits);
+          bram.input('DIPADIP').srcConnection! <= Const(0, width: pinBits ~/ 8);
 
-        bram.input('CLKBWRCLK').srcConnection! <= clk;
-        bram.input('ENBWREN').srcConnection! <= blockWrite;
-        bram.input('ADDRBWRADDR').srcConnection! <= wrAd;
-        bram.input('WEBWE').srcConnection! <=
-            [
-              for (var lane = 0; lane < 8; lane++)
-                lane < enabledBytes ? _laneWrite(blockWrite, lane) : Const(0),
-            ].rconcat();
-        bram.input('REGCEB').srcConnection! <= Const(0);
-        bram.input('RSTRAMB').srcConnection! <= Const(0);
-        bram.input('DIBDI').srcConnection! <= paddedWrite.getRange(32, 64);
-        bram.input('DIPBDIP').srcConnection! <= Const(0, width: 4);
+          bram.input('CLKBWRCLK').srcConnection! <= clk;
+          bram.input('ENBWREN').srcConnection! <= blockWrite;
+          bram.input('ADDRBWRADDR').srcConnection! <= wrAd;
+          bram.input('WEBWE').srcConnection! <=
+              [
+                for (var lane = 0; lane < lanes; lane++)
+                  lane < enabled
+                      ? _laneWrite(blockWrite, w * lanes + lane)
+                      : Const(0),
+              ].rconcat();
+          bram.input('REGCEB').srcConnection! <= Const(0);
+          bram.input('RSTRAMB').srcConnection! <= Const(0);
+          bram.input('DIBDI').srcConnection! <=
+              tileWrites[w].getRange(pinBits, 2 * pinBits);
+          bram.input('DIPBDIP').srcConnection! <= Const(0, width: pinBits ~/ 8);
 
-        final readWord = [
-          bram.output('DOADO'),
-          bram.output('DOBDO'),
-        ].rconcat().getRange(0, 64);
-        depthWords.add(readWord.getRange(0, dataWidth));
+          final readWord = [
+            bram.output('DOADO'),
+            bram.output('DOBDO'),
+          ].rconcat().getRange(0, blockData);
+          if (widthBlocks == 1) {
+            depthWords.add(readWord.getRange(0, dataWidth));
+          } else {
+            slices.add(readWord.getRange(0, hi - lo));
+          }
+        }
+        if (widthBlocks > 1) {
+          depthWords.add(slices.rconcat().getRange(0, dataWidth));
+        }
       }
 
-      final rawBram = _depthSelect(clk, r, rdAddrs[r], depthWords, blockBits);
-      // A read of the word that is written in the same cycle is a port
-      // collision. For write-first, READ_FIRST on the write port returns the
-      // old word and the bypass replaces only the written bytes.
-      final raw = _rdwBypass(clk, r, wrEn, wrAddr, wrData, rdAddrs[r], rawBram);
-
-      if (reservedZero) {
-        final isX0 = _registerN(
-          clk,
-          rdAddrs[r].eq(Const(0, width: addrWidth)),
-          readLatency,
-          'rfSdp72X0_$r',
-        );
-        rdDatas[r] <= mux(isX0, Const(0, width: dataWidth), raw);
-      } else {
-        rdDatas[r] <= raw;
-      }
+      _xilinxRead(
+        clk,
+        r,
+        wrEn,
+        wrAddr,
+        wrData,
+        rdAddrs[r],
+        rdDatas[r],
+        _depthSelect(clk, r, rdAddrs[r], depthWords, blockBits),
+        shape.cell == XilinxBramCell.ramb36 ? 'rfSdp72X0_' : 'rfBramX0_',
+      );
     }
   }
 
-  /// A x18 RAMB36E1 holds 2048 words of 16 data bits. It replaces the x72
-  /// blocks when it needs no more blocks and fewer depth blocks, because the
-  /// depth blocks cost a read mux in LUTs.
-  bool get _useX18 {
-    final depth72 = _depthBlocks(9);
-    final depth18 = _depthBlocks(11);
-    return depth18 < depth72 && depth18 * ((dataWidth + 15) ~/ 16) <= depth72;
-  }
+  /// The end bit of width tile [w] of [tileBits] bits.
+  int _tileEnd(int w, int tileBits) =>
+      (w + 1) * tileBits > dataWidth ? dataWidth : (w + 1) * tileBits;
 
-  /// RAMB36E1 in true dual-port x18 mode. Port A writes with one enable for
-  /// each byte, port B reads. Each block holds 16 data bits of 2048 words, and
-  /// the two parity bits stay unused. A read of the word that is written in the
-  /// same cycle is a port collision. For write-first, READ_FIRST on the write
-  /// port makes the read return the old word and the bypass replaces only the
-  /// written bytes.
-  void _buildXilinxX18(
+  /// Xilinx 7-series storage in true dual-port cells of any width from x1
+  /// to x36. Port A is the shared write port and port B is the read of one
+  /// read port, both on the posedge of clk. The read is registered
+  /// ([readLatency] == 1). The write enables follow the byte strobe. A
+  /// narrow cell holds bits of one byte and uses only WE[0] (UG473, byte
+  /// wide write enable). A read of the word that is written in the same
+  /// cycle is a port collision. For write-first, READ_FIRST on the write
+  /// port returns the old word and the bypass replaces only the written
+  /// bytes.
+  void _buildXilinxTdp(
+    XilinxBramShape shape,
     Logic clk,
     List<Logic> rdAddrs,
     List<Logic> rdDatas,
@@ -924,61 +1023,56 @@ class HarborRegisterFile extends BridgeModule {
     Logic wrAddr,
     Logic wrData,
   ) {
-    const blockDataWidth = 16;
-    const blockBits = 11;
-    final widthBlocks = (dataWidth + blockDataWidth - 1) ~/ blockDataWidth;
+    final b36 = shape.cell == XilinxBramCell.ramb36;
+    final pinBits = b36 ? 32 : 16;
+    final weaBits = b36 ? 4 : 2;
+    final blockData = shape.dataBits;
+    final blockBits = shape.depthBits;
+    final enables = shape.writeEnables;
+    final widthBlocks = (dataWidth + blockData - 1) ~/ blockData;
     final depthBlocks = _depthBlocks(blockBits);
-    Logic toAd(Logic a) => [
-      Const(1, width: 1),
-      _blockAddr(a, blockBits, blockBits),
-      Const(15, width: 4),
-    ].concat().getRange(0, 16);
-    final wrAd = toAd(wrAddr);
+    final cellName = _xilinxCellName(shape);
+    final wrAd = _xilinxAddr(shape, wrAddr);
 
     for (var r = 0; r < rdAddrs.length; r++) {
-      final rdAd = toAd(rdAddrs[r]);
+      final rdAd = _xilinxAddr(shape, rdAddrs[r]);
       final depthWords = <Logic>[];
       for (var d = 0; d < depthBlocks; d++) {
         final blockWrite = _depthWrite(wrEn, wrAddr, d, blockBits);
         final slices = <Logic>[];
         final group = _simGroup();
         for (var w = 0; w < widthBlocks; w++) {
-          final lo = w * blockDataWidth;
-          final hi = lo + blockDataWidth > dataWidth
-              ? dataWidth
-              : lo + blockDataWidth;
-          final bram = XilinxRamb36e1(
-            name: 'rf_x18_r${r}_d${d}_w$w',
-            readWidthA: 18,
-            writeWidthA: 18,
-            readWidthB: 18,
-            writeWidthB: 18,
-            writeModeA: _xilinxWriteMode,
-            simGroup: group,
-          );
-          addSubModule(bram);
+          final lo = w * blockData;
+          final hi = _tileEnd(w, blockData);
+          final bram = _xilinxCell(shape, '${cellName}_r${r}_d${d}_w$w', group);
+          final we = [
+            for (var i = 0; i < enables; i++)
+              _laneWrite(blockWrite, w * blockData ~/ 8 + i),
+          ];
 
           bram.input('CLKARDCLK').srcConnection! <= clk;
           bram.input('ENARDEN').srcConnection! <= Const(1);
           bram.input('ADDRARDADDR').srcConnection! <= wrAd;
           bram.input('DIADI').srcConnection! <=
-              wrData.getRange(lo, hi).zeroExtend(32);
-          bram.input('DIPADIP').srcConnection! <= Const(0, width: 4);
+              wrData.getRange(lo, hi).zeroExtend(pinBits);
+          bram.input('DIPADIP').srcConnection! <= Const(0, width: pinBits ~/ 8);
           bram.input('WEA').srcConnection! <=
-              [
-                Const(0, width: 2),
-                _laneWrite(blockWrite, w * 2 + 1),
-                _laneWrite(blockWrite, w * 2),
-              ].concat();
+              (enables == weaBits
+                  ? we.rconcat()
+                  : [
+                      Const(0, width: weaBits - enables),
+                      ...we.reversed,
+                    ].concat());
           bram.input('REGCEAREGCE').srcConnection! <= Const(0);
           bram.input('RSTRAMARSTRAM').srcConnection! <= Const(0);
 
           bram.input('CLKBWRCLK').srcConnection! <= clk;
           bram.input('ENBWREN').srcConnection! <= Const(1);
-          bram.input('WEBWE').srcConnection! <= Const(0, width: 8);
+          bram.input('WEBWE').srcConnection! <=
+              Const(0, width: bram.input('WEBWE').width);
           bram.input('ADDRBWRADDR').srcConnection! <= rdAd;
-          bram.input('DIBDI').srcConnection! <= Const(0, width: 32);
-          bram.input('DIPBDIP').srcConnection! <= Const(0, width: 4);
+          bram.input('DIBDI').srcConnection! <= Const(0, width: pinBits);
+          bram.input('DIPBDIP').srcConnection! <= Const(0, width: pinBits ~/ 8);
           bram.input('REGCEB').srcConnection! <= Const(0);
           bram.input('RSTRAMB').srcConnection! <= Const(0);
 
@@ -990,124 +1084,18 @@ class HarborRegisterFile extends BridgeModule {
               : slices.rconcat().getRange(0, dataWidth),
         );
       }
-      final rawBram = _depthSelect(clk, r, rdAddrs[r], depthWords, blockBits);
-      final raw = _rdwBypass(clk, r, wrEn, wrAddr, wrData, rdAddrs[r], rawBram);
-      if (reservedZero) {
-        final isX0 = _registerN(
-          clk,
-          rdAddrs[r].eq(Const(0, width: addrWidth)),
-          readLatency,
-          'rfX18X0_$r',
-        );
-        rdDatas[r] <= mux(isX0, Const(0, width: dataWidth), raw);
-      } else {
-        rdDatas[r] <= raw;
-      }
-    }
-  }
 
-  /// Xilinx 7-series RAMB36E1-backed storage. Like [_buildEcp5Ebr], one true
-  /// dual-port block (or `ceil(dataWidth/32)` in x36 mode) per read port and
-  /// 1024-word depth block: port A is the shared write port and port B is that
-  /// port's read, both on the posedge of clk. The RAMB read is synchronous,
-  /// so this is a registered full-cycle read ([readLatency] == 1), keeping
-  /// the read off the combinational ALU path. The byte-write enables follow
-  /// wrEn and the strobe. Single write port, single bank. The sim body of
-  /// [XilinxRamb36e1] runs this path in simulation.
-  void _buildXilinxBram(
-    Logic clk,
-    List<Logic> rdAddrs,
-    List<Logic> rdDatas,
-    Logic wrEn,
-    Logic wrAddr,
-    Logic wrData,
-  ) {
-    const blockDataWidth = 32;
-    final widthBlocks = (dataWidth + blockDataWidth - 1) ~/ blockDataWidth;
-    // Each x36 block holds 1024 words.
-    const blockBits = 10;
-    final depthBlocks = _depthBlocks(blockBits);
-    Logic toAd(Logic a) => [
-      Const(1, width: 1),
-      _blockAddr(a, blockBits, blockBits),
-      Const(31, width: 5),
-    ].concat().getRange(0, 16);
-    final wrAd = toAd(wrAddr);
-
-    for (var r = 0; r < rdAddrs.length; r++) {
-      final rdAd = toAd(rdAddrs[r]);
-      final depthWords = <Logic>[];
-      for (var d = 0; d < depthBlocks; d++) {
-        final blockWrite = _depthWrite(wrEn, wrAddr, d, blockBits);
-        final slices = <Logic>[];
-        final group = _simGroup();
-
-        for (var w = 0; w < widthBlocks; w++) {
-          final lo = w * blockDataWidth;
-          final hi = (lo + blockDataWidth) > dataWidth
-              ? dataWidth
-              : lo + blockDataWidth;
-          final sliceWidth = hi - lo;
-
-          final bram = XilinxRamb36e1(
-            name: 'rf_bram_r${r}_d${d}_w$w',
-            writeModeA: _xilinxWriteMode,
-            simGroup: group,
-          );
-          addSubModule(bram);
-
-          // Port A: shared write port (posedge), whole-word write.
-          bram.input('CLKARDCLK').srcConnection! <= clk;
-          bram.input('ENARDEN').srcConnection! <= Const(1);
-          bram.input('ADDRARDADDR').srcConnection! <= wrAd;
-          bram.input('DIADI').srcConnection! <=
-              wrData.getRange(lo, hi).zeroExtend(blockDataWidth);
-          bram.input('DIPADIP').srcConnection! <= Const(0, width: 4);
-          bram.input('WEA').srcConnection! <=
-              [
-                for (var i = 0; i < 4; i++) _laneWrite(blockWrite, w * 4 + i),
-              ].rconcat();
-          bram.input('REGCEAREGCE').srcConnection! <= Const(0);
-          bram.input('RSTRAMARSTRAM').srcConnection! <= Const(0);
-
-          // Port B: this read port (posedge -> registered full-cycle read).
-          bram.input('CLKBWRCLK').srcConnection! <= clk;
-          bram.input('ENBWREN').srcConnection! <= Const(1);
-          bram.input('WEBWE').srcConnection! <= Const(0, width: 8);
-          bram.input('ADDRBWRADDR').srcConnection! <= rdAd;
-          bram.input('DIBDI').srcConnection! <= Const(0, width: 32);
-          bram.input('DIPBDIP').srcConnection! <= Const(0, width: 4);
-          bram.input('REGCEB').srcConnection! <= Const(0);
-          bram.input('RSTRAMB').srcConnection! <= Const(0);
-
-          slices.add(bram.output('DOBDO').getRange(0, sliceWidth));
-        }
-
-        final word = slices.length == 1
-            ? slices.first.zeroExtend(dataWidth)
-            : slices.rconcat().getRange(0, dataWidth);
-        depthWords.add(word);
-      }
-      final rawBram = _depthSelect(clk, r, rdAddrs[r], depthWords, blockBits);
-
-      // A same-cycle write and read of one entry is a RAMB36E1 port
-      // collision. For write-first, READ_FIRST on the write port returns the
-      // old word and the bypass replaces only the written bytes.
-      final raw = _rdwBypass(clk, r, wrEn, wrAddr, wrData, rdAddrs[r], rawBram);
-
-      // x0 reads as zero (only when entry 0 is reserved), delayed to match the
-      // registered read latency.
-      if (reservedZero) {
-        final isX0 = _registerN(
-          clk,
-          rdAddrs[r].eq(Const(0, width: addrWidth)),
-          readLatency,
-          'rfBramX0_$r',
-        );
-        rdDatas[r] <= mux(isX0, Const(0, width: dataWidth), raw);
-      } else {
-        rdDatas[r] <= raw;
-      }
+      _xilinxRead(
+        clk,
+        r,
+        wrEn,
+        wrAddr,
+        wrData,
+        rdAddrs[r],
+        rdDatas[r],
+        _depthSelect(clk, r, rdAddrs[r], depthWords, blockBits),
+        b36 && shape.portWidth == 18 ? 'rfX18X0_' : 'rfBramX0_',
+      );
     }
   }
 

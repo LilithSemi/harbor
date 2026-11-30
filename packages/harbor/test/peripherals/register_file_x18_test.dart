@@ -14,7 +14,6 @@ Future<HarborRegisterFile> _file(
   int width, {
   int reads = 1,
   bool zero = false,
-  bool sdp72 = true,
 }) async {
   final rf = HarborRegisterFile(
     numEntries: entries,
@@ -23,37 +22,22 @@ Future<HarborRegisterFile> _file(
     byteWrite: true,
     reservedZero: zero,
     target: _spartan7,
-    useXilinxSdp72: sdp72,
   );
   await rf.build();
   return rf;
 }
 
-typedef _Shape = ({
-  String name,
-  int entries,
-  int width,
-  int reads,
-  bool zero,
-  bool sdp72,
-});
+typedef _Shape = ({String name, int entries, int width, int reads, bool zero});
 
+// Shapes that the RAMB36E1 model covers: x18, x36 and x72.
 const _shapes = <_Shape>[
+  (name: 'x18 2048x64', entries: 2048, width: 64, reads: 1, zero: false),
   (
-    name: 'x18 2048x64',
+    name: 'x18 2048x32 two reads, x0',
     entries: 2048,
-    width: 64,
-    reads: 1,
-    zero: false,
-    sdp72: true,
-  ),
-  (
-    name: 'x18 4096x32 depth mux, x0',
-    entries: 4096,
     width: 32,
-    reads: 1,
+    reads: 2,
     zero: true,
-    sdp72: true,
   ),
   (
     name: 'x18 2048x64 two reads',
@@ -61,39 +45,22 @@ const _shapes = <_Shape>[
     width: 64,
     reads: 2,
     zero: false,
-    sdp72: true,
   ),
+  (name: 'x72 512x64', entries: 512, width: 64, reads: 1, zero: false),
   (
-    name: 'x72 512x64',
+    name: 'x72 512x128 two wide, two reads, x0',
     entries: 512,
-    width: 64,
-    reads: 1,
-    zero: false,
-    sdp72: true,
-  ),
-  (
-    name: 'x72 1024x64 depth mux, two reads, x0',
-    entries: 1024,
-    width: 64,
+    width: 128,
     reads: 2,
     zero: true,
-    sdp72: true,
   ),
+  (name: 'x36 1024x64', entries: 1024, width: 64, reads: 1, zero: false),
   (
-    name: 'x36 1024x64',
+    name: 'x36 1024x32 two reads, x0',
     entries: 1024,
-    width: 64,
-    reads: 1,
-    zero: false,
-    sdp72: false,
-  ),
-  (
-    name: 'x36 2048x32 depth mux, two reads, x0',
-    entries: 2048,
     width: 32,
     reads: 2,
     zero: true,
-    sdp72: false,
   ),
 ];
 
@@ -120,7 +87,7 @@ void main() {
     for (final f in [
       await _file(2048, 64),
       await _file(512, 64),
-      await _file(1024, 64, sdp72: false),
+      await _file(1024, 64),
     ]) {
       final sv = f.dumpSystemVerilog();
       expect(sv, contains('READ_FIRST'));
@@ -137,7 +104,14 @@ void main() {
           shape.width,
           reads: shape.reads,
           zero: shape.zero,
-          sdp72: shape.sdp72,
+        );
+        expect(
+          xilinxBramPlan(
+            depth: shape.entries,
+            width: shape.width,
+            byteWrite: true,
+          ).shape.portWidth,
+          int.parse(shape.name.substring(1, 3)),
         );
         final dir = Directory.systemTemp.createTempSync('harbor_x18_');
         addTearDown(() => dir.deleteSync(recursive: true));

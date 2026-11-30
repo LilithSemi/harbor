@@ -15,13 +15,13 @@ void main() {
   const spartan7 = HarborFpgaTarget.spartan7(device: 's50', package: 'csga324');
   const ecp5 = HarborFpgaTarget.ecp5(device: '25f', package: 'CABGA256');
 
-  test('Spartan 7 single-write uses RAMB36E1 with registered read', () async {
+  test('Spartan 7 single-write uses RAMB18E1 with registered read', () async {
     final rf = HarborRegisterFile(target: spartan7);
     expect(rf.readLatency, equals(1));
 
     await rf.build();
     final sv = rf.dumpSystemVerilog();
-    expect(sv, contains('RAMB36E1'));
+    expect(sv, contains('RAMB18E1'));
     expect(sv, isNot(contains('DP16KD')));
   });
 
@@ -32,7 +32,7 @@ void main() {
     await rf.build();
     final sv = rf.dumpSystemVerilog();
     expect(sv, contains('DP16KD'));
-    expect(sv, isNot(contains('RAMB36E1')));
+    expect(sv, isNot(contains('E1 #')));
   });
 
   test('Spartan 7 multi-write falls back to the flop array', () async {
@@ -46,7 +46,7 @@ void main() {
 
     await rf.build();
     final sv = rf.dumpSystemVerilog();
-    expect(sv, isNot(contains('RAMB36E1')));
+    expect(sv, isNot(contains('E1 #')));
   });
 
   /// Drives the flop backend, writes [value] to [addr] on one cycle, then

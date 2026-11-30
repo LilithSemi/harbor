@@ -837,7 +837,7 @@ class XilinxIobufds extends BridgeModule {
   }
 }
 
-/// The accesses of one RAMB36E1 port at its last edge. The two ports use it
+/// The accesses of one block RAM port at its last edge. The two ports use it
 /// to find a collision on one edge, whichever port runs first.
 class _RambAccess {
   late final Logic latch;
@@ -848,50 +848,63 @@ class _RambAccess {
   final oldBits = <int, int>{};
 }
 
-/// Xilinx 7-series RAMB36E1: 36Kbit block RAM.
-///
-/// The sim body covers the 32768 data bits of the TDP and SDP modes with
-/// REGCE and DO_REG off. The parity outputs read X. Each port takes its
-/// inputs at the rising edge of its clock. A port that writes shows the old
-/// word (READ_FIRST), the new word (WRITE_FIRST) or holds its output
-/// (NO_CHANGE). When one port writes bits that the other port reads on the
-/// same edge, the read gets the old word if the write port is READ_FIRST.
-/// Otherwise the whole read word is X (UG473, table 1-4). With [simGroup],
-/// that X also goes to the reads of the other cells of the group.
-class XilinxRamb36e1 extends BridgeModule {
-  XilinxRamb36e1({
-    String ramMode = 'TDP',
-    int readWidthA = 36,
-    int writeWidthA = 36,
-    int readWidthB = 36,
-    int writeWidthB = 36,
-    String? writeModeA,
-    String? writeModeB,
-    HarborRamSimGroup? simGroup,
-    super.name = 'bram',
-  }) : super('RAMB36E1', isSystemVerilogLeaf: true) {
+/// The sim body that RAMB36E1 and RAMB18E1 share. It covers the data bits
+/// of the TDP and SDP modes with REGCE and DO_REG off. The parity outputs
+/// read X. Each port takes its inputs at the rising edge of its clock. A
+/// port that writes shows the old word (READ_FIRST), the new word
+/// (WRITE_FIRST) or holds its output (NO_CHANGE). When one port writes bits
+/// that the other port reads on the same edge, the read gets the old word if
+/// the write port is READ_FIRST. Otherwise the whole read word is X (UG473,
+/// table 1-4). With a sim group, that X also goes to the reads of the other
+/// cells of the group.
+abstract class _XilinxRamb extends BridgeModule {
+  /// Width of one DI or DO pin bus: 32 on RAMB36E1, 16 on RAMB18E1.
+  final int _pinBits;
+
+  /// The data bits of the sim body: 0, 1, or 2 for X.
+  final List<int> _mem;
+
+  _XilinxRamb(
+    super.definitionName, {
+    required int pinBits,
+    required int addrBits,
+    required int weaBits,
+    required int webBits,
+    required String ramMode,
+    required int readWidthA,
+    required int writeWidthA,
+    required int readWidthB,
+    required int writeWidthB,
+    required String? writeModeA,
+    required String? writeModeB,
+    required HarborRamSimGroup? simGroup,
+    required super.name,
+  }) : _pinBits = pinBits,
+       _mem = List<int>.filled(pinBits * 1024, 0),
+       super(isSystemVerilogLeaf: true) {
+    final parity = pinBits ~/ 8;
     // Port A
-    createPort('DIADI', PortDirection.input, width: 32);
-    createPort('DIPADIP', PortDirection.input, width: 4);
-    createPort('ADDRARDADDR', PortDirection.input, width: 16);
+    createPort('DIADI', PortDirection.input, width: pinBits);
+    createPort('DIPADIP', PortDirection.input, width: parity);
+    createPort('ADDRARDADDR', PortDirection.input, width: addrBits);
     createPort('CLKARDCLK', PortDirection.input);
     createPort('ENARDEN', PortDirection.input);
-    createPort('WEA', PortDirection.input, width: 4);
+    createPort('WEA', PortDirection.input, width: weaBits);
     createPort('REGCEAREGCE', PortDirection.input);
     createPort('RSTRAMARSTRAM', PortDirection.input);
-    createPort('DOADO', PortDirection.output, width: 32);
-    createPort('DOPADOP', PortDirection.output, width: 4);
+    createPort('DOADO', PortDirection.output, width: pinBits);
+    createPort('DOPADOP', PortDirection.output, width: parity);
     // Port B
-    createPort('DIBDI', PortDirection.input, width: 32);
-    createPort('DIPBDIP', PortDirection.input, width: 4);
-    createPort('ADDRBWRADDR', PortDirection.input, width: 16);
+    createPort('DIBDI', PortDirection.input, width: pinBits);
+    createPort('DIPBDIP', PortDirection.input, width: parity);
+    createPort('ADDRBWRADDR', PortDirection.input, width: addrBits);
     createPort('CLKBWRCLK', PortDirection.input);
     createPort('ENBWREN', PortDirection.input);
-    createPort('WEBWE', PortDirection.input, width: 8);
+    createPort('WEBWE', PortDirection.input, width: webBits);
     createPort('REGCEB', PortDirection.input);
     createPort('RSTRAMB', PortDirection.input);
-    createPort('DOBDO', PortDirection.output, width: 32);
-    createPort('DOPBDOP', PortDirection.output, width: 4);
+    createPort('DOBDO', PortDirection.output, width: pinBits);
+    createPort('DOPBDOP', PortDirection.output, width: parity);
 
     createParameter('RAM_MODE', '"$ramMode"');
     createParameter('READ_WIDTH_A', '$readWidthA');
@@ -903,15 +916,13 @@ class XilinxRamb36e1 extends BridgeModule {
 
     _sim(
       sdp: ramMode == 'SDP',
+      addrMask: (1 << (addrBits == 16 ? 15 : addrBits)) - 1,
       readWidths: [readWidthA, readWidthB],
       writeWidths: [writeWidthA, writeWidthB],
       writeModes: [writeModeA ?? 'WRITE_FIRST', writeModeB ?? 'WRITE_FIRST'],
       group: simGroup,
     );
   }
-
-  /// The data bits of the sim body: 0, 1, or 2 for X.
-  final _mem = List<int>.filled(32768, 0);
 
   /// The sim contents of word [index] of a port of [width] data bits.
   LogicValue simRead(int index, int width) => [
@@ -933,13 +944,15 @@ class XilinxRamb36e1 extends BridgeModule {
 
   void _sim({
     required bool sdp,
+    required int addrMask,
     required List<int> readWidths,
     required List<int> writeWidths,
     required List<String> writeModes,
     required HarborRamSimGroup? group,
   }) {
     final mem = _mem;
-    final unknown = LogicValue.filled(64, LogicValue.x);
+    final pin = _pinBits;
+    final unknown = LogicValue.filled(2 * pin, LogicValue.x);
     final access = [_RambAccess(), _RambAccess()];
     const ports = [
       (
@@ -963,15 +976,15 @@ class XilinxRamb36e1 extends BridgeModule {
       final names = ports[p];
       final readBits = _dataBits(readWidths[p]);
       final writeBits = _dataBits(writeWidths[p]);
-      final latch = Logic(name: 'sim_latch_$p', width: 64);
+      final latch = Logic(name: 'sim_latch_$p', width: 2 * pin);
       self
         ..latch = latch
         ..writeMode = writeModes[p];
       final sEn = Logic(name: 'sim_en_$p');
-      final sAddr = Logic(name: 'sim_addr_$p', width: 16);
+      final sAddr = Logic(name: 'sim_addr_$p', width: input(names.addr).width);
       final sWe = Logic(name: 'sim_we_$p', width: input(names.we).width);
       final sRst = Logic(name: 'sim_rst_$p');
-      final sDi = Logic(name: 'sim_di_$p', width: 64);
+      final sDi = Logic(name: 'sim_di_$p', width: 2 * pin);
       Simulator.injectAction(() => latch.put(0));
       group?.add((port, time) {
         if (port == p && self.readTime == time) latch.put(unknown);
@@ -987,7 +1000,7 @@ class XilinxRamb36e1 extends BridgeModule {
       List<int> bitsOf(int width) {
         if (width == 0) return const [];
         final shift = (width - 1).bitLength;
-        final lo = ((sAddr.value.toInt() & 0x7fff) >> shift) * width;
+        final lo = ((sAddr.value.toInt() & addrMask) >> shift) * width;
         return [for (var i = 0; i < width; i++) lo + i];
       }
 
@@ -995,7 +1008,7 @@ class XilinxRamb36e1 extends BridgeModule {
           .map((v) => v == 2 ? LogicValue.x : LogicValue.ofBool(v == 1))
           .toList()
           .rconcat()
-          .zeroExtend(64);
+          .zeroExtend(2 * pin);
 
       void doAccess() {
         final now = Simulator.time;
@@ -1016,7 +1029,7 @@ class XilinxRamb36e1 extends BridgeModule {
         final wr = bitsOf(writeBits);
         final we = sWe.value.toInt();
         final di = sDi.value;
-        final diLo = sdp ? 0 : (p == 0 ? 0 : 32);
+        final diLo = sdp ? 0 : (p == 0 ? 0 : pin);
         self.oldBits.clear();
         for (var i = 0; i < wr.length; i++) {
           if ((we >> (i ~/ 8)) & 1 == 0) continue;
@@ -1056,7 +1069,7 @@ class XilinxRamb36e1 extends BridgeModule {
               ..readBits.addAll(rd);
             latch.put(
               sRst.value == LogicValue.one
-                  ? LogicValue.ofInt(0, 64)
+                  ? LogicValue.ofInt(0, 2 * pin)
                   : collided
                   ? unknown
                   : word(out),
@@ -1079,14 +1092,83 @@ class XilinxRamb36e1 extends BridgeModule {
       input(names.clk).posedge.listen((_) => doAccess());
     }
 
-    // SDP reads 64 bits on port A: DOADO is the low half, DOBDO the high.
+    // SDP reads the double width on port A: DOADO is the low half, DOBDO the
+    // high half (UG473, table 1-15).
     final a = access[0].latch;
     final b = access[1].latch;
-    output('DOADO') <= a.getRange(0, 32);
-    output('DOBDO') <= (sdp ? a.getRange(32, 64) : b.getRange(0, 32));
-    output('DOPADOP') <= Const(LogicValue.filled(4, LogicValue.x), width: 4);
-    output('DOPBDOP') <= Const(LogicValue.filled(4, LogicValue.x), width: 4);
+    final parity = pin ~/ 8;
+    output('DOADO') <= a.getRange(0, pin);
+    output('DOBDO') <= (sdp ? a.getRange(pin, 2 * pin) : b.getRange(0, pin));
+    output('DOPADOP') <=
+        Const(LogicValue.filled(parity, LogicValue.x), width: parity);
+    output('DOPBDOP') <=
+        Const(LogicValue.filled(parity, LogicValue.x), width: parity);
   }
+}
+
+/// Xilinx 7-series RAMB36E1: 36Kbit block RAM.
+///
+/// The sim body covers the 32768 data bits. See [_XilinxRamb].
+class XilinxRamb36e1 extends _XilinxRamb {
+  XilinxRamb36e1({
+    String ramMode = 'TDP',
+    int readWidthA = 36,
+    int writeWidthA = 36,
+    int readWidthB = 36,
+    int writeWidthB = 36,
+    String? writeModeA,
+    String? writeModeB,
+    HarborRamSimGroup? simGroup,
+    String name = 'bram',
+  }) : super(
+         'RAMB36E1',
+         pinBits: 32,
+         addrBits: 16,
+         weaBits: 4,
+         webBits: 8,
+         ramMode: ramMode,
+         readWidthA: readWidthA,
+         writeWidthA: writeWidthA,
+         readWidthB: readWidthB,
+         writeWidthB: writeWidthB,
+         writeModeA: writeModeA,
+         writeModeB: writeModeB,
+         simGroup: simGroup,
+         name: name,
+       );
+}
+
+/// Xilinx 7-series RAMB18E1: 18Kbit block RAM. The ports are those of UG473
+/// table 1-10: 16-bit data pins, 14-bit addresses, WEA[1:0] and WEBWE[3:0].
+///
+/// The sim body covers the 16384 data bits. See [_XilinxRamb].
+class XilinxRamb18e1 extends _XilinxRamb {
+  XilinxRamb18e1({
+    String ramMode = 'TDP',
+    int readWidthA = 18,
+    int writeWidthA = 18,
+    int readWidthB = 18,
+    int writeWidthB = 18,
+    String? writeModeA,
+    String? writeModeB,
+    HarborRamSimGroup? simGroup,
+    String name = 'bram',
+  }) : super(
+         'RAMB18E1',
+         pinBits: 16,
+         addrBits: 14,
+         weaBits: 2,
+         webBits: 4,
+         ramMode: ramMode,
+         readWidthA: readWidthA,
+         writeWidthA: writeWidthA,
+         readWidthB: readWidthB,
+         writeWidthB: writeWidthB,
+         writeModeA: writeModeA,
+         writeModeB: writeModeB,
+         simGroup: simGroup,
+         name: name,
+       );
 }
 
 /// Xilinx 7-series BSCANE2: Boundary scan (JTAG) primitive.

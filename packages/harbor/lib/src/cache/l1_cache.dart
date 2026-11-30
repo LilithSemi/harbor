@@ -112,7 +112,6 @@ class _L1TagStore {
         : null;
     final latency = HarborRegisterFile.blockRamReadLatency(ramTarget) ?? 1;
     final ram = HarborRegisterFile(
-      useXilinxSdp72: true,
       numEntries: lines,
       dataWidth: width,
       numReadPorts: readPorts,
@@ -676,7 +675,6 @@ class HarborL1ICache extends BridgeModule {
     // 0, so one flop after it gives the same timing.
     final ramLatency = HarborRegisterFile.blockRamReadLatency(target) ?? 1;
     final dataRam = HarborRegisterFile(
-      useXilinxSdp72: true,
       numEntries: numLines * lineWords,
       dataWidth: xlen,
       numReadPorts: dualPort ? 2 : 1,
@@ -1382,7 +1380,6 @@ class HarborL1DCache extends BridgeModule {
 
     final ramLatency = HarborRegisterFile.blockRamReadLatency(target) ?? 1;
     final dataRam = HarborRegisterFile(
-      useXilinxSdp72: true,
       numEntries: numLines * lineWords,
       dataWidth: xlen,
       numReadPorts: 1,

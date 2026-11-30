@@ -236,11 +236,11 @@ final _shapes = <_Shape>[
     ),
   ),
   (
-    name: 'Xilinx x36',
+    name: 'Xilinx RAMB18 SDP36',
     build: (m) => HarborRegisterFile(readDuringWrite: m, target: _s7),
   ),
   (
-    name: 'Xilinx x36 byte write',
+    name: 'Xilinx RAMB18 SDP36 byte write',
     build: (m) => HarborRegisterFile(
       readDuringWrite: m,
       numReadPorts: 1,
@@ -250,12 +250,8 @@ final _shapes = <_Shape>[
   ),
   (
     name: 'Xilinx SDP72',
-    build: (m) => HarborRegisterFile(
-      readDuringWrite: m,
-      dataWidth: 64,
-      useXilinxSdp72: true,
-      target: _s7,
-    ),
+    build: (m) =>
+        HarborRegisterFile(readDuringWrite: m, dataWidth: 64, target: _s7),
   ),
   (
     name: 'Xilinx SDP72 byte write',
@@ -264,7 +260,6 @@ final _shapes = <_Shape>[
       dataWidth: 64,
       numReadPorts: 1,
       byteWrite: true,
-      useXilinxSdp72: true,
       target: _s7,
     ),
   ),
@@ -274,10 +269,35 @@ final _shapes = <_Shape>[
       readDuringWrite: m,
       numEntries: 2048,
       byteWrite: true,
-      useXilinxSdp72: true,
       target: _s7,
     ),
   ),
+  for (final (name, depth, width, byteWrite) in [
+    ('x36', 1024, 32, false),
+    ('x9 byte write', 4096, 16, true),
+    ('x4 byte write', 8192, 32, true),
+    ('x2 byte write', 16384, 16, true),
+    ('x4', 8192, 32, false),
+    ('x2', 16384, 16, false),
+    ('x1', 32768, 8, false),
+    ('RAMB18 x18 byte write', 1024, 16, true),
+    ('RAMB18 x9 byte write', 2048, 8, true),
+    ('RAMB18 x4', 4096, 12, false),
+    ('RAMB18 x2', 8192, 18, false),
+    ('RAMB18 x1', 16384, 9, false),
+    ('RAMB18 SDP36 three bytes', 512, 24, true),
+  ])
+    (
+      name: 'Xilinx $name',
+      build: (m) => HarborRegisterFile(
+        readDuringWrite: m,
+        numEntries: depth,
+        dataWidth: width,
+        numReadPorts: depth > 4096 ? 1 : 2,
+        byteWrite: byteWrite,
+        target: _s7,
+      ),
+    ),
 ];
 
 /// A HarborBram in a top module, so the test can drive its pins.
@@ -380,7 +400,6 @@ void main() {
     test('SDP72 shows the mode on both ports', () async {
       final rf = HarborRegisterFile(
         dataWidth: 64,
-        useXilinxSdp72: true,
         target: _s7,
         readDuringWrite: _dc,
       );
@@ -456,6 +475,8 @@ void main() {
       ),
       'ECP5': (() => HarborRegisterFile(target: _ecp5), 0x30a43f223c500ccd),
       'iCE40': (() => HarborRegisterFile(target: _ice40), -0xc30bbedd853909b),
+      // The shape chooser moves this file from RAMB36E1 x36 to RAMB18E1 x36
+      // SDP, so its hash is new.
       'Xilinx 256x32 3R': (
         () => HarborRegisterFile(
           numEntries: 256,
@@ -464,7 +485,7 @@ void main() {
           resetEntries: false,
           target: _s7,
         ),
-        -0x1c88f639dec89500,
+        -0x2a79dc2b38a0543f,
       ),
       'SDP72 byte write': (
         () => HarborRegisterFile(
@@ -474,7 +495,6 @@ void main() {
           byteWrite: true,
           reservedZero: false,
           resetEntries: false,
-          useXilinxSdp72: true,
           target: _s7,
         ),
         0x31c19c0202f76cd2,
@@ -485,7 +505,6 @@ void main() {
           dataWidth: 64,
           numReadPorts: 1,
           reservedZero: false,
-          useXilinxSdp72: true,
           target: _s7,
         ),
         0x8c2d0f69ceaacd3,

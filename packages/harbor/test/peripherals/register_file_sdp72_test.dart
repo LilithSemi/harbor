@@ -95,13 +95,12 @@ List<int?> _model(List<_Cycle> cycles, {required int entries}) {
 void main() {
   tearDown(() async => Simulator.reset());
 
-  test('opt-in SDP72 uses one 72-bit block per read replica', () async {
+  test('32x64 uses one 72-bit SDP block per read replica', () async {
     final rf = HarborRegisterFile(
       numEntries: 32,
       dataWidth: 64,
       numReadPorts: 2,
       target: _spartan7,
-      useXilinxSdp72: true,
     );
     expect(rf.readLatency, 1);
     await rf.build();
@@ -128,7 +127,6 @@ void main() {
       dataWidth: 56,
       numReadPorts: 1,
       target: _spartan7,
-      useXilinxSdp72: true,
     );
     await rf.build();
     final sv = rf.dumpSystemVerilog();

@@ -77,14 +77,13 @@ void main() {
     });
   }
 
-  Future<String> sv(HarborDeviceTarget target, {bool sdp72 = false}) async {
+  Future<String> sv(HarborDeviceTarget target, {int depth = 512}) async {
     final rf = HarborRegisterFile(
-      numEntries: 512,
+      numEntries: depth,
       dataWidth: 64,
       numReadPorts: 1,
       reservedZero: false,
       byteWrite: true,
-      useXilinxSdp72: sdp72,
       target: target,
     );
     await rf.build();
@@ -92,7 +91,7 @@ void main() {
   }
 
   test('SDP72 drives each WEBWE bit from its strobe bit', () async {
-    final s = await sv(_spartan7, sdp72: true);
+    final s = await sv(_spartan7);
     for (var lane = 0; lane < 8; lane++) {
       expect(s, contains('wr_strb[$lane]'));
     }
@@ -100,7 +99,7 @@ void main() {
   });
 
   test('x36 drives each WEA bit from its strobe bit', () async {
-    final s = await sv(_spartan7);
+    final s = await sv(_spartan7, depth: 1024);
     for (var lane = 0; lane < 8; lane++) {
       expect(s, contains('wr_strb[$lane]'));
     }

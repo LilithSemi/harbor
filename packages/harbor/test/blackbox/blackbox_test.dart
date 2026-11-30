@@ -114,6 +114,15 @@ void main() {
       expect(bram.definitionName, equals('RAMB36E1'));
     });
 
+    test('RAMB18E1 has the 18Kb ports', () {
+      final bram = XilinxRamb18e1();
+      expect(bram.definitionName, equals('RAMB18E1'));
+      expect(bram.input('DIADI').width, 16);
+      expect(bram.input('ADDRARDADDR').width, 14);
+      expect(bram.input('WEA').width, 2);
+      expect(bram.input('WEBWE').width, 4);
+    });
+
     test('BSCANE2 creates correctly', () {
       final bscan = XilinxBscane2(jtagChain: 2);
       expect(bscan.definitionName, equals('BSCANE2'));

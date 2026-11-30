@@ -447,3 +447,4 @@ export 'src/peripherals/usb_fs_phy.dart';
 export 'src/peripherals/usb_fs_pe.dart';
 export 'src/peripherals/usb_fs_device.dart';
 export 'src/peripherals/watchdog.dart';
+export 'src/peripherals/xilinx_bram_plan.dart';
