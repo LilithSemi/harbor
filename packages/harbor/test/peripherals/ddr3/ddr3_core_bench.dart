@@ -118,6 +118,9 @@ class Ddr3CoreSetup {
   /// A read check after calibration.
   final Ddr3ReadCheckConfig? readCheck;
 
+  /// ZQCS period in ms, null for the controller default.
+  final int? zqPeriodMs;
+
   /// The write data lead check of the trainer, off only to show a PHY with
   /// no lead fails.
   final bool trainLeadCheck;
@@ -194,6 +197,7 @@ class Ddr3CoreSetup {
     this.pads,
     this.trainSkip = const {},
     this.readCheck,
+    this.zqPeriodMs,
     this.trainLeadCheck = true,
     this.wrdataLead,
     this.xilinx,
@@ -463,6 +467,7 @@ class Ddr3CoreTop extends BridgeModule {
           phyInitTimeout: xPhy?.output('phy_init_timeout'),
           phyIdelayRdy: xPhy?.output('phy_idelay_rdy'),
           readCheck: t.readCheck,
+          zqPeriodMs: t.zqPeriodMs,
         );
     for (final e in ctrl.outputs.entries) {
       if (e.key.startsWith('rdchk_') || e.key == 'cal_desk_eye') {
@@ -591,6 +596,7 @@ Ddr3Controller Function(
   Logic? phyInitTimeout,
   Logic? phyIdelayRdy,
   Ddr3ReadCheckConfig? readCheck,
+  int? zqPeriodMs,
 })
 _skip(Set<Ddr3CalState> skip, bool leadCheck) =>
     (
@@ -624,6 +630,7 @@ _skip(Set<Ddr3CalState> skip, bool leadCheck) =>
       phyInitTimeout,
       phyIdelayRdy,
       readCheck,
+      zqPeriodMs,
     }) => Ddr3SkipController(
       clk,
       reset,
@@ -657,6 +664,7 @@ _skip(Set<Ddr3CalState> skip, bool leadCheck) =>
       phyInitTimeout: phyInitTimeout,
       phyIdelayRdy: phyIdelayRdy,
       readCheck: readCheck,
+      zqPeriodMs: zqPeriodMs,
     );
 
 /// A controller whose training leaves out [skip], for tests that prove a
@@ -698,6 +706,7 @@ class Ddr3SkipController extends Ddr3Controller {
     super.phyInitTimeout,
     super.phyIdelayRdy,
     super.readCheck,
+    super.zqPeriodMs,
   });
 
   @override

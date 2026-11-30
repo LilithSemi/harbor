@@ -182,12 +182,13 @@ class Ddr3Scheduler extends Module {
     required this.dfi,
     required this.tagWidth,
     this.sched = const Ddr3SchedConfig(),
+    bool events = false,
     super.name = 'ddr3_scheduler',
   }) : super(
          definitionName: ddr3DefinitionName(
            'Ddr3Scheduler',
            '${dfi.tag}_${sched.tag}_t$tagWidth'
-               '${geoRanks == null ? '' : '_g'}',
+               '${geoRanks == null ? '' : '_g'}${events ? '_ev' : ''}',
          ),
        ) {
     dfi.validate();
@@ -1315,6 +1316,16 @@ class Ddr3Scheduler extends Module {
     addOutput('rd_ret_data', width: burstBits) <=
         harborBitMux(retBank, bank[1].rconcat(), bank[0].rconcat());
 
+    // Pulses for the bring-up read check.
+    if (events) {
+      addOutput('ev_ref') <= refDone.rconcat().or();
+      addOutput('ev_zq') <= zqDone.rconcat().or();
+      addOutput('ev_prea') <= (mGoQ & mPreaA).named('ev_prea_pulse');
+      addOutput('ev_upd') <=
+          (allQuiet & (isU(_Upd.ctrlQuiet) | isU(_Upd.phyQuiet))).named(
+            'ev_upd_pulse',
+          );
+    }
     addOutput('ctrlupd_req') <= isU(_Upd.ctrlReq);
     addOutput('phyupd_ack') <= isU(_Upd.phyAck);
     addOutput('refresh_debt', width: ranks * Ddr3Refresh.debtWidth) <=

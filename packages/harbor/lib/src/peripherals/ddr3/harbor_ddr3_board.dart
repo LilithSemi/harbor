@@ -51,6 +51,9 @@ class HarborDdr3Board {
   /// [Ddr3ReadCheck]. The bus opens when it is done.
   final Ddr3ReadCheckConfig? readCheck;
 
+  /// ZQCS period in ms, 0 for no ZQCS, null for the default of 128 ms.
+  final int? zqPeriodMs;
+
   const HarborDdr3Board._({
     required this.name,
     required this.config,
@@ -63,6 +66,7 @@ class HarborDdr3Board {
     this.rttNom = Ddr3Rtt.off,
     this.rttWr = Ddr3RttWr.off,
     this.readCheck,
+    this.zqPeriodMs,
   }) : assert((xilinx == null) != (ecp5 == null));
 
   /// A board with the given options. Give [xilinx] or [ecp5], not both.
@@ -144,7 +148,7 @@ class HarborDdr3Board {
   /// ([Ddr3PhyXilinxConfig.alignedDqClkDiv]). [deskewDump] adds the read
   /// deskew status of every DQ ([Ddr3TrainConfig.deskewDump],
   /// [Ddr3PhyXilinxConfig.deskewDump]), [maskedFill] sets the DQ data of
-  /// masked bytes ([Ddr3MaskedFill]), and [readCheck] runs a
+  /// masked bytes ([Ddr3MaskedFill]), and [zqPeriodMs] sets the ZQCS period, and [readCheck] runs a
   /// [Ddr3ReadCheck] before the bus opens. [odt] sets MR1 Rtt_Nom,
   /// and then the controller drives the ODT pin high for each write burst
   /// and low for reads. The FPGA pins have no termination: a write has
@@ -166,6 +170,7 @@ class HarborDdr3Board {
     bool deskewDump = false,
     Ddr3ReadCheckConfig? readCheck,
     Ddr3MaskedFill maskedFill = Ddr3MaskedFill.zero,
+    int? zqPeriodMs,
   }) => HarborDdr3Board._(
     name: runtimeTrain ? 'arty-s7-runtime' : 'arty-s7',
     config: config,
@@ -190,6 +195,7 @@ class HarborDdr3Board {
     ),
     readCheck: readCheck,
     front: Ddr3FrontConfig(maskedFill: maskedFill),
+    zqPeriodMs: zqPeriodMs,
     sched: _sched,
     scheduler: scheduler,
     rttNom: odt,
@@ -287,5 +293,6 @@ class HarborDdr3Board {
       '${xilinx?.tag ?? ecp5!.tag}_${train.tag}_${sched.tag}_${front.tag}'
       '_n${rttNom.bits}'
       '_r${rttWr.bits}_d${drive.bits}'
-      '${readCheck == null ? '' : '_${readCheck!.tag}'}';
+      '${readCheck == null ? '' : '_${readCheck!.tag}'}'
+      '${zqPeriodMs == null ? '' : '_zqms$zqPeriodMs'}';
 }

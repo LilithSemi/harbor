@@ -180,6 +180,7 @@ class Ddr3Controller extends Module {
     Logic? phyInitTimeout,
     Logic? phyIdelayRdy,
     Ddr3ReadCheckConfig? readCheck,
+    int? zqPeriodMs,
     super.name = 'ddr3_controller',
   }) : dfiConfig = dfi.config,
        super(
@@ -196,7 +197,8 @@ class Ddr3Controller extends Module {
                '${spdWindow == null ? '' : '_si$deviceWidth'}'
                '${initReadyTimeout == 1 << 24 ? '' : '_o$initReadyTimeout'}'
                '${kind == HarborDdr3Scheduler.compact ? '_cmp' : ''}'
-               '${readCheck == null ? '' : '_${readCheck.tag}'}',
+               '${readCheck == null ? '' : '_${readCheck.tag}'}'
+               '${zqPeriodMs == null ? '' : '_zqms$zqPeriodMs'}',
          ),
        ) {
     final c = dfi.config;
@@ -498,6 +500,11 @@ class Ddr3Controller extends Module {
     final tr = trainer;
     final run = tr == null ? init.done : tr.released;
     open <= run;
+    final ev = readCheck?.events ?? false;
+    final evPulse = [
+      for (final n in const ['ref', 'zq', 'upd', 'prea'])
+        if (ev) Logic(name: 'rdchk_ev_${n}_w'),
+    ];
     if (readCheck != null) {
       final chk = Ddr3ReadCheck(
         clk,
@@ -506,6 +513,10 @@ class Ddr3Controller extends Module {
         waist: chkWaist!,
         dqWidth: c.dataWidth,
         config: readCheck,
+        evRef: ev ? evPulse[0] : null,
+        evZq: ev ? evPulse[1] : null,
+        evUpd: ev ? evPulse[2] : null,
+        evPrea: ev ? evPulse[3] : null,
       );
       chkDone! <= chk.output('rdchk_done');
       for (final n in const [
@@ -518,6 +529,13 @@ class Ddr3Controller extends Module {
         'rdchk_ff_word',
         'rdchk_ff_xor',
         'rdchk_ff_valid',
+        'rdchk_ev_ref_count',
+        'rdchk_ev_zq_n',
+        'rdchk_ev_zq_word',
+        'rdchk_ev_upd_n',
+        'rdchk_ev_upd_word',
+        'rdchk_ev_pre_n',
+        'rdchk_ev_pre_word',
       ]) {
         if (!chk.outputs.containsKey(n)) continue;
         addOutput(n, width: chk.output(n).width) <= chk.output(n);
@@ -530,7 +548,7 @@ class Ddr3Controller extends Module {
         : (d.rddataValid & run.replicate(c.ratio)).named('sched_rd_valid');
     final resolved = sched.resolved(
       odt: odt,
-      zqPeriod: 128000000000 ~/ (tCkPs * c.ratio),
+      zqPeriod: (zqPeriodMs ?? 128) * 1000000000 ~/ (tCkPs * c.ratio),
     );
     final Module s;
     if (full) {
@@ -558,6 +576,7 @@ class Ddr3Controller extends Module {
         dfi: c,
         tagWidth: tagW,
         sched: resolved,
+        events: ev,
       );
       s = scheduler;
       enqReady <= scheduler.enqReady;
@@ -581,7 +600,18 @@ class Ddr3Controller extends Module {
         phyupdReq: d.phyupdReq,
         dfi: c,
         sched: resolved,
+        events: ev,
       );
+    }
+    if (ev) {
+      for (final (i, n) in const [
+        'ev_ref',
+        'ev_zq',
+        'ev_upd',
+        'ev_prea',
+      ].indexed) {
+        evPulse[i] <= s.output(n);
+      }
     }
 
     Logic rep(Logic x) => [for (var p = 0; p < c.ratio; p++) x].rconcat();

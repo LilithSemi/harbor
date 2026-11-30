@@ -238,6 +238,33 @@ void main() {
     expect(d.output('rdchk_ff_valid').width, 1);
   });
 
+  test(
+    'event log ports and the ZQCS knob reach the HarborDdr3 ports',
+    () async {
+      final d = _ddr(
+        HarborDdr3Board.artyS7(
+          readCheck: const Ddr3ReadCheckConfig(
+            bytes: 2097152,
+            passes: 4,
+            events: true,
+          ),
+          zqPeriodMs: 0,
+        ),
+        HarborFabricKind.axi4,
+      );
+      await d.build();
+      final ww = d.output('rdchk_ev_zq_word').width;
+      expect(ww % 8, 0);
+      expect(d.output('rdchk_ev_upd_word').width, ww);
+      expect(d.output('rdchk_ev_pre_word').width, ww);
+      for (final n in ['zq', 'upd', 'pre']) {
+        expect(d.output('rdchk_ev_${n}_n').width, 16);
+      }
+      expect(d.output('rdchk_ev_ref_count').width, 24);
+      expect(d.board.tag, contains('_zqms0'));
+    },
+  );
+
   test('a board whose CK period differs from the PHY is rejected', () {
     expect(
       () => HarborDdr3(

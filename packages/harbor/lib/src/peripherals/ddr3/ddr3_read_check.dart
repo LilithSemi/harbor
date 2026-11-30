@@ -24,17 +24,22 @@ class Ddr3ReadCheckConfig {
   /// wrong word of the first pass and its wrong bits.
   final bool firstFail;
 
+  /// Logs controller events in the write phase, see [Ddr3ReadCheck].
+  final bool events;
+
   const Ddr3ReadCheckConfig({
     this.bytes = 65536,
     this.passes = 16,
     this.maskedWrites = false,
     this.blocks = 1,
     this.firstFail = false,
+    this.events = false,
   });
 
   String get tag =>
       'rc${bytes}_$passes${maskedWrites ? '_m' : ''}'
-      '${blocks > 1 ? '_b$blocks' : ''}${firstFail ? '_ff' : ''}';
+      '${blocks > 1 ? '_b$blocks' : ''}${firstFail ? '_ff' : ''}'
+      '${events ? '_ev' : ''}';
 
   void validate() {
     if (bytes < 16 || bytes & (bytes - 1) != 0) {
@@ -70,6 +75,17 @@ class Ddr3ReadCheckConfig {
 /// is the word index of the first wrong word of the first pass,
 /// `rdchk_ff_xor` its wrong bits, and `rdchk_ff_valid` tells they are set.
 ///
+/// With [Ddr3ReadCheckConfig.events], the controller gives the pulses
+/// [evRef], [evZq], [evUpd] and [evPrea] when it issues a REF, a ZQCS, a
+/// DFI update handshake or a PRECHARGE ALL. In the write phase the check
+/// counts each kind and keeps the word index of the current request, one
+/// request at the first word, for the first 8 events of each kind:
+/// `rdchk_ev_zq_n`, `rdchk_ev_upd_n`, `rdchk_ev_pre_n` (16 bits,
+/// saturating), `rdchk_ev_zq_word`, `rdchk_ev_upd_word`, `rdchk_ev_pre_word`
+/// (8 word indexes, the first at bit 0) and `rdchk_ev_ref_count` (24 bits).
+/// The pulses go through one flop first, so a word index can be one request
+/// late.
+///
 /// `rdchk_done` goes high after the last pass, and `rdchk_bus_err` is high
 /// when a response had ERR.
 ///
@@ -84,6 +100,10 @@ class Ddr3ReadCheck extends Module {
     required HarborMemoryWaist waist,
     required int dqWidth,
     required Ddr3ReadCheckConfig config,
+    Logic? evRef,
+    Logic? evZq,
+    Logic? evUpd,
+    Logic? evPrea,
     super.name = 'ddr3_read_check',
   }) : super(
          definitionName:
@@ -95,6 +115,16 @@ class Ddr3ReadCheck extends Module {
     clk = addInput('clk', clk);
     reset = addInput('reset', reset);
     start = addInput('start', start);
+    if (config.events &&
+        (evRef == null || evZq == null || evUpd == null || evPrea == null)) {
+      throw ArgumentError('events need the four event pulses');
+    }
+    if (config.events) {
+      evRef = addInput('ev_ref', evRef!);
+      evZq = addInput('ev_zq', evZq!);
+      evUpd = addInput('ev_upd', evUpd!);
+      evPrea = addInput('ev_prea', evPrea!);
+    }
     final w = HarborMemoryWaist(waist.config)
       ..connectIO(
         this,
@@ -344,6 +374,57 @@ class Ddr3ReadCheck extends Module {
         extraOut['rdchk_ff_xor'] = ffXor;
         extraOut['rdchk_ff_valid'] = ffV;
       }
+    }
+
+    if (config.events) {
+      final inWrite =
+          (st.gte(Const(sWReq, width: stW)) & st.lte(Const(sWResp, width: stW)))
+              .named('chk_in_write');
+      final reqWord = (req.zeroExtend(ww) << (beats.bitLength - 1))
+          .getRange(0, ww)
+          .named('chk_req_word');
+      final refQ = Logic(name: 'chk_ev_ref_q');
+      Sequential(clk, [refQ < evRef!]);
+      final refN = Logic(name: 'chk_ev_ref_n', width: 24);
+      final refHit = (refQ & inWrite).named('chk_ev_ref_hit');
+      Sequential(
+        clk,
+        reset: reset,
+        resetValues: {refN: 0},
+        [
+          If(refHit & ~refN.and(), then: [refN < refN + 1]),
+        ],
+      );
+      extraOut['rdchk_ev_ref_count'] = refN;
+      void kind(String n, Logic pulse) {
+        final q = Logic(name: 'chk_ev_${n}_q');
+        Sequential(clk, [q < pulse]);
+        final hit = (q & inWrite).named('chk_ev_${n}_hit');
+        final cnt = Logic(name: 'chk_ev_${n}_n', width: 16);
+        final slots = [
+          for (var j = 0; j < 8; j++)
+            Logic(name: 'chk_ev_${n}_word$j', width: ww),
+        ];
+        final at = [
+          for (var j = 0; j < 8; j++)
+            (hit & cnt.eq(Const(j, width: 16))).named('chk_ev_${n}_at$j'),
+        ];
+        Sequential(
+          clk,
+          reset: reset,
+          resetValues: {cnt: 0, for (final x in slots) x: 0},
+          [
+            If(hit & ~cnt.and(), then: [cnt < cnt + 1]),
+            for (var j = 0; j < 8; j++) If(at[j], then: [slots[j] < reqWord]),
+          ],
+        );
+        extraOut['rdchk_ev_${n}_n'] = cnt;
+        extraOut['rdchk_ev_${n}_word'] = slots.rconcat();
+      }
+
+      kind('zq', evZq!);
+      kind('upd', evUpd!);
+      kind('pre', evPrea!);
     }
 
     Sequential(

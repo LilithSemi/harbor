@@ -726,6 +726,7 @@ class HarborDdr3 extends BridgeModule
       phyInitTimeout: phyTimeout,
       phyIdelayRdy: phyRdy,
       readCheck: board.readCheck,
+      zqPeriodMs: board.zqPeriodMs,
     );
 
     if (fastSim) {

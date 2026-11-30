@@ -86,6 +86,7 @@ class Ddr3Compact extends Module {
     required Logic phyupdReq,
     required this.dfi,
     this.sched = const Ddr3SchedConfig(),
+    bool events = false,
     super.name = 'ddr3_compact',
   }) : waistConfig = waist.first.config,
        waists = waist.length,
@@ -94,7 +95,8 @@ class Ddr3Compact extends Module {
            'Ddr3Compact',
            '${dfi.tag}_${sched.tag}_a${waist.first.config.addressWidth}'
                '_d${waist.first.config.dataWidth}'
-               '_i${waist.first.config.idWidth}_w${waist.length}',
+               '_i${waist.first.config.idWidth}_w${waist.length}'
+               '${events ? '_ev' : ''}',
          ),
        ) {
     dfi.validate();
@@ -1088,6 +1090,16 @@ class Ddr3Compact extends Module {
     addOutput('bank', width: bw * ratio) <= bankPh.rconcat();
     addOutput('address', width: aw * ratio) <= addrPh.rconcat();
 
+    // Pulses for the bring-up read check.
+    if (events) {
+      addOutput('ev_ref') <= refIssue;
+      addOutput('ev_zq') <= zqIssue;
+      addOutput('ev_prea') <= preaIssue;
+      addOutput('ev_upd') <=
+          (allQuiet & (isU(_Upd.ctrlQuiet) | isU(_Upd.phyQuiet))).named(
+            'ev_upd_pulse',
+          );
+    }
     addOutput('ctrlupd_req') <= isU(_Upd.ctrlReq);
     addOutput('phyupd_ack') <= isU(_Upd.phyAck);
     addOutput('refresh_debt', width: ranks * Ddr3Refresh.debtWidth) <=

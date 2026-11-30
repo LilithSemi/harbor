@@ -485,6 +485,76 @@ void main() {
     await r.finish();
   });
 
+  const evCheck = Ddr3ReadCheckConfig(bytes: 4096, passes: 1, events: true);
+
+  for (final k in HarborDdr3Scheduler.values) {
+    test('${k.name}: ZQCS events log the word being written', () async {
+      final r = await Ddr3CoreRun.start(
+        Ddr3CoreSetup(
+          'zq_ev_${k.name}',
+          config: _arty,
+          scheduler: k,
+          readCheck: evCheck,
+          sched: const Ddr3SchedConfig(zqPeriod: 300),
+        ),
+        idle: 0,
+        stall: 0,
+      );
+      // The writes the device had seen at each ZQCS.
+      final zqAt = <int>[];
+      var zqSeen = 0;
+      for (var n = 0; n < 60000 && !r.high('rdchk_done'); n++) {
+        await r.s.cycles(1);
+        final z = r.opCounts()[Ddr3Op.zqcs] ?? 0;
+        if (z > zqSeen) zqAt.add(r.opCounts()[Ddr3Op.wr] ?? 0);
+        zqSeen = z;
+      }
+      expect(r.high('rdchk_done'), isTrue);
+      int out(String n) => r.s.dut.output(n).value.toInt();
+      final n = out('rdchk_ev_zq_n');
+      expect(n, greaterThan(0));
+      final words = r.s.dut.output('rdchk_ev_zq_word').value.toBigInt();
+      final ww = r.s.dut.output('rdchk_ev_zq_word').width ~/ 8;
+      final latched = [
+        for (var j = 0; j < n.clamp(0, 8); j++)
+          (words >> (ww * j) & ((BigInt.one << ww) - BigInt.one)).toInt(),
+      ];
+      // A request is one burst of 4 words here. The write in progress is
+      // the burst the device has seen, or one of the next two.
+      for (final w in latched) {
+        expect(
+          zqAt.any((a) => w ~/ 4 - a >= 0 && w ~/ 4 - a <= 2),
+          isTrue,
+          reason: 'word $w, writes at ZQCS $zqAt',
+        );
+      }
+      expect(latched, orderedEquals([...latched]..sort()));
+      expect(out('rdchk_ev_ref_count'), greaterThan(0));
+      expect(out('rdchk_ev_pre_n'), greaterThan(0));
+      expect(out('rdchk_ev_upd_n'), 0);
+      await r.finish();
+    });
+  }
+
+  test('zqPeriodMs 0 gives no ZQCS', () async {
+    final r = await Ddr3CoreRun.start(
+      const Ddr3CoreSetup(
+        'zq_off',
+        config: _arty,
+        readCheck: evCheck,
+        zqPeriodMs: 0,
+      ),
+      idle: 0,
+      stall: 0,
+    );
+    await waitUntil(r.s, () => r.high('rdchk_done'), limit: 60000);
+    expect(r.high('rdchk_done'), isTrue);
+    expect(r.opCounts()[Ddr3Op.zqcs] ?? 0, 0);
+    expect(r.s.dut.output('rdchk_ev_zq_n').value.toInt(), 0);
+    expect(r.s.dut.output('rdchk_ev_ref_count').value.toInt(), greaterThan(0));
+    await r.finish();
+  });
+
   group('read slot reuse', () {
     // A is read and retired, so its data only lives in the hold. Later
     // misses must not take the slot of the hold while a hit can still use it.
