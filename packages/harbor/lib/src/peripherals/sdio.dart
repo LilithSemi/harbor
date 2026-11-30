@@ -828,10 +828,17 @@ class HarborSdioController extends BridgeModule
     final rxWrEn = Logic(name: 'rx_fifo_wr_en');
     final rxWrData = Logic(name: 'rx_fifo_wr_data', width: 32);
     final rxCount = Logic(name: 'rx_fifo_count', width: rxPtrW + 1);
-    final rxEmpty = rxCount.eq(Const(0, width: rxPtrW + 1)).named('rx_empty');
-    final rxFull = rxCount
-        .eq(Const(rxDepth, width: rxPtrW + 1))
-        .named('rx_full');
+    // The status flags are flops. They change with the count, so they equal
+    // the compare of the count and save the compare in the strobe logic.
+    final rxEmpty = Logic(name: 'rx_empty');
+    final rxFull = Logic(name: 'rx_full');
+    final rxGe2 = Logic(name: 'rx_ge2');
+    List<Conditional> rxClear() => [
+      rxCount < Const(0, width: rxPtrW + 1),
+      rxEmpty < Const(1),
+      rxFull < Const(0),
+      rxGe2 < Const(0),
+    ];
     // The words are in a RAM with an asynchronous read, which is distributed
     // RAM on Xilinx and ECP5. [rxHead] is the oldest word. [rxHead2] is the
     // second oldest, which a full 64-bit beat carries together with
@@ -1255,6 +1262,25 @@ class HarborSdioController extends BridgeModule
       }
     });
 
+    // Simulation check: stop when a status flag differs from its count compare.
+    final rxFlagsBad =
+        (rxEmpty ^ rxCount.eq(Const(0, width: rxPtrW + 1))) |
+        (rxFull ^ rxCount.eq(Const(rxDepth, width: rxPtrW + 1))) |
+        (rxGe2 ^ rxCount.gte(Const(2, width: rxPtrW + 1)));
+    clk.glitch.listen((args) {
+      if (LogicValue.isPosedge(
+            args.previousValue,
+            args.newValue,
+            ignoreInvalid: true,
+          ) &&
+          rxFlagsBad.value == LogicValue.one) {
+        Simulator.throwException(
+          Exception('sdio rx fifo flags differ from the count'),
+          StackTrace.current,
+        );
+      }
+    });
+
     // Pop strobes. The ADMA retires its word or words on the WDATA handshake.
     // The CPU retires one by reading DATA during a card read. A walker that
     // has parked during a DMA card read drops the words that are left, so a
@@ -1279,14 +1305,52 @@ class HarborSdioController extends BridgeModule
     final rxPop = (rxPopAdma | rxPopCpu | rxPopDrop).named('rx_pop');
     // How many words leave the FIFO this cycle. A packed pop is only armed when
     // two words were counted, so the count cannot underflow.
-    final rxPop2Ok = (rxPopAdma2 & rxCount.gte(Const(2, width: rxPtrW + 1)))
-        .named('rx_pop2_ok');
+    final rxPop2Ok = (rxPopAdma2 & rxGe2).named('rx_pop2_ok');
     final rxPop1Ok = (rxPop & ~rxEmpty & ~rxPop2Ok).named('rx_pop1_ok');
     // A push goes in when the FIFO has room, or when a pop in the same cycle
     // makes room. The pop reads its words before the push writes the RAM.
-    final rxPushOk = (rxPush & (~rxFull | rxPop1Ok | rxPop2Ok)).named(
+    final rxPushOk = (rxPush & (~rxFull | rxPopAdma2 | rxPop)).named(
       'rx_push_ok',
     );
+    // The count and the flags take one of four values, picked by the pop size
+    // and the push. A pop makes room, so the push needs no room check there.
+    final rxPushFree = (rxPush & ~rxFull).named('rx_push_free');
+    Logic rxPick(Logic same, Logic dec1, Logic dec2, Logic inc) => mux(
+      rxPop2Ok,
+      mux(rxPush, dec1, dec2),
+      mux(rxPop1Ok, mux(rxPush, same, dec1), mux(rxPushFree, inc, same)),
+    );
+    final rxW = rxPtrW + 1;
+    List<Conditional> rxStep() => [
+      rxCount <
+          rxPick(
+            rxCount,
+            rxCount - Const(1, width: rxW),
+            rxCount - Const(2, width: rxW),
+            rxCount + Const(1, width: rxW),
+          ),
+      rxEmpty <
+          rxPick(
+            rxEmpty,
+            rxCount.eq(Const(1, width: rxW)),
+            rxCount.eq(Const(2, width: rxW)),
+            Const(0),
+          ),
+      rxFull <
+          rxPick(
+            rxFull,
+            Const(0),
+            Const(0),
+            rxCount.eq(Const(rxDepth - 1, width: rxW)),
+          ),
+      rxGe2 <
+          rxPick(
+            rxGe2,
+            rxCount.gte(Const(3, width: rxW)),
+            rxCount.gte(Const(4, width: rxW)),
+            rxCount.gte(Const(1, width: rxW)),
+          ),
+    ];
     rxWrEn <= rxPushOk;
     rxWrData <= rxWord;
 
@@ -1724,7 +1788,7 @@ class HarborSdioController extends BridgeModule
           crcBitCnt < Const(0, width: 5),
           dataReg < Const(0, width: 32),
           dataValid < Const(0),
-          rxCount < Const(0, width: rxPtrW + 1),
+          ...rxClear(),
           rxRd < Const(0, width: rxPtrW),
           rxWr < Const(0, width: rxPtrW),
           byteInWord < Const(0, width: 2),
@@ -2608,28 +2672,7 @@ class HarborSdioController extends BridgeModule
                 mux(rxPop1Ok, rxRd + Const(1, width: rxPtrW), rxRd),
               ),
           If(rxPush & ~rxPushOk, then: [...setInt(intRxOverrun)]),
-          rxCount <
-              mux(
-                rxPop2Ok,
-                mux(
-                  rxPushOk,
-                  rxCount - Const(1, width: rxPtrW + 1),
-                  rxCount - Const(2, width: rxPtrW + 1),
-                ),
-                mux(
-                  rxPop1Ok,
-                  mux(
-                    rxPushOk,
-                    rxCount,
-                    rxCount - Const(1, width: rxPtrW + 1),
-                  ),
-                  mux(
-                    rxPushOk,
-                    rxCount + Const(1, width: rxPtrW + 1),
-                    rxCount,
-                  ),
-                ),
-              ),
+          ...rxStep(),
 
           // ADMA channels. A request holds until REQ_READY, and the write data
           // of the request last sent runs on its own until LAST.
@@ -2983,7 +3026,7 @@ class HarborSdioController extends BridgeModule
                               datOeReg < Const(0),
                               datOutReg < Const(0, width: maxW),
                               wrAbort < Const(0),
-                              rxCount < Const(0, width: rxPtrW + 1),
+                              ...rxClear(),
                               rxRd < Const(0, width: rxPtrW),
                               rxWr < Const(0, width: rxPtrW),
                               dmaTailWait < Const(0),
@@ -3060,7 +3103,7 @@ class HarborSdioController extends BridgeModule
                             bus.dataIn[8],
                             then: [
                               admaState < Const(aIdle, width: 3),
-                              rxCount < Const(0, width: rxPtrW + 1),
+                              ...rxClear(),
                               rxRd < Const(0, width: rxPtrW),
                               rxWr < Const(0, width: rxPtrW),
                             ],
