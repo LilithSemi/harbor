@@ -406,11 +406,15 @@ class Ddr3Controller extends Module {
     final chkDone = readCheck == null ? null : Logic(name: 'rdchk_done_w');
     final gw = [for (final w in ws) _gate(w, open)];
     if (chkWaist != null) {
-      gw[0] = _pick(
-        gw[0],
-        _gate(chkWaist, open),
-        ~(chkDone! | calBad).named('rdchk_owns'),
+      // A flop picks the side, so the pick is one mux of two flop sides.
+      final owns = Logic(name: 'rdchk_owns_q');
+      Sequential(
+        clk,
+        reset: reset,
+        resetValues: {owns: 1},
+        [owns < ~(chkDone! | calBad)],
       );
+      gw[0] = _pick(gw[0], chkWaist, owns);
     }
     final tagW = Ddr3Front.tagWidthFor(ws.length, frontConfig);
     late final Logic enqReady;

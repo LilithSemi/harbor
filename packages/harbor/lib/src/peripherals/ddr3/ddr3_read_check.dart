@@ -42,6 +42,10 @@ class Ddr3ReadCheckConfig {
 ///
 /// `rdchk_done` goes high after the last pass, and `rdchk_bus_err` is high
 /// when a response had ERR.
+///
+/// Every output to [waist] comes from a flop. Each input goes into a flop
+/// through at most its handshake gate, and the check works on those flops
+/// only, so no path goes through the check from one side to the other.
 class Ddr3ReadCheck extends Module {
   Ddr3ReadCheck(
     Logic clk,
@@ -86,53 +90,91 @@ class Ddr3ReadCheck extends Module {
     }
     final rw = (reqs - 1).bitLength.clamp(1, 32);
     final bw = (beats - 1).bitLength.clamp(1, 8);
-    final words = reqs * beats;
-    final ww = (words - 1).bitLength.clamp(1, 32);
+    final ww = (reqs * beats - 1).bitLength.clamp(1, 32);
 
-    // States: idle, write request, write data, write response, read
-    // request, read data, done.
+    const stW = 4;
     const sIdle = 0;
     const sWReq = 1;
-    const sWData = 2;
-    const sWResp = 3;
-    const sRReq = 4;
-    const sRData = 5;
-    const sDone = 6;
-    final st = Logic(name: 'chk_state', width: 3);
+    const sWReqWait = 2;
+    const sWData = 3;
+    const sWDataWait = 4;
+    const sWResp = 5;
+    const sRReq = 6;
+    const sRReqWait = 7;
+    const sRData = 8;
+    const sAcc = 9;
+    const sPass1 = 10;
+    const sPass2 = 11;
+    const sPass3 = 12;
+    const sDone = 13;
+    final st = Logic(name: 'chk_state', width: stW);
+    Conditional go(int v) => st < Const(v, width: stW);
     final req = Logic(name: 'chk_req', width: rw);
     final beat = Logic(name: 'chk_beat', width: bw);
     final pass = Logic(name: 'chk_pass', width: 8);
     final busErr = Logic(name: 'chk_bus_err');
-    Logic isSt(int v) => st.eq(Const(v, width: 3));
+    final done = Logic(name: 'chk_done');
 
-    final beatBits = beats.bitLength - 1;
     final word =
-        ((req.zeroExtend(ww + bw) << beatBits) | beat.zeroExtend(ww + bw))
+        ((req.zeroExtend(ww + bw) << (beats.bitLength - 1)) |
+                beat.zeroExtend(ww + bw))
             .getRange(0, ww)
             .named('chk_word');
     // xorshift32 of the word index, once for each 32-bit part.
     Logic part(int j) {
       var x =
-          (word.zeroExtend(32) ^
-          Const(0x9E3779B9 * (j + 1) & 0xFFFFFFFF, width: 32));
+          word.zeroExtend(32) ^
+          Const(0x9E3779B9 * (j + 1) & 0xFFFFFFFF, width: 32);
       x = x ^ (x << 13);
       x = x ^ (x >>> 17);
       x = x ^ (x << 5);
       return x;
     }
 
-    final parts = (cw + 31) ~/ 32;
     final pat = [
-      for (var j = 0; j < parts; j++) part(j),
+      for (var j = 0; j < (cw + 31) ~/ 32; j++) part(j),
     ].rconcat().getRange(0, cw).named('chk_pattern');
     final lastBeat = beat.eq(Const(beats - 1, width: bw));
     final lastReq = req.eq(Const(reqs - 1, width: rw));
     final lastPass = pass.eq(Const(config.passes - 1, width: 8));
 
-    w.reqValid <= isSt(sWReq) | isSt(sRReq);
-    w.reqWrite <= isSt(sWReq);
-    w.reqAddr <=
-        (req.zeroExtend(aw + 32) << (reqBytes.bitLength - 1)).getRange(0, aw);
+    // Waist outputs, all flops.
+    final reqV = Logic(name: 'chk_req_valid_q');
+    final reqW = Logic(name: 'chk_req_write_q');
+    final addr = Logic(name: 'chk_req_addr_q', width: aw);
+    final wV = Logic(name: 'chk_wdata_valid_q');
+    final wData = Logic(name: 'chk_wdata_q', width: cw);
+    final wLast = Logic(name: 'chk_wdata_last_q');
+    final rRdy = Logic(name: 'chk_rdata_ready_q');
+    final bRdy = Logic(name: 'chk_wresp_ready_q');
+    // Input stage: transfers and response fields.
+    final startQ = Logic(name: 'chk_start_q');
+    final reqXfer = Logic(name: 'chk_req_xfer_q');
+    final wXfer = Logic(name: 'chk_wdata_xfer_q');
+    final bGot = Logic(name: 'chk_wresp_got_q');
+    final bErr = Logic(name: 'chk_wresp_err_q');
+    final rGot = Logic(name: 'chk_rdata_got_q');
+    final rData = Logic(name: 'chk_rdata_q', width: cw);
+    final rLast = Logic(name: 'chk_rdata_last_q');
+    final rErr = Logic(name: 'chk_rdata_err_q');
+    final bTake = (bRdy & w.wrespValid).named('chk_wresp_take');
+    final rTake = (rRdy & w.rdataValid).named('chk_rdata_take');
+    Sequential(clk, [
+      startQ < start,
+      reqXfer < reqV & w.reqReady,
+      wXfer < wV & w.wdataReady,
+      bGot < bTake,
+      rGot < rTake,
+      If(bTake, then: [bErr < w.wrespErr]),
+      If(
+        rTake,
+        then: [rData < w.rdataData, rLast < w.rdataLast, rErr < w.rdataErr],
+      ),
+    ]);
+
+    w.reqValid <= reqV;
+    w.reqWrite <= reqW;
+    w.reqAddr <= addr;
     w.reqId <= Const(0, width: waist.config.idWidth);
     w.reqLen <= Const(beats - 1, width: HarborMemoryWaistConfig.lenWidth);
     w.reqSize <=
@@ -146,16 +188,16 @@ class Ddr3ReadCheck extends Module {
           width: HarborMemoryWaistConfig.burstWidth,
         );
     w.reqExclusive <= Const(0);
-    w.wdataValid <= isSt(sWData);
-    w.wdataData <= pat;
+    w.wdataValid <= wV;
+    w.wdataData <= wData;
     w.wdataStrb <= Const((1 << wordBytes) - 1, width: wordBytes);
-    w.wdataLast <= lastBeat;
-    w.rdataReady <= isSt(sRData);
-    w.wrespReady <= isSt(sWResp);
+    w.wdataLast <= wLast;
+    w.rdataReady <= rRdy;
+    w.wrespReady <= bRdy;
 
-    // Wrong bits of each DQ in this beat.
+    // Wrong bits of each DQ in a beat, from the registered read data.
     final per = cw ~/ dqWidth;
-    final bad = (w.rdataData ^ pat).named('chk_bad');
+    final bad = (rData ^ pat).named('chk_bad');
     final cntW = per.bitLength;
     final beatBad = [
       for (var d = 0; d < dqWidth; d++)
@@ -169,24 +211,19 @@ class Ddr3ReadCheck extends Module {
       return mux<Logic>(s[16], Const(max16, width: 16), s.getRange(0, 16));
     }
 
-    final cur = [
-      for (var d = 0; d < dqWidth; d++) Logic(name: 'chk_cur_$d', width: 16),
+    List<Logic> per16(String n) => [
+      for (var d = 0; d < dqWidth; d++) Logic(name: '${n}_$d', width: 16),
     ];
-    final total = [
-      for (var d = 0; d < dqWidth; d++) Logic(name: 'chk_total_$d', width: 16),
+    final bb = [
+      for (var d = 0; d < dqWidth; d++) Logic(name: 'chk_bb_$d', width: cntW),
     ];
-    final lo = [
-      for (var d = 0; d < dqWidth; d++) Logic(name: 'chk_min_$d', width: 16),
-    ];
-    final hi = [
-      for (var d = 0; d < dqWidth; d++) Logic(name: 'chk_max_$d', width: 16),
-    ];
-    final curNext = [
-      for (var d = 0; d < dqWidth; d++)
-        sat(cur[d], beatBad[d].zeroExtend(16)).named('chk_cur_next_$d'),
-    ];
-    final rTake = (isSt(sRData) & w.rdataValid).named('chk_r_take');
-    final passEnd = (rTake & w.rdataLast & lastReq).named('chk_pass_end');
+    final cur = per16('chk_cur');
+    final pc = per16('chk_pass_cnt');
+    final total = per16('chk_total');
+    final lo = per16('chk_min');
+    final hi = per16('chk_max');
+    final lt = [for (var d = 0; d < dqWidth; d++) Logic(name: 'chk_lt_$d')];
+    final gt = [for (var d = 0; d < dqWidth; d++) Logic(name: 'chk_gt_$d')];
 
     Sequential(
       clk,
@@ -197,6 +234,11 @@ class Ddr3ReadCheck extends Module {
         beat: 0,
         pass: 0,
         busErr: 0,
+        done: 0,
+        reqV: 0,
+        wV: 0,
+        rRdy: 0,
+        bRdy: 0,
         for (var d = 0; d < dqWidth; d++) ...{
           cur[d]: 0,
           total[d]: 0,
@@ -205,65 +247,123 @@ class Ddr3ReadCheck extends Module {
         },
       },
       [
+        // Each handshake flop drops on its own transfer.
+        If(reqV & w.reqReady, then: [reqV < 0]),
+        If(wV & w.wdataReady, then: [wV < 0]),
+        If(bTake, then: [bRdy < 0]),
+        If(rTake, then: [rRdy < 0]),
         Case(st, [
-          CaseItem(Const(sIdle, width: 3), [
-            If(start, then: [st < sWReq]),
+          CaseItem(Const(sIdle, width: stW), [
+            If(startQ, then: [go(sWReq)]),
           ]),
-          CaseItem(Const(sWReq, width: 3), [
-            If(w.reqReady, then: [st < sWData, beat < 0]),
+          CaseItem(Const(sWReq, width: stW), [
+            reqV < 1,
+            reqW < 1,
+            addr <
+                (req.zeroExtend(aw + 32) << (reqBytes.bitLength - 1)).getRange(
+                  0,
+                  aw,
+                ),
+            beat < 0,
+            go(sWReqWait),
           ]),
-          CaseItem(Const(sWData, width: 3), [
+          CaseItem(Const(sWReqWait, width: stW), [
+            If(reqXfer, then: [go(sWData)]),
+          ]),
+          CaseItem(Const(sWData, width: stW), [
+            wV < 1,
+            wData < pat,
+            wLast < lastBeat,
+            go(sWDataWait),
+          ]),
+          CaseItem(Const(sWDataWait, width: stW), [
             If(
-              w.wdataReady,
+              wXfer,
               then: [
                 beat < beat + 1,
-                If(lastBeat, then: [st < sWResp]),
-              ],
-            ),
-          ]),
-          CaseItem(Const(sWResp, width: 3), [
-            If(
-              w.wrespValid,
-              then: [
-                busErr < busErr | w.wrespErr,
-                req < req + 1,
-                If(lastReq, then: [st < sRReq, req < 0], orElse: [st < sWReq]),
-              ],
-            ),
-          ]),
-          CaseItem(Const(sRReq, width: 3), [
-            If(w.reqReady, then: [st < sRData, beat < 0]),
-          ]),
-          CaseItem(Const(sRData, width: 3), [
-            If(
-              rTake,
-              then: [
-                busErr < busErr | w.rdataErr,
-                beat < beat + 1,
-                for (var d = 0; d < dqWidth; d++) cur[d] < curNext[d],
-                If(w.rdataLast, then: [req < req + 1, st < sRReq]),
                 If(
-                  passEnd,
-                  then: [
-                    for (var d = 0; d < dqWidth; d++) ...[
-                      cur[d] < 0,
-                      total[d] < sat(total[d], curNext[d]),
-                      If(curNext[d].lt(lo[d]), then: [lo[d] < curNext[d]]),
-                      If(curNext[d].gt(hi[d]), then: [hi[d] < curNext[d]]),
-                    ],
-                    req < 0,
-                    pass < pass + 1,
-                    If(lastPass, then: [st < sDone]),
-                  ],
+                  lastBeat,
+                  then: [bRdy < 1, go(sWResp)],
+                  orElse: [go(sWData)],
                 ),
               ],
             ),
+          ]),
+          CaseItem(Const(sWResp, width: stW), [
+            If(
+              bGot,
+              then: [
+                busErr < busErr | bErr,
+                req < req + 1,
+                If(lastReq, then: [req < 0, go(sRReq)], orElse: [go(sWReq)]),
+              ],
+            ),
+          ]),
+          CaseItem(Const(sRReq, width: stW), [
+            reqV < 1,
+            reqW < 0,
+            addr <
+                (req.zeroExtend(aw + 32) << (reqBytes.bitLength - 1)).getRange(
+                  0,
+                  aw,
+                ),
+            beat < 0,
+            go(sRReqWait),
+          ]),
+          CaseItem(Const(sRReqWait, width: stW), [
+            If(reqXfer, then: [rRdy < 1, go(sRData)]),
+          ]),
+          CaseItem(Const(sRData, width: stW), [
+            If(
+              rGot,
+              then: [
+                for (var d = 0; d < dqWidth; d++) bb[d] < beatBad[d],
+                busErr < busErr | rErr,
+                go(sAcc),
+              ],
+            ),
+          ]),
+          CaseItem(Const(sAcc, width: stW), [
+            for (var d = 0; d < dqWidth; d++)
+              cur[d] < sat(cur[d], bb[d].zeroExtend(16)),
+            beat < beat + 1,
+            If(
+              rLast,
+              then: [
+                req < req + 1,
+                If(lastReq, then: [go(sPass1)], orElse: [go(sRReq)]),
+              ],
+              orElse: [rRdy < 1, go(sRData)],
+            ),
+          ]),
+          // The pass count, then the compares of registered values, then
+          // the updates.
+          CaseItem(Const(sPass1, width: stW), [
+            for (var d = 0; d < dqWidth; d++) ...[pc[d] < cur[d], cur[d] < 0],
+            go(sPass2),
+          ]),
+          CaseItem(Const(sPass2, width: stW), [
+            for (var d = 0; d < dqWidth; d++) ...[
+              lt[d] < pc[d].lt(lo[d]),
+              gt[d] < pc[d].gt(hi[d]),
+              total[d] < sat(total[d], pc[d]),
+            ],
+            go(sPass3),
+          ]),
+          CaseItem(Const(sPass3, width: stW), [
+            for (var d = 0; d < dqWidth; d++) ...[
+              If(lt[d], then: [lo[d] < pc[d]]),
+              If(gt[d], then: [hi[d] < pc[d]]),
+            ],
+            req < 0,
+            pass < pass + 1,
+            If(lastPass, then: [done < 1, go(sDone)], orElse: [go(sRReq)]),
           ]),
         ]),
       ],
     );
 
-    addOutput('rdchk_done') <= isSt(sDone);
+    addOutput('rdchk_done') <= done;
     addOutput('rdchk_bus_err') <= busErr;
     addOutput('rdchk_total', width: 16 * dqWidth) <= total.rconcat();
     addOutput('rdchk_min', width: 16 * dqWidth) <= lo.rconcat();
