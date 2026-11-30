@@ -11,8 +11,9 @@ void main() {
   tearDown(() async => endAndReset());
 
   test('the arty s7 odt option sets Rtt_Nom and the board name', () {
-    final off = HarborDdr3Board.artyS7();
+    final off = HarborDdr3Board.artyS7(odt: Ddr3Rtt.off);
     final on = HarborDdr3Board.artyS7(odt: Ddr3Rtt.rzq6);
+    expect(HarborDdr3Board.artyS7().rttNom, Ddr3Rtt.rzq4);
     expect(off.rttNom, Ddr3Rtt.off);
     expect(on.rttNom, Ddr3Rtt.rzq6);
     expect(on.tag, isNot(off.tag));

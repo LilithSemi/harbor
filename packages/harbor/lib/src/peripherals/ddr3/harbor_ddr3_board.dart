@@ -148,18 +148,20 @@ class HarborDdr3Board {
   /// ([Ddr3PhyXilinxConfig.alignedDqClkDiv]). [deskewDump] adds the read
   /// deskew status of every DQ ([Ddr3TrainConfig.deskewDump],
   /// [Ddr3PhyXilinxConfig.deskewDump]), [maskedFill] sets the DQ data of
-  /// masked bytes ([Ddr3MaskedFill]), and [zqPeriodMs] sets the ZQCS period, and [readCheck] runs a
-  /// [Ddr3ReadCheck] before the bus opens. [odt] sets MR1 Rtt_Nom,
+  /// masked bytes ([Ddr3MaskedFill]), [zqPeriodMs] sets the ZQCS period, and
+  /// [readCheck] runs a [Ddr3ReadCheck] before the bus opens. [odt] sets MR1
+  /// Rtt_Nom,
   /// and then the controller drives the ODT pin high for each write burst
   /// and low for reads. The FPGA pins have no termination: a write has
   /// termination only from the DRAM, and a read has none, since Rtt_Nom is
-  /// off for reads. The default is off.
+  /// off for reads. The default is 60 ohm (RZQ/4): 40 ohm gave DQ write
+  /// errors on the board.
   factory HarborDdr3Board.artyS7({
     int tCkPs = 3000,
     bool runtimeTrain = false,
     HarborDdrConfig config = const HarborDdrConfig.artyS7(),
     HarborDdr3Scheduler scheduler = HarborDdr3Scheduler.compact,
-    Ddr3Rtt odt = Ddr3Rtt.off,
+    Ddr3Rtt odt = Ddr3Rtt.rzq4,
     bool writePhase = true,
     bool forceDmLow = false,
     int writeDriveSlip = 0,
