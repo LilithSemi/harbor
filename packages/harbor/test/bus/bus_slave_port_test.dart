@@ -5,6 +5,23 @@ import 'package:rohd/rohd.dart';
 import 'package:rohd_bridge/rohd_bridge.dart';
 import 'package:test/test.dart';
 
+int _fnv(String s) {
+  var h = 0xcbf29ce484222325;
+  for (final c in s.codeUnits) {
+    h ^= c;
+    h = (h * 0x100000001b3) & 0xFFFFFFFFFFFFFFFF;
+  }
+  return h;
+}
+
+// FNV-1a and length of the netlist of a crossed GPIO built before
+// registerRequest was added. A crossed port without the flag must keep it.
+const _crossedGpio = {
+  HarborFabricKind.wishbone: ('477b59249c19fbed', 18104),
+  HarborFabricKind.axi4: ('-31a4c791d69392ef', 21404),
+  HarborFabricKind.tilelink: ('-152685401bd4d8be', 23349),
+};
+
 BusSlavePort _create(
   BridgeModule mod,
   HarborFabricKind kind, {
@@ -137,6 +154,25 @@ void main() {
 
       await Simulator.endSimulation();
     });
+  });
+
+  group('BusSlavePort crossing without registerRequest', () {
+    for (final kind in HarborFabricKind.values) {
+      test('${kind.name}: a crossed GPIO keeps its netlist', () async {
+        final g = HarborGpio(
+          baseAddress: 0x10003000,
+          busAddressWidth: 32,
+          fabricKind: kind,
+          crossFabricClock: true,
+        );
+        await g.build();
+        final sv = SynthBuilder(
+          g,
+          SystemVerilogSynthesizer(),
+        ).getSynthFileContents().map((f) => f.contents).join('\n');
+        expect((_fnv(sv).toRadixString(16), sv.length), _crossedGpio[kind]);
+      });
+    }
   });
 
   group('HarborFabricKind', () {

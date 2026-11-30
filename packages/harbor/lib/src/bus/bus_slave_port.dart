@@ -171,8 +171,9 @@ class BusSlavePort {
   ///
   /// With [registerRequest], a crossed port presents each access from flops
   /// loaded one device clock after the crossing, so the crossing head drives
-  /// only those flops. Each access takes one more device clock. Without a
-  /// crossing the flag has no effect.
+  /// only those flops. Each access takes one more device clock. The device
+  /// must end each access with an [ack] of one cycle, because the flop [stb]
+  /// drops on [ack]. Without a crossing the flag has no effect.
   static BusSlavePort create({
     required BridgeModule module,
     required String name,
