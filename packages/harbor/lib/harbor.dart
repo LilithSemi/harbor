@@ -150,6 +150,7 @@ export 'src/blackbox/ecp5/ecp5.dart';
 export 'src/blackbox/xilinx/xilinx.dart';
 export 'src/blackbox/xilinx/iserdese2_sim.dart';
 export 'src/blackbox/xilinx/oserdese2_sim.dart';
+export 'src/blackbox/ram_sim_group.dart';
 
 // Encoding
 export 'src/encoding/bit_struct.dart';

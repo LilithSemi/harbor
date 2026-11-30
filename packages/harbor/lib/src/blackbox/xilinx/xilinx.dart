@@ -1,6 +1,8 @@
 import 'package:rohd/rohd.dart';
 import 'package:rohd_bridge/rohd_bridge.dart';
 
+import '../ram_sim_group.dart';
+
 /// Xilinx 7-series MMCME2_ADV: Mixed-mode clock manager.
 class XilinxMmcme2Adv extends BridgeModule {
   XilinxMmcme2Adv({
@@ -835,7 +837,27 @@ class XilinxIobufds extends BridgeModule {
   }
 }
 
+/// The accesses of one RAMB36E1 port at its last edge. The two ports use it
+/// to find a collision on one edge, whichever port runs first.
+class _RambAccess {
+  late final Logic latch;
+  late final String writeMode;
+  int readTime = -1;
+  final readBits = <int>{};
+  int writeTime = -1;
+  final oldBits = <int, int>{};
+}
+
 /// Xilinx 7-series RAMB36E1: 36Kbit block RAM.
+///
+/// The sim body covers the 32768 data bits of the TDP and SDP modes with
+/// REGCE and DO_REG off. The parity outputs read X. Each port takes its
+/// inputs at the rising edge of its clock. A port that writes shows the old
+/// word (READ_FIRST), the new word (WRITE_FIRST) or holds its output
+/// (NO_CHANGE). When one port writes bits that the other port reads on the
+/// same edge, the read gets the old word if the write port is READ_FIRST.
+/// Otherwise the whole read word is X (UG473, table 1-4). With [simGroup],
+/// that X also goes to the reads of the other cells of the group.
 class XilinxRamb36e1 extends BridgeModule {
   XilinxRamb36e1({
     String ramMode = 'TDP',
@@ -845,6 +867,7 @@ class XilinxRamb36e1 extends BridgeModule {
     int writeWidthB = 36,
     String? writeModeA,
     String? writeModeB,
+    HarborRamSimGroup? simGroup,
     super.name = 'bram',
   }) : super('RAMB36E1', isSystemVerilogLeaf: true) {
     // Port A
@@ -877,6 +900,192 @@ class XilinxRamb36e1 extends BridgeModule {
     createParameter('WRITE_WIDTH_B', '$writeWidthB');
     if (writeModeA != null) createParameter('WRITE_MODE_A', '"$writeModeA"');
     if (writeModeB != null) createParameter('WRITE_MODE_B', '"$writeModeB"');
+
+    _sim(
+      sdp: ramMode == 'SDP',
+      readWidths: [readWidthA, readWidthB],
+      writeWidths: [writeWidthA, writeWidthB],
+      writeModes: [writeModeA ?? 'WRITE_FIRST', writeModeB ?? 'WRITE_FIRST'],
+      group: simGroup,
+    );
+  }
+
+  /// The data bits of the sim body: 0, 1, or 2 for X.
+  final _mem = List<int>.filled(32768, 0);
+
+  /// The sim contents of word [index] of a port of [width] data bits.
+  LogicValue simRead(int index, int width) => [
+    for (var i = 0; i < width; i++)
+      switch (_mem[index * width + i]) {
+        0 => LogicValue.zero,
+        1 => LogicValue.one,
+        _ => LogicValue.x,
+      },
+  ].rconcat();
+
+  static int _dataBits(int width) => switch (width) {
+    72 => 64,
+    36 => 32,
+    18 => 16,
+    9 => 8,
+    _ => width,
+  };
+
+  void _sim({
+    required bool sdp,
+    required List<int> readWidths,
+    required List<int> writeWidths,
+    required List<String> writeModes,
+    required HarborRamSimGroup? group,
+  }) {
+    final mem = _mem;
+    final unknown = LogicValue.filled(64, LogicValue.x);
+    final access = [_RambAccess(), _RambAccess()];
+    const ports = [
+      (
+        clk: 'CLKARDCLK',
+        en: 'ENARDEN',
+        addr: 'ADDRARDADDR',
+        we: 'WEA',
+        rst: 'RSTRAMARSTRAM',
+      ),
+      (
+        clk: 'CLKBWRCLK',
+        en: 'ENBWREN',
+        addr: 'ADDRBWRADDR',
+        we: 'WEBWE',
+        rst: 'RSTRAMB',
+      ),
+    ];
+    for (var p = 0; p < 2; p++) {
+      final self = access[p];
+      final other = access[1 - p];
+      final names = ports[p];
+      final readBits = _dataBits(readWidths[p]);
+      final writeBits = _dataBits(writeWidths[p]);
+      final latch = Logic(name: 'sim_latch_$p', width: 64);
+      self
+        ..latch = latch
+        ..writeMode = writeModes[p];
+      final sEn = Logic(name: 'sim_en_$p');
+      final sAddr = Logic(name: 'sim_addr_$p', width: 16);
+      final sWe = Logic(name: 'sim_we_$p', width: input(names.we).width);
+      final sRst = Logic(name: 'sim_rst_$p');
+      final sDi = Logic(name: 'sim_di_$p', width: 64);
+      Simulator.injectAction(() => latch.put(0));
+      group?.add((port, time) {
+        if (port == p && self.readTime == time) latch.put(unknown);
+      });
+      Sequential(input(names.clk), [
+        sEn < input(names.en),
+        sAddr < input(names.addr),
+        sWe < input(names.we),
+        sRst < input(names.rst),
+        sDi < [input('DIBDI'), input('DIADI')].concat(),
+      ]);
+
+      List<int> bitsOf(int width) {
+        if (width == 0) return const [];
+        final shift = (width - 1).bitLength;
+        final lo = ((sAddr.value.toInt() & 0x7fff) >> shift) * width;
+        return [for (var i = 0; i < width; i++) lo + i];
+      }
+
+      LogicValue word(List<int> values) => values
+          .map((v) => v == 2 ? LogicValue.x : LogicValue.ofBool(v == 1))
+          .toList()
+          .rconcat()
+          .zeroExtend(64);
+
+      void doAccess() {
+        final now = Simulator.time;
+        if (!sEn.value.isValid) {
+          latch.put(LogicValue.x);
+          return;
+        }
+        if (!sEn.value.toBool()) return;
+        if (!sAddr.value.isValid || !sWe.value.isValid) {
+          latch.put(LogicValue.x);
+          return;
+        }
+        final rd = bitsOf(readBits);
+        final before = [for (final b in rd) mem[b]];
+
+        // Write the bytes whose enable is high. A port of less than 8 bits
+        // uses enable 0.
+        final wr = bitsOf(writeBits);
+        final we = sWe.value.toInt();
+        final di = sDi.value;
+        final diLo = sdp ? 0 : (p == 0 ? 0 : 32);
+        self.oldBits.clear();
+        for (var i = 0; i < wr.length; i++) {
+          if ((we >> (i ~/ 8)) & 1 == 0) continue;
+          final b = wr[i];
+          self.oldBits[b] = mem[b];
+          final v = di[diLo + i];
+          mem[b] = v.isValid ? (v.toBool() ? 1 : 0) : 2;
+          if (other.writeTime == now && other.oldBits.containsKey(b)) {
+            mem[b] = 2;
+          }
+        }
+        final wrote = self.oldBits.isNotEmpty;
+        if (wrote) self.writeTime = now;
+
+        if (rd.isNotEmpty) {
+          final out = !wrote || self.writeMode == 'READ_FIRST'
+              ? before
+              : self.writeMode == 'WRITE_FIRST'
+              ? [for (final b in rd) mem[b]]
+              : null;
+          if (out != null) {
+            var collided = group?.collided(p, now) ?? false;
+            if (other.writeTime == now) {
+              for (var i = 0; i < rd.length; i++) {
+                final old = other.oldBits[rd[i]];
+                if (old == null) continue;
+                if (other.writeMode == 'READ_FIRST') {
+                  out[i] = old;
+                } else {
+                  collided = true;
+                }
+              }
+            }
+            self
+              ..readTime = now
+              ..readBits.clear()
+              ..readBits.addAll(rd);
+            latch.put(
+              sRst.value == LogicValue.one
+                  ? LogicValue.ofInt(0, 64)
+                  : collided
+                  ? unknown
+                  : word(out),
+            );
+            if (collided) group?.collide(p, now);
+          }
+        }
+
+        // The other port read on this edge before this write ran.
+        if (wrote &&
+            self.writeMode != 'READ_FIRST' &&
+            other.readTime == now &&
+            other.readBits.any(self.oldBits.containsKey)) {
+          other.latch.put(unknown);
+          group?.collide(1 - p, now);
+        }
+      }
+
+      // ROHD sends posedge at the end of the tick, after the Sequential above.
+      input(names.clk).posedge.listen((_) => doAccess());
+    }
+
+    // SDP reads 64 bits on port A: DOADO is the low half, DOBDO the high.
+    final a = access[0].latch;
+    final b = access[1].latch;
+    output('DOADO') <= a.getRange(0, 32);
+    output('DOBDO') <= (sdp ? a.getRange(32, 64) : b.getRange(0, 32));
+    output('DOPADOP') <= Const(LogicValue.filled(4, LogicValue.x), width: 4);
+    output('DOPBDOP') <= Const(LogicValue.filled(4, LogicValue.x), width: 4);
   }
 }
 

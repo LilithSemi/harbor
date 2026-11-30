@@ -3,8 +3,24 @@ import 'package:rohd_bridge/rohd_bridge.dart';
 
 import '../blackbox/ecp5/ecp5.dart';
 import '../blackbox/ice40/ice40.dart';
+import '../blackbox/ram_sim_group.dart';
 import '../blackbox/xilinx/xilinx.dart';
 import '../soc/target.dart';
+
+/// What a read of an entry gives when a write to the same entry occurs on
+/// the same clock edge.
+enum HarborReadDuringWrite {
+  /// The read gives the new data.
+  writeFirst,
+
+  /// The read gives the old data.
+  readFirst,
+
+  /// The read data is not defined. Simulation gives X in the whole read word
+  /// (UG473 table 1-4), whatever bytes the write changes, so a test fails if
+  /// the design uses that data. A write with no strobe bit set is no write.
+  dontCare,
+}
 
 /// A configurable multi-read / multi-write register file.
 ///
@@ -38,10 +54,12 @@ import '../soc/target.dart';
 /// lets the file be used as a generic byte buffer where entry 0 must hold real
 /// data.
 ///
-/// Read during write is write-first on every backend. A read of an entry in
-/// the same cycle as an accepted write to that entry returns the new data. A
-/// read of a different entry is not affected by the write. The read data then
-/// shows [readLatency] cycles after the address. A write during reset is
+/// [readDuringWrite] sets what a read of an entry gives in the same cycle as
+/// an accepted write to that entry. The default, write-first, gives the new
+/// data and costs bypass flops on block RAM. Read-first and don't-care use
+/// the native mode of the block and add no bypass. A read of a different
+/// entry is not affected by the write. The read data then shows
+/// [readLatency] cycles after the address. A write during reset is
 /// dropped on every backend, and its `wr_ready` (or `wr{w}_ready`) output
 /// reads 0 during reset on every backend too, so a caller counting accepted
 /// writes does not count the drop. Reset clears the entries only on the flop
@@ -94,6 +112,12 @@ class HarborRegisterFile extends BridgeModule {
   /// (done/valid) to it. The flop model honours this latency too, so the +1
   /// read pipeline is simulatable without the EBR blackbox.
   final int readLatency;
+
+  /// What a read gives when a write to the same entry occurs in the same
+  /// cycle. ECP5 refuses [HarborReadDuringWrite.readFirst], because the
+  /// DP16KD does not define the read of one port when the other port writes
+  /// the same address on the same edge.
+  final HarborReadDuringWrite readDuringWrite;
 
   /// Number of address bits that select the bank (low bits of the register
   /// index). Zero when there is a single bank.
@@ -179,11 +203,17 @@ class HarborRegisterFile extends BridgeModule {
     required String backend,
     required bool byteWrite,
     required bool resetEntries,
+    required HarborReadDuringWrite readDuringWrite,
   }) =>
       'HarborRegisterFile_E${numEntries}_W${dataWidth}_'
       'R${numReadPorts}_W${numWritePorts}_B${numBanks}_'
       'L${readLatency}_BUF${writeBufferDepth}_Z${reservedZero ? 1 : 0}_'
-      '$backend${byteWrite ? '_BW' : ''}${resetEntries ? '' : '_NR'}';
+      '$backend${byteWrite ? '_BW' : ''}${resetEntries ? '' : '_NR'}'
+      '${switch (readDuringWrite) {
+        HarborReadDuringWrite.writeFirst => '',
+        HarborReadDuringWrite.readFirst => '_RDF',
+        HarborReadDuringWrite.dontCare => '_RDX',
+      }}';
 
   /// Name of the storage backend that [target] selects for this shape.
   static String _backendName(
@@ -217,6 +247,7 @@ class HarborRegisterFile extends BridgeModule {
     this.useXilinxSdp72 = false,
     this.byteWrite = false,
     this.resetEntries = true,
+    this.readDuringWrite = HarborReadDuringWrite.writeFirst,
     HarborDeviceTarget? target,
     int? forceReadLatency,
     String? name,
@@ -253,6 +284,7 @@ class HarborRegisterFile extends BridgeModule {
            ),
            byteWrite: byteWrite,
            resetEntries: resetEntries,
+           readDuringWrite: readDuringWrite,
          ),
          name: name ?? 'regfile',
        ) {
@@ -341,6 +373,15 @@ class HarborRegisterFile extends BridgeModule {
       throw UnimplementedError(
         'EBR backend currently supports a single write port and a single '
         'bank (got numWritePorts=$numWritePorts, numBanks=$numBanks).',
+      );
+    }
+
+    if (isEcp5Ebr && readDuringWrite == HarborReadDuringWrite.readFirst) {
+      throw ArgumentError(
+        'readDuringWrite readFirst is not available on the ECP5 backend. The '
+        'DP16KD does not define the read of one port when the other port '
+        'writes the same address on the same edge. Use writeFirst or '
+        'dontCare.',
       );
     }
 
@@ -440,6 +481,7 @@ class HarborRegisterFile extends BridgeModule {
   /// Gives [ram] the write-first behavior: when read port [r] reads the entry
   /// that is written in the same cycle, the write data replaces the block RAM
   /// output. The compare is delayed by [readLatency] to match the RAM read.
+  /// The other modes use the native block output and return [ram].
   Logic _rdwBypass(
     Logic clk,
     int r,
@@ -449,6 +491,7 @@ class HarborRegisterFile extends BridgeModule {
     Logic rdAddr,
     Logic ram,
   ) {
+    if (readDuringWrite != HarborReadDuringWrite.writeFirst) return ram;
     final hit = _registerN(
       clk,
       (wrEn & wrAddr.eq(rdAddr)).named('rfRdwHit_$r'),
@@ -468,6 +511,24 @@ class HarborRegisterFile extends BridgeModule {
         ),
     ].rconcat().named('rfRead_$r');
   }
+
+  /// X in the whole of [old] where [en] is high and the write changes a
+  /// byte.
+  Logic _collisionX(Logic old, Logic en) {
+    final strb = _wrStrb;
+    return mux(
+      strb == null ? en : en & strb.or(),
+      Const(LogicValue.filled(old.width, LogicValue.x), width: old.width),
+      old,
+    );
+  }
+
+  /// The sim group of the cells that hold one read word, so a don't-care
+  /// collision makes the whole word X. Null in the other modes.
+  HarborRamSimGroup? _simGroup() =>
+      readDuringWrite == HarborReadDuringWrite.dontCare
+      ? HarborRamSimGroup()
+      : null;
 
   /// [data] where [en] is high, with only the strobed bytes under
   /// [byteWrite]. Elsewhere [old].
@@ -603,16 +664,12 @@ class HarborRegisterFile extends BridgeModule {
         );
       }
 
-      // The negedge read comes before the write edge, so it needs the bypass.
-      final raw = _rdwBypass(
-        clk,
-        r,
-        wrEn,
-        wrAddr,
-        wrData,
-        rdAddrs[r],
-        _depthSelect(clk, r, rdAddrs[r], words, blockBits),
-      );
+      // The negedge read comes before the write edge, so it gives the old
+      // word. Write-first needs the bypass.
+      final selected = _depthSelect(clk, r, rdAddrs[r], words, blockBits);
+      final raw = readDuringWrite == HarborReadDuringWrite.dontCare
+          ? _collisionX(selected, wrEn & wrAddr.eq(rdAddrs[r]))
+          : _rdwBypass(clk, r, wrEn, wrAddr, wrData, rdAddrs[r], selected);
 
       // x0 reads as zero (only when entry 0 is reserved).
       rdDatas[r] <=
@@ -662,6 +719,7 @@ class HarborRegisterFile extends BridgeModule {
       for (var d = 0; d < depthEbrs; d++) {
         final blockWrite = _depthWrite(wrEn, wrAddr, d, blockBits);
         final slices = <Logic>[];
+        final group = _simGroup();
 
         for (var w = 0; w < widthEbrs; w++) {
           final lo = w * sliceBits;
@@ -688,6 +746,7 @@ class HarborRegisterFile extends BridgeModule {
             rstB: Const(0),
             adB: rdAd,
             diB: Const(0, width: ebrWidth),
+            simGroup: group,
           );
 
           slices.add(bram.doB.getRange(0, sliceWidth));
@@ -727,6 +786,14 @@ class HarborRegisterFile extends BridgeModule {
       }
     }
   }
+
+  /// WRITE_MODE of the RAMB36E1 write port. With READ_FIRST a read of the
+  /// other port on the same edge gives the old word. With WRITE_FIRST that
+  /// read is not valid (UG473), which is what don't-care permits.
+  String get _xilinxWriteMode =>
+      readDuringWrite == HarborReadDuringWrite.dontCare
+      ? 'WRITE_FIRST'
+      : 'READ_FIRST';
 
   /// Opt-in Xilinx 7-series RAMB36E1 simple-dual-port storage. One 72-bit
   /// block stores each word (64 data bits plus eight unused parity bits), so
@@ -778,8 +845,8 @@ class HarborRegisterFile extends BridgeModule {
           writeWidthA: 0,
           readWidthB: 0,
           writeWidthB: 72,
-          writeModeA: 'READ_FIRST',
-          writeModeB: 'READ_FIRST',
+          writeModeA: _xilinxWriteMode,
+          writeModeB: _xilinxWriteMode,
         );
         addSubModule(bram);
 
@@ -816,8 +883,8 @@ class HarborRegisterFile extends BridgeModule {
 
       final rawBram = _depthSelect(clk, r, rdAddrs[r], depthWords, blockBits);
       // A read of the word that is written in the same cycle is a port
-      // collision. READ_FIRST on the write port returns the old word, so the
-      // bypass replaces only the written bytes.
+      // collision. For write-first, READ_FIRST on the write port returns the
+      // old word and the bypass replaces only the written bytes.
       final raw = _rdwBypass(clk, r, wrEn, wrAddr, wrData, rdAddrs[r], rawBram);
 
       if (reservedZero) {
@@ -846,8 +913,9 @@ class HarborRegisterFile extends BridgeModule {
   /// RAMB36E1 in true dual-port x18 mode. Port A writes with one enable for
   /// each byte, port B reads. Each block holds 16 data bits of 2048 words, and
   /// the two parity bits stay unused. A read of the word that is written in the
-  /// same cycle is a port collision. READ_FIRST on the write port makes the
-  /// read return the old word, so the bypass replaces only the written bytes.
+  /// same cycle is a port collision. For write-first, READ_FIRST on the write
+  /// port makes the read return the old word and the bypass replaces only the
+  /// written bytes.
   void _buildXilinxX18(
     Logic clk,
     List<Logic> rdAddrs,
@@ -873,6 +941,7 @@ class HarborRegisterFile extends BridgeModule {
       for (var d = 0; d < depthBlocks; d++) {
         final blockWrite = _depthWrite(wrEn, wrAddr, d, blockBits);
         final slices = <Logic>[];
+        final group = _simGroup();
         for (var w = 0; w < widthBlocks; w++) {
           final lo = w * blockDataWidth;
           final hi = lo + blockDataWidth > dataWidth
@@ -884,7 +953,8 @@ class HarborRegisterFile extends BridgeModule {
             writeWidthA: 18,
             readWidthB: 18,
             writeWidthB: 18,
-            writeModeA: 'READ_FIRST',
+            writeModeA: _xilinxWriteMode,
+            simGroup: group,
           );
           addSubModule(bram);
 
@@ -941,11 +1011,9 @@ class HarborRegisterFile extends BridgeModule {
   /// 1024-word depth block: port A is the shared write port and port B is that
   /// port's read, both on the posedge of clk. The RAMB read is synchronous,
   /// so this is a registered full-cycle read ([readLatency] == 1), keeping
-  /// the read off the
-  /// combinational ALU path. Writes are whole-word, so all four byte-write
-  /// enables follow wrEn. Single write port, single bank. The primitive is a
-  /// blackbox with no simulation model, so this path is only selected for
-  /// Xilinx targets. Simulation uses the flop array at the same [readLatency].
+  /// the read off the combinational ALU path. The byte-write enables follow
+  /// wrEn and the strobe. Single write port, single bank. The sim body of
+  /// [XilinxRamb36e1] runs this path in simulation.
   void _buildXilinxBram(
     Logic clk,
     List<Logic> rdAddrs,
@@ -972,6 +1040,7 @@ class HarborRegisterFile extends BridgeModule {
       for (var d = 0; d < depthBlocks; d++) {
         final blockWrite = _depthWrite(wrEn, wrAddr, d, blockBits);
         final slices = <Logic>[];
+        final group = _simGroup();
 
         for (var w = 0; w < widthBlocks; w++) {
           final lo = w * blockDataWidth;
@@ -982,7 +1051,8 @@ class HarborRegisterFile extends BridgeModule {
 
           final bram = XilinxRamb36e1(
             name: 'rf_bram_r${r}_d${d}_w$w',
-            writeModeA: 'READ_FIRST',
+            writeModeA: _xilinxWriteMode,
+            simGroup: group,
           );
           addSubModule(bram);
 
@@ -1021,8 +1091,8 @@ class HarborRegisterFile extends BridgeModule {
       final rawBram = _depthSelect(clk, r, rdAddrs[r], depthWords, blockBits);
 
       // A same-cycle write and read of one entry is a RAMB36E1 port
-      // collision. READ_FIRST on the write port returns the old word, so the
-      // bypass replaces only the written bytes.
+      // collision. For write-first, READ_FIRST on the write port returns the
+      // old word and the bypass replaces only the written bytes.
       final raw = _rdwBypass(clk, r, wrEn, wrAddr, wrData, rdAddrs[r], rawBram);
 
       // x0 reads as zero (only when entry 0 is reserved), delayed to match the
@@ -1181,6 +1251,10 @@ class HarborRegisterFile extends BridgeModule {
         ),
     ]);
     for (var r = 0; r < rdAddrs.length; r++) {
+      if (readDuringWrite == HarborReadDuringWrite.readFirst) {
+        rdDatas[r] <= _registerN(clk, rdComb[r], readLatency, 'rfRdLat_$r');
+        continue;
+      }
       // Read-during-write bypass, matching the fixed Xilinx BRAM path so the
       // flop sim == silicon: a read of the entry being written this cycle
       // returns the write data (write-first forwarding). x0 stays zero.
@@ -1193,15 +1267,24 @@ class HarborRegisterFile extends BridgeModule {
           final isB = sel.eq(Const(b, width: _bankBits));
           bwEn = mux(isB, bankWinEn[b], bwEn);
           bwAddr = mux(isB, bankWinAddr[b], bwAddr);
-          bwData = mux(isB, bankWinData[b], bwData);
+          if (readDuringWrite == HarborReadDuringWrite.writeFirst) {
+            bwData = mux(isB, bankWinData[b], bwData);
+          }
         }
       }
       final notZero = reservedZero ? ~rdAddrs[r].eq(zeroAddr) : Const(1);
       final collide = (bwEn & bwAddr.eq(rdAddrs[r]) & notZero).named(
         'rfFlopRdw_$r',
       );
-      final bypassed = _mergeBytes(bwData, rdComb[r], collide);
-      rdDatas[r] <= _registerN(clk, bypassed, readLatency, 'rfRdLat_$r');
+      final read = switch (readDuringWrite) {
+        HarborReadDuringWrite.writeFirst => _mergeBytes(
+          bwData,
+          rdComb[r],
+          collide,
+        ),
+        _ => _collisionX(rdComb[r], collide),
+      };
+      rdDatas[r] <= _registerN(clk, read, readLatency, 'rfRdLat_$r');
     }
   }
 
@@ -1398,7 +1481,8 @@ class HarborRegisterFile extends BridgeModule {
 
     // Combinational reads with bypass. The youngest match wins: an accepted
     // write of this cycle (port 1 over port 0), then the youngest buffered
-    // entry, then storage. x0 reads zero.
+    // entry, then storage. x0 reads zero. Buffered entries are older writes,
+    // so every mode reads them. Only write-first reads a write of this cycle.
     final storageRead = [
       for (var r = 0; r < rdAddrs.length; r++)
         Logic(name: 'storageRead_$r', width: dataWidth),
@@ -1426,14 +1510,23 @@ class HarborRegisterFile extends BridgeModule {
           byVal = mux(sel, bufD[b][i], byVal); // higher i (younger) wins
         }
       }
+      Logic now = Const(0);
       for (var p = 0; p < numWritePorts; p++) {
+        if (readDuringWrite == HarborReadDuringWrite.readFirst) break;
         final sel = (wrEns[p] & wrReadys[p] & wrAddrs[p].eq(rdAddrs[r])).named(
           'rfBufRdw_w${p}_r$r',
         );
-        byHit = byHit | sel;
-        byVal = mux(sel, wrDatas[p], byVal);
+        if (readDuringWrite == HarborReadDuringWrite.writeFirst) {
+          byHit = byHit | sel;
+          byVal = mux(sel, wrDatas[p], byVal);
+        } else {
+          now = now | sel;
+        }
       }
-      final read = mux(byHit, byVal, storageRead[r]);
+      var read = mux(byHit, byVal, storageRead[r]);
+      if (readDuringWrite == HarborReadDuringWrite.dontCare) {
+        read = _collisionX(read, now);
+      }
       // When [reservedZero], entry 0 reads zero, otherwise it is a normal entry.
       rdDatas[r] <=
           (reservedZero

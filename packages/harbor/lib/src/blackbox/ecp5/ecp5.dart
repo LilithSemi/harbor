@@ -1,6 +1,8 @@
 import 'package:rohd/rohd.dart';
 import 'package:rohd_bridge/rohd_bridge.dart';
 
+import '../ram_sim_group.dart';
+
 // sim-only x2 DDR gearbox models (DQ/DQS/command IOLOGIC). Grounded in
 // Lattice FPGA-TN-02035 ("ECP5 and ECP5-5G High-Speed I/O Interface") section
 // 6.2: the ODDRX2/IDDRX2 family gears 1 fabric ([sclk]) cycle to 4 beats on
@@ -278,6 +280,8 @@ void _dp16kdPortSim({
   required int csValue,
   required bool asyncReset,
   required String name,
+  required int port,
+  required HarborRamSimGroup? group,
 }) {
   final sAd = Logic(name: '${name}_ad', width: 14);
   final sDi = Logic(name: '${name}_di', width: 18);
@@ -289,6 +293,10 @@ void _dp16kdPortSim({
   final latch = Logic(name: '${name}_latch', width: 18);
   final outQ = Logic(name: '${name}_outreg', width: 18);
   self.latch = latch;
+  final unknown18 = LogicValue.filled(18, LogicValue.x);
+  group?.add((p, time) {
+    if (p == port && self.readTime == time) latch.put(unknown18);
+  });
   Simulator.injectAction(() {
     latch.put(0);
     outQ.put(0);
@@ -383,7 +391,8 @@ void _dp16kdPortSim({
           other.writeTime == now &&
           other.writeWord == word &&
           other.writeBits & mask != 0;
-      latch.put(hit ? LogicValue.filled(18, LogicValue.x) : v);
+      latch.put(hit || (group?.collided(port, now) ?? false) ? unknown18 : v);
+      if (hit) group?.collide(port, now);
     }
 
     if (!sWe.value.toBool()) {
@@ -422,7 +431,8 @@ void _dp16kdPortSim({
     if (other.readTime == now &&
         other.readWord == word &&
         other.readBits & written != 0) {
-      other.latch.put(LogicValue.filled(18, LogicValue.x));
+      other.latch.put(unknown18);
+      group?.collide(1 - port, now);
     }
     switch (writeMode) {
       case 'WRITETHROUGH':
@@ -499,6 +509,8 @@ class Ecp5Dp16kd extends BridgeModule {
     String csDecodeA = '0b000',
     String csDecodeB = '0b000',
     String resetMode = 'SYNC',
+    // Sim only: the cells that hold the other slices of one read word.
+    HarborRamSimGroup? simGroup,
     super.name = 'bram',
   }) : super('DP16KD', isSystemVerilogLeaf: true) {
     for (final w in [dataWidthA, dataWidthB]) {
@@ -623,6 +635,8 @@ class Ecp5Dp16kd extends BridgeModule {
         csValue: isA ? csValueA : csValueB,
         asyncReset: resetMode == 'ASYNC',
         name: '${name}_sim_$p',
+        port: isA ? 0 : 1,
+        group: simGroup,
       );
     }
   }
