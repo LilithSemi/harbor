@@ -514,7 +514,12 @@ class Ddr3Controller extends Module {
         'rdchk_total',
         'rdchk_min',
         'rdchk_max',
+        'rdchk_block',
+        'rdchk_ff_word',
+        'rdchk_ff_xor',
+        'rdchk_ff_valid',
       ]) {
+        if (!chk.outputs.containsKey(n)) continue;
         addOutput(n, width: chk.output(n).width) <= chk.output(n);
       }
     }

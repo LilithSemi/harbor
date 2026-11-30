@@ -275,4 +275,67 @@ void main() {
     expect(sv, contains('logic [16:0] chk_req'));
     expect(sv, contains('logic [17:0] chk_word'));
   });
+
+  BigInt flips(int pass, int w) => switch (w) {
+    3 => BigInt.one << 21,
+    9 => BigInt.from(3),
+    _ => BigInt.zero,
+  };
+
+  test('blocks count the wrong bits of the first pass only', () async {
+    const c4 = Ddr3ReadCheckConfig(bytes: 256, passes: 3, blocks: 4);
+    final c = await _run(flips, check: c4);
+    // 8 words in a block: word 3 is in block 0 and word 9 in block 1.
+    final blk = c.output('rdchk_block').value.toBigInt();
+    expect(
+      [
+        for (var b = 0; b < 4; b++)
+          (blk >> (16 * b) & BigInt.from(0xFFFF)).toInt(),
+      ],
+      [1, 2, 0, 0],
+    );
+    expect(c.output('rdchk_block').width, 64);
+    expect(c4.tag, endsWith('_b4'));
+  });
+
+  test('the first wrong word is kept', () async {
+    const ff = Ddr3ReadCheckConfig(bytes: 256, passes: 3, firstFail: true);
+    final c = await _run(flips, check: ff);
+    expect(c.output('rdchk_ff_valid').value.toInt(), 1);
+    expect(c.output('rdchk_ff_word').value.toInt(), 3);
+    expect(c.output('rdchk_ff_xor').value.toBigInt(), BigInt.one << 21);
+    await Simulator.reset();
+    final clean = await _run((_, _) => BigInt.zero, check: ff);
+    expect(clean.output('rdchk_ff_valid').value.toInt(), 0);
+  });
+
+  test('blocks and first fail with masked writes', () async {
+    const both = Ddr3ReadCheckConfig(
+      bytes: 256,
+      passes: 3,
+      maskedWrites: true,
+      blocks: 2,
+      firstFail: true,
+    );
+    final c = await _run((_, _) => BigInt.zero, check: both, dropHigh: true);
+    final blk = c.output('rdchk_block').value.toBigInt();
+    // Only the second word of a burst loses DQ 4 to 7 bits, in both blocks.
+    expect(blk & BigInt.from(0xFFFF), greaterThan(BigInt.zero));
+    expect(blk >> 16, greaterThan(BigInt.zero));
+    expect(c.output('rdchk_ff_word').value.toInt().isOdd, isTrue);
+    expect(
+      c.output('rdchk_ff_xor').value.toBigInt() &
+          ~(BigInt.from(0x00F0) * BigInt.parse('0x0001000100010001')),
+      BigInt.zero,
+    );
+  });
+
+  test('a bad block count is refused', () {
+    for (final n in [0, 3, 128]) {
+      expect(
+        () => Ddr3ReadCheckConfig(blocks: n).validate(),
+        throwsArgumentError,
+      );
+    }
+  });
 }

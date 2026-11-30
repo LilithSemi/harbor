@@ -15,17 +15,33 @@ class Ddr3ReadCheckConfig {
   /// high half, with the byte strobes of the other half low.
   final bool maskedWrites;
 
+  /// Address blocks of [bytes] / [blocks] bytes each, a power of two from 1
+  /// to 64. Above 1, `rdchk_block` counts the wrong bits of each block in
+  /// the first pass.
+  final int blocks;
+
+  /// Adds `rdchk_ff_word`, `rdchk_ff_xor` and `rdchk_ff_valid`: the first
+  /// wrong word of the first pass and its wrong bits.
+  final bool firstFail;
+
   const Ddr3ReadCheckConfig({
     this.bytes = 65536,
     this.passes = 16,
     this.maskedWrites = false,
+    this.blocks = 1,
+    this.firstFail = false,
   });
 
-  String get tag => 'rc${bytes}_$passes${maskedWrites ? '_m' : ''}';
+  String get tag =>
+      'rc${bytes}_$passes${maskedWrites ? '_m' : ''}'
+      '${blocks > 1 ? '_b$blocks' : ''}${firstFail ? '_ff' : ''}';
 
   void validate() {
     if (bytes < 16 || bytes & (bytes - 1) != 0) {
       throw ArgumentError.value(bytes, 'bytes', 'not a power of two >= 16');
+    }
+    if (blocks < 1 || blocks > 64 || blocks & (blocks - 1) != 0) {
+      throw ArgumentError.value(blocks, 'blocks', 'not a power of two to 64');
     }
     if (passes < 1 || passes > 255) {
       throw ArgumentError.value(passes, 'passes', 'not 1 to 255');
@@ -47,6 +63,12 @@ class Ddr3ReadCheckConfig {
 /// - `rdchk_total`: wrong bits of all passes.
 /// - `rdchk_min`, `rdchk_max`: the fewest and the most wrong bits in one
 ///   pass. Equal and not 0 means the same errors in every pass.
+///
+/// With [Ddr3ReadCheckConfig.blocks] above 1, `rdchk_block` has the wrong
+/// bits of all DQ in the first pass for each block of addresses, 16 bits per
+/// block, saturating. With [Ddr3ReadCheckConfig.firstFail], `rdchk_ff_word`
+/// is the word index of the first wrong word of the first pass,
+/// `rdchk_ff_xor` its wrong bits, and `rdchk_ff_valid` tells they are set.
 ///
 /// `rdchk_done` goes high after the last pass, and `rdchk_bus_err` is high
 /// when a response had ERR.
@@ -95,6 +117,9 @@ class Ddr3ReadCheck extends Module {
     final aw = waist.config.addressWidth;
     if (config.bytes > 1 << aw) {
       throw ArgumentError.value(config.bytes, 'bytes', 'past the address');
+    }
+    if (config.blocks > 1 && (reqs & (reqs - 1) != 0 || config.blocks > reqs)) {
+      throw ArgumentError.value(config.blocks, 'blocks', 'too many blocks');
     }
     final rw = (reqs - 1).bitLength.clamp(1, 32);
     final bw = (beats - 1).bitLength.clamp(1, 8);
@@ -260,6 +285,67 @@ class Ddr3ReadCheck extends Module {
     final lt = [for (var d = 0; d < dqWidth; d++) Logic(name: 'chk_lt_$d')];
     final gt = [for (var d = 0; d < dqWidth; d++) Logic(name: 'chk_gt_$d')];
 
+    // One cycle after the beat is counted, the first pass adds the wrong bits
+    // of the beat to its block and may set the first wrong word.
+    final extraOut = <String, Logic>{};
+    if (config.blocks > 1 || config.firstFail) {
+      final sw = cntW + dqWidth.bitLength;
+      final lb = config.blocks.bitLength - 1;
+      final bsum = Logic(name: 'chk_bsum_q', width: sw);
+      final bV = Logic(name: 'chk_bad_valid_q');
+      final bBlk = Logic(name: 'chk_blk_q', width: lb < 1 ? 1 : lb);
+      final bWord = Logic(name: 'chk_bad_word_q', width: ww);
+      final bXor = Logic(name: 'chk_bad_xor_q', width: cw);
+      final inAcc =
+          (st.eq(Const(sAcc, width: stW)) & pass.eq(Const(0, width: 8))).named(
+            'chk_first_acc',
+          );
+      Sequential(clk, [
+        bsum < bb.map((b) => b.zeroExtend(sw)).reduce((a, b) => a + b),
+        bBlk < (lb == 0 ? Const(0) : req.getRange(rw - lb, rw)),
+        bWord < word,
+        bXor < bad,
+      ]);
+      Sequential(clk, reset: reset, resetValues: {bV: 0}, [bV < inAcc]);
+      if (config.blocks > 1) {
+        final blk = [
+          for (var b = 0; b < config.blocks; b++)
+            Logic(name: 'chk_block_$b', width: 16),
+        ];
+        final hits = [
+          for (var b = 0; b < config.blocks; b++)
+            (bV & bBlk.eq(Const(b, width: bBlk.width))).named('chk_hit_$b'),
+        ];
+        Sequential(
+          clk,
+          reset: reset,
+          resetValues: {for (final x in blk) x: 0},
+          [
+            for (var b = 0; b < config.blocks; b++)
+              If(hits[b], then: [blk[b] < sat(blk[b], bsum.zeroExtend(16))]),
+          ],
+        );
+        extraOut['rdchk_block'] = blk.rconcat();
+      }
+      if (config.firstFail) {
+        final ffV = Logic(name: 'chk_ff_valid_q');
+        final ffWord = Logic(name: 'chk_ff_word_q', width: ww);
+        final ffXor = Logic(name: 'chk_ff_xor_q', width: cw);
+        final take = (bV & bsum.or() & ~ffV).named('chk_ff_take');
+        Sequential(
+          clk,
+          reset: reset,
+          resetValues: {ffV: 0, ffWord: 0, ffXor: 0},
+          [
+            If(take, then: [ffV < 1, ffWord < bWord, ffXor < bXor]),
+          ],
+        );
+        extraOut['rdchk_ff_word'] = ffWord;
+        extraOut['rdchk_ff_xor'] = ffXor;
+        extraOut['rdchk_ff_valid'] = ffV;
+      }
+    }
+
     Sequential(
       clk,
       reset: reset,
@@ -421,5 +507,8 @@ class Ddr3ReadCheck extends Module {
     addOutput('rdchk_total', width: 16 * dqWidth) <= total.rconcat();
     addOutput('rdchk_min', width: 16 * dqWidth) <= lo.rconcat();
     addOutput('rdchk_max', width: 16 * dqWidth) <= hi.rconcat();
+    for (final e in extraOut.entries) {
+      addOutput(e.key, width: e.value.width) <= e.value;
+    }
   }
 }
