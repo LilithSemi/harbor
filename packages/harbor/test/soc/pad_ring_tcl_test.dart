@@ -103,6 +103,11 @@ if {[info exists ::env(DIE_AREA)]} {
             }
         }
         set _side [expr {max(80.0, sqrt($_cells / $::env(UTILIZATION) + $_macros))}]
+        set _avail [expr {min($_dx1 - $_dx0, $_dy1 - $_dy0)}]
+        if {$_side > $_avail} {
+            puts stderr "core needs ${_side} um a side, die gives ${_avail} um (DIE_AREA $::env(DIE_AREA), UTILIZATION $::env(UTILIZATION), the die area is already inside the seal ring)"
+            exit 1
+        }
         set _cx0 [expr {int(($_dx0 + $_dx1 - $_side) / 2)}]
         set _cy0 [expr {int(($_dy0 + $_dy1 - $_side) / 2)}]
         set _cx1 [expr {$_cx0 + ceil($_side)}]
@@ -248,6 +253,11 @@ if {[info exists ::env(DIE_AREA)]} {
             }
         }
         set _side [expr {max(80.0, sqrt($_cells / $::env(UTILIZATION) + $_macros))}]
+        set _avail [expr {min($_dx1 - $_dx0, $_dy1 - $_dy0)}]
+        if {$_side > $_avail} {
+            puts stderr "core needs ${_side} um a side, die gives ${_avail} um (DIE_AREA $::env(DIE_AREA), UTILIZATION $::env(UTILIZATION), the die area is already inside the seal ring)"
+            exit 1
+        }
         set _cx0 [expr {int(($_dx0 + $_dx1 - $_side) / 2)}]
         set _cy0 [expr {int(($_dy0 + $_dy1 - $_side) / 2)}]
         set _cx1 [expr {$_cx0 + ceil($_side)}]

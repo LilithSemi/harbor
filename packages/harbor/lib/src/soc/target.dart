@@ -1991,7 +1991,8 @@ class HarborAsicTarget extends HarborDeviceTarget {
 
   /// Tcl that sets `_cx0 _cy0 _cx1 _cy1` to a square core in the middle of
   /// the die. The core holds the cell area at `UTILIZATION`, plus each macro
-  /// with its `MACRO_HALO`, and has a side of at least 80 um.
+  /// with its `MACRO_HALO`, and has a side of at least 80 um. The script stops
+  /// when that side is larger than the die.
   static const _autoCoreTcl = [
     r'set _block [ord::get_db_block]',
     r'set _dbu [$_block getDbUnitsPerMicron]',
@@ -2009,6 +2010,13 @@ class HarborAsicTarget extends HarborDeviceTarget {
     r'    }',
     r'}',
     r'set _side [expr {max(80.0, sqrt($_cells / $::env(UTILIZATION) + $_macros))}]',
+    r'set _avail [expr {min($_dx1 - $_dx0, $_dy1 - $_dy0)}]',
+    r'if {$_side > $_avail} {',
+    r'    puts stderr "core needs ${_side} um a side, die gives ${_avail} um '
+        r'(DIE_AREA $::env(DIE_AREA), UTILIZATION $::env(UTILIZATION), '
+        r'the die area is already inside the seal ring)"',
+    r'    exit 1',
+    r'}',
     r'set _cx0 [expr {int(($_dx0 + $_dx1 - $_side) / 2)}]',
     r'set _cy0 [expr {int(($_dy0 + $_dy1 - $_side) / 2)}]',
     r'set _cx1 [expr {$_cx0 + ceil($_side)}]',

@@ -775,6 +775,19 @@ void main() {
       );
     });
 
+    test('the floorplan stops when the core does not fit the die', () {
+      final tcl = HarborAsicTarget(
+        provider: Gf180mcuProvider(pdkRoot: '/pdk/gf180mcuD'),
+        topCell: 'MySoC',
+      ).generateOpenroadTcl();
+      final check = tcl.indexOf(r'if {$_side > $_avail} {');
+      expect(check, isNonNegative);
+      expect(tcl, contains('core needs \${_side} um a side, die gives '));
+      expect(tcl, contains(r'DIE_AREA $::env(DIE_AREA), UTILIZATION'));
+      expect(tcl.indexOf('exit 1', check), isNonNegative);
+      expect(check, lessThan(tcl.indexOf('initialize_floorplan')));
+    });
+
     test('generateOpenroadTcl makes tracks and places pins first', () {
       final tcl = HarborAsicTarget(
         provider: Gf180mcuProvider(pdkRoot: '/pdk/gf180mcuD'),
