@@ -1615,6 +1615,9 @@ class HarborAsicMacro {
   });
 }
 
+/// A clock domain that enters the core on a top input port other than `clk`.
+typedef HarborClockInput = ({String domain, String port, int frequency});
+
 /// ASIC tapeout target with PDK configuration.
 ///
 /// Supports two flows:
@@ -1753,11 +1756,14 @@ class HarborAsicTarget extends HarborDeviceTarget {
     return (library: library, ring: ring);
   }
 
-  /// Chip top pad port of the clock input in [padPlan], or null.
-  String? get _clockPadPort {
+  /// Chip top pad port of the clock input in [padPlan] that is not in
+  /// [others], or null.
+  String? _clockPadPort(Set<String> others) {
     for (final pad in padPlan?.all ?? const <HarborPlacedPad>[]) {
       final p = pad.port;
-      if (p != null && p.kind == HarborPadKind.clockInput) {
+      if (p != null &&
+          p.kind == HarborPadKind.clockInput &&
+          !others.contains(p.name)) {
         return '${p.name}_PAD';
       }
     }
@@ -1769,19 +1775,44 @@ class HarborAsicTarget extends HarborDeviceTarget {
   /// Used by the FPGA/standalone flows. `asix.mkTapeout` ignores this and
   /// generates its own `constraints.sdc` from `clockPeriodNs`, pointing the
   /// PnR script's `SDC_FILE` env var at it.
-  String generateSdc() {
+  ///
+  /// Each of [clockInputs] gets its own clock, named after its port. All the
+  /// clocks are in asynchronous groups, because the domains of a Harbor SoC
+  /// cross only through the Harbor CDC blocks. The input and output delays
+  /// stay on `clk`. Throws when an input has no frequency.
+  String generateSdc({List<HarborClockInput> clockInputs = const []}) {
     final buf = StringBuffer();
     buf.writeln('# Auto-generated SDC for $name');
-    if (frequency > 0) {
-      final periodNs = 1e9 / frequency;
-      final port = _clockPadPort ?? 'clk';
+    final clocks = <String>[];
+    void clock(String clockName, int hz, String port) {
+      final periodNs = 1e9 / hz;
       buf.writeln(
-        'create_clock -name clk -period ${periodNs.toStringAsFixed(3)} '
+        'create_clock -name $clockName -period ${periodNs.toStringAsFixed(3)} '
         '[get_ports {$port}]',
       );
+      clocks.add(clockName);
+    }
+
+    if (frequency > 0) {
+      final others = {for (final c in clockInputs) c.port};
+      clock('clk', frequency, _clockPadPort(others) ?? 'clk');
+    }
+    for (final c in clockInputs) {
+      if (c.frequency <= 0) {
+        throw ArgumentError(
+          'The clock domain "${c.domain}" on port ${c.port} has no frequency',
+        );
+      }
+      clock(c.port, c.frequency, padPlan == null ? c.port : '${c.port}_PAD');
     }
     buf.writeln('set_input_delay 0 -clock clk [all_inputs]');
     buf.writeln('set_output_delay 0 -clock clk [all_outputs]');
+    if (clocks.length > 1) {
+      buf.writeln(
+        'set_clock_groups -asynchronous '
+        '${clocks.map((c) => '-group {$c}').join(' ')}',
+      );
+    }
     return buf.toString();
   }
 

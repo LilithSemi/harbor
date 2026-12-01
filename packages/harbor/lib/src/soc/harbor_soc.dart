@@ -814,6 +814,32 @@ class HarborSoC extends BridgeModule {
     }
   }
 
+  /// The clock domains whose clock is a top input port other than `clk`.
+  /// A dynamic domain gives its maximum frequency.
+  List<HarborClockInput> get asicClockInputs {
+    final byPort = <String, HarborClockInput>{};
+    for (final d in _clockDomains.values) {
+      final port = inputs.entries
+          .where((e) => e.key != 'clk' && identical(e.value, d.clk))
+          .firstOrNull
+          ?.key;
+      if (port == null) continue;
+      final hz = switch (d.config.rate) {
+        HarborFixedClockRate(:final frequency) => frequency,
+        HarborDynamicClockRate(:final maxFrequency) => maxFrequency,
+      };
+      final had = byPort[port];
+      if (had != null && had.frequency != hz) {
+        throw ArgumentError(
+          'The clock domains "${had.domain}" and "${d.config.name}" are both '
+          'on port $port with different frequencies',
+        );
+      }
+      byPort[port] ??= (domain: d.config.name, port: port, frequency: hz);
+    }
+    return byPort.values.toList();
+  }
+
   /// Adds a clock domain from [config] after the constructor, for a helper
   /// that needs its own domains. A [HarborClockConfig.coClkosSecondary]
   /// adds the secondary domain too. Returns the domain of [config]. Call it
@@ -2879,7 +2905,9 @@ class HarborSoC extends BridgeModule {
               ),
             );
           }
-          File('$path/$name.sdc').writeAsStringSync(t.generateSdc());
+          File(
+            '$path/$name.sdc',
+          ).writeAsStringSync(t.generateSdc(clockInputs: asicClockInputs));
           File('$path/synth.tcl').writeAsStringSync(
             t.generateYosysTcl(hasBlackboxes: blackboxStubs.isNotEmpty),
           );

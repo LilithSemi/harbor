@@ -17,6 +17,14 @@ class _Top extends Module {
   }
 }
 
+class _TwoClockTop extends Module {
+  _TwoClockTop() : super(name: 'top') {
+    addInput('sd_clk', Logic());
+    addInput('clk', Logic());
+    addOutput('led');
+  }
+}
+
 final _gf180 = Gf180mcuProvider(pdkRoot: '/pdk/gf180mcuD');
 
 HarborPadPlan _plan() => HarborPadPlan.build(
@@ -755,5 +763,42 @@ void main() {
     ).generateSdc();
     expect(sdc, contains('[get_ports {clk_PAD}]'));
     expect(sdc, isNot(contains('{clk}')));
+  });
+
+  test('the sdc of a pad ring names the pad port of each clock', () {
+    final sdc =
+        HarborAsicTarget(
+          provider: _gf180,
+          topCell: 'top',
+          frequency: 50000000,
+          padPlan: HarborPadPlan.build(
+            ports: HarborPadPort.fromModule(
+              _TwoClockTop(),
+              clocks: {'clk', 'sd_clk'},
+            ),
+            library: _gf180.padLibrary,
+          ),
+        ).generateSdc(
+          clockInputs: const [
+            (domain: 'sd', port: 'sd_clk', frequency: 25000000),
+          ],
+        );
+    expect(
+      sdc,
+      contains('create_clock -name clk -period 20.000 [get_ports {clk_PAD}]'),
+    );
+    expect(
+      sdc,
+      contains(
+        'create_clock -name sd_clk -period 40.000 [get_ports {sd_clk_PAD}]',
+      ),
+    );
+    expect(
+      sdc,
+      contains(
+        'set_clock_groups -asynchronous -group {clk} '
+        '-group {sd_clk}',
+      ),
+    );
   });
 }

@@ -685,6 +685,86 @@ void main() {
       expect(sdc, contains('create_clock'));
     });
 
+    test('generateSdc of one clock is unchanged', () {
+      final target = HarborAsicTarget(
+        provider: pdk,
+        topCell: 'MySoC',
+        frequency: 50000000,
+      );
+      expect(
+        target.generateSdc(),
+        '# Auto-generated SDC for SkyWater SKY130-130nm\n'
+        'create_clock -name clk -period 20.000 [get_ports {clk}]\n'
+        'set_input_delay 0 -clock clk [all_inputs]\n'
+        'set_output_delay 0 -clock clk [all_outputs]\n',
+      );
+    });
+
+    test('generateSdc of two clocks puts them in async groups', () {
+      final target = HarborAsicTarget(
+        provider: pdk,
+        topCell: 'MySoC',
+        frequency: 48000000,
+      );
+      final sdc = target.generateSdc(
+        clockInputs: const [
+          (domain: 'sd', port: 'sd_clk', frequency: 50000000),
+        ],
+      );
+      expect(
+        sdc,
+        '# Auto-generated SDC for SkyWater SKY130-130nm\n'
+        'create_clock -name clk -period 20.833 [get_ports {clk}]\n'
+        'create_clock -name sd_clk -period 20.000 [get_ports {sd_clk}]\n'
+        'set_input_delay 0 -clock clk [all_inputs]\n'
+        'set_output_delay 0 -clock clk [all_outputs]\n'
+        'set_clock_groups -asynchronous -group {clk} -group {sd_clk}\n',
+      );
+    });
+
+    test('generateSdc refuses a clock input with no frequency', () {
+      final target = HarborAsicTarget(
+        provider: pdk,
+        topCell: 'MySoC',
+        frequency: 48000000,
+      );
+      expect(
+        () => target.generateSdc(
+          clockInputs: const [(domain: 'sd', port: 'sd_clk', frequency: 0)],
+        ),
+        throwsA(
+          isA<ArgumentError>().having(
+            (e) => e.message,
+            'message',
+            contains('"sd"'),
+          ),
+        ),
+      );
+    });
+
+    test('a net clock domain on a top port is an asic clock input', () {
+      final soc = HarborSoC(
+        name: 'TwoClockSoc',
+        compatible: 'test,two-clock',
+        target: HarborAsicTarget(
+          provider: pdk,
+          topCell: 'TwoClockSoc',
+          frequency: 48000000,
+        ),
+      );
+      soc.addClockDomainFromNet(
+        HarborClockConfig.fixed(name: 'sd', frequency: 50000000),
+        soc.addInput('sd_clk', Logic()),
+      );
+      soc.addClockDomainFromNet(
+        HarborClockConfig.fixed(name: 'inner', frequency: 25000000),
+        Logic(name: 'inner_clk'),
+      );
+      expect(soc.asicClockInputs, [
+        (domain: 'sd', port: 'sd_clk', frequency: 50000000),
+      ]);
+    });
+
     test('generateYosysTcl contains synth', () {
       final target = HarborAsicTarget(provider: pdk, topCell: 'MySoC');
       final tcl = target.generateYosysTcl();
