@@ -1842,6 +1842,7 @@ class HarborAsicTarget extends HarborDeviceTarget {
     buf.writeln('synth -top $top -flatten');
     buf.writeln('dfflibmap -liberty \$::env(LIB_FILE)');
     buf.writeln('abc -liberty \$::env(LIB_FILE)');
+    buf.writeln('setundef -zero');
     buf.writeln(
       'hilomap -hicell ${lib.tieHighCell} ${lib.tieHighPin} '
       '-locell ${lib.tieLowCell} ${lib.tieLowPin}',
@@ -1877,6 +1878,7 @@ class HarborAsicTarget extends HarborDeviceTarget {
     buf.writeln('synth -top ${macro.moduleName} -flatten');
     buf.writeln('dfflibmap -liberty \$::env(LIB_FILE)');
     buf.writeln('abc -liberty \$::env(LIB_FILE)');
+    buf.writeln('setundef -zero');
     buf.writeln(
       'hilomap -hicell ${lib.tieHighCell} ${lib.tieHighPin} '
       '-locell ${lib.tieLowCell} ${lib.tieLowPin}',

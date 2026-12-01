@@ -43,6 +43,7 @@ hierarchy -top top -keep_portwidths
 synth -top top -flatten
 dfflibmap -liberty $::env(LIB_FILE)
 abc -liberty $::env(LIB_FILE)
+setundef -zero
 hilomap -hicell gf180mcu_fd_sc_mcu7t5v0__tieh Z -locell gf180mcu_fd_sc_mcu7t5v0__tiel ZN
 opt_clean -purge
 write_verilog -noattr top_synth.v

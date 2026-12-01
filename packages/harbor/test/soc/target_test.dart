@@ -775,6 +775,26 @@ void main() {
       );
     });
 
+    test('undefined bits are tied low right before the tie cell map', () {
+      final target = HarborAsicTarget(
+        provider: Sky130Provider(pdkRoot: '/pdk/sky130A'),
+        topCell: 'MySoC',
+        macros: const [HarborAsicMacro(moduleName: 'Core')],
+      );
+      for (final tcl in [
+        target.generateYosysTcl(),
+        target.generateMacroYosysTcl(target.macros.first),
+      ]) {
+        expect(tcl, contains('setundef -zero\nhilomap -hicell'));
+        expect(tcl.indexOf('abc -liberty'), lessThan(tcl.indexOf('setundef')));
+      }
+      final fpga = const HarborFpgaTarget.ice40(
+        device: 'up5k',
+        package: 'sg48',
+      ).generateYosysTcl('TopCell');
+      expect(fpga, isNot(contains('setundef')));
+    });
+
     test('the floorplan stops when the core does not fit the die', () {
       final tcl = HarborAsicTarget(
         provider: Gf180mcuProvider(pdkRoot: '/pdk/gf180mcuD'),
