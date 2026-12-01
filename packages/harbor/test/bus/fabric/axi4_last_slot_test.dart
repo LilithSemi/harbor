@@ -76,31 +76,33 @@ String _sv(Module m) => [
 }
 
 // The SV of fabrics where every target is real-time, built with the
-// registered grant.
+// registered grant. It moved when a two-entry FIFO kept its entries in
+// flops, and at the fast level when the master head registered the write
+// data. Neither is a real-time change.
 const _realtimeGolden = {
   (HarborFabricPipeline.compact, HarborFabricTopology.shared): (
-    -6197952989017142254,
-    726513,
+    1215567667034242579,
+    748098,
   ),
   (HarborFabricPipeline.compact, HarborFabricTopology.crossbar): (
-    6176319356580259434,
-    741959,
+    -7431163789162371714,
+    766929,
   ),
   (HarborFabricPipeline.balanced, HarborFabricTopology.shared): (
-    -4454277323641372759,
-    931398,
+    -1575789517351621756,
+    945834,
   ),
   (HarborFabricPipeline.balanced, HarborFabricTopology.crossbar): (
-    -9101656215279267560,
-    957818,
+    -7871940780357991088,
+    975573,
   ),
   (HarborFabricPipeline.fast, HarborFabricTopology.shared): (
-    -3208005157289485678,
-    1136123,
+    -8737890756047523951,
+    1144760,
   ),
   (HarborFabricPipeline.fast, HarborFabricTopology.crossbar): (
-    -4210250333579756155,
-    1158998,
+    -1176350847779610440,
+    1167381,
   ),
 };
 
@@ -256,10 +258,9 @@ void main() {
           }
         });
 
-        // In the shared topology one AR arbiter serves every target, so a
-        // path into the real-time target s0 or the error target goes on to
-        // the AR grant of every target. The crossbar keeps it on s0.
-        test('the path stays on a real-time target only', () async {
+        // The two-entry FIFO keeps its head in a flop, so a request reaches
+        // no AR grant at any level, with or without a real-time master.
+        test('no path into an AR grant with a real-time master', () async {
           final shell = FabricShell(
             t,
             masters: const [
@@ -272,13 +273,7 @@ void main() {
             final path = _combPath(shell.input('m1_AWVALID'), {
               _push(shell.fabric, s.name, 'ar'),
             });
-            // The balanced and fast levels arbitrate on flops, so no
-            // request reaches a grant in its own cycle.
-            if (p != HarborFabricPipeline.compact) {
-              must(path, isFalse, reason: s.name);
-            } else if (s.name == 's0' || t == HarborFabricTopology.crossbar) {
-              must(path, s.name == 's0', reason: s.name);
-            }
+            must(path, isFalse, reason: s.name);
           }
         });
 
