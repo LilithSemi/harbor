@@ -35,9 +35,9 @@ enum HarborFabricPipeline {
   balanced,
 
   /// The [balanced] stages, a response stage at each target with a
-  /// response arbiter that sees only registers, and write data routed from
-  /// registers that hold the target of each master and the master of each
-  /// target.
+  /// response arbiter that sees only registers, a W stage at each master
+  /// head also with one slave, and write data routed from registers that
+  /// hold the target of each master and the master of each target.
   fast,
 }
 

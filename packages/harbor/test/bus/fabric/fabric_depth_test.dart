@@ -162,7 +162,7 @@ final _otherCell = RegExp(
   '^${_target}_w_(aw_held|next|next_on|source_$_fifo|order_$_fifo)\$|'
   '^err_(r_beat|w_done)\$|'
   '^m\\d+_(b|r|w)_$_fifo\$|^m\\d+_(b|r)_(pieces|worst|resp_rr)\$|'
-  '^m\\d+_w_(count|pieces|last_q|route_(on|tgt|left)|route_$_fifo)\$|'
+  '^m\\d+_w_(count|pieces|last_q|has|full|route_(on|tgt|left)|route_$_fifo)\$|'
   '^bus_(b|r)_resp_rr\$|^bus_w_(count|order_$_fifo)\$|$_responseStage',
 );
 

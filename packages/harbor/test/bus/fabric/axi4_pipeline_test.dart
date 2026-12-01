@@ -1,6 +1,7 @@
 // Throughput and latency of each pipeline level of the AXI4 fabric.
 
 import 'package:harbor/harbor.dart';
+import 'package:rohd/rohd.dart';
 import 'package:test/test.dart';
 
 import '../port/memory_harness.dart';
@@ -142,13 +143,19 @@ Future<void> _mixed(
   }
 }
 
-// Writes of [masters] to s0 and s1, each master in its own address range,
+const _twoSlaves = [
+  SlaveCfg('s0', 4, 8, 0x00000, 0x10000),
+  SlaveCfg('s1', 4, 8, 0x10000, 0x10000),
+];
+
+// Writes of two masters to [slaves], each master in its own address range,
 // with bursts of 1 to 8 beats. The memories must equal the writes in AW
 // order. [setUp] can gate the test side.
 Future<Bench> _writes(
   HarborFabricTopology t,
   HarborFabricPipeline p, {
   double stall = 0.3,
+  List<SlaveCfg> slaves = _twoSlaves,
   void Function(Bench b)? setUp,
 }) async {
   final b = await Bench.start(
@@ -157,15 +164,12 @@ Future<Bench> _writes(
     stall: stall,
     seed: 9,
     masters: const [MasterCfg('m0', 2, 8), MasterCfg('m1', 2, 8)],
-    slaves: const [
-      SlaveCfg('s0', 4, 8, 0x00000, 0x10000),
-      SlaveCfg('s1', 4, 8, 0x10000, 0x10000),
-    ],
+    slaves: slaves,
   );
   setUp?.call(b);
   for (final (k, name) in ['m0', 'm1'].indexed) {
     for (var i = 0; i < 16; i++) {
-      final slave = (i >> 2) & 1;
+      final slave = (i >> 2) % slaves.length;
       b.managers[name]!.write(
         _wrLen(i & 3, slave * 0x10000 + k * 0x4000 + i * 0x40, i % 8),
       );
@@ -175,7 +179,7 @@ Future<Bench> _writes(
   await b.sim.stop();
   must(b.errors, isEmpty);
   final golden = b.golden();
-  for (final (i, s) in ['s0', 's1'].indexed) {
+  for (final (i, s) in [for (final x in slaves) x.name].indexed) {
     final mem = b.memories[s]!.mem;
     for (final e in golden[i].words.entries) {
       must(mem.words[e.key], e.value, reason: '$s word ${e.key}');
@@ -193,6 +197,38 @@ void _consecutive(List<int> seen, int n) {
   for (var i = 1; i < seen.length; i++) {
     must(seen[i], seen[i - 1] + 1, reason: 'AR $i');
   }
+}
+
+// Cycles from a W beat at the master to the same beat at the slave, by
+// level and slave count. The W FIFO at the slave gives 1. With two or more
+// slaves each level has a W stage at the master head. The fast level has it
+// also with one slave.
+const _wLatency = {
+  (HarborFabricPipeline.compact, 1): 1,
+  (HarborFabricPipeline.balanced, 1): 1,
+  (HarborFabricPipeline.fast, 1): 2,
+  (HarborFabricPipeline.compact, 2): 2,
+  (HarborFabricPipeline.balanced, 2): 2,
+  (HarborFabricPipeline.fast, 2): 2,
+};
+
+// True when [to] is in the combinational fan out of [from]. A flop ends a
+// path.
+bool _combPath(Logic from, Logic to) {
+  final seen = <Logic>{};
+  final todo = [from];
+  while (todo.isNotEmpty) {
+    final s = todo.removeLast();
+    if (!seen.add(s)) continue;
+    if (s == to) return true;
+    todo.addAll(s.dstConnections);
+    final m = s.parentModule;
+    if (s.isInput && m != null && m.subModules.isEmpty) {
+      if (m is Sequential || m is FlipFlop) continue;
+      todo.addAll(m.outputs.values);
+    }
+  }
+  return false;
 }
 
 void main() {
@@ -683,4 +719,74 @@ void main() {
       });
     }
   }
+
+  group('W stage at the master head', () {
+    for (final p in HarborFabricPipeline.values) {
+      for (final t in HarborFabricTopology.values) {
+        for (final n in [1, 2]) {
+          final slaves = _twoSlaves.sublist(0, n);
+          final cut = p == HarborFabricPipeline.fast || n > 1;
+          test('${p.name} ${t.name} $n slave: WREADY '
+              '${cut ? 'comes from flops' : 'follows WVALID'}', () async {
+            final shell = FabricShell(
+              t,
+              masters: const [MasterCfg('m0', 2, 8), MasterCfg('m1', 2, 8)],
+              slaves: slaves,
+              pipeline: p,
+            );
+            await shell.build();
+            final ready = shell.output('m0_WREADY');
+            final from = [
+              for (final x in shell.inputs.values)
+                if (_combPath(x, ready)) x.name,
+            ];
+            if (cut) {
+              must(from, isEmpty);
+            } else {
+              must(from, contains('m0_WVALID'));
+            }
+          });
+
+          test('${p.name} ${t.name} $n slave: 16 W beats pass with no '
+              'bubble and ${_wLatency[(p, n)]} cycles of latency', () async {
+            final b = await Bench.start(
+              t,
+              pipeline: p,
+              stall: 0,
+              masters: const [MasterCfg('m0', 2, 16)],
+              slaves: slaves,
+            );
+            var cycle = 0;
+            final atMaster = <int>[];
+            final atSlave = <int>[];
+            b.sim.onRise(() {
+              cycle++;
+              if (b.sim.pre('m0_WVALID') == 1 && b.sim.pre('m0_WREADY') == 1) {
+                atMaster.add(cycle);
+              }
+              if (b.sim.pre('s0_WVALID') == 1 && b.sim.pre('s0_WREADY') == 1) {
+                atSlave.add(cycle);
+              }
+            });
+            b.managers['m0']!.write(_wrLen(1, 0x100, 15));
+            await b.drain(limit: 20000);
+            await b.sim.stop();
+            must(b.errors, isEmpty);
+            _consecutive(atSlave, 16);
+            must(atMaster.length, 16);
+            // Once the slave takes beats, the master sends one each cycle.
+            final streaming = atMaster.where((x) => x >= atSlave.first);
+            must(streaming, isNotEmpty);
+            _consecutive(streaming.toList(), streaming.length);
+            must(atSlave.last - atMaster.last, _wLatency[(p, n)]);
+          });
+        }
+
+        test('${p.name} ${t.name}: two masters interleave bursts to one '
+            'slave in AW order', () async {
+          await _writes(t, p, slaves: _twoSlaves.sublist(0, 1));
+        });
+      }
+    }
+  });
 }

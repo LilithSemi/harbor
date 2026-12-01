@@ -1933,10 +1933,14 @@ class HarborAxi4Fabric extends HarborFabricModule {
       wReady.add(wSlaveReady[t] & held.neq(0));
     }
     final wPop = [for (var m = 0; m < nm; m++) Logic()];
+    // At the fast level each master has a 2 entry W stage also with one
+    // slave, so WREADY to the master comes from a flop and WVALID does not
+    // go through the target logic back to the master.
+    final wStage = fast ? _inStage : _stage;
     final wHead = [
       for (var m = 0; m < nm; m++)
-        _stage(
-          pass,
+        wStage(
+          pass && !fast,
           name: '${masters[m].name}_w',
           clk: c,
           reset: r,
