@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:rohd/rohd.dart';
 
+import '../soc/target.dart' show HarborPreserveRegisters;
 import 'ddr3_mode_registers.dart';
 import 'ddr3_params.dart';
 import 'ddr3_timing.dart';
@@ -1601,12 +1602,30 @@ class Ddr3Controller extends Module {
 
     // The lane-selected samples are registered. The ISERDES samples sit far
     // from the controller, so the calibration decisions read the flops.
-    final dqsRefByte = Logic(name: 'dqs_ref_byte', width: 8);
     final dqsByte = Logic(name: 'dqs_byte', width: 8);
-    Sequential(clk, [
-      dqsRefByte < laneSlice(bitslipReference, 8),
-      dqsByte < laneSlice(iserdesDqs, 8),
-    ]);
+    Sequential(clk, [dqsByte < laneSlice(iserdesDqs, 8)]);
+    // Each lane compares its bitslip reference next to its ISERDES, so the
+    // bitslip decision has one long route only. The flops hold the compare
+    // with the lane and arrangement of the cycle before. The decision reads
+    // them only when train_delay is 0. A change of lane or arrangement also
+    // sets train_delay to 1, so the result is the same as a direct compare.
+    final bitslipMatch = [
+      for (var l = 0; l < lanes; l++)
+        Ddr3BitslipMatch(
+          clk,
+          bitslipReference.getRange(l * 8, (l + 1) * 8),
+          dqsBitslipArrangement.getRange(0, 8),
+          name: 'bitslip_match_$l',
+        ),
+    ];
+    final refIsIdle = laneSlice(
+      [for (final m in bitslipMatch.reversed) m.isIdle].concat(),
+      1,
+    );
+    final refIsArranged = laneSlice(
+      [for (final m in bitslipMatch.reversed) m.isArranged].concat(),
+      1,
+    );
     final dqsTargetIndexValue = mux(
       dqsStartIndexStored[0],
       dqsStartIndexStored + 2,
@@ -1867,7 +1886,7 @@ class Ddr3Controller extends Module {
                 trainDelay.eq(0),
                 then: [
                   If(
-                    dqsRefByte.eq(0x78),
+                    refIsIdle,
                     then: [
                       state < Const(_stMprRead, width: 6),
                       initialDqs < Const(1),
@@ -2014,7 +2033,7 @@ class Ddr3Controller extends Module {
                 trainDelay.eq(0),
                 then: [
                   If(
-                    dqsRefByte.eq(dqsBitslipArrangement.getRange(0, 8)),
+                    refIsArranged,
                     then: [
                       if (lanes > 1)
                         If(
@@ -2694,4 +2713,32 @@ class Ddr3Controller extends Module {
     output('o_wb2_ack') <= ackReg;
     output('o_wb2_data') <= dataReg;
   }
+}
+
+/// The registered bitslip compares of one byte lane. [isIdle] is high when
+/// the reference of the cycle before was `0111_1000`. [isArranged] is high
+/// when it matched the arrangement of the cycle before. Each lane has its own
+/// compare flop.
+class Ddr3BitslipMatch extends Module implements HarborPreserveRegisters {
+  Ddr3BitslipMatch(
+    Logic clk,
+    Logic reference,
+    Logic arrangement, {
+    super.name = 'bitslip_match',
+  }) : super(definitionName: 'Ddr3BitslipMatch', reserveDefinitionName: true) {
+    clk = addInput('clk', clk);
+    reference = addInput('reference', reference, width: 8);
+    arrangement = addInput('arrangement', arrangement, width: 8);
+    final idle = Logic(name: 'is_idle_q');
+    final arranged = Logic(name: 'is_arranged_q');
+    Sequential(clk, [
+      idle < reference.eq(0x78),
+      arranged < reference.eq(arrangement),
+    ]);
+    addOutput('is_idle') <= idle;
+    addOutput('is_arranged') <= arranged;
+  }
+
+  Logic get isIdle => output('is_idle');
+  Logic get isArranged => output('is_arranged');
 }

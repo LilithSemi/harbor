@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:harbor/src/peripherals/ddr3_controller.dart';
 import 'package:harbor/src/peripherals/ddr3_mode_registers.dart';
 import 'package:harbor/src/peripherals/ddr3_params.dart';
+import 'package:harbor/src/soc/harbor_soc.dart' show harborSynthesisMarks;
 import 'package:rohd/rohd.dart';
 import 'package:test/test.dart';
 
@@ -58,6 +59,28 @@ void main() {
       }
     },
   );
+
+  test('each lane has its own kept bitslip compare', () async {
+    const p = DdrParams(
+      controllerClkPeriodPs: 12000,
+      ddr3ClkPeriodPs: 3000,
+      lanes: 4,
+    );
+    final dut = _build(
+      p,
+      clk: Logic(name: 'cclk'),
+      rstN: Logic(name: 'rstn'),
+    );
+    await dut.build();
+    final sv = dut.dumpSystemVerilog();
+    final copies = RegExp(
+      r'^\s*Ddr3BitslipMatch\s+(bitslip_match_\d+)\s*\(',
+      multiLine: true,
+    ).allMatches(sv).map((m) => m.group(1)).toSet();
+    expect(copies, {for (var l = 0; l < p.lanes; l++) 'bitslip_match_$l'});
+    expect(sv, isNot(contains('dqs_ref_byte')));
+    expect(harborSynthesisMarks(dut).preserve, ['Ddr3BitslipMatch']);
+  });
 
   test('reset engine walks the ROM and pauses at the read-cal point', () async {
     final clk = SimpleClockGenerator(10).clk;
