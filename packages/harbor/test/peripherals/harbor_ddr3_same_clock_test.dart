@@ -89,6 +89,7 @@ void main() {
   group('the module', () {
     test('has no ddr_clk or ddr_reset port and no crossing', () async {
       final ddr = _ddr(sameClock: true);
+      ddr.input('port_reset').srcConnection! <= Logic(name: 'port_reset');
       expect(ddr.sameClock, isTrue);
       expect(ddr.inputs.keys, isNot(contains('ddr_clk')));
       expect(ddr.inputs.keys, isNot(contains('ddr_reset')));
@@ -111,6 +112,21 @@ void main() {
       }
     });
 
+    test('an undriven port_reset throws at build', () async {
+      final ddr = _ddr(sameClock: true);
+      expect(ddr.resetCopyInputs, ['port_reset']);
+      await expectLater(
+        ddr.build(),
+        throwsA(
+          isA<StateError>().having(
+            (e) => e.message,
+            'message',
+            contains('no driver on port_reset'),
+          ),
+        ),
+      );
+    });
+
     test('without the flag the crossing is still there', () async {
       final ddr = _ddr();
       expect(ddr.sameClock, isFalse);
@@ -129,6 +145,7 @@ void main() {
 
     test('the performance monitor adds the perf ports', () async {
       final ddr = _ddr(sameClock: true, performanceMonitor: true);
+      ddr.input('port_reset').srcConnection! <= Logic(name: 'port_reset');
       expect(ddr.definitionName, isNot(_ddr(sameClock: true).definitionName));
       expect(ddr.performanceClock, isNotNull);
       expect(

@@ -281,18 +281,18 @@ class Ddr3MemoryPort extends Module {
               word.getRange(l * busDW, (l + 1) * busDW),
           ]);
 
-    // Commands the controller took and has not answered yet. Only the
-    // controller reset clears it. Sized to the controller's ack pipe depth
+    // Commands the controller took and has not answered yet. Only `reset`
+    // clears it. With HarborDdr3.sameClock that is the `port_reset` copy. Sized to the controller's ack pipe depth
     // plus the commands each channel can have queued, so back to back
     // acceptance can never wrap it.
     final inflightBound = ctrlAckPipeDepth + n;
     final inflightW = widthOf(inflightBound);
     final inflight = Logic(name: 'inflight', width: inflightW);
-    // Grant, issue and answer logic see no reset. In a cycle with clear
-    // high they can fire, but clear has priority on every valid, count and
+    // Grant, issue and answer logic see no reset. They can fire in the first
+    // cycle of a clear, and in every cycle of a reset, because the reset
+    // holds draining at 0. Clear has priority on every valid, count and
     // pointer flop they drive, and the data flops they load are read only
-    // after a new grant or issue loads them again. From the second cycle of
-    // a clear, draining blocks them.
+    // after a new grant or issue loads them again.
     final draining = Logic(name: 'draining');
     final blocked = draining.named('blocked');
 
@@ -520,7 +520,6 @@ class Ddr3MemoryPort extends Module {
             lowW: lowW,
             wordAddr: wordAddr,
             accepted: accepted,
-            blocked: blocked,
             cmdWe: mWe,
             cmdLast: mLast,
           ),
@@ -644,7 +643,6 @@ class Ddr3MemoryPort extends Module {
     required int lowW,
     required Logic Function(Logic) wordAddr,
     required Logic accepted,
-    required Logic blocked,
     required Logic cmdWe,
     required Logic cmdLast,
   }) {

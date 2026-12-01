@@ -112,6 +112,20 @@ class HarborDdr3 extends BridgeModule
   /// The name of the reset input of the bus ports and the memory port.
   static const portResetInput = 'port_reset';
 
+  /// Throws a [StateError] when `port_reset` exists and nothing drives it.
+  @override
+  Future<void> build() async {
+    final port = tryInput(portResetInput);
+    if (port != null && port.srcConnection?.srcConnection == null) {
+      throw StateError(
+        '$name has no driver on $portResetInput. With sameClock on a '
+        'hardware target it must be a copy of reset that releases on the '
+        'same edge. HarborSoC.addPeripheral drives it.',
+      );
+    }
+    await super.build();
+  }
+
   @override
   Logic get busError => output('bus_error');
   final int baseAddress;
