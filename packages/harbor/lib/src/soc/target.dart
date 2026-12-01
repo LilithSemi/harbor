@@ -1991,6 +1991,14 @@ class HarborAsicTarget extends HarborDeviceTarget {
     buf.writeln('place_pins -hor_layers $hor -ver_layers $ver');
   }
 
+  /// Tcl that stops the script when `UTILIZATION` is not a fraction in (0, 1].
+  static const _utilizationCheckTcl = [
+    r'if {$::env(UTILIZATION) <= 0.0 || $::env(UTILIZATION) > 1.0} {',
+    r'    puts stderr "UTILIZATION must be in (0, 1], got $::env(UTILIZATION)"',
+    r'    exit 1',
+    r'}',
+  ];
+
   /// Tcl that sets `_cx0 _cy0 _cx1 _cy1` to a square core in the middle of
   /// the die. The core holds the cell area at `UTILIZATION`, plus each macro
   /// with its `MACRO_HALO`, and has a side of at least 80 um. The script stops
@@ -2011,6 +2019,7 @@ class HarborAsicTarget extends HarborDeviceTarget {
     r'        set _cells [expr {$_cells + $_w * $_h}]',
     r'    }',
     r'}',
+    ..._utilizationCheckTcl,
     r'set _side [expr {max(80.0, sqrt($_cells / $::env(UTILIZATION) + $_macros))}]',
     r'set _avail [expr {min($_dx1 - $_dx0, $_dy1 - $_dy0)}]',
     r'if {$_side > $_avail} {',
@@ -3020,8 +3029,13 @@ class HarborAsicTarget extends HarborDeviceTarget {
     buf.writeln(
       '    if {![info exists _m]} { set _m ${_um(defaultCoreSpaceUm)} }',
     );
+    for (final line in _utilizationCheckTcl) {
+      buf.writeln('    $line');
+    }
     buf.writeln('    initialize_floorplan \\');
-    buf.writeln('        -utilization \$::env(UTILIZATION) \\');
+    buf.writeln(
+      '        -utilization [expr {\$::env(UTILIZATION) * 100.0}] \\',
+    );
     buf.writeln('        -core_space \$_m \\');
     buf.writeln('        -site \$::env(SITE_NAME)');
     buf.writeln('}');

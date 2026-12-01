@@ -795,6 +795,22 @@ void main() {
       expect(fpga, isNot(contains('setundef')));
     });
 
+    test('the floorplan gives OpenROAD the utilization as a percent', () {
+      final tcl = HarborAsicTarget(
+        provider: Gf180mcuProvider(pdkRoot: '/pdk/gf180mcuD'),
+        topCell: 'MySoC',
+      ).generateOpenroadTcl();
+      expect(
+        tcl,
+        contains(r'-utilization [expr {$::env(UTILIZATION) * 100.0}]'),
+      );
+      expect(tcl, isNot(contains(r'-utilization $::env(UTILIZATION)')));
+      final check = tcl.indexOf(r'$::env(UTILIZATION) <= 0.0');
+      expect(check, isNonNegative);
+      expect(tcl, contains(r'UTILIZATION must be in (0, 1], got'));
+      expect(check, lessThan(tcl.indexOf('initialize_floorplan')));
+    });
+
     test('the floorplan stops when the core does not fit the die', () {
       final tcl = HarborAsicTarget(
         provider: Gf180mcuProvider(pdkRoot: '/pdk/gf180mcuD'),

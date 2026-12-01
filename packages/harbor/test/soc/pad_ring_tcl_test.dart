@@ -103,6 +103,10 @@ if {[info exists ::env(DIE_AREA)]} {
                 set _cells [expr {$_cells + $_w * $_h}]
             }
         }
+        if {$::env(UTILIZATION) <= 0.0 || $::env(UTILIZATION) > 1.0} {
+            puts stderr "UTILIZATION must be in (0, 1], got $::env(UTILIZATION)"
+            exit 1
+        }
         set _side [expr {max(80.0, sqrt($_cells / $::env(UTILIZATION) + $_macros))}]
         set _avail [expr {min($_dx1 - $_dx0, $_dy1 - $_dy0)}]
         if {$_side > $_avail} {
@@ -120,8 +124,12 @@ if {[info exists ::env(DIE_AREA)]} {
         -site $::env(SITE_NAME)
 } else {
     if {![info exists _m]} { set _m 10 }
+    if {$::env(UTILIZATION) <= 0.0 || $::env(UTILIZATION) > 1.0} {
+        puts stderr "UTILIZATION must be in (0, 1], got $::env(UTILIZATION)"
+        exit 1
+    }
     initialize_floorplan \
-        -utilization $::env(UTILIZATION) \
+        -utilization [expr {$::env(UTILIZATION) * 100.0}] \
         -core_space $_m \
         -site $::env(SITE_NAME)
 }
@@ -253,6 +261,10 @@ if {[info exists ::env(DIE_AREA)]} {
                 set _cells [expr {$_cells + $_w * $_h}]
             }
         }
+        if {$::env(UTILIZATION) <= 0.0 || $::env(UTILIZATION) > 1.0} {
+            puts stderr "UTILIZATION must be in (0, 1], got $::env(UTILIZATION)"
+            exit 1
+        }
         set _side [expr {max(80.0, sqrt($_cells / $::env(UTILIZATION) + $_macros))}]
         set _avail [expr {min($_dx1 - $_dx0, $_dy1 - $_dy0)}]
         if {$_side > $_avail} {
@@ -270,8 +282,12 @@ if {[info exists ::env(DIE_AREA)]} {
         -site $::env(SITE_NAME)
 } else {
     if {![info exists _m]} { set _m 10 }
+    if {$::env(UTILIZATION) <= 0.0 || $::env(UTILIZATION) > 1.0} {
+        puts stderr "UTILIZATION must be in (0, 1], got $::env(UTILIZATION)"
+        exit 1
+    }
     initialize_floorplan \
-        -utilization $::env(UTILIZATION) \
+        -utilization [expr {$::env(UTILIZATION) * 100.0}] \
         -core_space $_m \
         -site $::env(SITE_NAME)
 }
