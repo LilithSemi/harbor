@@ -709,12 +709,14 @@ void main() {
       final tcl = target.generateOpenroadTcl();
       expect(tcl, contains(line));
       expect(tcl.indexOf(line), lessThan(tcl.indexOf('global_placement')));
+      expect(tcl.indexOf(line), greaterThan(tcl.indexOf('make_tracks')));
       final macro = HarborAsicTarget(
         provider: pdk,
         topCell: 'MySoC',
         macros: const [HarborAsicMacro(moduleName: 'Core')],
       ).generateMacroOpenroadTcl(const HarborAsicMacro(moduleName: 'Core'));
       expect(macro.indexOf(line), lessThan(macro.indexOf('global_placement')));
+      expect(macro.indexOf(line), greaterThan(macro.indexOf('make_tracks')));
       expect(macro, contains(line));
     });
 

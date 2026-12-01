@@ -84,7 +84,6 @@ if {[info exists ::env(RC_TCL)]} {
 } else {
     set_wire_rc -layer Metal2
 }
-set_routing_layers -signal Metal2-Metal5 -clock Metal2-Metal5
 
 if {[info exists ::env(CORE_MARGIN_UM)]} {
     set _m $::env(CORE_MARGIN_UM)
@@ -146,6 +145,8 @@ make_tracks
 foreach _name [array names ::env LAYER_ADJ_*] {
     set_global_routing_layer_adjustment [string range $_name 10 end] $::env($_name)
 }
+
+set_routing_layers -signal Metal2-Metal5 -clock Metal2-Metal5
 
 add_global_connection -net VDD -pin_pattern {^VDD$} -power
 add_global_connection -net VDD -pin_pattern {^VNW$} -power
@@ -241,7 +242,6 @@ if {[info exists ::env(RC_TCL)]} {
 } else {
     set_wire_rc -layer Metal2
 }
-set_routing_layers -signal Metal2-Metal5 -clock Metal2-Metal5
 
 if {[info exists ::env(CORE_MARGIN_UM)]} {
     set _m $::env(CORE_MARGIN_UM)
@@ -305,6 +305,8 @@ make_tracks
 foreach _name [array names ::env LAYER_ADJ_*] {
     set_global_routing_layer_adjustment [string range $_name 10 end] $::env($_name)
 }
+
+set_routing_layers -signal Metal2-Metal5 -clock Metal2-Metal5
 
 # Macro placement with halos
 set_macro_halo -halo_x $::env(MACRO_HALO) -halo_y $::env(MACRO_HALO) [get_cells -hierarchical -filter "ref_name == Tile"]

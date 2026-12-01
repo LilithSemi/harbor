@@ -1990,7 +1990,6 @@ class HarborAsicTarget extends HarborDeviceTarget {
     buf.writeln('}');
     buf.writeln('read_verilog ${m}_synth.v');
     buf.writeln('link_design $m');
-    _writeRoutingLayers(buf, lib);
     buf.writeln();
 
     // Floorplan
@@ -1999,6 +1998,7 @@ class HarborAsicTarget extends HarborDeviceTarget {
     buf.writeln('    -core_space 2 \\');
     buf.writeln('    -site \$::env(SITE_NAME)');
     buf.writeln('make_tracks');
+    _writeRoutingLayers(buf, lib);
     _writeLayerAdjustments(buf);
     buf.writeln();
 
@@ -2427,7 +2427,6 @@ class HarborAsicTarget extends HarborDeviceTarget {
       buf.writeln('    set_wire_rc -layer $rcLayer');
       buf.writeln('}');
     }
-    _writeRoutingLayers(buf, lib);
     buf.writeln();
 
     if (plan != null && pads != null) {
@@ -2436,6 +2435,11 @@ class HarborAsicTarget extends HarborDeviceTarget {
     } else {
       _writeCoreFloorplan(buf);
       if (srams.isNotEmpty) _writeCoreSramPlacement(buf, srams);
+    }
+    // Routing layers need the tracks of the floorplan.
+    if (lib.signalRoutingLayers != null && lib.clockRoutingLayers != null) {
+      _writeRoutingLayers(buf, lib);
+      buf.writeln();
     }
 
     // Macro placement with halos (halo width supplied by asix as MACRO_HALO)
