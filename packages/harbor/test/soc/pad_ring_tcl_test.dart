@@ -84,6 +84,7 @@ if {[info exists ::env(RC_TCL)]} {
 } else {
     set_wire_rc -layer Metal2
 }
+set_routing_layers -signal Metal2-Metal5 -clock Metal2-Metal5
 
 if {[info exists ::env(CORE_MARGIN_UM)]} {
     set _m $::env(CORE_MARGIN_UM)
@@ -240,6 +241,7 @@ if {[info exists ::env(RC_TCL)]} {
 } else {
     set_wire_rc -layer Metal2
 }
+set_routing_layers -signal Metal2-Metal5 -clock Metal2-Metal5
 
 if {[info exists ::env(CORE_MARGIN_UM)]} {
     set _m $::env(CORE_MARGIN_UM)

@@ -1961,6 +1961,7 @@ class HarborAsicTarget extends HarborDeviceTarget {
     buf.writeln('}');
     buf.writeln('read_verilog ${m}_synth.v');
     buf.writeln('link_design $m');
+    _writeRoutingLayers(buf, lib);
     buf.writeln();
 
     // Floorplan
@@ -2064,6 +2065,13 @@ class HarborAsicTarget extends HarborDeviceTarget {
     r'set _cx1 [expr {$_cx0 + ceil($_side)}]',
     r'set _cy1 [expr {$_cy0 + ceil($_side)}]',
   ];
+
+  void _writeRoutingLayers(StringBuffer buf, StandardCellLibrary lib) {
+    final signal = lib.signalRoutingLayers;
+    final clock = lib.clockRoutingLayers;
+    if (signal == null || clock == null) return;
+    buf.writeln('set_routing_layers -signal $signal -clock $clock');
+  }
 
   /// Writes a global routing adjustment for each `LAYER_ADJ_<layer>` env var
   /// that asix exports from the PDK.
@@ -2355,6 +2363,7 @@ class HarborAsicTarget extends HarborDeviceTarget {
       buf.writeln('    set_wire_rc -layer $rcLayer');
       buf.writeln('}');
     }
+    _writeRoutingLayers(buf, lib);
     buf.writeln();
 
     if (plan != null && pads != null) {

@@ -72,6 +72,10 @@ class Sky130Provider extends PdkProvider {
     pinHorizontalLayer: 'met3',
     pinVerticalLayer: 'met2',
     wireRcLayer: 'met2',
+    // RT_MIN_LAYER, RT_MAX_LAYER and RT_CLOCK_MIN_LAYER of the LibreLane
+    // config in the PDK.
+    signalRoutingLayers: _isHd ? 'met1-met5' : null,
+    clockRoutingLayers: _isHd ? 'met3-met5' : null,
     // Only the hd library is checked against the PDK. The other variants
     // keep the default pins and get no tap cells or PDN.
     powerPins: _isHd ? const ['VPWR', 'VPB'] : const ['VDD'],

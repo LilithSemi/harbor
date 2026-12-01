@@ -135,6 +135,9 @@ class Gf180mcuProvider extends PdkProvider {
     pinHorizontalLayer: 'Metal3',
     pinVerticalLayer: 'Metal2',
     wireRcLayer: 'Metal2',
+    // RT_MIN_LAYER and RT_MAX_LAYER of the LibreLane config in the PDK.
+    signalRoutingLayers: 'Metal2-Metal5',
+    clockRoutingLayers: 'Metal2-Metal5',
     powerPins: const ['VDD', 'VNW'],
     groundPins: const ['VSS', 'VPW'],
     tapCell: '${_libName}__filltie',

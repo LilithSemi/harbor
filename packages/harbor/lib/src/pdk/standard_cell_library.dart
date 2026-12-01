@@ -59,6 +59,13 @@ class StandardCellLibrary with HarborPrettyString {
   /// Layer for `set_wire_rc` when the flow has no `RC_TCL`.
   final String? wireRcLayer;
 
+  /// Signal routing layer range, such as `met1-met5`. With
+  /// [clockRoutingLayers], the flow writes `set_routing_layers`.
+  final String? signalRoutingLayers;
+
+  /// Clock routing layer range, such as `met3-met5`.
+  final String? clockRoutingLayers;
+
   /// Cell pin names that connect to the power net.
   final List<String> powerPins;
 
@@ -96,6 +103,8 @@ class StandardCellLibrary with HarborPrettyString {
     this.pinHorizontalLayer,
     this.pinVerticalLayer,
     this.wireRcLayer,
+    this.signalRoutingLayers,
+    this.clockRoutingLayers,
     this.powerPins = const ['VDD'],
     this.groundPins = const ['VSS'],
     this.tapCell,

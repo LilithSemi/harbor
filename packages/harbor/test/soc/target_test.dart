@@ -685,6 +685,35 @@ void main() {
       expect(sdc, contains('create_clock'));
     });
 
+    test('generateOpenroadTcl sets the sky130 routing layers', () {
+      final target = HarborAsicTarget(provider: pdk, topCell: 'MySoC');
+      const line = 'set_routing_layers -signal met1-met5 -clock met3-met5\n';
+      final tcl = target.generateOpenroadTcl();
+      expect(tcl, contains(line));
+      expect(tcl.indexOf(line), lessThan(tcl.indexOf('global_placement')));
+      final macro = HarborAsicTarget(
+        provider: pdk,
+        topCell: 'MySoC',
+        macros: const [HarborAsicMacro(moduleName: 'Core')],
+      ).generateMacroOpenroadTcl(const HarborAsicMacro(moduleName: 'Core'));
+      expect(macro.indexOf(line), lessThan(macro.indexOf('global_placement')));
+      expect(macro, contains(line));
+    });
+
+    test('generateOpenroadTcl has no routing layers without pdk values', () {
+      final target = HarborAsicTarget(
+        provider: Sky130Provider(
+          pdkRoot: '/pdk/sky130A',
+          variant: Sky130Variant.hs,
+        ),
+        topCell: 'MySoC',
+      );
+      expect(
+        target.generateOpenroadTcl(),
+        isNot(contains('set_routing_layers')),
+      );
+    });
+
     test('generateSdc of one clock is unchanged', () {
       final target = HarborAsicTarget(
         provider: pdk,
