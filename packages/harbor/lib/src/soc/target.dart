@@ -17,6 +17,13 @@ import '../pdk/standard_cell_library.dart';
 /// flops. The module stays portable ROHD.
 abstract interface class HarborPreserveRegisters {}
 
+/// A module with more reset inputs than `reset`. The SoC drives each input
+/// in [resetCopyInputs] with its own copy of the module reset, from the same
+/// branch as `reset`, so all copies release on the same edge.
+abstract interface class HarborResetCopyInputs {
+  List<String> get resetCopyInputs;
+}
+
 /// A memory whose read register can go into target block RAM.
 ///
 /// The register can be in the consumer. The module must reserve its

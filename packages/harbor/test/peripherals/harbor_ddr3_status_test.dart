@@ -140,8 +140,13 @@ Future<void> _sameClockStatus() async {
   final reset = Logic(name: 'reset')..inject(1);
   ddr.input('clk').srcConnection! <= clk;
   ddr.input('reset').srcConnection! <= reset;
+  for (final p in ddr.resetCopyInputs) {
+    ddr.input(p).srcConnection! <= reset;
+  }
   for (final e in ddr.inputs.entries) {
-    if (e.key != 'clk' && e.key != 'reset') {
+    if (e.key != 'clk' &&
+        e.key != 'reset' &&
+        !ddr.resetCopyInputs.contains(e.key)) {
       e.value.srcConnection! <= Const(0, width: e.value.width);
     }
   }

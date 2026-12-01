@@ -431,6 +431,9 @@ class Ddr3FabricBench extends BridgeModule {
     for (final p in ['clk', 'reset', ...ddrPorts]) {
       ddr.input(p).srcConnection! <= input(p);
     }
+    for (final p in ddr.resetCopyInputs) {
+      ddr.input(p).srcConnection! <= input('reset');
+    }
     for (final p in [
       'ddr_ck_fast',
       'ddr_ck90_fast',

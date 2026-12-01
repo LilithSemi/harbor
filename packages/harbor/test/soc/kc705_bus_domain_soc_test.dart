@@ -335,24 +335,23 @@ void main() {
       addTearDown(() => dir.deleteSync(recursive: true));
       await soc.generateAll(dir);
       final top = File('${dir.path}/rtl/Kc705BusDomain.sv').readAsStringSync();
-      for (final name in ['ddr3_reset_branch', 'uart_reset_branch']) {
-        expect(
-          top,
-          contains('HarborRegisteredResetBranch  $name('),
-          reason: name,
-        );
-      }
+      // The DRAM takes a second copy for its memory port.
+      expect(
+        top,
+        contains('HarborRegisteredResetBranch_x2  ddr3_reset_branch('),
+      );
+      expect(top, contains('HarborRegisteredResetBranch  uart_reset_branch('));
       // The sync output and the domain reset have no reader but their assign.
       expect(RegExp(r'busRstSync\[1\]').allMatches(top), hasLength(1));
       expect(RegExp(r'\bbusReset\b').allMatches(top), hasLength(2));
       // Each release flop takes the stage before the sync output.
       final branches = RegExp(
-        r'HarborRegisteredResetBranch\s+\w+\(([^;]*)\);',
+        r'HarborRegisteredResetBranch(?:_x\d+)?\s+\w+\(([^;]*)\);',
       ).allMatches(top).map((m) => m.group(1)!).toList();
       expect(branches, hasLength(3));
       expect(
         RegExp(
-          r'HarborRegisteredResetBranch\s+(\w+)\(',
+          r'HarborRegisteredResetBranch(?:_x\d+)?\s+(\w+)\(',
         ).allMatches(top).map((m) => m.group(1)),
         unorderedEquals([
           'cpu_fabric_reset_branch',

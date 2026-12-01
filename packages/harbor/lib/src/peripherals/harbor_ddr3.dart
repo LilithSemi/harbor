@@ -84,6 +84,11 @@ import 'sim_dram.dart';
 ///   restarted. Only `ddr_reset` clears the count in the controller, and
 ///   `reset` clears the copy on `clk`. A sim target reports 1.
 ///
+/// With [sameClock] on a hardware target, the `port_reset` input resets the
+/// bus ports and the memory port. It must be a copy of `reset` that releases
+/// on the same edge. The SoC drives it from the branch of `reset`, so the
+/// placer can put this copy near the memory port.
+///
 /// `init_done`, `cal_done` and `cal_failed` cross from `ddr_clk` through a
 /// two-flop synchronizer, and `cal_state` with `cal_attempts` through a
 /// handshake that samples a stable value. A sim target has no controller:
@@ -95,8 +100,17 @@ class HarborDdr3 extends BridgeModule
         HarborAcpiDeviceProvider,
         HarborSvdPeripheralProvider,
         HarborSimModelProvider,
-        HarborBusErrorSource {
+        HarborBusErrorSource
+    implements HarborResetCopyInputs {
   final HarborDdrConfig config;
+
+  @override
+  List<String> get resetCopyInputs => [
+    if (tryInput(portResetInput) != null) portResetInput,
+  ];
+
+  /// The name of the reset input of the bus ports and the memory port.
+  static const portResetInput = 'port_reset';
 
   @override
   Logic get busError => output('bus_error');
@@ -408,6 +422,7 @@ class HarborDdr3 extends BridgeModule
     }
     final ddrClk = same ? clk : addInput('ddr_clk', Logic());
     final ddrResetIn = same ? reset : addInput('ddr_reset', Logic());
+    final portReset = same ? addInput(portResetInput, Logic()) : null;
     // CK/8 controller (gearRatio 2): ddr_clk is the CK/8 logic clock and the
     // SERDES/PHY + gearbox run on a separate CK/4 clock. gearRatio 1 keeps a
     // single clock (no new port), so the elaborated RTL is byte-identical.
@@ -428,7 +443,7 @@ class HarborDdr3 extends BridgeModule
     // releases on ddr_clk. With sameClock the reset is already synchronous.
     final ddrReset = sim || same ? ddrResetIn : _syncReset(ddrClk, ddrResetIn);
     final devClk = sim ? clk : ddrClk;
-    final devReset = sim ? reset : ddrReset;
+    final devReset = sim ? reset : portReset ?? ddrReset;
     final fabric = HarborFabricClock(clk: clk, reset: reset);
     final waistConfig = HarborMemoryWaistConfig(
       addressWidth: busAW,
@@ -1196,7 +1211,7 @@ struct DramStore {
     } else {
       front = Ddr3MemoryPort(
         clk: ddrClk,
-        reset: ddrReset,
+        reset: tryInput(portResetInput) ?? ddrReset,
         // The crossings and the front end reset together, so a stale answer
         // cannot complete a request after a reset.
         clear: _clear,

@@ -1,7 +1,9 @@
 // The write and read paths of Ddr3MemoryPort keep their command size, last
 // flag and the beats that remain in flops. This test runs the port next to
 // a copy of the earlier form, which computes them from the state on each
-// cycle, and checks that every output is the same on every cycle.
+// cycle, and checks that every output is the same on every cycle. The
+// command payload is compared only while m_stb is high, and the write data
+// and mask only on a write, because the controller uses them only then.
 import 'dart:async';
 import 'dart:math';
 
@@ -864,8 +866,14 @@ Future<void> _run({
   var commands = 0;
   final mismatches = <String>[];
 
+  const payload = {'m_we', 'm_addr', 'm_aux'};
+  const writePayload = {'m_data', 'm_sel'};
   void compare(int cycle, String when) {
+    final strobe = dut.output('m_stb').value.toBool();
+    final write = strobe && dut.output('m_we').value.toBool();
     for (final (name, a, b) in outs) {
+      if (payload.contains(name) && !strobe) continue;
+      if (writePayload.contains(name) && !write) continue;
       if (a.value != b.value && mismatches.length < 10) {
         mismatches.add('cycle $cycle $when $name: ${a.value} != ${b.value}');
       }

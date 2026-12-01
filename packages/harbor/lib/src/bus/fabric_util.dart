@@ -65,7 +65,14 @@ Logic timeoutCountOf(List<Logic> dead, int slaves) {
 
 /// Round robin over [req]. The caller puts every condition of a transfer in
 /// [req], so a grant is always taken and the pointer moves on each grant.
-List<Logic> roundRobin(String name, Logic clk, Logic reset, List<Logic> req) {
+/// While [hold] is high the pointer does not move.
+List<Logic> roundRobin(
+  String name,
+  Logic clk,
+  Logic reset,
+  List<Logic> req, {
+  Logic? hold,
+}) {
   final n = req.length;
   if (n == 1) return req;
   final r = req.rconcat();
@@ -73,7 +80,8 @@ List<Logic> roundRobin(String name, Logic clk, Logic reset, List<Logic> req) {
   final masked = r & ~((last << 1) - 1);
   final pick = mux(masked.neq(0), masked, r);
   final g = (pick & (~pick + 1)).named('${name}_grant');
-  Sequential(clk, reset: reset, [last < harborLoad(last, r.neq(0), g)]);
+  final move = hold == null ? r.neq(0) : r.neq(0) & ~hold;
+  Sequential(clk, reset: reset, [last < harborLoad(last, move, g)]);
   return [for (var i = 0; i < n; i++) g[i]];
 }
 

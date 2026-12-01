@@ -262,8 +262,20 @@ class HarborSoC extends BridgeModule {
           Const(_resetWatchdog == null ? 0 : 1);
       module.input('debug_reset').srcConnection! <= (_resetDebug ?? Const(0));
     } else {
-      module.input('reset').srcConnection! <=
-          _localReset(domain, reset, '${module.name}_reset_branch');
+      final extra = switch (module) {
+        final HarborResetCopyInputs m => m.resetCopyInputs,
+        _ => const <String>[],
+      };
+      final copies = _localResets(
+        domain,
+        reset,
+        '${module.name}_reset_branch',
+        1 + extra.length,
+      );
+      module.input('reset').srcConnection! <= copies.first;
+      for (var i = 0; i < extra.length; i++) {
+        module.input(extra[i]).srcConnection! <= copies[i + 1];
+      }
     }
   }
 

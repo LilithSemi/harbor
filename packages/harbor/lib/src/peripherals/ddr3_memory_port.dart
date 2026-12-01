@@ -288,8 +288,13 @@ class Ddr3MemoryPort extends Module {
     final inflightBound = ctrlAckPipeDepth + n;
     final inflightW = widthOf(inflightBound);
     final inflight = Logic(name: 'inflight', width: inflightW);
+    // Grant, issue and answer logic see no reset. In a cycle with clear
+    // high they can fire, but clear has priority on every valid, count and
+    // pointer flop they drive, and the data flops they load are read only
+    // after a new grant or issue loads them again. From the second cycle of
+    // a clear, draining blocks them.
     final draining = Logic(name: 'draining');
-    final blocked = (clr | draining).named('blocked');
+    final blocked = draining.named('blocked');
 
     // The command register in front of the controller.
     final mValid = Logic(name: 'cmd_valid');
@@ -301,7 +306,7 @@ class Ddr3MemoryPort extends Module {
     final mAux = Logic(name: 'cmd_aux', width: 4);
     final stb = (mValid & ~clr).named('cmd_stb');
     final accepted = (stb & ~ctrlStall).named('cmd_accepted');
-    final outFree = (~mValid | accepted).named('cmd_free');
+    final outFree = (~mValid | ~ctrlStall).named('cmd_free');
 
     // --- read channels ---
     final rqValid = <Logic>[];
@@ -547,7 +552,7 @@ class Ddr3MemoryPort extends Module {
           inflight.eq(Const(inflightBound, width: inflightW)),
       'inflight over its ${inflightBound}-command bound',
     );
-    final g = roundRobin('arb', clk, reset, [
+    final g = roundRobin('arb', clk, reset, hold: clr, [
       for (final v in srcValid) v & outFree & ~blocked,
     ]);
     wSrc.take <= g[0];
