@@ -596,7 +596,7 @@ class HarborSram extends BridgeModule
     }
 
     // Instantiate the PDK SRAM macro as a blackbox
-    final sramBlock = _PdkSramMacro(
+    final sramBlock = HarborPdkSramMacro(
       macro: macro,
       addrWidth: wordAddr.width,
       dataWidth: dataWidth,
@@ -824,13 +824,15 @@ class HarborSram extends BridgeModule
 
 /// PDK SRAM macro instantiated as a blackbox leaf, with the pins and their
 /// polarity from the [AnalogBlock] of the PDK.
-class _PdkSramMacro extends BridgeModule {
-  _PdkSramMacro({
+class HarborPdkSramMacro extends BridgeModule {
+  HarborPdkSramMacro({
     required AnalogBlock macro,
     required int addrWidth,
     required int dataWidth,
+    String? name,
   }) : super(
          macro.properties['name'] ?? 'sram_macro',
+         name: name,
          isSystemVerilogLeaf: true,
        ) {
     final map = macro.pinMapping;
@@ -854,7 +856,6 @@ class _PdkSramMacro extends BridgeModule {
     createPort(pin('dataOut'), PortDirection.output, width: dataWidth);
     if (map.containsKey('dataOut1')) {
       createPort(pin('dataOut1'), PortDirection.output, width: dataWidth);
-      output(pin('dataOut1')) <= Const(0, width: dataWidth);
     }
 
     // A behavioral body for simulation only. Synthesis keeps the leaf. Port 0
@@ -899,6 +900,24 @@ class _PdkSramMacro extends BridgeModule {
             ],
           ),
         ],
+      ),
+    ]);
+
+    // Port 1 reads on its own clock. Like the PDK model, the data is X after
+    // a clock edge with no read, so a user must keep the word in a register.
+    if (!map.containsKey('dataOut1')) return;
+    final addr1 = input(pin('addr1'));
+    final dout1 = output(pin('dataOut1'));
+    Sequential(input(pin('clk1')), [
+      If(
+        macro.level('chipSelect1', input(pin('chipSelect1'))),
+        then: [
+          Case(addr1, [
+            for (var i = 0; i < words; i++)
+              CaseItem(Const(i, width: addrWidth), [dout1 < mem[i]]),
+          ]),
+        ],
+        orElse: [dout1 < Const(LogicValue.filled(dataWidth, LogicValue.x))],
       ),
     ]);
   }

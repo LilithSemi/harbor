@@ -81,6 +81,10 @@ abstract class PdkProvider {
   /// Whether this PDK provides SRAM macros.
   bool get hasSramMacro => false;
 
+  /// The [sramMacro] shapes that the PDK ships. Empty when the PDK does not
+  /// list them.
+  List<HarborSramMacroShape> get sramMacroShapes => const [];
+
   /// Library of the [sramMacro] cells. A cell name is the library name,
   /// `__` and the macro name. Null when the cell names have no library
   /// prefix.
@@ -97,4 +101,25 @@ abstract class PdkProvider {
     standardCellLibrary,
     ...additionalLibraries,
   ];
+}
+
+/// The shape of one SRAM macro of a PDK.
+class HarborSramMacroShape {
+  /// Number of words.
+  final int words;
+
+  /// Data width in bits.
+  final int width;
+
+  /// The macro has a second port that only reads, on a clock of its own.
+  final bool readPort;
+
+  const HarborSramMacroShape({
+    required this.words,
+    required this.width,
+    this.readPort = false,
+  });
+
+  @override
+  String toString() => '${width}x$words ${readPort ? '1rw1r' : '1rw'}';
 }

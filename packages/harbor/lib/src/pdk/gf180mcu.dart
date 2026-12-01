@@ -218,6 +218,16 @@ class Gf180mcuProvider extends PdkProvider {
   @override
   String get sramLibName => 'gf180mcu_fd_ip_sram';
 
+  /// The macros in `libs.ref/gf180mcu_fd_ip_sram` of the gf180mcuD PDK. All
+  /// have one port.
+  @override
+  List<HarborSramMacroShape> get sramMacroShapes => const [
+    HarborSramMacroShape(words: 64, width: 8),
+    HarborSramMacroShape(words: 128, width: 8),
+    HarborSramMacroShape(words: 256, width: 8),
+    HarborSramMacroShape(words: 512, width: 8),
+  ];
+
   @override
   AnalogBlock? sramMacro({
     required int words,

@@ -153,17 +153,30 @@ class Sky130Provider extends PdkProvider {
   @override
   bool get hasSramMacro => true;
 
+  /// The 1rw1r macros in `libs.ref/sky130_sram_macros` of the sky130A PDK.
+  @override
+  List<HarborSramMacroShape> get sramMacroShapes => const [
+    HarborSramMacroShape(words: 1024, width: 8, readPort: true),
+    HarborSramMacroShape(words: 256, width: 32, readPort: true),
+    HarborSramMacroShape(words: 512, width: 32, readPort: true),
+  ];
+
   @override
   AnalogBlock? sramMacro({
     required int words,
     required int width,
     int numPorts = 1,
   }) {
-    // OpenRAM-generated Sky130 SRAM macros
-    // Common sizes: 256x32, 512x32, 1024x32, 2048x32
-    // Every macro has the read port 1. csb0, web0 and csb1 are active low,
-    // and wmask0 has one active high bit per byte.
-    final macroName = 'sky130_sram_${numPorts}rw1r_${words}_${width}_8';
+    // OpenRAM-generated Sky130 SRAM macros. A shape in [sramMacroShapes]
+    // takes the name of the PDK file. Every macro has the read port 1.
+    // csb0, web0 and csb1 are active low, and wmask0 has one active high bit
+    // per byte.
+    final shipped = sramMacroShapes.any(
+      (s) => s.words == words && s.width == width,
+    );
+    final macroName = shipped
+        ? 'sky130_sram_${words * width ~/ 8192}kbyte_1rw1r_${width}x${words}_8'
+        : 'sky130_sram_${numPorts}rw1r_${words}_${width}_8';
     return AnalogBlock(
       symbolPath: '$pdkRoot/libs.ref/sky130_sram_macros/lef/$macroName.lef',
       pinMapping: {

@@ -3,7 +3,9 @@ import 'dart:async';
 import 'package:rohd/rohd.dart';
 import 'package:rohd_bridge/rohd_bridge.dart';
 
+import '../pdk/pdk_provider.dart';
 import '../peripherals/bram.dart';
+import '../peripherals/sram.dart';
 import '../soc/target.dart';
 
 /// Clock domain crossing synchronizer.
@@ -293,19 +295,21 @@ class HarborCdcFifo extends BridgeModule {
   /// push-while-deasserting latency. Must be 1.. depth.
   final int almostFullMargin;
 
-  /// FPGA target. When non-null and [blockRam] is set, the storage array is
-  /// backed by target block RAM instead of flops (see [blockRam]).
+  /// Device target. When non-null and [blockRam] is set, the storage array is
+  /// backed by target memory instead of flops (see [blockRam]).
   final HarborDeviceTarget? target;
 
   /// Back the `depth x dataWidth` storage with block RAM where [target] supports
   /// it, instead of a flop array: keeps a deep/wide FIFO off the flop budget.
   /// The gray pointers stay in flops (small).
   ///
-  /// The storage becomes a [HarborDualClockBram], which the synthesis tool maps
-  /// onto the cell that `target.blockRam` names (`DP16KD` on ECP5). When
-  /// [target] is null, or the target has no block RAM, the flop array is used
-  /// instead and this flag does nothing, so the flag is always safe to set.
-  /// [usesBlockRam] reports which storage the built FIFO has.
+  /// On an FPGA target the storage becomes a [HarborDualClockBram], which the
+  /// synthesis tool maps onto the cell that `target.blockRam` names (`DP16KD`
+  /// on ECP5). On a [HarborAsicTarget] the storage becomes PDK SRAM macros with
+  /// a read port on its own clock (see [sramMacro]). The ASIC target refuses a
+  /// PDK with no such macro. When [target] is null, or an FPGA or simulation
+  /// target has no block RAM, the flop array is used instead and this flag
+  /// does nothing. [usesBlockRam] reports which storage the built FIFO has.
   ///
   /// A block RAM read port is SYNCHRONOUS, so the block RAM path adds a
   /// pre-fetch stage that holds the head word in the read port register. The
@@ -316,10 +320,19 @@ class HarborCdcFifo extends BridgeModule {
   /// first.
   final bool blockRam;
 
-  /// Whether the storage of this FIFO is block RAM. False when [blockRam] is
-  /// not set, and false when the [target] has no block RAM (or is null), where
-  /// the FIFO falls back to the flop array.
-  bool get usesBlockRam => _bram != null;
+  /// Whether the storage of this FIFO is block RAM or SRAM macros. False when
+  /// [blockRam] is not set, and false when the [target] has no block RAM (or
+  /// is null), where the FIFO falls back to the flop array.
+  bool get usesBlockRam => _bram != null || sramMacro != null;
+
+  /// The PDK SRAM macro shape of the storage, or null when the storage is not
+  /// SRAM macros. [sramMacroCount] macros of this shape tile the storage.
+  final HarborSramMacroShape? sramMacro;
+
+  /// The number of SRAM macros in the storage, or 0.
+  int get sramMacroCount => sramMacro == null
+      ? 0
+      : _tiles(depth, sramMacro!.words) * _tiles(dataWidth, sramMacro!.width);
 
   /// The block RAM storage, or null when the FIFO uses the flop array.
   final HarborBlockRam? _bram;
@@ -335,12 +348,16 @@ class HarborCdcFifo extends BridgeModule {
     // differently-sized FIFOs (e.g. a Wishbone-CDC bridge's request and
     // response paths) do not collide on one reserved definitionName in ROHD.
   }) : _bram = blockRam ? target?.blockRam : null,
+       sramMacro = blockRam && target is HarborAsicTarget
+           ? _pickSramMacro(target.provider, depth, dataWidth)
+           : null,
        // Two FIFOs of one size but a different storage have a different
        // structure, so the block RAM one takes its own definition name and the
        // two cannot dedupe onto one definition.
        super(
          'HarborCdcFifo_${dataWidth}w${depth}d'
-         '${blockRam && target?.blockRam != null ? '_bram' : ''}',
+         '${blockRam && target?.blockRam != null ? '_bram' : ''}'
+         '${blockRam && target is HarborAsicTarget ? '_sram' : ''}',
        ) {
     assert(
       depth >= 2 && (depth & (depth - 1)) == 0,
@@ -442,7 +459,7 @@ class HarborCdcFifo extends BridgeModule {
     // storage puts the array in a [HarborDualClockBram] instead, and its read
     // port is SYNCHRONOUS (see the pre-fetch stage in the read domain below).
     final addrWidth = ptrWidth - 1;
-    final mem = _bram != null
+    final mem = usesBlockRam
         ? const <Logic>[]
         : <Logic>[
             for (var i = 0; i < depth; i++)
@@ -474,7 +491,7 @@ class HarborCdcFifo extends BridgeModule {
               // Write data into the addressed memory entry. The block RAM has
               // its own write port, clocked by the same `wr_clk` and enabled by
               // the same `wrPush`, so it takes no statement here.
-              if (_bram == null)
+              if (!usesBlockRam)
                 for (var i = 0; i < depth; i++)
                   If(wrAddr.eq(i), then: [mem[i] < input('wr_data')]),
             ],
@@ -489,7 +506,7 @@ class HarborCdcFifo extends BridgeModule {
 
     final wrGraySync0 = Logic(name: 'wr_gray_sync0', width: ptrWidth);
 
-    if (_bram == null) {
+    if (!usesBlockRam) {
       final rdEmpty = Logic(name: 'rd_empty_reg');
       final rdPop = (input('rd_en') & ~rdEmpty).named('rd_pop');
       final rdPtrNext = mux(rdPop, rdPtr + 1, rdPtr).named('rd_ptr_next');
@@ -567,20 +584,31 @@ class HarborCdcFifo extends BridgeModule {
     // fetch at most is ever in flight and no pre-fetched word is lost.
     final fetch = (~memEmpty & (~dataValid | pop)).named('rd_fetch');
 
-    final ram = HarborDualClockBram(
-      wrClk: wrClk,
-      wrEn: wrPush,
-      wrAddr: wrAddr,
-      wrData: input('wr_data'),
-      rdClk: rdClk,
-      rdReset: rdReset,
-      rdEn: fetch,
-      rdAddr: fetchPtr.getRange(0, addrWidth),
-      width: dataWidth,
-      depth: depth,
-      primitive: _bram,
-      name: 'storage',
-    );
+    final rdWord = _bram != null
+        ? HarborDualClockBram(
+            wrClk: wrClk,
+            wrEn: wrPush,
+            wrAddr: wrAddr,
+            wrData: input('wr_data'),
+            rdClk: rdClk,
+            rdReset: rdReset,
+            rdEn: fetch,
+            rdAddr: fetchPtr.getRange(0, addrWidth),
+            width: dataWidth,
+            depth: depth,
+            primitive: _bram,
+            name: 'storage',
+          ).rdData
+        : _buildSramMacros(
+            (target! as HarborAsicTarget).provider,
+            wrClk: wrClk,
+            wrPush: wrPush,
+            wrAddr: wrAddr,
+            rdClk: rdClk,
+            rdReset: rdReset,
+            fetch: fetch,
+            fetchAddr: fetchPtr.getRange(0, addrWidth),
+          );
 
     Sequential(rdClk, [
       If(
@@ -611,8 +639,137 @@ class HarborCdcFifo extends BridgeModule {
       ),
     ]);
 
-    output('rd_data') <= ram.rdData;
+    output('rd_data') <= rdWord;
     output('rd_empty') <= ~dataValid;
+  }
+
+  static int _tiles(int size, int tile) => (size + tile - 1) ~/ tile;
+
+  /// The read port macro shape that tiles `depth x width` with the fewest
+  /// macros, then the fewest unused bits.
+  static HarborSramMacroShape _pickSramMacro(
+    PdkProvider pdk,
+    int depth,
+    int width,
+  ) {
+    final shapes = pdk.sramMacroShapes.where((s) => s.readPort);
+    if (!pdk.hasSramMacro || shapes.isEmpty) {
+      throw ArgumentError(
+        'HarborCdcFifo of depth $depth and width $width with blockRam needs '
+        'an SRAM macro with a read port on its own clock, and the '
+        '${pdk.name} PDK has none. Its SRAM macros: '
+        '${pdk.sramMacroShapes.isEmpty ? 'none' : pdk.sramMacroShapes.join(', ')}.',
+      );
+    }
+    int count(HarborSramMacroShape s) =>
+        _tiles(depth, s.words) * _tiles(width, s.width);
+    int waste(HarborSramMacroShape s) =>
+        count(s) * s.words * s.width - depth * width;
+    return shapes.reduce((a, b) {
+      final byCount = count(a).compareTo(count(b));
+      if (byCount != 0) return byCount < 0 ? a : b;
+      return waste(a) <= waste(b) ? a : b;
+    });
+  }
+
+  /// Builds the storage from [sramMacro] tiles and returns the head word.
+  ///
+  /// The write port writes on `wr_clk` and the read port reads on `rd_clk`.
+  /// Each entry has its own macro address, because a read and a write of one
+  /// address in the same cycle give undefined data. A macro drives X after a
+  /// clock edge with no read, so a register keeps the word of the last fetch.
+  Logic _buildSramMacros(
+    PdkProvider pdk, {
+    required Logic wrClk,
+    required Logic wrPush,
+    required Logic wrAddr,
+    required Logic rdClk,
+    required Logic rdReset,
+    required Logic fetch,
+    required Logic fetchAddr,
+  }) {
+    final shape = sramMacro!;
+    final macro = pdk.sramMacro(words: shape.words, width: shape.width)!;
+    String pin(String name) => macro.pinMapping[name] ?? name;
+    final macroAddrWidth = (shape.words - 1).bitLength;
+    final rows = _tiles(depth, shape.words);
+    final cols = _tiles(dataWidth, shape.width);
+    final rowBits = rows > 1 ? (rows - 1).bitLength : 0;
+    Logic local(Logic a) => a.width >= macroAddrWidth
+        ? a.getRange(0, macroAddrWidth)
+        : a.zeroExtend(macroAddrWidth);
+    Logic row(Logic a) => a.getRange(macroAddrWidth, macroAddrWidth + rowBits);
+    final wrData = input('wr_data').zeroExtend(cols * shape.width);
+    final maskBits =
+        shape.width ~/ (macro.params['writeMaskBits'] ?? shape.width);
+
+    final rowData = <Logic>[];
+    for (var r = 0; r < rows; r++) {
+      final wrSel = rowBits == 0 ? wrPush : wrPush & row(wrAddr).eq(r);
+      final rdSel = rowBits == 0 ? fetch : fetch & row(fetchAddr).eq(r);
+      final slices = <Logic>[];
+      for (var c = 0; c < cols; c++) {
+        final m = addSubModule(
+          HarborPdkSramMacro(
+            macro: macro,
+            addrWidth: macroAddrWidth,
+            dataWidth: shape.width,
+            name: 'storage_${r}_$c',
+          ),
+        );
+        void drive(String name, Logic value) =>
+            m.input(pin(name)).srcConnection! <= value;
+        drive('clk', wrClk);
+        drive('addr', local(wrAddr));
+        drive(
+          'dataIn',
+          wrData.getRange(c * shape.width, (c + 1) * shape.width),
+        );
+        drive('chipSelect', macro.level('chipSelect', wrSel));
+        drive('writeEnable', macro.level('writeEnable', Const(1)));
+        if (macro.pinMapping.containsKey('writeMask')) {
+          drive(
+            'writeMask',
+            macro.level('writeMask', Const(1, width: maskBits, fill: true)),
+          );
+        }
+        drive('clk1', rdClk);
+        drive('addr1', local(fetchAddr));
+        drive('chipSelect1', macro.level('chipSelect1', rdSel));
+        slices.add(m.output(pin('dataOut1')));
+      }
+      rowData.add(slices.rconcat().getRange(0, dataWidth));
+    }
+
+    // The row of a fetch, the fetch flag and the kept word all change on the
+    // edge after the fetch, when the macro data comes out.
+    final fetched = Logic(name: 'sram_fetched');
+    final fetchedRow = rowBits == 0
+        ? null
+        : Logic(name: 'sram_fetched_row', width: rowBits);
+    final held = Logic(name: 'sram_held', width: dataWidth);
+    var port = rowData.first;
+    for (var r = 1; r < rows; r++) {
+      port = mux(fetchedRow!.eq(r), rowData[r], port);
+    }
+    port = port.named('sram_port_data');
+    Sequential(rdClk, [
+      If(
+        rdReset,
+        then: [
+          fetched < Const(0),
+          if (fetchedRow != null) fetchedRow < Const(0, width: rowBits),
+          held < Const(0, width: dataWidth),
+        ],
+        orElse: [
+          fetched < fetch,
+          if (fetchedRow != null)
+            If(fetch, then: [fetchedRow < row(fetchAddr)]),
+          If(fetched, then: [held < port]),
+        ],
+      ),
+    ]);
+    return mux(fetched, port, held).named('sram_rd_data');
   }
 
   static int _log2(int val) {
