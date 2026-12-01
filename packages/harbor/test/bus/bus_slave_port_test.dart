@@ -15,10 +15,11 @@ int _fnv(String s) {
 }
 
 // FNV-1a and length of the netlist of a crossed GPIO built before
-// registerRequest was added. A crossed port without the flag must keep it.
+// registerRequest was added, and for AXI4 after the access flops were added.
+// A crossed port without the flag must keep it.
 const _crossedGpio = {
   HarborFabricKind.wishbone: ('477b59249c19fbed', 18104),
-  HarborFabricKind.axi4: ('-31a4c791d69392ef', 21404),
+  HarborFabricKind.axi4: ('8157cc48be0ad4e', 21590),
   HarborFabricKind.tilelink: ('-152685401bd4d8be', 23349),
 };
 
@@ -47,6 +48,8 @@ void main() {
   tearDown(() async {
     await Simulator.reset();
   });
+
+  _liteTests();
 
   group('BusSlavePort', () {
     for (final kind in HarborFabricKind.values) {
@@ -182,6 +185,308 @@ void main() {
         HarborFabricKind.values.map((k) => k.name),
         equals(['wishbone', 'axi4', 'tilelink']),
       );
+    });
+  });
+}
+
+// Returns the names of the signals that reach [start] with no flop between.
+Set<String> _combinationalCone(Logic start) {
+  final seen = <Logic>{};
+  final names = <String>{};
+  final stack = [start];
+  while (stack.isNotEmpty) {
+    final l = stack.removeLast();
+    if (!seen.add(l)) continue;
+    names.add(l.name);
+    final src = l.srcConnection;
+    if (src != null) stack.add(src);
+    final m = l.parentModule;
+    if (m != null && l.isOutput && m is! Sequential && m is! FlipFlop) {
+      stack.addAll(m.inputs.values);
+    }
+  }
+  return names;
+}
+
+class _Access {
+  final bool write;
+  final int addr;
+  final int sel;
+  final int cycle;
+  _Access(this.write, this.addr, this.sel, this.cycle);
+}
+
+// An AXI4-Lite port in front of a device that raises ACK [ackDelay] clocks
+// after STB. A read returns the address plus 0x1000. Address 0xf0 fails.
+class _LiteBench {
+  final mod = BridgeModule('test_lite', name: 'test');
+  late final BusSlavePort port;
+  final clk = SimpleClockGenerator(10).clk;
+  final reset = Logic(name: 'ext_reset');
+  final inputs = <String, Logic>{};
+  final accesses = <_Access>[];
+  var cycle = 0;
+
+  _LiteBench({int ackDelay = 1}) {
+    port = _create(mod, HarborFabricKind.axi4, addressWidth: 8, useErr: true);
+    final count = Logic(name: 'ack_count', width: 4);
+    Sequential(mod.input('clk'), reset: mod.input('reset'), [
+      If(
+        port.stb & ~port.ack,
+        then: [
+          If(
+            count.eq(ackDelay - 1),
+            then: [port.ack < Const(1), count < Const(0, width: 4)],
+            orElse: [port.ack < Const(0), count < count + 1],
+          ),
+        ],
+        orElse: [port.ack < Const(0), count < Const(0, width: 4)],
+      ),
+    ]);
+    port.dataOut <= port.addr.zeroExtend(32) + Const(0x1000, width: 32);
+    port.err! <= port.addr.eq(Const(0xf0, width: 8));
+    mod.input('clk').srcConnection! <= clk;
+    mod.input('reset').srcConnection! <= reset;
+    for (final (n, w) in [
+      ('AWADDR', 8),
+      ('AWPROT', 3),
+      ('AWVALID', 1),
+      ('WDATA', 32),
+      ('WSTRB', 4),
+      ('WVALID', 1),
+      ('BREADY', 1),
+      ('ARADDR', 8),
+      ('ARPROT', 3),
+      ('ARVALID', 1),
+      ('RREADY', 1),
+    ]) {
+      final l = Logic(name: 'm_$n', width: w);
+      mod.input('bus_$n').srcConnection! <= l;
+      inputs[n] = l;
+    }
+  }
+
+  Logic out(String n) => mod.output('bus_$n');
+
+  Future<void> start() async {
+    await mod.build();
+    for (final l in inputs.values) {
+      l.inject(0);
+    }
+    inputs['BREADY']!.inject(1);
+    inputs['RREADY']!.inject(1);
+    reset.inject(1);
+    clk.posedge.listen((_) {
+      cycle++;
+      if (port.stb.value.toBool() && port.ack.value.toBool()) {
+        accesses.add(
+          _Access(
+            port.we.value.toBool(),
+            port.addr.value.toInt(),
+            port.sel.value.toInt(),
+            cycle,
+          ),
+        );
+      }
+    });
+    Simulator.setMaxSimTime(100000);
+    unawaited(Simulator.run());
+    for (var i = 0; i < 3; i++) {
+      await clk.nextPosedge;
+    }
+    reset.inject(0);
+    await clk.nextNegedge;
+  }
+
+  // Presents AR and returns the clock count of its handshake.
+  Future<int> read(int addr) async {
+    inputs['ARADDR']!.inject(addr);
+    inputs['ARVALID']!.inject(1);
+    while (!out('ARREADY').value.toBool()) {
+      await clk.nextNegedge;
+    }
+    await clk.nextNegedge;
+    inputs['ARVALID']!.inject(0);
+    return cycle;
+  }
+
+  // Waits for RVALID and returns its data, response and clock count.
+  Future<(int, int, int)> readResp() async {
+    while (!out('RVALID').value.toBool()) {
+      await clk.nextNegedge;
+    }
+    return (
+      out('RDATA').value.toInt(),
+      out('RRESP').value.toInt(),
+      cycle,
+    );
+  }
+
+  Future<int> bResp() async {
+    while (!out('BVALID').value.toBool()) {
+      await clk.nextNegedge;
+    }
+    return cycle;
+  }
+}
+
+void _liteTests() {
+  group('BusSlavePort AXI4-Lite', () {
+    test('device sees only flops for stb, addr, we and sel', () async {
+      final mod = BridgeModule('test_lite_cone', name: 'test');
+      final port = _create(mod, HarborFabricKind.axi4, addressWidth: 8);
+      Sequential(mod.input('clk'), [port.ack < port.stb & ~port.ack]);
+      port.dataOut <= Const(0, width: 32);
+      await mod.build();
+      for (final s in [port.stb, port.addr, port.we, port.sel]) {
+        final cone = _combinationalCone(s);
+        for (final held in [
+          'bus_r_valid',
+          'bus_b_valid',
+          'bus_ar_held',
+          'bus_aw_held',
+          'bus_w_held',
+        ]) {
+          expect(cone, isNot(contains(held)), reason: '${s.name} <- $held');
+        }
+      }
+    });
+
+    test('back-to-back reads take four clocks each', () async {
+      final b = _LiteBench();
+      await b.start();
+      // ARVALID stays high, so each AR is taken as soon as the hold is free.
+      b.inputs['ARADDR']!.inject(0x10);
+      b.inputs['ARVALID']!.inject(1);
+      final hs = <int>[];
+      final rv = <int>[];
+      for (var i = 0; i < 12 * 2; i++) {
+        if (b.out('ARREADY').value.toBool()) hs.add(b.cycle + 1);
+        if (b.out('RVALID').value.toBool()) {
+          rv.add(b.cycle);
+          expect(b.out('RDATA').value.toInt(), equals(0x1010));
+        }
+        await b.clk.nextNegedge;
+      }
+      b.inputs['ARVALID']!.inject(0);
+      // Handshake, lock, ACK, RVALID: three clocks from AR to RVALID.
+      expect(rv.first - hs.first, equals(3));
+      expect(hs[1] - hs[0], equals(4));
+      expect(rv[1] - rv[0], equals(4));
+      expect(b.accesses.every((a) => !a.write), isTrue);
+      await Simulator.endSimulation();
+    });
+
+    test('back-to-back writes take four clocks each', () async {
+      final b = _LiteBench();
+      await b.start();
+      b.inputs['AWADDR']!.inject(0x20);
+      b.inputs['AWVALID']!.inject(1);
+      b.inputs['WDATA']!.inject(0xdead);
+      b.inputs['WSTRB']!.inject(0x3);
+      b.inputs['WVALID']!.inject(1);
+      final bv = <int>[];
+      for (var i = 0; i < 12; i++) {
+        if (b.out('BVALID').value.toBool()) {
+          bv.add(b.cycle);
+          expect(b.out('BRESP').value.toInt(), equals(0));
+        }
+        await b.clk.nextNegedge;
+      }
+      expect(bv, hasLength(greaterThanOrEqualTo(2)));
+      expect(bv[1] - bv[0], equals(4));
+      expect(
+        b.accesses.every((a) => a.write && a.addr == 0x20 && a.sel == 0x3),
+        isTrue,
+      );
+      expect(b.port.dataIn.value.toInt(), equals(0xdead));
+      await Simulator.endSimulation();
+    });
+
+    test('a write waits for both AW and W', () async {
+      final b = _LiteBench();
+      await b.start();
+      b.inputs['AWADDR']!.inject(0x24);
+      b.inputs['AWVALID']!.inject(1);
+      await b.clk.nextNegedge;
+      b.inputs['AWVALID']!.inject(0);
+      for (var i = 0; i < 6; i++) {
+        expect(b.port.stb.value.toBool(), isFalse);
+        await b.clk.nextNegedge;
+      }
+      expect(b.accesses, isEmpty);
+      b.inputs['WDATA']!.inject(0x55);
+      b.inputs['WSTRB']!.inject(0xf);
+      b.inputs['WVALID']!.inject(1);
+      final w = b.cycle + 1;
+      await b.clk.nextNegedge;
+      b.inputs['WVALID']!.inject(0);
+      final done = await b.bResp();
+      expect(done - w, equals(3));
+      expect(b.accesses, hasLength(1));
+      expect(b.accesses.single.write, isTrue);
+      expect(b.accesses.single.addr, equals(0x24));
+      await Simulator.endSimulation();
+    });
+
+    test('read and write ready together take turns', () async {
+      final b = _LiteBench(ackDelay: 3);
+      await b.start();
+      b.inputs['AWADDR']!.inject(0x30);
+      b.inputs['AWVALID']!.inject(1);
+      b.inputs['WDATA']!.inject(1);
+      b.inputs['WSTRB']!.inject(0xf);
+      b.inputs['WVALID']!.inject(1);
+      b.inputs['ARADDR']!.inject(0x34);
+      b.inputs['ARVALID']!.inject(1);
+      (bool, int, int)? held;
+      for (var i = 0; i < 60; i++) {
+        // The presented access stays the same until ACK.
+        if (b.port.stb.value.toBool()) {
+          final now = (
+            b.port.we.value.toBool(),
+            b.port.addr.value.toInt(),
+            b.port.sel.value.toInt(),
+          );
+          if (held != null) expect(now, equals(held));
+          held = b.port.ack.value.toBool() ? null : now;
+        } else {
+          held = null;
+        }
+        await b.clk.nextNegedge;
+      }
+      final dirs = [for (final a in b.accesses) a.write];
+      expect(dirs.length, greaterThanOrEqualTo(4));
+      for (var i = 1; i < dirs.length; i++) {
+        expect(dirs[i], isNot(equals(dirs[i - 1])));
+      }
+      for (final a in b.accesses) {
+        expect(a.addr, equals(a.write ? 0x30 : 0x34));
+        expect(a.sel, equals(0xf));
+      }
+      await Simulator.endSimulation();
+    });
+
+    test('an error gives SLVERR on reads and writes', () async {
+      final b = _LiteBench();
+      await b.start();
+      await b.read(0xf0);
+      final (_, rresp, _) = await b.readResp();
+      expect(rresp, equals(2));
+      await b.clk.nextNegedge;
+      await b.read(0x10);
+      final (data, ok, _) = await b.readResp();
+      expect((data, ok), equals((0x1010, 0)));
+      b.inputs['AWADDR']!.inject(0xf0);
+      b.inputs['AWVALID']!.inject(1);
+      b.inputs['WSTRB']!.inject(0xf);
+      b.inputs['WVALID']!.inject(1);
+      await b.clk.nextNegedge;
+      b.inputs['AWVALID']!.inject(0);
+      b.inputs['WVALID']!.inject(0);
+      await b.bResp();
+      expect(b.out('BRESP').value.toInt(), equals(2));
+      await Simulator.endSimulation();
     });
   });
 }

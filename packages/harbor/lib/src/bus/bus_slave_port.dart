@@ -391,7 +391,9 @@ class BusSlavePort {
 
   // AW, W and AR each go into a holding register. A write runs once both AW
   // and W are held, a read once AR is held. When both are ready they take
-  // turns. The response is registered and held until BREADY or RREADY.
+  // turns. The chosen access loads flops that drive the device on the next
+  // clock, so each access takes one more clock. The response is registered
+  // and held until BREADY or RREADY.
   static BusSlavePort _axi4Lite(
     BridgeModule module,
     String name,
@@ -423,21 +425,22 @@ class BusSlavePort {
     final rValid = Logic(name: '${name}_r_valid');
     final rData = Logic(name: '${name}_r_data', width: dataWidth);
     final rErr = Logic(name: '${name}_r_err');
-    // The access in front of the device keeps its direction until ACK, even
-    // if the other direction becomes ready in the meantime.
+    // The access in front of the device. It keeps its direction, address
+    // and lanes until ACK, even if the other direction becomes ready.
     final locked = Logic(name: '${name}_locked');
     final lockedWrite = Logic(name: '${name}_locked_write');
+    final lockedAddr = Logic(name: '${name}_locked_addr', width: addressWidth);
+    final lockedSel = Logic(name: '${name}_locked_sel', width: strbWidth);
     final lastWrite = Logic(name: '${name}_last_write');
 
     final writeReady = (awHeld & wHeld & ~bValid).named('${name}_write_ready');
     final readReady = (arHeld & ~rValid).named('${name}_read_ready');
-    final isWrite = mux(
-      locked,
-      lockedWrite,
-      mux(writeReady & readReady, ~lastWrite, writeReady),
-    ).named('${name}_is_write');
-    final stb = (locked | writeReady | readReady).named('${name}_stb');
-    final done = stb & ack;
+    final pickWrite = mux(
+      writeReady & readReady,
+      ~lastWrite,
+      writeReady,
+    ).named('${name}_pick_write');
+    final done = locked & ack;
     final errNow = err ?? Const(0);
 
     Sequential(clk, reset: reset, [
@@ -453,9 +456,9 @@ class BusSlavePort {
         done,
         then: [
           locked < Const(0),
-          lastWrite < isWrite,
+          lastWrite < lockedWrite,
           If(
-            isWrite,
+            lockedWrite,
             then: [
               awHeld < Const(0),
               wHeld < Const(0),
@@ -471,7 +474,19 @@ class BusSlavePort {
           ),
         ],
         orElse: [
-          If(stb, then: [locked < Const(1), lockedWrite < isWrite]),
+          If(
+            ~locked & (writeReady | readReady),
+            then: [
+              locked < Const(1),
+              lockedWrite < pickWrite,
+              lockedAddr < mux(pickWrite, awAddr, arAddr),
+              lockedSel < mux(
+                pickWrite,
+                wStrb,
+                _liteReadLanes(arAddr, strbWidth),
+              ),
+            ],
+          ),
         ],
       ),
     ]);
@@ -489,15 +504,12 @@ class BusSlavePort {
     axi.rResp <= resp(rErr);
 
     return BusSlavePort._(
-      addr: harborWordAddress(
-        mux(isWrite, awAddr, arAddr),
-        dataWidth,
-      ).named('${name}_addr'),
+      addr: harborWordAddress(lockedAddr, dataWidth).named('${name}_addr'),
       dataIn: wData,
       dataOut: dataOut,
-      stb: stb,
-      we: isWrite & stb,
-      sel: mux(isWrite, wStrb, _liteReadLanes(arAddr, strbWidth)),
+      stb: locked,
+      we: (lockedWrite & locked).named('${name}_we'),
+      sel: lockedSel,
       ack: ack,
       err: err,
       kind: HarborFabricKind.axi4,
