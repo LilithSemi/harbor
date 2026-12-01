@@ -161,6 +161,26 @@ class Sky130Provider extends PdkProvider {
     HarborSramMacroShape(words: 512, width: 32, readPort: true),
   ];
 
+  /// The supply pins are rings on met3 and met4. met4 is an obstruction over
+  /// the macro, so the met5 straps of the core grid connect to the ring.
+  @override
+  List<String> get sramPowerPins => const ['vccd1'];
+
+  @override
+  List<String> get sramGroundPins => const ['vssd1'];
+
+  @override
+  List<String> get sramPdnLayers => const ['met4', 'met5'];
+
+  /// The PDK has the macro liberty files at TT 1.8 V 25 C only.
+  @override
+  Map<String, String> get sramLibCorners => const {
+    'tt_025C_1v80': 'TT_1p8V_25C',
+  };
+
+  @override
+  String sramLibertyFile(String cell, String corner) => '${cell}_$corner.lib';
+
   @override
   AnalogBlock? sramMacro({
     required int words,

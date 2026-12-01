@@ -331,6 +331,110 @@ void main() {
     expect(sv, isNot(contains('mem_0')));
   });
 
+  test('a core-only sky130 pnr.tcl reads, places and powers the macros', () async {
+    final leaves = <String>[];
+    for (final (w, d) in [(8, 2048), (40, 32)]) {
+      final dut = await _build(dataWidth: w, depth: d);
+      for (final m in dut.fifo.subModules) {
+        if (m is BridgeModule && m.isSystemVerilogLeaf) {
+          leaves.add(m.definitionName);
+        }
+      }
+    }
+    expect(leaves, hasLength(4));
+    final tcl = _sky130.generateOpenroadTcl(leafCells: leaves);
+
+    for (final env in ['SRAM_DIR', 'LIB_CORNER']) {
+      expect(
+        tcl,
+        contains(
+          'if {![info exists ::env($env)]} {\n'
+          '  puts stderr "The SRAM macros need the $env env var"\n'
+          '  exit 1\n',
+        ),
+      );
+    }
+    expect(tcl, contains('set sram_corners {tt_025C_1v80 TT_1p8V_25C}\n'));
+    expect(
+      tcl,
+      contains(
+        r'  puts stderr "The SRAM macros have no liberty for LIB_CORNER '
+        r'$::env(LIB_CORNER)"',
+      ),
+    );
+    for (final cell in [
+      'sky130_sram_1kbyte_1rw1r_8x1024_8',
+      'sky130_sram_1kbyte_1rw1r_32x256_8',
+    ]) {
+      final lef = 'read_lef \$::env(SRAM_DIR)/lef/$cell.lef\n';
+      final lib =
+          'read_liberty \$::env(SRAM_DIR)/lib/${cell}_\$sram_corner.lib\n';
+      expect(lef.allMatches(tcl), hasLength(1));
+      expect(lib.allMatches(tcl), hasLength(1));
+      expect(tcl.indexOf(lib), lessThan(tcl.indexOf('link_design')));
+    }
+
+    for (final line in [
+      'set halo [expr {[info exists ::env(MACRO_HALO)] ? '
+          r'$::env(MACRO_HALO) : 10}]',
+      'set sram_channel 20',
+      'set sram_masters {sky130_sram_1kbyte_1rw1r_32x256_8 '
+          'sky130_sram_1kbyte_1rw1r_8x1024_8}',
+      r'  place_macro -macro_name $name -location [list $x $y] -orientation R0',
+      r'    puts stderr "The SRAM $name does not fit in the core"',
+      r'cut_rows -halo_width_x $halo -halo_width_y $halo',
+      r'add_global_connection -net VDD -pin_pattern {^vccd1$} -power',
+      r'add_global_connection -net VSS -pin_pattern {^vssd1$} -ground',
+      r'define_pdn_grid -name sram -macro -instances $srams '
+          '-voltage_domains CORE -grid_over_boundary',
+      'add_pdn_connect -grid sram -layers {met4 met5}',
+      '  foreach pin {vccd1 vssd1} {',
+      r'        puts stderr "The SRAM $name is not connected to the $net power grid"',
+    ]) {
+      expect(tcl, contains('$line\n'));
+    }
+    expect(tcl, isNot(contains('SRAM_LIB_NAME')));
+    expect(tcl, isNot(contains('macro_placement')));
+
+    final order = [
+      'initialize_floorplan',
+      'set sram_masters',
+      'place_macro',
+      'cut_rows',
+      '{^vccd1\$}',
+      'tapcell',
+      'define_pdn_grid -name stdcell',
+      'define_pdn_grid -name sram',
+      'pdngen',
+      '  foreach pin {vccd1 vssd1} {',
+      'check_power_grid',
+      'global_placement',
+    ];
+    final at = [for (final s in order) tcl.indexOf(s)];
+    expect(at, isNot(contains(-1)));
+    expect(at, orderedEquals([...at]..sort()));
+  });
+
+  test('a core-only pnr.tcl without SRAM macros has no SRAM part', () {
+    final tcl = _sky130.generateOpenroadTcl(leafCells: ['some_pll']);
+    expect(tcl, _sky130.generateOpenroadTcl());
+    expect(tcl.toLowerCase(), isNot(contains('sram')));
+  });
+
+  test('hardened macros with SRAM macros are refused', () {
+    final target = HarborAsicTarget(
+      provider: Sky130Provider(pdkRoot: '/pdk/sky130A'),
+      topCell: 'top',
+      macros: const [HarborAsicMacro(moduleName: 'tile')],
+    );
+    expect(
+      () => target.generateOpenroadTcl(
+        leafCells: ['sky130_sram_1kbyte_1rw1r_8x1024_8'],
+      ),
+      throwsArgumentError,
+    );
+  });
+
   group('HarborCdcFifo SRAM random traffic', () {
     const ratios = [(10, 10), (10, 14), (14, 10), (10, 26), (26, 10)];
     for (final (wr, rd) in ratios) {

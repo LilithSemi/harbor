@@ -2124,15 +2124,18 @@ class HarborAsicTarget extends HarborDeviceTarget {
   ///
   /// With a [ring], the global connections are already written, the stripes
   /// extend to the core ring and the ring connects to the power pads.
+  ///
+  /// With [sramPdk], the SRAM macros in the Tcl list `srams` get a power grid
+  /// of their own and a check of their supply pins.
   static void _writePower(
     StringBuffer buf,
     StandardCellLibrary lib, {
     bool tile = false,
     List<String> macroCells = const [],
     HarborCoreRing? ring,
-    bool srams = false,
+    PdkProvider? sramPdk,
   }) {
-    if (ring == null) _writeGlobalConnections(buf, lib);
+    if (ring == null) _writeGlobalConnections(buf, lib, sramPdk: sramPdk);
 
     final tap = lib.tapCell;
     if (tap != null) {
@@ -2210,38 +2213,50 @@ class HarborAsicTarget extends HarborDeviceTarget {
         '-layers {${stripes[n - 2].layer} ${stripes[n - 1].layer}}',
       );
     }
-    if (srams) {
+    if (sramPdk != null) {
       buf.writeln(
         r'define_pdn_grid -name sram -macro -instances $srams '
         '-voltage_domains CORE -grid_over_boundary',
       );
       buf.writeln(
         'add_pdn_connect -grid sram -layers '
-        '{${ring!.sramPdnLayers.join(' ')}}',
+        '{${sramPdk.sramPdnLayers.join(' ')}}',
       );
     }
     buf.writeln('pdngen');
-    if (srams) {
-      for (final line in _sramPowerCheckTcl) {
+    if (sramPdk != null) {
+      final pins = [...sramPdk.sramPowerPins, ...sramPdk.sramGroundPins];
+      for (final line in _sramPowerCheckTcl(pins, ring != null)) {
         buf.writeln(line);
       }
     }
     buf.writeln();
   }
 
-  /// Writes the VDD and VSS connections of the cell supply pins and of the
-  /// pad supply pins in [ring].
+  /// Writes the VDD and VSS connections of the cell supply pins, of the pad
+  /// supply pins in [ring] and of the SRAM supply pins of [sramPdk].
   static void _writeGlobalConnections(
     StringBuffer buf,
-    StandardCellLibrary lib, [
+    StandardCellLibrary lib, {
     HarborCoreRing? ring,
-  ]) {
-    for (final pin in [...lib.powerPins, ...?ring?.padPowerPins]) {
+    PdkProvider? sramPdk,
+  }) {
+    final power = {
+      ...lib.powerPins,
+      ...?ring?.padPowerPins,
+      ...?sramPdk?.sramPowerPins,
+    };
+    final ground = {
+      ...lib.groundPins,
+      ...?ring?.padGroundPins,
+      ...?sramPdk?.sramGroundPins,
+    };
+    for (final pin in power) {
       buf.writeln(
         'add_global_connection -net VDD -pin_pattern {^$pin\$} -power',
       );
     }
-    for (final pin in [...lib.groundPins, ...?ring?.padGroundPins]) {
+    for (final pin in ground) {
       buf.writeln(
         'add_global_connection -net VSS -pin_pattern {^$pin\$} -ground',
       );
@@ -2308,17 +2323,28 @@ class HarborAsicTarget extends HarborDeviceTarget {
   /// and places them with halos. Routes only on upper metal layers
   /// to avoid DRC violations with macro-internal routing.
   ///
-  /// [leafCells] are the hard cells of the netlist. A pad ring flow places
-  /// the SRAM macros among them and gives them a power grid.
+  /// [leafCells] are the hard cells of the netlist. The flow reads, places
+  /// and powers the PDK SRAM macros among them.
   String generateOpenroadTcl({List<String> leafCells = const []}) {
     final lib = provider.standardCellLibrary;
     final plan = padPlan;
     final pads = plan == null ? null : padCells;
-    final srams = pads == null ? const <String>[] : _sramCells(leafCells);
+    final srams = _sramCells(leafCells);
     if (pads != null && isHierarchical) {
       throw ArgumentError(
         'A pad ring cannot have hardened macros: macro_placement would '
         'move the SRAM macros',
+      );
+    }
+    if (srams.isNotEmpty && isHierarchical) {
+      throw ArgumentError(
+        'Hardened macros cannot have PDK SRAM macros: macro_placement would '
+        'move the SRAM macros',
+      );
+    }
+    if (srams.isNotEmpty && provider.sramPdnLayers.length != 2) {
+      throw ArgumentError(
+        '${provider.name} has no SRAM power grid layers for ${srams.first}',
       );
     }
     if (macroPins.isNotEmpty) {
@@ -2344,7 +2370,9 @@ class HarborAsicTarget extends HarborDeviceTarget {
       buf.writeln('# Pad ring: DIE_AREA, IO_DIR, IO_LIB_NAME, LIB_CORNER.');
     }
     if (srams.isNotEmpty) {
-      buf.writeln('# SRAM macros: SRAM_DIR, SRAM_LIB_NAME.');
+      buf.writeln(
+        '# SRAM macros: SRAM_DIR, ${pads == null ? 'LIB_CORNER' : 'SRAM_LIB_NAME'}.',
+      );
     }
     if (isHierarchical) {
       buf.writeln(
@@ -2357,6 +2385,7 @@ class HarborAsicTarget extends HarborDeviceTarget {
     if (pads != null) {
       _writePadRingReads(buf, srams);
     } else {
+      if (srams.isNotEmpty) _writeSramEnvCheck(buf);
       // Read inputs (paths supplied by asix via env vars). The tech LEF is
       // read explicitly, then every other cell LEF is globbed from
       // CELL_LEF_DIR while skipping anything that looks like the tech LEF
@@ -2368,6 +2397,12 @@ class HarborAsicTarget extends HarborDeviceTarget {
       buf.writeln('    read_lef \$::env(TECH_LEF)');
       buf.writeln('}');
       _writeCellLefs(buf);
+      for (final cell in srams) {
+        buf.writeln('read_lef \$::env(SRAM_DIR)/lef/$cell.lef');
+      }
+      for (final cell in srams) {
+        buf.writeln('read_liberty \$::env(SRAM_DIR)/lib/${_sramLiberty(cell)}');
+      }
     }
 
     // Read macro LEF/LIB in hierarchical mode (asix copies these into the CWD)
@@ -2400,6 +2435,7 @@ class HarborAsicTarget extends HarborDeviceTarget {
       if (srams.isNotEmpty) _writeSramPlacement(buf, pads.ring);
     } else {
       _writeCoreFloorplan(buf);
+      if (srams.isNotEmpty) _writeCoreSramPlacement(buf, srams);
     }
 
     // Macro placement with halos (halo width supplied by asix as MACRO_HALO)
@@ -2421,7 +2457,7 @@ class HarborAsicTarget extends HarborDeviceTarget {
       lib,
       macroCells: [for (final m in macros) m.moduleName],
       ring: pads?.ring,
-      srams: srams.isNotEmpty,
+      sramPdk: srams.isEmpty ? null : provider,
     );
 
     // Placement (density supplied by asix as PLACEMENT_DENSITY). With pin
@@ -2509,7 +2545,7 @@ class HarborAsicTarget extends HarborDeviceTarget {
 
   /// Writes the env checks, the PDK pad configuration and the LEF and
   /// liberty reads of a pad ring flow.
-  static void _writePadRingReads(StringBuffer buf, List<String> srams) {
+  void _writePadRingReads(StringBuffer buf, List<String> srams) {
     for (final env in [
       'DIE_AREA',
       'IO_DIR',
@@ -2523,6 +2559,7 @@ class HarborAsicTarget extends HarborDeviceTarget {
       buf.writeln('  exit 1');
       buf.writeln('}');
     }
+    if (srams.isNotEmpty) _writeSramCorner(buf);
     buf.writeln();
     for (final line in const [
       '# The pad cell names, sites, fillers and I/O terminals come from the '
@@ -2550,33 +2587,131 @@ class HarborAsicTarget extends HarborDeviceTarget {
     ]) {
       buf.writeln(line);
     }
-    for (final cell in srams) {
-      buf.writeln(
-        'read_lef \$::env(SRAM_DIR)/lef/\$::env(SRAM_LIB_NAME)__$cell.lef',
-      );
+    final names = [for (final cell in srams) _sramLibCell(cell)];
+    for (final name in names) {
+      buf.writeln('read_lef \$::env(SRAM_DIR)/lef/$name.lef');
     }
     buf.writeln(r'read_liberty $::env(LIB_FILE)');
-    for (final cell in srams) {
-      buf.writeln(
-        'read_liberty \$::env(SRAM_DIR)/lib/'
-        '\$::env(SRAM_LIB_NAME)__${cell}__\$::env(LIB_CORNER).lib',
-      );
+    for (final name in names) {
+      buf.writeln('read_liberty \$::env(SRAM_DIR)/lib/${_sramLiberty(name)}');
     }
     buf.writeln(
       r'read_liberty $::env(IO_DIR)/lib/$::env(IO_LIB_NAME)__$::env(LIB_CORNER).lib',
     );
   }
 
-  /// The SRAM macro names in [leafCells], without the library prefix.
+  /// The PDK SRAM macro cells in [leafCells].
   List<String> _sramCells(List<String> leafCells) {
-    final libName = provider.sramLibName;
-    if (libName == null) return const [];
-    final prefix = '${libName}__';
+    final known = provider.sramMacroCells.toSet();
     return {
       for (final c in leafCells)
-        if (c.startsWith(prefix)) c.substring(prefix.length),
+        if (known.contains(c)) c,
     }.toList()..sort();
   }
+
+  /// [cell] with the SRAM library prefix as the `SRAM_LIB_NAME` env var.
+  String _sramLibCell(String cell) {
+    final libName = provider.sramLibName;
+    if (libName == null) return cell;
+    return '\$::env(SRAM_LIB_NAME)__${cell.substring(libName.length + 2)}';
+  }
+
+  /// The liberty file name of the SRAM macro [name] at the flow corner.
+  String _sramLiberty(String name) => provider.sramLibertyFile(
+    name,
+    provider.sramLibCorners == null ? r'$::env(LIB_CORNER)' : r'$sram_corner',
+  );
+
+  /// Writes the env checks of the core flow SRAM macros and the SRAM corner.
+  void _writeSramEnvCheck(StringBuffer buf) {
+    for (final env in ['SRAM_DIR', 'LIB_CORNER']) {
+      buf.writeln('if {![info exists ::env($env)]} {');
+      buf.writeln('  puts stderr "The SRAM macros need the $env env var"');
+      buf.writeln('  exit 1');
+      buf.writeln('}');
+    }
+    _writeSramCorner(buf);
+    buf.writeln();
+  }
+
+  /// Writes `sram_corner`, the SRAM liberty corner of `LIB_CORNER`. Writes
+  /// nothing when the SRAM liberty files use the `LIB_CORNER` name.
+  void _writeSramCorner(StringBuffer buf) {
+    final corners = provider.sramLibCorners;
+    if (corners == null) return;
+    final pairs = [for (final e in corners.entries) '${e.key} ${e.value}'];
+    buf.writeln('set sram_corners {${pairs.join(' ')}}');
+    buf.writeln(r'if {![dict exists $sram_corners $::env(LIB_CORNER)]} {');
+    buf.writeln(
+      r'  puts stderr "The SRAM macros have no liberty for LIB_CORNER '
+      r'$::env(LIB_CORNER)"',
+    );
+    buf.writeln('  exit 1');
+    buf.writeln('}');
+    buf.writeln(r'set sram_corner [dict get $sram_corners $::env(LIB_CORNER)]');
+  }
+
+  /// Writes the core flow SRAM placement and the row cuts at the macro halos.
+  void _writeCoreSramPlacement(StringBuffer buf, List<String> srams) {
+    buf.writeln(
+      '# SRAM macros, in rows from the south-west corner of the core. '
+      'sram_channel stays free between',
+    );
+    buf.writeln(
+      '# two macros and between the core edge and a macro, for the signal '
+      'pins on each side.',
+    );
+    buf.writeln('set block [ord::get_db_block]');
+    buf.writeln(r'set dbu [$block getDbUnitsPerMicron]');
+    buf.writeln(
+      'set halo [expr {[info exists ::env(MACRO_HALO)] ? '
+      '\$::env(MACRO_HALO) : ${_um(provider.sramHaloUm)}}]',
+    );
+    buf.writeln('set sram_channel ${_um(provider.sramChannelUm)}');
+    buf.writeln('set sram_masters {${srams.join(' ')}}');
+    for (final line in _coreSramPlaceTcl) {
+      buf.writeln(line);
+    }
+    buf.writeln();
+  }
+
+  /// Tcl that finds the SRAM macros and places them in rows in the core.
+  static const _coreSramPlaceTcl = [
+    'set srams {}',
+    r'foreach inst [$block getInsts] {',
+    r'  if { [[$inst getMaster] getName] in $sram_masters } {',
+    r'    lappend srams [$inst getName]',
+    '  }',
+    '}',
+    r'set srams [lsort $srams]',
+    r'set core [$block getCoreArea]',
+    r'set cx0 [expr [$core xMin] / double($dbu)]',
+    r'set cy0 [expr [$core yMin] / double($dbu)]',
+    r'set cx1 [expr [$core xMax] / double($dbu)]',
+    r'set cy1 [expr [$core yMax] / double($dbu)]',
+    r'set x [expr $cx0 + $sram_channel]',
+    r'set y [expr $cy0 + $sram_channel]',
+    'set row_h 0',
+    r'foreach name $srams {',
+    r'  set master [[$block findInst $name] getMaster]',
+    r'  set w [expr [$master getWidth] / double($dbu)]',
+    r'  set h [expr [$master getHeight] / double($dbu)]',
+    r'  if { $x + $w + $sram_channel > $cx1 } {',
+    r'    set x [expr $cx0 + $sram_channel]',
+    r'    set y [expr $y + $row_h + $sram_channel]',
+    '    set row_h 0',
+    '  }',
+    r'  if { $x + $w + $sram_channel > $cx1 || '
+        r'$y + $h + $sram_channel > $cy1 } {',
+    r'    puts stderr "The SRAM $name does not fit in the core"',
+    '    exit 1',
+    '  }',
+    r'  place_macro -macro_name $name -location [list $x $y] -orientation R0',
+    r'  set x [expr $x + $w + $sram_channel]',
+    r'  set row_h [expr max($row_h, $h)]',
+    '}',
+    r'cut_rows -halo_width_x $halo -halo_width_y $halo',
+  ];
 
   /// Writes the SRAM placement inside the pad ring and the row cuts at the
   /// macro halos.
@@ -2595,10 +2730,10 @@ class HarborAsicTarget extends HarborDeviceTarget {
     );
     buf.writeln(
       'set halo [expr {[info exists ::env(MACRO_HALO)] ? '
-      '\$::env(MACRO_HALO) : ${_um(ring.macroHaloUm)}}]',
+      '\$::env(MACRO_HALO) : ${_um(provider.sramHaloUm)}}]',
     );
     buf.writeln('set sram_lift ${_um(ring.sramLiftUm)}');
-    buf.writeln('set macro_channel ${_um(ring.macroChannelUm)}');
+    buf.writeln('set macro_channel ${_um(provider.sramChannelUm)}');
     final pins = [
       for (final p in macroPins)
         '{${p.inst} ${p.edge.name} {${p.offsetUm == null ? '' : _um(p.offsetUm!)}}}',
@@ -2701,11 +2836,11 @@ class HarborAsicTarget extends HarborDeviceTarget {
     r'cut_rows -halo_width_x $halo -halo_width_y $halo',
   ];
 
-  /// Tcl that stops the flow when an SRAM supply pin has no net or the
-  /// power grid does not reach it.
-  static const _sramPowerCheckTcl = [
+  /// Tcl that stops the flow when an SRAM supply pin in [pins] has no net or
+  /// the power grid does not reach it.
+  static List<String> _sramPowerCheckTcl(List<String> pins, bool padRing) => [
     r'foreach name $srams {',
-    '  foreach pin {VDD VSS} {',
+    '  foreach pin {${pins.join(' ')}} {',
     r'    set iterm [[$block findInst $name] findITerm $pin]',
     r'    if { $iterm eq "NULL" || [$iterm getNet] eq "NULL" } {',
     r'      puts stderr "The SRAM pin $name/$pin has no net"',
@@ -2713,8 +2848,8 @@ class HarborAsicTarget extends HarborDeviceTarget {
     '    }',
     '  }',
     '}',
-    '# The pad ring nets have no terminals. Cells that are not fixed yet are '
-        'not checked.',
+    '# The ${padRing ? 'pad ring' : 'core'} nets have no terminals. Cells '
+        'that are not fixed yet are not checked.',
     'foreach net {VDD VSS} {',
     r'  set pg_report pdn_$net.rpt',
     r'  file delete -force $pg_report',
@@ -2998,7 +3133,7 @@ class HarborAsicTarget extends HarborDeviceTarget {
       '# The pad cells tie the I/O and core supplies together. '
       'Both pin names join the same nets.',
     );
-    _writeGlobalConnections(buf, lib, ring);
+    _writeGlobalConnections(buf, lib, ring: ring);
     for (final line in [
       ..._padSitesTcl,
       if (slot != null) ..._padRowCheckTcl,

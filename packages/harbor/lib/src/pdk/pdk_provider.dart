@@ -90,6 +90,37 @@ abstract class PdkProvider {
   /// prefix.
   String? get sramLibName => null;
 
+  /// The [sramMacro] cell names of [sramMacroShapes].
+  List<String> get sramMacroCells => [
+    for (final s in sramMacroShapes)
+      sramMacro(words: s.words, width: s.width)!.properties['name']!,
+  ];
+
+  /// Supply pins of the [sramMacro] cells on the core power net.
+  List<String> get sramPowerPins => const [];
+
+  /// Supply pins of the [sramMacro] cells on the core ground net.
+  List<String> get sramGroundPins => const [];
+
+  /// The two layers that connect the [sramMacro] supply pins to the core
+  /// power grid.
+  List<String> get sramPdnLayers => const [];
+
+  /// Halo around an [sramMacro] cell (um). The `MACRO_HALO` env var
+  /// overrides it.
+  double get sramHaloUm => 10;
+
+  /// Space between two [sramMacro] cells (um). The core flow also keeps this
+  /// space between the core edge and a macro.
+  double get sramChannelUm => 20;
+
+  /// The [sramMacro] liberty corner for each `LIB_CORNER` of the standard
+  /// cells. Null when the SRAM liberty files use the `LIB_CORNER` name.
+  Map<String, String>? get sramLibCorners => null;
+
+  /// The liberty file name of the [sramMacro] [cell] at [corner].
+  String sramLibertyFile(String cell, String corner) => '${cell}__$corner.lib';
+
   /// Number of metal layers available for routing.
   int get metalLayers;
 

@@ -97,7 +97,6 @@ class Gf180mcuProvider extends PdkProvider {
     padLayer: 'Metal2',
     padPowerPins: ['DVDD'],
     padGroundPins: ['DVSS'],
-    sramPdnLayers: ['Metal3', 'Metal4'],
   );
 
   String get _libName => switch (voltage) {
@@ -217,6 +216,15 @@ class Gf180mcuProvider extends PdkProvider {
 
   @override
   String get sramLibName => 'gf180mcu_fd_ip_sram';
+
+  @override
+  List<String> get sramPowerPins => const ['VDD'];
+
+  @override
+  List<String> get sramGroundPins => const ['VSS'];
+
+  @override
+  List<String> get sramPdnLayers => const ['Metal3', 'Metal4'];
 
   /// The macros in `libs.ref/gf180mcu_fd_ip_sram` of the gf180mcuD PDK. All
   /// have one port.

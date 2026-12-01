@@ -293,10 +293,34 @@ void main() {
     );
   });
 
-  test('flows without an sram in the pad ring do not change', () {
+  test('the core flow reads the srams by cell name', () {
+    final core = HarborAsicTarget(provider: _gf180, topCell: 'top');
+    final tcl = core.generateOpenroadTcl(leafCells: _leaves);
+    for (final cell in [
+      'gf180mcu_fd_ip_sram__sram512x8m8wm1',
+      'gf180mcu_fd_ip_sram__sram64x8m8wm1',
+    ]) {
+      expect(
+        'read_lef \$::env(SRAM_DIR)/lef/$cell.lef\n'.allMatches(tcl),
+        hasLength(1),
+      );
+      expect(
+        'read_liberty \$::env(SRAM_DIR)/lib/${cell}__\$::env(LIB_CORNER).lib\n'
+            .allMatches(tcl),
+        hasLength(1),
+      );
+    }
+    expect(tcl, isNot(contains('SRAM_LIB_NAME')));
+    expect(tcl, isNot(contains('sram_corner')));
+    expect(tcl, contains('add_pdn_connect -grid sram -layers {Metal3 Metal4}'));
+    expect(tcl, contains('  foreach pin {VDD VSS} {'));
+    expect(tcl, contains('# The core nets have no terminals.'));
+  });
+
+  test('flows without an sram do not change', () {
     final core = HarborAsicTarget(provider: _gf180, topCell: 'top');
     expect(
-      core.generateOpenroadTcl(leafCells: _leaves),
+      core.generateOpenroadTcl(leafCells: const ['some_pll']),
       core.generateOpenroadTcl(),
     );
     final pad = _target();
