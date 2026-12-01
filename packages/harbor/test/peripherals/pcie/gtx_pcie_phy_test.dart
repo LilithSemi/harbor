@@ -1327,6 +1327,34 @@ void main() {
         expect(sv, contains('HarborPipeClock_U8_G2_Oob'));
         expect(phy.definitionName.contains('DirectLock'), !reg);
       });
+
+      test(
+        'registerMmcmLock $reg ties the first lock flop to the MMCM',
+        () async {
+          final phy = HarborGtxPciePhy(
+            perstN: Logic(name: 'perst_n'),
+            channel: HarborGtxChannelPorts(),
+            pipe: HarborPciePipeLane(),
+            registerMmcmLock: reg,
+            timeouts: const HarborGtxPcieTimeouts(linkWait: 0),
+          );
+          await phy.build();
+          final pipeClock = phy.subModules
+              .expand((m) => [m, ...m.subModules])
+              .whereType<HarborPipeClock>()
+              .single;
+          final mmcm = pipeClock.subModules.singleWhere(
+            (m) => m.definitionName == 'MMCME2_ADV',
+          );
+          expect(mmcm.inputs.containsKey('PSINCDEC'), reg);
+          final sv = phy.dumpSystemVerilog();
+          expect(sv.contains('.PSINCDEC(lock_q0)'), reg);
+          if (!reg) return;
+          expect(sv, contains(".PSEN(1'h0)"));
+          expect(sv, contains(".PSCLK(1'h0)"));
+          expect(sv, contains('lock_q0 <= LOCKED;'));
+        },
+      );
     }
 
     test('PERST# low resets the MMCM', () async {

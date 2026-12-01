@@ -54,9 +54,13 @@ class HarborPipeClock extends Module {
   /// Add the fixed 62.5 MHz `oob_clk` output.
   final bool oobClock;
 
-  /// Take `mmcm_lock` from a flop on the MMCM input clock, not from the
-  /// LOCKED pin. The flop has an asynchronous clear from `reset`. A LOCKED
+  /// Take `mmcm_lock` from three flops on the MMCM input clock, not from the
+  /// LOCKED pin. The flops have an asynchronous clear from `reset`. A LOCKED
   /// pin with sinks far from the MMCM does not route in nextpnr-xilinx.
+  ///
+  /// The first flop also drives PSINCDEC. PSEN and PSCLK are low, so the MMCM
+  /// ignores PSINCDEC. The connection pulls the first flop to the MMCM in
+  /// placement, and the long wire goes between two fabric flops.
   /// [lockTimerBits] takes priority.
   final bool registerLock;
 
@@ -123,6 +127,7 @@ class HarborPipeClock extends Module {
     inBuf.input('I').srcConnection! <= txOutClk;
     final refClk = inBuf.output('O').named('txoutclk_buf');
 
+    final lockFlops = registerLock && lockTimerBits == null;
     final mmcm = XilinxMmcme2Adv(
       clkfboutMult: 10,
       clkout0Divide: 8,
@@ -131,6 +136,7 @@ class HarborPipeClock extends Module {
       clkout1Divide: gen2 ? 4 : null,
       clkout2Divide: userClkDivide,
       clkout3Divide: oobClock ? 16 : null,
+      phaseShiftPorts: lockFlops,
       name: 'pipe_mmcm',
     );
     mmcm.input('CLKIN1').srcConnection! <= refClk;
@@ -166,10 +172,11 @@ class HarborPipeClock extends Module {
     userClk2 <= userBuf.output('O');
 
     final bits = lockTimerBits;
-    if (bits == null && registerLock) {
-      // Three flops split the long wire from the MMCM to the logic that uses
-      // the lock, so the placer can keep the first flop near the MMCM.
+    if (lockFlops) {
       final stages = [for (var i = 0; i < 3; i++) Logic(name: 'lock_q$i')];
+      mmcm.input('PSCLK').srcConnection! <= Const(0);
+      mmcm.input('PSEN').srcConnection! <= Const(0);
+      mmcm.input('PSINCDEC').srcConnection! <= stages[0];
       Sequential(
         refClk,
         [

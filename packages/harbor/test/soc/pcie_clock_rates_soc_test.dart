@@ -162,6 +162,12 @@ Future<Directory> _generateDirect({
 String _read(Directory dir, String file) =>
     File('${dir.path}/$file').readAsStringSync();
 
+/// Every SystemVerilog file of [dir], joined.
+String _rtl(Directory dir) => [
+  for (final f in dir.listSync(recursive: true).whereType<File>())
+    if (f.path.endsWith('.sv')) f.readAsStringSync(),
+].join('\n');
+
 void main() {
   tearDown(() async => Simulator.reset());
 
@@ -351,6 +357,35 @@ void main() {
         }
       },
     );
+
+    test('only the GTX pipe clock ties a lock flop to its MMCM', () async {
+      final kc705 = await _generateDirect(
+        board: 'kc705',
+        endpointTarget: _kintex,
+        himbaechel: true,
+      );
+      addTearDown(() => kc705.deleteSync(recursive: true));
+      final (plain, _) = await _generate(
+        board: 'kc705',
+        endpointTarget: _kintex,
+        himbaechel: true,
+        withPcie: false,
+      );
+      addTearDown(() => plain.deleteSync(recursive: true));
+      final ax7203 = await _generateDirect(
+        board: 'ax7203',
+        endpointTarget: _artix,
+        himbaechel: true,
+      );
+      addTearDown(() => ax7203.deleteSync(recursive: true));
+
+      final rtl = _rtl(kc705);
+      expect(rtl, contains(".PSEN(1'h0),.PSINCDEC(lock_q0)"));
+      expect(rtl, contains('lock_q0 <= LOCKED;'));
+      expect(_read(kc705, 'RateSoc.xdc'), isNot(contains('LOC')));
+      expect(_rtl(plain), isNot(contains('PSINCDEC')));
+      expect(_rtl(ax7203), isNot(contains('PSINCDEC')));
+    });
 
     test('the nextpnr script stops on a net that is not in the design', () {
       final py = _kintex.generatePllClockConstraintPy({'a.b': 100});

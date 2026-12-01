@@ -40,6 +40,8 @@ class XilinxMmcme2Adv extends BridgeModule {
     // ZHOLD (and a BUFG in the feedback path, wired by the caller). The default
     // INTERNAL makes nextpnr drop or mis-lock the MMCM so it free-runs the VCO.
     String compensation = 'ZHOLD',
+    // Adds the PSCLK, PSEN and PSINCDEC inputs. The caller connects them.
+    bool phaseShiftPorts = false,
     super.name = 'mmcm',
   }) : super('MMCME2_ADV', isSystemVerilogLeaf: true) {
     createPort('CLKIN1', PortDirection.input);
@@ -48,6 +50,11 @@ class XilinxMmcme2Adv extends BridgeModule {
     createPort('CLKFBIN', PortDirection.input);
     createPort('RST', PortDirection.input);
     createPort('PWRDWN', PortDirection.input);
+    if (phaseShiftPorts) {
+      createPort('PSCLK', PortDirection.input);
+      createPort('PSEN', PortDirection.input);
+      createPort('PSINCDEC', PortDirection.input);
+    }
     addOutput('CLKOUT0');
     addOutput('CLKOUT1');
     addOutput('CLKOUT2');
