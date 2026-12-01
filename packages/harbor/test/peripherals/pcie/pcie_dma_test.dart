@@ -54,6 +54,26 @@ void main() {
   // ROHD keeps the wires of earlier benches in the tick loop after a reset,
   // so later tests run slower. Long simulations go first, the build checks
   // last. The longest ones are in pcie_dma_mix_test.dart.
+  test('BAR0 pages above the first read 0 and drop writes', () async {
+    final b = await DmaBench.create(const DmaConfig(), seed: 5);
+    await b.start();
+    const high = 0x1000;
+    await b.push(hostAddress: 0x80000000, localAddress: 0x10000, length: 4);
+    expect(await b.readReg(HarborPcieDma.registerStatus), 63 << 16);
+    expect(await b.readReg(high + HarborPcieDma.registerStatus), 0);
+    expect(await b.readReg(high + HarborPcieDma.registerId), 0);
+    expect(await b.readReg(0x8000 + HarborPcieDma.registerStatus), 0);
+    expect(await b.readReg(0x4 + HarborPcieDma.registerId), isNonZero);
+    for (var i = 0; i < 8; i++) {
+      await b.writeReg(high + HarborPcieDma.registerPush + 4 * i, 0);
+    }
+    await b.writeReg(high + HarborPcieDma.registerPushCommit, 1);
+    await b.writeReg(0x8000 + HarborPcieDma.registerPushCommit, 1);
+    await b.cycles(20);
+    expect(await b.readReg(HarborPcieDma.registerStatus), 63 << 16);
+    await b.finish();
+  });
+
   for (final config in [
     const DmaConfig(),
     const DmaConfig(width: 128, dataWidth: 128),

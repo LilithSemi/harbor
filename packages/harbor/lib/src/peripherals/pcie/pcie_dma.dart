@@ -732,7 +732,7 @@ class HarborPcieDma extends BridgeModule {
     final cTag = Logic(name: 'c_tag', width: 8);
     final cTc = Logic(name: 'c_tc', width: 3);
     final cAttr = Logic(name: 'c_attr', width: 2);
-    final cAddr = Logic(name: 'c_addr', width: 10);
+    final cAddr = Logic(name: 'c_addr', width: 14);
     final cStatus = Logic(name: 'c_status', width: 3);
     final cByteCount = Logic(name: 'c_byte_count', width: 12);
     final cLowAddr = Logic(name: 'c_low_addr', width: 7);
@@ -765,7 +765,10 @@ class HarborPcieDma extends BridgeModule {
         type.eq(4) |
         type.eq(5) |
         (type.eq(0x0c) | type.eq(0x0d) | type.eq(0x0e)) & hasData;
-    final hdrDw = tlpAddress(header).slice(11, 2);
+    // Bits 15:12 select 4 KiB pages of a 64 KiB BAR0. Only page 0 has
+    // registers, so the 14 bit word address makes other pages read 0 and
+    // ignore writes.
+    final hdrDw = tlpAddress(header).slice(15, 2);
     final hdrLen = mux(
       tlpLength(header).eq(0),
       Const(1024, width: 11),
@@ -778,7 +781,7 @@ class HarborPcieDma extends BridgeModule {
     final afterHdr = Logic(name: 'after_hdr');
     final wMode = Logic(name: 'w_mode');
     final wLeft = Logic(name: 'w_left', width: 11);
-    final wAddr = Logic(name: 'w_addr', width: 10);
+    final wAddr = Logic(name: 'w_addr', width: 14);
     final wFirst = Logic(name: 'w_first');
     final wFirstBe = Logic(name: 'w_first_be', width: 4);
     final wLastBe = Logic(name: 'w_last_be', width: 4);
@@ -854,13 +857,13 @@ class HarborPcieDma extends BridgeModule {
     final wMask = [
       for (var b = 3; b >= 0; b--) wBe[b].replicate(8),
     ].concat().named('reg_w_mask');
-    Logic writes(int dw) => wEn & wPort.eq(Const(dw, width: 10));
+    Logic writes(int dw) => wEn & wPort.eq(Const(dw, width: 14));
     Logic merge(Logic old) =>
         (old & ~wMask.slice(old.width - 1, 0)) |
         (wData & wMask).slice(old.width - 1, 0);
 
     // Register read port, used by the BAR0 completion.
-    final rAddr = (cAddr + cG.zeroExtend(10)).named('reg_r_addr');
+    final rAddr = (cAddr + cG.zeroExtend(14)).named('reg_r_addr');
     final cplMask = ((Const(1, width: 17) << cplLog) - 1).slice(15, 0);
     final debug = Logic(name: 'debug_word', width: 32);
     final status = [
@@ -882,7 +885,7 @@ class HarborPcieDma extends BridgeModule {
         Case(rAddr, [
           for (var i = 0; i < infoWords.length; i++)
             if (infoWords[i] != 0)
-              CaseItem(Const(infoFirstWord + i, width: 10), [
+              CaseItem(Const(infoFirstWord + i, width: 14), [
                 infoWord < Const(infoWords[i], width: 32),
               ]),
         ]),
@@ -891,7 +894,7 @@ class HarborPcieDma extends BridgeModule {
       infoWord = null;
     }
     CaseItem reg(int offset, Logic value) => CaseItem(
-      Const(offset ~/ 4, width: 10),
+      Const(offset ~/ 4, width: 14),
       [regValue < value.zeroExtend(32)],
     );
     Combinational([
@@ -1802,7 +1805,7 @@ class HarborPcieDma extends BridgeModule {
       mux((cG.zeroExtend(6) + 1).eq(cDw), cLastBe, Const(0xf, width: 4)),
     ).named('reg_r_be');
     final causeRead =
-        (cRead & rBe.or() & rAddr.eq(Const(registerIrqCause ~/ 4, width: 10)))
+        (cRead & rBe.or() & rAddr.eq(Const(registerIrqCause ~/ 4, width: 14)))
             .named('irq_cause_read');
     final readBits = [
       for (var i = 3; i >= 0; i--) (causeRead & rBe[i]).replicate(8),

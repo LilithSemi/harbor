@@ -341,6 +341,7 @@ void main() {
     expect(sv, contains(".BAR2(32'h00000000)"));
     expect(sv, contains(".BAR3(32'h00000000)"));
     expect(sv, contains('.MSI_CAP_MULTIMSGCAP(0)'));
+    expect(sv, contains(".BAR0(32'hffff0000)"));
   }, timeout: const Timeout(Duration(minutes: 3)));
 
   test('rejects bad BAR2 sizes and MSI vector counts', () {

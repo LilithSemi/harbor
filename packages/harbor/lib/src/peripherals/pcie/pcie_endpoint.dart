@@ -48,7 +48,7 @@ class HarborPcieEndpointConfig {
     this.subsystemVendorId = 0x10ee,
     this.subsystemId = 0x7203,
     this.classCode = 0x030000,
-    this.bar0Bytes = 4096,
+    this.bar0Bytes = 65536,
     this.optionRomBytes = 0,
     this.deviceSerialNumber = 0,
     this.packetMemoryEntries = 2048,
