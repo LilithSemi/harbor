@@ -12,7 +12,9 @@ import 'ddr3_command_latency.dart';
 /// a level, not a pulse: it stays high after a timestamp overflow or an
 /// unmatched return until reset, so a counter of it counts the cycles with
 /// no valid histogram. The monitor only observes, and no output goes back
-/// to flow control.
+/// to flow control. Every input, reset and clear included, passes through
+/// one flop at the boundary, so all events come one cycle after the input
+/// cycle and every count and latency value stays the same.
 class Ddr3PerformanceMonitor extends Module {
   /// The event outputs, by name.
   final Map<String, Logic> events = {};
@@ -27,11 +29,12 @@ class Ddr3PerformanceMonitor extends Module {
     ({Logic commandTag, Logic returnTag, int depth})? readLatency,
   }) : super(name: 'ddr_performance_monitor') {
     clk = addInput('clk', clk);
-    reset = addInput('reset', reset);
-    clear = addInput('clear', clear);
-    command = addInput('command', command);
-    stalled = addInput('stalled', stalled);
-    returned = addInput('returned', returned);
+    Logic q(Logic v) => flop(clk, v);
+    reset = q(addInput('reset', reset));
+    clear = q(addInput('clear', clear));
+    command = q(addInput('command', command));
+    stalled = q(addInput('stalled', stalled));
+    returned = q(addInput('returned', returned));
     void event(String name, Logic value) {
       events[name] = addOutput(name)..gets(value);
     }
@@ -42,7 +45,7 @@ class Ddr3PerformanceMonitor extends Module {
     event('controller_return', returned);
     for (var i = 0; i < waists.length; i++) {
       final w = waists[i];
-      Logic observe(String n, Logic v) => addInput('ch${i}_$n', v);
+      Logic observe(String n, Logic v) => q(addInput('ch${i}_$n', v));
       final reqValid = observe('req_valid', w.reqValid),
           reqReady = observe('req_ready', w.reqReady),
           write = observe('req_write', w.reqWrite);
@@ -74,12 +77,12 @@ class Ddr3PerformanceMonitor extends Module {
       event('ch${i}_write_responses', wrValid & wrReady);
     }
     if (readLatency != null) {
-      final commandTag = addInput(
-        'command_tag',
-        readLatency.commandTag,
-        width: 4,
+      final commandTag = q(
+        addInput('command_tag', readLatency.commandTag, width: 4),
       );
-      final returnTag = addInput('return_tag', readLatency.returnTag, width: 4);
+      final returnTag = q(
+        addInput('return_tag', readLatency.returnTag, width: 4),
+      );
       // A fabric clear drops the waist queues, but accepted controller
       // commands still return. Keep their timestamps until controller reset.
       for (var i = 0; i < waists.length; i++) {
