@@ -1196,6 +1196,38 @@ void main() {
       await b.finish();
     });
 
+    test('retrain counter saturates at 255', () async {
+      final b = await _Bench.start(linkWait: 400);
+      b.link(_detectQuiet);
+      await b.waitFor(_S.idle);
+      final retrains = b.phy.linkRetrains!;
+      b.sig('link_retrains').put(254);
+      await b.until(() => retrains.value.toInt() == 255, limit: 1500);
+      await b.waitFor(_S.cpllReset, limit: 50);
+      await b.waitFor(_S.idle);
+      await b.until(() => retrains.value.toInt() == 255, limit: 1500);
+      await b.cycles(1000);
+      expect(retrains.value.toInt(), 255);
+      await b.finish();
+    });
+
+    test('retrain counter enable is a flop output', () async {
+      final b = await _Bench.start(linkWait: 400);
+      await b.finish();
+      final sv = b.phy.dumpSystemVerilog();
+      expect(sv, contains('link_retrains_en'));
+      expect(sv, isNot(contains('link_retrains_full')));
+      final en = RegExp(
+        r'always_ff[^\n]*\n(?:[^\n]*\n){0,6}?[^\n]*link_retrains_en\s*<=',
+      );
+      expect(en.hasMatch(sv), isTrue);
+      expect(
+        RegExp(r'if\(link_retrains_en\)').hasMatch(sv),
+        isTrue,
+        reason: 'the counter enable is the flop output itself',
+      );
+    });
+
     test('link up stops the restarts', () async {
       final b = await _Bench.start(linkWait: 400);
       b.link(_detectQuiet);

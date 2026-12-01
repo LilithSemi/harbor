@@ -1411,10 +1411,12 @@ class HarborGtxPciePhy extends Module {
     );
     restartPulse <= (detect.hit & detect.run) | (l0Watch.hit & l0Watch.run);
     final linkRetrains = Logic(name: 'link_retrains', width: 8);
-    final retrainsFull = Logic(name: 'link_retrains_full');
+    // `wdK` is the cycle before `wdQ`, so this flop is `wdQ & ~full` and
+    // drives the counter enable with no gate in front of it.
+    final retrainEn = Logic(name: 'link_retrains_en');
     Sequential(pclk, [
-      retrainsFull < linkRetrains.and(),
-      If(wdQ & ~retrainsFull, then: [linkRetrains < linkRetrains + 1]),
+      retrainEn < (wdK & ~linkRetrains.and()),
+      If(retrainEn, then: [linkRetrains < linkRetrains + 1]),
     ], reset: rsts['link']!);
     addOutput('link_retrains', width: 8) <= linkRetrains;
   }
