@@ -483,10 +483,20 @@ class HarborPcieEndpoint extends Module with HarborClockRateProvider {
       linkRetrains: watch ? phy.linkRetrains : null,
     );
 
+    // With CFGMSGRECEIVED low, CFGMSGDATA shows the bus, device and
+    // function number. A value is taken only when it is the same in two
+    // cycles with no message, so message data next to a CFGMSGRECEIVED
+    // pulse does not change the completer ID.
     final busNumber = Logic(name: 'bus_number', width: 8);
     final deviceNumber = Logic(name: 'device_number', width: 5);
     final functionNumber = Logic(name: 'function_number', width: 3);
+    final msgData = hardBlock.output('CFGMSGDATA');
+    final msgReceived = hardBlock.output('CFGMSGRECEIVED');
+    final idSample = Logic(name: 'id_sample', width: 16);
+    final idSampleGood = Logic(name: 'id_sample_good');
     Sequential(phy.userClk2, [
+      idSample < msgData,
+      idSampleGood < link & ~msgReceived,
       If(
         ~link,
         then: [
@@ -496,11 +506,11 @@ class HarborPcieEndpoint extends Module with HarborClockRateProvider {
         ],
         orElse: [
           If(
-            ~hardBlock.output('CFGMSGRECEIVED'),
+            ~msgReceived & idSampleGood & msgData.eq(idSample),
             then: [
-              busNumber < hardBlock.output('CFGMSGDATA').slice(15, 8),
-              deviceNumber < hardBlock.output('CFGMSGDATA').slice(7, 3),
-              functionNumber < hardBlock.output('CFGMSGDATA').slice(2, 0),
+              busNumber < msgData.slice(15, 8),
+              deviceNumber < msgData.slice(7, 3),
+              functionNumber < msgData.slice(2, 0),
             ],
           ),
         ],

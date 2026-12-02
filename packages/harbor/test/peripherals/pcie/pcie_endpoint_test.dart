@@ -173,6 +173,80 @@ void main() {
     });
   }
 
+  test(
+    'message data next to a message does not change the completer ID',
+    () async {
+      final dut = HarborPcieEndpoint(
+        target: const HarborFpgaTarget.artix7(
+          device: 'xc7a200t',
+          package: 'fbg484',
+          useOpenXc7: true,
+        ),
+        refClkP: bit(),
+        refClkN: bit(),
+        perstN: Const(1),
+        rxP: bit(),
+        rxN: bit(),
+        rxReady: Const(1),
+        txData: Const(0, width: 64),
+        txKeep: Const(0, width: 8),
+        txLast: Const(0),
+        txValid: Const(0),
+      );
+      await dut.build();
+      final mmcm = _find(dut, 'pipe_mmcm');
+      final hard = _find(dut, 'pcie_hard_block');
+      final clk = mmcm.output('CLKOUT2');
+      final msgData = hard.output('CFGMSGDATA');
+      final msgReceived = hard.output('CFGMSGRECEIVED');
+      void edge(int t, int v) => Simulator.registerAction(t, () {
+        clk.put(v);
+        edge(t + 5, v ^ 1);
+      });
+      edge(1, 0);
+      for (final (l, v) in [
+        (mmcm.output('LOCKED'), 1),
+        (hard.output('USERRSTN'), 1),
+        (hard.output('TRNLNKUP'), 1),
+        (hard.output('PLRECEIVEDHOTRST'), 0),
+        (msgReceived, 0),
+        (msgData, 0x0100),
+      ]) {
+        l.inject(v);
+      }
+      Simulator.setMaxSimTime(100000);
+      unawaited(Simulator.run());
+
+      final seen = <int>{};
+      Future<void> cycles(int n) async {
+        for (var i = 0; i < n; i++) {
+          await clk.nextNegedge;
+          final v = dut.completerId.value;
+          if (v.isValid) seen.add(v.toInt());
+        }
+      }
+
+      await cycles(4);
+      expect(dut.completerId.value.toInt(), 0x0100);
+      // Message data one cycle before and after the CFGMSGRECEIVED pulse.
+      msgData.inject(0x8100);
+      await cycles(1);
+      msgReceived.inject(1);
+      await cycles(1);
+      msgReceived.inject(0);
+      msgData.inject(0x8155);
+      await cycles(1);
+      msgData.inject(0x0100);
+      await cycles(4);
+      expect(seen, {0x0100});
+      // A new bus number is taken.
+      msgData.inject(0x0208);
+      await cycles(4);
+      expect(dut.completerId.value.toInt(), 0x0208);
+      await Simulator.endSimulation();
+    },
+  );
+
   test('rejects targets without an Artix-7 PCIe hard block', () {
     expect(
       () => endpoint(
