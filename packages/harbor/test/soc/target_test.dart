@@ -1274,6 +1274,34 @@ void main() {
       expect(none, isNot(contains('check_power_grid')));
     });
 
+    test('the layout is written before a catch that marks a failed report', () {
+      final target = HarborAsicTarget(provider: pdk, topCell: 'MySoC');
+      final macro = target.generateMacroOpenroadTcl(
+        const HarborAsicMacro(moduleName: 'Core'),
+      );
+      for (final (tcl, writes) in [
+        (
+          target.generateOpenroadTcl(),
+          ['write_def MySoC_final.def', 'write_verilog -include_pwr_gnd '],
+        ),
+        (macro, ['write_def Core_final.def', 'write_timing_model Core.lib']),
+      ]) {
+        final report = tcl.indexOf('if { [catch {\n  report_checks');
+        expect(report, isNonNegative);
+        for (final w in writes) {
+          expect(tcl.indexOf(w), isNonNegative);
+          expect(tcl.indexOf(w), lessThan(report));
+        }
+        final tail = tcl.substring(report);
+        expect(tail, contains('} report_err] } {'));
+        expect(tail, contains('puts stderr "A report failed: \$report_err"'));
+        final marker = tcl == macro ? 'Core' : 'MySoC';
+        expect(tail, contains('open $marker.report_failed w'));
+        expect(tail, isNot(contains('exit 1')));
+        expect(tcl.substring(0, report), isNot(contains('timing.rpt')));
+      }
+    });
+
     test('generateOpenroadTcl writes the area report with tee', () {
       final target = HarborAsicTarget(provider: pdk, topCell: 'MySoC');
       expect(

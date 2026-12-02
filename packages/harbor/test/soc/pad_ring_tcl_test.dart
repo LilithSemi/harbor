@@ -217,16 +217,24 @@ check_antennas
 filler_placement {gf180mcu_fd_sc_mcu7t5v0__fillcap_* gf180mcu_fd_sc_mcu7t5v0__fill_1 gf180mcu_fd_sc_mcu7t5v0__fill_2 gf180mcu_fd_sc_mcu7t5v0__fill_4}
 
 global_connect
-report_checks -path_delay min_max > timing.rpt
-report_checks -path_delay max -group_path_count 5 >> timing.rpt
-report_checks -path_delay min >> timing.rpt
-tee -append -file timing.rpt {report_wns}
-tee -append -file timing.rpt {report_tns}
-tee -file area.rpt {report_design_area}
-report_power > power.rpt
 write_def top_final.def
 write_verilog top_final.v
 write_verilog -include_pwr_gnd top_final_pwr.v
+
+if { [catch {
+  report_checks -path_delay min_max > timing.rpt
+  report_checks -path_delay max -group_path_count 5 >> timing.rpt
+  report_checks -path_delay min >> timing.rpt
+  tee -append -file timing.rpt {report_wns}
+  tee -append -file timing.rpt {report_tns}
+  tee -file area.rpt {report_design_area}
+  report_power > power.rpt
+} report_err] } {
+  puts stderr "A report failed: $report_err"
+  set fh [open top.report_failed w]
+  puts $fh "A report failed: $report_err"
+  close $fh
+}
 ''';
 
 const _hierPnr = r'''
@@ -404,16 +412,24 @@ check_antennas
 filler_placement {gf180mcu_fd_sc_mcu7t5v0__fillcap_* gf180mcu_fd_sc_mcu7t5v0__fill_1 gf180mcu_fd_sc_mcu7t5v0__fill_2 gf180mcu_fd_sc_mcu7t5v0__fill_4}
 
 global_connect
-report_checks -path_delay min_max > timing.rpt
-report_checks -path_delay max -group_path_count 5 >> timing.rpt
-report_checks -path_delay min >> timing.rpt
-tee -append -file timing.rpt {report_wns}
-tee -append -file timing.rpt {report_tns}
-tee -file area.rpt {report_design_area}
-report_power > power.rpt
 write_def top_final.def
 write_verilog top_final.v
 write_verilog -include_pwr_gnd top_final_pwr.v
+
+if { [catch {
+  report_checks -path_delay min_max > timing.rpt
+  report_checks -path_delay max -group_path_count 5 >> timing.rpt
+  report_checks -path_delay min >> timing.rpt
+  tee -append -file timing.rpt {report_wns}
+  tee -append -file timing.rpt {report_tns}
+  tee -file area.rpt {report_design_area}
+  report_power > power.rpt
+} report_err] } {
+  puts stderr "A report failed: $report_err"
+  set fh [open top.report_failed w]
+  puts $fh "A report failed: $report_err"
+  close $fh
+}
 ''';
 
 void main() {

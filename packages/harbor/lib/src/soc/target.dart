@@ -2048,8 +2048,10 @@ class HarborAsicTarget extends HarborDeviceTarget {
     buf.writeln('write_abstract_lef ${m}.lef');
     buf.writeln('write_timing_model ${m}.lib');
     buf.writeln();
-    buf.writeln('report_checks -path_delay min_max > ${m}_timing.rpt');
-    buf.writeln('tee -file ${m}_area.rpt {report_design_area}');
+    _writeReports(buf, m, [
+      'report_checks -path_delay min_max > ${m}_timing.rpt',
+      'tee -file ${m}_area.rpt {report_design_area}',
+    ]);
 
     return buf.toString();
   }
@@ -2121,6 +2123,22 @@ class HarborAsicTarget extends HarborDeviceTarget {
       '    set_global_routing_layer_adjustment '
       '[string range \$_name 10 end] \$::env(\$_name)',
     );
+    buf.writeln('}');
+  }
+
+  /// Writes the report commands in a `catch`. A failed report prints the
+  /// error and writes it to the `<name>.report_failed` marker file. The flow
+  /// still ends with the layout files, so a later step reads the marker.
+  static void _writeReports(StringBuffer buf, String name, List<String> lines) {
+    buf.writeln('if { [catch {');
+    for (final line in lines) {
+      buf.writeln('  $line');
+    }
+    buf.writeln('} report_err] } {');
+    buf.writeln(r'  puts stderr "A report failed: $report_err"');
+    buf.writeln('  set fh [open $name.report_failed w]');
+    buf.writeln(r'  puts $fh "A report failed: $report_err"');
+    buf.writeln(r'  close $fh');
     buf.writeln('}');
   }
 
@@ -2550,24 +2568,21 @@ class HarborAsicTarget extends HarborDeviceTarget {
     _writeFill(buf, lib);
     buf.writeln('global_connect');
 
-    // Reports & outputs
-    buf.writeln('report_checks -path_delay min_max > timing.rpt');
-    buf.writeln(
-      'report_checks -path_delay max -group_path_count 5 >> timing.rpt',
-    );
-    buf.writeln('report_checks -path_delay min >> timing.rpt');
-    buf.writeln('tee -append -file timing.rpt {report_wns}');
-    buf.writeln('tee -append -file timing.rpt {report_tns}');
-    if (srams.isNotEmpty) {
-      for (final line in _sramReadPathReportTcl) {
-        buf.writeln(line);
-      }
-    }
-    buf.writeln('tee -file area.rpt {report_design_area}');
-    buf.writeln('report_power > power.rpt');
+    // Outputs first, so a failed report keeps the layout
     buf.writeln('write_def ${top}_final.def');
     buf.writeln('write_verilog ${top}_final.v');
     buf.writeln('write_verilog -include_pwr_gnd ${top}_final_pwr.v');
+    buf.writeln();
+    _writeReports(buf, top, [
+      'report_checks -path_delay min_max > timing.rpt',
+      'report_checks -path_delay max -group_path_count 5 >> timing.rpt',
+      'report_checks -path_delay min >> timing.rpt',
+      'tee -append -file timing.rpt {report_wns}',
+      'tee -append -file timing.rpt {report_tns}',
+      if (srams.isNotEmpty) ..._sramReadPathReportTcl,
+      'tee -file area.rpt {report_design_area}',
+      'report_power > power.rpt',
+    ]);
 
     return buf.toString();
   }
