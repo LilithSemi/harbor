@@ -20,7 +20,7 @@ int _fnv(String s) {
 const _crossedGpio = {
   HarborFabricKind.wishbone: ('477b59249c19fbed', 18104),
   HarborFabricKind.axi4: ('8157cc48be0ad4e', 21590),
-  HarborFabricKind.tilelink: ('-152685401bd4d8be', 23349),
+  HarborFabricKind.tilelink: ('3c31c8b7a302b05', 23566),
 };
 
 BusSlavePort _create(
