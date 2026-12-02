@@ -435,6 +435,9 @@ class Ddr3Front extends Module {
       pushValid: preV,
       pushData: [picked, selIdx, dRank.zeroExtend(rkw), dRow, dCol].rconcat(),
       popReady: stagePop,
+      // Entries in place load only on a push, so the pop, which waits for
+      // the bank ready of the scheduler, does not enable every entry bit.
+      inPlace: true,
     );
     for (var k = 0; k < waists; k++) {
       outPop[k] <= anyV & take & oh[k];
