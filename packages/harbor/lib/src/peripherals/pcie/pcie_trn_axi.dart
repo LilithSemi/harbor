@@ -1,31 +1,36 @@
 import 'package:rohd/rohd.dart';
 
 import '../../blackbox/xilinx/xilinx.dart';
+import '../../soc/target.dart';
 
 /// Converts the 7-series PCIe TRN interface to 64-bit AXI streams.
 ///
 /// The open flow does not time the paths to and from the hard block. Thus a
 /// TRN input comes directly from an FDRE flop and a TRN output goes directly
 /// into an FDRE flop. [placedFlops] gives their instance names, so that a
-/// placement constraint can put them next to the hard block.
+/// placement constraint can put them next to the hard block. The synthesis
+/// script keeps each FDRE, see [HarborKeepFdre].
 ///
-/// TRNTDSTRDY is the one exception. A TX beat moves on the clock edge where
-/// TRNTSRCRDY and TRNTDSTRDY are both high, so the TX pin flops and the TX
-/// FIFO read pointer must see TRNTDSTRDY on that edge. These flops are also
-/// in [placedFlops].
+/// The D input of a pin flop comes from a flop or from the hard block, never
+/// from a LUT. nextpnr-himbaechel packs a flop with the LUT that drives its D
+/// input into one cluster, and a LOC on a flop in a cluster is not safe.
+/// Enables and resets of the pin flops can come from LUTs.
+///
+/// TRNTDSTRDY is the one input that goes into logic. A TX beat moves on the
+/// clock edge where TRNTSRCRDY and TRNTDSTRDY are both high. Thus the clock
+/// enable of the TX pin flops, of the TX head register and of the TX FIFO
+/// read pointer see TRNTDSTRDY on that edge.
 ///
 /// Each direction has a [fifoDepth] entry FIFO. A TX beat gets to the pins
-/// two cycles after `tx_ready` and `tx_valid`, one cycle more than a single
+/// three cycles after `tx_ready` and `tx_valid`, two cycles more than a single
 /// register. An RX beat gets to `rx_valid` two cycles after the hard block
-/// sends it, also one cycle more. `tx_ready` and `trn_rx_ready` come from
-/// flops.
-class HarborPcieTrnAxi extends Module {
+/// sends it, one cycle more. `tx_ready` and `trn_rx_ready` come from flops.
+class HarborPcieTrnAxi extends Module implements HarborKeepFdre {
   /// Entries of the TX FIFO and of the RX FIFO.
   static const fifoDepth = 4;
 
   /// PCIE_2_1 pin name (e.g. `TRNTD5`) to the instance name of the FDRE that
-  /// drives or samples it. The TX FIFO read pointer flops are `TXRDPTR0` to
-  /// `TXRDPTR2`.
+  /// drives or samples it.
   final Map<String, String> placedFlops = {};
 
   Logic get rxData => output('rx_data');
@@ -76,7 +81,7 @@ class HarborPcieTrnAxi extends Module {
     required Logic trnTxDstReady,
     required Logic trnTxCfgReq,
     super.name = 'pcie_trn_axi',
-  }) : super(definitionName: 'HarborPcieTrnAxi') {
+  }) : super(definitionName: 'HarborPcieTrnAxi', reserveDefinitionName: true) {
     clk = addInput('clk', clk);
     reset = addInput('reset', reset);
     linkUp = addInput('link_up', linkUp);
@@ -102,14 +107,22 @@ class HarborPcieTrnAxi extends Module {
     trnTxDstReady = addInput('trn_tx_dst_ready', trnTxDstReady, width: 4);
     trnTxCfgReq = addInput('trn_tx_cfg_req', trnTxCfgReq);
 
-    Logic pinFlop(String pin, Logic d) {
+    Logic pinFlop(String pin, Logic d, {Logic? ce, Logic? r}) {
       final instance = '${pin.toLowerCase()}_ff';
       placedFlops[pin] = instance;
-      return XilinxFdre(c: clk, d: d, reserveName: true, name: instance).q;
+      return XilinxFdre(
+        c: clk,
+        d: d,
+        ce: ce,
+        r: r,
+        reserveName: true,
+        name: instance,
+      ).q;
     }
 
-    Logic pinFlops(String pin, Logic d) =>
-        [for (var i = 0; i < d.width; i++) pinFlop('$pin$i', d[i])].rconcat();
+    Logic pinFlops(String pin, Logic d, {Logic? ce}) => [
+      for (var i = 0; i < d.width; i++) pinFlop('$pin$i', d[i], ce: ce),
+    ].rconcat();
 
     final linkQ = pinFlop('TRNLNKUP', linkUp);
     final cfgReqQ = pinFlop('TRNTCFGREQ', trnTxCfgReq);
@@ -127,8 +140,8 @@ class HarborPcieTrnAxi extends Module {
     final rxCapErrFwd = pinFlop('TRNRERRFWD', trnRxErrFwd);
     final rxCapBarHit = pinFlops('TRNRBARHIT', trnRxBarHit.slice(6, 0));
     final rxCapEcrcErr = pinFlop('TRNRECRCERR', trnRxEcrcErr);
-    final rxDstNext = Logic(name: 'rx_dst_ready_next');
-    final rxDst = pinFlop('TRNRDSTRDY', rxDstNext);
+    final rxDstPre = Logic(name: 'rx_dst_ready_pre');
+    final rxDst = pinFlop('TRNRDSTRDY', rxDstPre, r: clear);
     final rxDstD = Logic(name: 'rx_dst_ready_d');
     final rxInPacket = Logic(name: 'rx_in_packet');
     final rxMoved = (rxCapSrc & rxDstD).named('rx_moved');
@@ -156,15 +169,18 @@ class HarborPcieTrnAxi extends Module {
     final rxPop = (rxHas & rxReady).named('rx_pop');
     final rxWrNext = (rxWr + rxPush.zeroExtend(ptrBits)).named('rx_wr_next');
     final rxRdNext = (rxRd + rxPop.zeroExtend(ptrBits)).named('rx_rd_next');
-    // The FIFO must hold every beat that can still come: the beat that can
-    // move on this edge, and one beat on the next edge.
-    final rxUsed = (rxWrNext - rxRdNext + rxDst.zeroExtend(ptrBits)).named(
-      'rx_used',
-    );
-    rxDstNext <= ~clear & rxUsed.lt(fifoDepth);
+    // The FIFO must hold every beat that can still come: the beats that can
+    // move on this edge and on the next edge, and one beat after them.
+    final rxUsed =
+        (rxWrNext -
+                rxRdNext +
+                rxDst.zeroExtend(ptrBits) +
+                rxDstPre.zeroExtend(ptrBits))
+            .named('rx_used');
 
     Sequential(clk, [
       rxDstD < rxDst,
+      rxDstPre < ~clear & rxUsed.lt(fifoDepth),
       If(
         clear,
         then: [
@@ -223,10 +239,11 @@ class HarborPcieTrnAxi extends Module {
     addOutput('trn_rx_ready') <= rxDst;
     addOutput('link_up_q') <= linkQ;
 
-    // TX. The pin flops hold a beat until an edge with TRNTDSTRDY high, and
-    // then load the head of the FIFO. The FIFO takes a beat while tx_ready_q
-    // is high. tx_ready_q looks at the read pointer one edge late, so it
-    // keeps one entry free for that edge.
+    // TX. The FIFO takes a beat while tx_ready_q is high. tx_ready_q looks
+    // at the read pointer one edge late, so it keeps one entry free for that
+    // edge. The head register holds the next beat for the pin flops. The pin
+    // flops load the head register on an edge with TRNTDSTRDY high or with
+    // TRNTSRCRDY low, and the head register then loads the FIFO head.
     final txReadyQ = Logic(name: 'tx_ready_q');
     final txInPacket = Logic(name: 'tx_in_packet');
     final txPush = (txValid & txReadyQ).named('tx_push');
@@ -243,52 +260,31 @@ class HarborPcieTrnAxi extends Module {
         Logic(name: 'tx_mem$i', width: txEntry.width),
     ];
     final txWr = Logic(name: 'tx_wr', width: ptrBits);
-    final txRdNext = Logic(name: 'tx_rd_next', width: ptrBits);
-    final txRd = pinFlops('TXRDPTR', txRdNext);
+    final txRd = Logic(name: 'tx_rd', width: ptrBits);
     final txHead = txMem.selectIndex(txRd.slice(1, 0)).named('tx_head');
     final txHas = txWr.neq(txRd).named('tx_has');
+    // The head register. The SOF, EOF and user bits are low with no beat.
+    final headValid = Logic(name: 'tx_head_valid');
+    final headBeat = Logic(name: 'tx_head_beat', width: txEntry.width);
+    final headNext = [
+      txHead.slice(70, 65) & txHas.replicate(6),
+      txHead.slice(64, 0),
+    ].concat().named('tx_head_next');
 
-    final pinNext = <String, Logic>{
-      for (final pin in [
-        'TRNTSRCRDY',
-        'TRNTREM0',
-        'TRNTSOF',
-        'TRNTEOF',
-        'TRNTSRCDSC',
-        'TRNTERRFWD',
-        'TRNTSTR',
-        'TRNTECRCGEN',
-        'TRNTCFGGNT',
-      ])
-        pin: Logic(name: '${pin.toLowerCase()}_next'),
-    };
-    final tdNext = Logic(name: 'trntd_next', width: 64);
-    final pins = {
-      for (final MapEntry(:key, :value) in pinNext.entries)
-        key: pinFlop(key, value),
-    };
-    final td = pinFlops('TRNTD', tdNext);
-    final srcReady = pins['TRNTSRCRDY']!;
-    final pinFree = (~srcReady | trnTxDstReady[0]).named('tx_pin_free');
-    final load = (pinFree & txHas).named('tx_load');
-    Logic hold(Logic head, Logic current) => mux<Logic>(pinFree, head, current);
-    Logic beatBit(int bit, String pin) => hold(txHead[bit] & txHas, pins[pin]!);
-
-    txRdNext <=
-        mux<Logic>(
-          clear,
-          Const(0, width: ptrBits),
-          txRd + load.zeroExtend(ptrBits),
-        );
-    tdNext <= hold(txHead.slice(63, 0), td);
-    pinNext['TRNTSRCRDY']! <= ~clear & (txHas | ~pinFree);
-    pinNext['TRNTREM0']! <= hold(txHead[64], pins['TRNTREM0']!);
-    pinNext['TRNTEOF']! <= beatBit(65, 'TRNTEOF');
-    pinNext['TRNTSOF']! <= beatBit(66, 'TRNTSOF');
-    pinNext['TRNTECRCGEN']! <= beatBit(67, 'TRNTECRCGEN');
-    pinNext['TRNTERRFWD']! <= beatBit(68, 'TRNTERRFWD');
-    pinNext['TRNTSTR']! <= beatBit(69, 'TRNTSTR');
-    pinNext['TRNTSRCDSC']! <= beatBit(70, 'TRNTSRCDSC');
+    final pinLoad = Logic(name: 'tx_pin_load');
+    final srcReady = pinFlop('TRNTSRCRDY', headValid, ce: pinLoad, r: clear);
+    pinLoad <= ~srcReady | trnTxDstReady[0];
+    final td = pinFlops('TRNTD', headBeat.slice(63, 0), ce: pinLoad);
+    Logic beatPin(String pin, int bit) =>
+        pinFlop(pin, headBeat[bit], ce: pinLoad);
+    final rem = beatPin('TRNTREM0', 64);
+    final eof = beatPin('TRNTEOF', 65);
+    final sof = beatPin('TRNTSOF', 66);
+    final ecrcGen = beatPin('TRNTECRCGEN', 67);
+    final errFwd = beatPin('TRNTERRFWD', 68);
+    final str = beatPin('TRNTSTR', 69);
+    final srcDsc = beatPin('TRNTSRCDSC', 70);
+    final headLoad = (~headValid | pinLoad).named('tx_head_load');
 
     final txWrNext = (txWr + txPush.zeroExtend(ptrBits)).named('tx_wr_next');
     final txInPacketNext = mux<Logic>(
@@ -298,23 +294,42 @@ class HarborPcieTrnAxi extends Module {
     ).named('tx_in_packet_next');
     // Finish the active packet before granting the configuration request.
     // Blocking its remaining data would prevent the grant. The grant comes
-    // only when the FIFO and the pins are empty and no beat can come.
+    // only when the FIFO, the head register and the pins are empty and no
+    // beat can come. The grant flop is one edge after this condition, and
+    // tx_ready_q stays low in that time.
     final packetOpen = txInPacketNext.named('tx_packet_open');
-    pinNext['TRNTCFGGNT']! <=
-        ~clear & cfgReqQ & ~packetOpen & ~srcReady & txWrNext.eq(txRd);
+    final grantPre = Logic(name: 'tx_cfg_grant_pre');
+    final grant = pinFlop('TRNTCFGGNT', grantPre, r: clear);
 
     Sequential(clk, [
       If(
         clear,
         then: [
           txWr < Const(0, width: ptrBits),
+          txRd < Const(0, width: ptrBits),
           txInPacket < Const(0),
           txReadyQ < Const(0),
+          headValid < Const(0),
+          grantPre < Const(0),
         ],
         orElse: [
           txWr < txWrNext,
           txInPacket < txInPacketNext,
           txReadyQ < (txWrNext - txRd).lt(fifoDepth) & (~cfgReqQ | packetOpen),
+          If(
+            headLoad,
+            then: [
+              headValid < txHas,
+              headBeat < headNext,
+              txRd < txRd + txHas.zeroExtend(ptrBits),
+            ],
+          ),
+          grantPre <
+              cfgReqQ &
+                  ~packetOpen &
+                  ~srcReady &
+                  ~headValid &
+                  txWrNext.eq(txRd),
         ],
       ),
       for (var i = 0; i < fifoDepth; i++)
@@ -322,16 +337,16 @@ class HarborPcieTrnAxi extends Module {
     ]);
 
     addOutput('tx_ready') <= txReadyQ;
-    addOutput('tx_idle') <= ~srcReady & ~txHas & ~txInPacket;
+    addOutput('tx_idle') <= ~srcReady & ~headValid & ~txHas & ~txInPacket;
     addOutput('trn_tx_data', width: 128) <= td.zeroExtend(128);
-    addOutput('trn_tx_rem', width: 2) <= pins['TRNTREM0']!.zeroExtend(2);
-    addOutput('trn_tx_sof') <= pins['TRNTSOF']!;
-    addOutput('trn_tx_eof') <= pins['TRNTEOF']!;
+    addOutput('trn_tx_rem', width: 2) <= rem.zeroExtend(2);
+    addOutput('trn_tx_sof') <= sof;
+    addOutput('trn_tx_eof') <= eof;
     addOutput('trn_tx_src_ready') <= srcReady;
-    addOutput('trn_tx_src_dsc') <= pins['TRNTSRCDSC']!;
-    addOutput('trn_tx_err_fwd') <= pins['TRNTERRFWD']!;
-    addOutput('trn_tx_str') <= pins['TRNTSTR']!;
-    addOutput('trn_tx_ecrc_gen') <= pins['TRNTECRCGEN']!;
-    addOutput('trn_tx_cfg_grant') <= pins['TRNTCFGGNT']!;
+    addOutput('trn_tx_src_dsc') <= srcDsc;
+    addOutput('trn_tx_err_fwd') <= errFwd;
+    addOutput('trn_tx_str') <= str;
+    addOutput('trn_tx_ecrc_gen') <= ecrcGen;
+    addOutput('trn_tx_cfg_grant') <= grant;
   }
 }

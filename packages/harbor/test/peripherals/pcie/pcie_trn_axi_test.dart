@@ -90,10 +90,22 @@ bool _toFlops(Logic l) {
   return true;
 }
 
+/// True when [l] comes from a flop output or an input port of the module,
+/// through wires and slices only. No LUT is then in front of a flop D input.
+bool _fromFlopOrPort(Logic l) {
+  final m = l.parentModule;
+  if (l.isOutput && (m is XilinxFdre || m is Sequential)) return true;
+  if (l.isInput && m is HarborPcieTrnAxi) return true;
+  final src = l.srcConnection;
+  if (src != null) return _fromFlopOrPort(src);
+  if (l.isOutput && m is BusSubset) return _fromFlopOrPort(m.original);
+  return false;
+}
+
 void main() {
   tearDown(Simulator.reset);
 
-  test('each TRN pin connects directly to a plain FDRE', () async {
+  test('each TRN pin connects directly to an FDRE fed by a flop', () async {
     final b = _Bench();
     await b.dut.build();
     for (final name in [
@@ -128,19 +140,20 @@ void main() {
     }
 
     final flops = b.dut.placedFlops;
-    expect(flops, hasLength(157));
+    expect(flops, hasLength(154));
     expect(flops['TRNTD31'], 'trntd31_ff');
     expect(flops['TRNRD0'], 'trnrd0_ff');
-    expect(flops['TXRDPTR2'], 'txrdptr2_ff');
+    final fdres = b.dut.subModules.whereType<XilinxFdre>().toList();
+    expect(fdres.map((f) => f.name).toSet(), flops.values.toSet());
+    for (final f in fdres) {
+      expect(_fromFlopOrPort(f.input('D')), isTrue, reason: f.name);
+    }
     final sv = b.dut.dumpSystemVerilog();
     for (final instance in flops.values) {
       expect(
         sv,
         matches(
-          RegExp(
-            'FDRE #\\(\\.INIT\\(1\'b0\\)\\) $instance\\(\\.C\\(clk\\),'
-            '\\.CE\\(1\'h1\\),\\.D\\([^;]*\\),\\.R\\(1\'h0\\)',
-          ),
+          RegExp('FDRE #\\(\\.INIT\\(1\'b0\\)\\) $instance\\(\\.C\\(clk\\),'),
         ),
         reason: instance,
       );
@@ -172,7 +185,7 @@ void main() {
     expect(b.dut.rxUser.value.toInt() >> 2 & 0x7f, 1);
   });
 
-  test('TX beat reaches the pins two cycles after tx_ready', () async {
+  test('TX beat reaches the pins three cycles after tx_ready', () async {
     final b = _Bench();
     await b.start();
     while (!b.dut.txReady.value.toBool()) {
@@ -183,9 +196,11 @@ void main() {
     b.txLast.inject(1);
     await b.edge();
     b.txValid.inject(0);
-    expect(b.dut.trnTxSrcReady.value.toBool(), isFalse);
-    expect(b.dut.txIdle.value.toBool(), isFalse);
-    await b.edge();
+    for (var i = 0; i < 2; i++) {
+      expect(b.dut.trnTxSrcReady.value.toBool(), isFalse);
+      expect(b.dut.txIdle.value.toBool(), isFalse);
+      await b.edge();
+    }
     expect(b.dut.trnTxSrcReady.value.toBool(), isTrue);
     expect(b.dut.trnTxSof.value.toBool(), isTrue);
     expect(b.dut.trnTxEof.value.toBool(), isTrue);

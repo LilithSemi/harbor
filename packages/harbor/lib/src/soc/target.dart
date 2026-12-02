@@ -24,6 +24,13 @@ abstract interface class HarborResetCopyInputs {
   List<String> get resetCopyInputs;
 }
 
+/// Marks a module whose FDRE instances must stay in the netlist, also with
+/// no load on their output.
+///
+/// A placement constraint names each such FDRE, so the constraint list and
+/// the netlist agree. The module must reserve its definition name.
+abstract interface class HarborKeepFdre {}
+
 /// A memory whose read register can go into target block RAM.
 ///
 /// The register can be in the consumer. The module must reserve its
@@ -568,13 +575,15 @@ class HarborFpgaTarget extends HarborDeviceTarget {
   /// Produces a JSON netlist for nextpnr (iCE40/ECP5) or a
   /// Verilog netlist for Vivado/openXC7.
   ///
-  /// [blockRamModules] and [preserveRegisterModules] are definition names of
-  /// [HarborPreferBlockRam] and [HarborPreserveRegisters] modules.
+  /// [blockRamModules], [preserveRegisterModules] and [keepFdreModules] are
+  /// definition names of [HarborPreferBlockRam], [HarborPreserveRegisters]
+  /// and [HarborKeepFdre] modules.
   String generateYosysTcl(
     String topCell, {
     List<String> svFiles = const [],
     List<String> preserveRegisterModules = const [],
     List<String> blockRamModules = const [],
+    List<String> keepFdreModules = const [],
   }) {
     final buf = StringBuffer();
     buf.writeln('# Auto-generated Yosys synthesis for $name');
@@ -608,6 +617,13 @@ class HarborFpgaTarget extends HarborDeviceTarget {
       buf.writeln('proc $module');
       buf.writeln('select -assert-any $module/t:\$*ff*');
       buf.writeln('setattr -set keep 1 $module/t:\$*ff*');
+    }
+    for (final module in keepFdreModules.toSet()) {
+      if (!ident.hasMatch(module)) {
+        throw ArgumentError.value(module, 'keepFdreModules');
+      }
+      buf.writeln('select -assert-any $module/t:FDRE');
+      buf.writeln('setattr -set keep 1 $module/t:FDRE');
     }
 
     switch (vendor) {

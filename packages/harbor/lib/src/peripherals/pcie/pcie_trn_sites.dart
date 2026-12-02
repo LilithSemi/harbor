@@ -4,9 +4,8 @@
 /// Each pin flop is in a CLB column on the side of the hard block where
 /// prjxray-db (tilegrid.json, tileconn.json and the PCIE_BOT and PCIE_TOP
 /// tile types) connects the pin, in the row of its interface tile or a near
-/// row. Each site holds one flop. The TX read pointer flops are next to
-/// TRNTDSTRDY0. The layout is the same on each part, so the table gives
-/// offsets from the part origin in [_origins].
+/// row. Each site holds one flop. The layout is the same on each part, so the
+/// table gives offsets from the part origin in [_origins].
 library;
 
 import 'pcie_trn_axi.dart';
@@ -176,9 +175,6 @@ const _offsets = <String, (int, int)>{
   'TRNRECRCERR': (5, 6),
   'TRNTCFGREQ': (14, 1),
   'TRNLNKUP': (4, 4),
-  'TXRDPTR0': (0, 7),
-  'TXRDPTR1': (2, 8),
-  'TXRDPTR2': (4, 9),
 };
 
 /// [HarborPcieTrnAxi.placedFlops] pin name to SLICE site for [device], or

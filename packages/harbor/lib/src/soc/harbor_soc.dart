@@ -2751,6 +2751,7 @@ class HarborSoC extends BridgeModule {
               svFiles: svFiles,
               blockRamModules: marks.blockRam,
               preserveRegisterModules: marks.preserve,
+              keepFdreModules: marks.keepFdre,
             ),
           );
           final providedClocks = _peripheralClockMhz();
@@ -3200,18 +3201,19 @@ class _MasterEntry {
 }
 
 /// The definition names of the [HarborPreferBlockRam] modules that prefer
-/// block RAM and of the [HarborPreserveRegisters] modules under the built
-/// module [top]. The synthesis script finds a module by this name, so a
+/// block RAM, of the [HarborPreserveRegisters] modules and of the
+/// [HarborKeepFdre] modules under the built module [top]. The synthesis script finds a module by this name, so a
 /// marked module must reserve its definition name. Otherwise this throws.
-({List<String> blockRam, List<String> preserve}) harborSynthesisMarks(
-  Module top,
-) {
+({List<String> blockRam, List<String> preserve, List<String> keepFdre})
+harborSynthesisMarks(Module top) {
   final blockRam = <String>{};
   final preserve = <String>{};
+  final keepFdre = <String>{};
   void walk(Module m) {
     final ram = m is HarborPreferBlockRam;
     final keep = m is HarborPreserveRegisters;
-    if ((ram || keep) && !m.reserveDefinitionName) {
+    final fdre = m is HarborKeepFdre;
+    if ((ram || keep || fdre) && !m.reserveDefinitionName) {
       throw StateError(
         '${m.name} is marked for synthesis but does not reserve its '
         'definition name ${m.definitionName}, so the script cannot find it.',
@@ -3221,9 +3223,14 @@ class _MasterEntry {
       blockRam.add(m.definitionName);
     }
     if (keep) preserve.add(m.definitionName);
+    if (fdre) keepFdre.add(m.definitionName);
     m.subModules.forEach(walk);
   }
 
   walk(top);
-  return (blockRam: blockRam.toList(), preserve: preserve.toList());
+  return (
+    blockRam: blockRam.toList(),
+    preserve: preserve.toList(),
+    keepFdre: keepFdre.toList(),
+  );
 }

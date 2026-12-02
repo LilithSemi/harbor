@@ -262,9 +262,16 @@ void main() {
           ),
         );
         final locs = locLine.allMatches(xdc).toList();
-        expect(locs, hasLength(157));
-        expect({for (final m in locs) '${m[1]} ${m[2]}'}, hasLength(157));
-        expect({for (final m in locs) m[3]}, hasLength(157));
+        expect(locs, hasLength(154));
+        expect({for (final m in locs) '${m[1]} ${m[2]}'}, hasLength(154));
+        expect({for (final m in locs) m[3]}, hasLength(154));
+        // Yosys keeps each named FDRE, also one with no load, so each LOC
+        // names a cell of the netlist.
+        final tcl = _read(dir, 'synth.tcl');
+        const keep = 'setattr -set keep 1 HarborPcieTrnAxi/t:FDRE';
+        expect(tcl, contains('select -assert-any HarborPcieTrnAxi/t:FDRE'));
+        expect(tcl, contains(keep));
+        expect(tcl.indexOf(keep), lessThan(tcl.indexOf('synth_xilinx')));
         for (final m in locs) {
           final x = int.parse(m[1]!);
           final y = int.parse(m[2]!);
@@ -295,7 +302,7 @@ void main() {
           'EndpointHost.pcie_endpoint.pcie_trn_axi.trntd31_ff]',
         ),
       );
-      expect(locLine.allMatches(xdc), hasLength(157));
+      expect(locLine.allMatches(xdc), hasLength(154));
     });
 
     test('a build without Himbächel gets no TRN flop sites', () async {
