@@ -66,7 +66,11 @@ class Ddr3Refresh extends Module {
     final period = (tRefi >>> shift).named('refi_cycles');
     final pw = period.width;
     final tick = Logic(name: 'refi_count', width: pw);
-    final wrap = (tick.gte(ddr3Dec(period)) & enable).named('refi_wrap');
+    // `t_refi` stays the same while `enable` is high, so the last count is a
+    // flop.
+    final last = Logic(name: 'refi_last', width: pw);
+    Sequential(clk, [last < ddr3Dec(period)]);
+    final wrap = (tick.gte(last) & enable).named('refi_wrap');
     const dw = debtWidth;
     final debts = [
       for (var r = 0; r < ranks; r++) Logic(name: 'debt$r', width: dw),
