@@ -438,7 +438,7 @@ void main() {
       dir.deleteSync(recursive: true);
       await Simulator.reset();
     });
-    final target = board.fpgaTarget(useHimbaechel: false);
+    final target = board.fpgaTarget(useHimbaechel: true);
     await _soc(target, withEth: false, ddrGearRatio: 2).generateAll(dir);
 
     final generatedRtl = Directory('${dir.path}/rtl')
