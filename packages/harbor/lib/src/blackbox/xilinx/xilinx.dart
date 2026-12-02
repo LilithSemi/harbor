@@ -1369,6 +1369,45 @@ class XilinxFdse extends BridgeModule {
   }
 }
 
+/// Xilinx 7-series FDRE: fabric flip-flop with a synchronous reset. [q]
+/// powers up to 0 and goes to 0 at a clock edge while `R` is high.
+///
+/// The instance name stays in the netlist after flattening, so a placement
+/// constraint can name the flop.
+class XilinxFdre extends BridgeModule {
+  Logic get q => output('Q');
+
+  XilinxFdre({
+    required Logic c,
+    required Logic d,
+    Logic? ce,
+    Logic? r,
+    super.reserveName,
+    super.name = 'fdre',
+  }) : super('FDRE', isSystemVerilogLeaf: true) {
+    createParameter('INIT', "1'b0");
+    addInput('C', c);
+    addInput('CE', ce ?? Const(1));
+    addInput('D', d);
+    addInput('R', r ?? Const(0));
+    final q = addOutput('Q');
+    // Sim only: the power-up value, then a reset or a load at each rise.
+    final qr = Logic(name: '${name}_sim_q');
+    Simulator.injectAction(() => qr.put(LogicValue.zero));
+    Sequential(input('C'), [
+      If(
+        input('R'),
+        then: [qr < Const(0)],
+        orElse: [
+          If(input('CE'), then: [qr < input('D')]),
+        ],
+      ),
+    ]);
+    q <= qr;
+    qr.put(LogicValue.zero);
+  }
+}
+
 /// Xilinx 7-series ODDR: 1:2 gearing DDR output register.
 ///
 /// With [ddrClkEdge] `"SAME_EDGE"`, [d1] launches on the rising edge of [c]

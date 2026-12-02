@@ -62,6 +62,7 @@ void main() {
         var received = 0;
         var sourceHeld = false;
         var request = false;
+        var requestBefore = [false, false];
         var requestAge = 0;
         var grants = 0;
         var packetOpen = false;
@@ -90,13 +91,16 @@ void main() {
           }
           final grant = dut.trnTxCfgGrant.value.toBool();
           if (grant) {
-            expect(request, isTrue);
+            // The grant flop sees the request two cycles late. UG477 allows
+            // a grant with no request.
+            expect(request || requestBefore.contains(true), isTrue);
             expect(packetOpen, isFalse);
             expect(dut.trnTxSrcReady.value.toBool(), isFalse);
             expect(inputTransfer, isFalse);
             grants++;
           }
           await edge();
+          requestBefore = [request, requestBefore[0]];
           if (inputTransfer) {
             sent++;
             sourceHeld = false;

@@ -340,17 +340,16 @@ void main() {
         expect(phyOut.map((l) => l.name), [e.key], reason: e.key);
       }
 
-      // The watchdog looks at the link up that the endpoint gives out, and
-      // at the physical link up and the LTSSM state of the hard block.
+      // The watchdog looks at the link up, the physical link up and the LTSSM
+      // state of the hard block. The endpoint gives out the link up from the
+      // TRN capture flop.
       final phy = dut.subModules
           .expand((m) => m.subModules)
           .whereType<HarborGtpPciePhy>()
           .single;
       final hard = dut.subModules.whereType<HarborXilinxPcie21>().single;
-      expect(
-        path(phy.input('hard_link_up')),
-        contains(dut.linkUp.srcConnection),
-      );
+      final stream = dut.subModules.whereType<HarborPcieTrnAxi>().single;
+      expect(path(dut.linkUp), contains(stream.linkUpQ));
       expect(
         path(phy.input('hard_link_up')),
         contains(hard.output('TRNLNKUP')),

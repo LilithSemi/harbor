@@ -416,6 +416,7 @@ class HarborPcieEndpoint extends Module with HarborClockRateProvider {
       trnTxDstReady: hardBlock.output('TRNTDSTRDY'),
       trnTxCfgReq: hardBlock.output('TRNTCFGREQ'),
     );
+    final linkQ = stream.linkUpQ;
     trnRxReady <= stream.trnRxReady;
     trnTxData <= stream.trnTxData;
     trnTxRem <= stream.trnTxRem;
@@ -430,7 +431,7 @@ class HarborPcieEndpoint extends Module with HarborClockRateProvider {
 
     final interrupt = HarborPcieInterrupt(
       clk: phy.userClk2,
-      reset: reset | ~link,
+      reset: reset | ~linkQ,
       irqPending: irqPending,
       txBusy: txValid | ~stream.txIdle,
       msiEnable: hardBlock.output('CFGINTERRUPTMSIENABLE'),
@@ -476,7 +477,7 @@ class HarborPcieEndpoint extends Module with HarborClockRateProvider {
       perstN: perstN,
       userReset: reset,
       hotReset: hardBlock.output('PLRECEIVEDHOTRST'),
-      linkUp: link,
+      linkUp: linkQ,
       phyResetState: phy.resetState,
       phyFailState: phy.resetFailState,
       phyRetries: phy.resetRetries,
@@ -496,9 +497,9 @@ class HarborPcieEndpoint extends Module with HarborClockRateProvider {
     final idSampleGood = Logic(name: 'id_sample_good');
     Sequential(phy.userClk2, [
       idSample < msgData,
-      idSampleGood < link & ~msgReceived,
+      idSampleGood < linkQ & ~msgReceived,
       If(
-        ~link,
+        ~linkQ,
         then: [
           busNumber < Const(0, width: 8),
           deviceNumber < Const(0, width: 5),
@@ -521,7 +522,7 @@ class HarborPcieEndpoint extends Module with HarborClockRateProvider {
     addOutput('tx_n') <= phy.txN;
     addOutput('user_clk') <= phy.userClk2;
     addOutput('user_reset') <= reset;
-    addOutput('link_up') <= link;
+    addOutput('link_up') <= linkQ;
     addOutput('mmcm_lock') <= phy.mmcmLock;
     if (phy is HarborKintex7PciePhy) {
       addOutput('phy_locks', width: 5) <=
