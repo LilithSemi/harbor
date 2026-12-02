@@ -1900,8 +1900,9 @@ class HarborAsicTarget extends HarborDeviceTarget {
 
     buf.writeln('hierarchy -top $top -keep_portwidths');
     buf.writeln('synth -top $top -flatten');
-    buf.writeln('dfflibmap -liberty \$::env(LIB_FILE)');
-    buf.writeln('abc -liberty \$::env(LIB_FILE)');
+    final skip = _dontUseArgs(lib.synthDontUseCells);
+    buf.writeln('dfflibmap -liberty \$::env(LIB_FILE)$skip');
+    buf.writeln('abc -liberty \$::env(LIB_FILE)$skip');
     buf.writeln('setundef -zero');
     buf.writeln(
       'hilomap -hicell ${lib.tieHighCell} ${lib.tieHighPin} '
@@ -1936,8 +1937,9 @@ class HarborAsicTarget extends HarborDeviceTarget {
     buf.writeln('read_verilog -sv \$iproot/rtl/*.sv');
     buf.writeln('hierarchy -top ${macro.moduleName}');
     buf.writeln('synth -top ${macro.moduleName} -flatten');
-    buf.writeln('dfflibmap -liberty \$::env(LIB_FILE)');
-    buf.writeln('abc -liberty \$::env(LIB_FILE)');
+    final skip = _dontUseArgs(lib.synthDontUseCells);
+    buf.writeln('dfflibmap -liberty \$::env(LIB_FILE)$skip');
+    buf.writeln('abc -liberty \$::env(LIB_FILE)$skip');
     buf.writeln('setundef -zero');
     buf.writeln(
       'hilomap -hicell ${lib.tieHighCell} ${lib.tieHighPin} '
@@ -1990,6 +1992,7 @@ class HarborAsicTarget extends HarborDeviceTarget {
     buf.writeln('}');
     buf.writeln('read_verilog ${m}_synth.v');
     buf.writeln('link_design $m');
+    _writeDontUse(buf, lib);
     buf.writeln();
 
     // Floorplan
@@ -2009,6 +2012,9 @@ class HarborAsicTarget extends HarborDeviceTarget {
     // Placement
     buf.writeln('global_placement -density \$::env(TILE_UTIL)');
     buf.writeln('detailed_placement');
+    buf.writeln('estimate_parasitics -placement');
+    buf.writeln('repair_design');
+    buf.writeln('detailed_placement');
     buf.writeln();
 
     // CTS
@@ -2024,7 +2030,12 @@ class HarborAsicTarget extends HarborDeviceTarget {
 
     // Routing
     buf.writeln('global_route -allow_congestion');
-    _writeDetailedRoute(buf, lib, '    detailed_route', '    detailed_route');
+    _writeDetailedRoute(
+      buf,
+      lib,
+      '    detailed_route -output_drc $m.drc.rpt',
+      '    detailed_route -output_drc $m.drc.rpt',
+    );
     buf.writeln();
 
     _writeFill(buf, lib);
@@ -2111,6 +2122,16 @@ class HarborAsicTarget extends HarborDeviceTarget {
       '[string range \$_name 10 end] \$::env(\$_name)',
     );
     buf.writeln('}');
+  }
+
+  /// Yosys `-dont_use` arguments for the cell patterns in [cells].
+  static String _dontUseArgs(List<String> cells) =>
+      [for (final c in cells) ' -dont_use $c'].join();
+
+  /// Writes `set_dont_use` for the cells the PDK keeps out of resizing.
+  static void _writeDontUse(StringBuffer buf, StandardCellLibrary lib) {
+    if (lib.pnrDontUseCells.isEmpty) return;
+    buf.writeln('set_dont_use {${lib.pnrDontUseCells.join(' ')}}');
   }
 
   static String _um(double v) =>
@@ -2224,11 +2245,11 @@ class HarborAsicTarget extends HarborDeviceTarget {
       );
     }
     buf.writeln('pdngen');
-    if (sramPdk != null) {
-      final pins = [...sramPdk.sramPowerPins, ...sramPdk.sramGroundPins];
-      for (final line in _sramPowerCheckTcl(pins, ring != null)) {
-        buf.writeln(line);
-      }
+    final pins = sramPdk == null
+        ? const <String>[]
+        : [...sramPdk.sramPowerPins, ...sramPdk.sramGroundPins];
+    for (final line in sramPdk == null ? const <String>[] : _powerCheckTcl(pins, ring != null)) {
+      buf.writeln(line);
     }
     buf.writeln();
   }
@@ -2419,6 +2440,7 @@ class HarborAsicTarget extends HarborDeviceTarget {
     buf.writeln('read_verilog \$::env(SYNTH_V)');
     buf.writeln('link_design $top');
     buf.writeln('read_sdc \$::env(SDC_FILE)');
+    _writeDontUse(buf, lib);
     final rcLayer = lib.wireRcLayer;
     if (rcLayer != null) {
       buf.writeln('if {[info exists ::env(RC_TCL)]} {');
@@ -2481,6 +2503,9 @@ class HarborAsicTarget extends HarborDeviceTarget {
       buf.writeln('global_placement -density \$::env(PLACEMENT_DENSITY)');
     }
     buf.writeln('detailed_placement');
+    buf.writeln('estimate_parasitics -placement');
+    buf.writeln('repair_design');
+    buf.writeln('detailed_placement');
     buf.writeln();
 
     // CTS
@@ -2495,6 +2520,7 @@ class HarborAsicTarget extends HarborDeviceTarget {
       buf.writeln();
     }
     buf.writeln('estimate_parasitics -placement');
+    buf.writeln('repair_timing -setup');
     buf.writeln('repair_timing -hold');
     buf.writeln('detailed_placement');
     buf.writeln();
@@ -2514,8 +2540,9 @@ class HarborAsicTarget extends HarborDeviceTarget {
     _writeDetailedRoute(
       buf,
       lib,
-      '    detailed_route -droute_end_iter \$::env(DROUTE_END_ITER)',
-      '    detailed_route',
+      '    detailed_route -droute_end_iter \$::env(DROUTE_END_ITER) '
+          '-output_drc $top.drc.rpt',
+      '    detailed_route -output_drc $top.drc.rpt',
       guardEnv: 'DROUTE_END_ITER',
     );
     buf.writeln();
@@ -2525,6 +2552,17 @@ class HarborAsicTarget extends HarborDeviceTarget {
 
     // Reports & outputs
     buf.writeln('report_checks -path_delay min_max > timing.rpt');
+    buf.writeln(
+      'report_checks -path_delay max -group_path_count 5 >> timing.rpt',
+    );
+    buf.writeln('report_checks -path_delay min >> timing.rpt');
+    buf.writeln('tee -append -file timing.rpt {report_wns}');
+    buf.writeln('tee -append -file timing.rpt {report_tns}');
+    if (srams.isNotEmpty) {
+      for (final line in _sramReadPathReportTcl) {
+        buf.writeln(line);
+      }
+    }
     buf.writeln('tee -file area.rpt {report_design_area}');
     buf.writeln('report_power > power.rpt');
     buf.writeln('write_def ${top}_final.def');
@@ -2840,18 +2878,37 @@ class HarborAsicTarget extends HarborDeviceTarget {
     r'cut_rows -halo_width_x $halo -halo_width_y $halo',
   ];
 
-  /// Tcl that stops the flow when an SRAM supply pin in [pins] has no net or
-  /// the power grid does not reach it.
-  static List<String> _sramPowerCheckTcl(List<String> pins, bool padRing) => [
+  /// Tcl that appends the paths through the SRAM output pins to the timing
+  /// report.
+  static const _sramReadPathReportTcl = [
+    r'set sram_outs {}',
     r'foreach name $srams {',
-    '  foreach pin {${pins.join(' ')}} {',
-    r'    set iterm [[$block findInst $name] findITerm $pin]',
-    r'    if { $iterm eq "NULL" || [$iterm getNet] eq "NULL" } {',
-    r'      puts stderr "The SRAM pin $name/$pin has no net"',
-    '      exit 1',
-    '    }',
+    r'  foreach pin [get_pins -quiet -of_objects [get_cells $name] '
+        r'-filter "direction == output"] {',
+    r'    lappend sram_outs $pin',
     '  }',
     '}',
+    r'if { [llength $sram_outs] > 0 } {',
+    r'  report_checks -path_delay max -through $sram_outs '
+        r'-group_path_count 5 >> timing.rpt',
+    '}',
+  ];
+
+  /// Tcl that stops the flow when an SRAM supply pin in [pins] has no net or
+  /// the power grid of VDD or VSS does not connect. Without pins, only the
+  /// power grid is checked.
+  static List<String> _powerCheckTcl(List<String> pins, bool padRing) => [
+    if (pins.isNotEmpty) ...[
+      r'foreach name $srams {',
+      '  foreach pin {${pins.join(' ')}} {',
+      r'    set iterm [[$block findInst $name] findITerm $pin]',
+      r'    if { $iterm eq "NULL" || [$iterm getNet] eq "NULL" } {',
+      r'      puts stderr "The SRAM pin $name/$pin has no net"',
+      '      exit 1',
+      '    }',
+      '  }',
+      '}',
+    ],
     '# The ${padRing ? 'pad ring' : 'core'} nets have no terminals. Cells '
         'that are not fixed yet are not checked.',
     'foreach net {VDD VSS} {',
@@ -2859,18 +2916,20 @@ class HarborAsicTarget extends HarborDeviceTarget {
     r'  file delete -force $pg_report',
     r'  if { [catch {check_power_grid -net $net -floorplanning '
         r'-dont_require_terminals -error_file $pg_report} err] } {',
-    '    set floating {}',
-    r'    if { [file exists $pg_report] } {',
-    r'      set fh [open $pg_report]',
-    r'      set floating [regexp -all -inline {inst:\S+} [read $fh]]',
-    r'      close $fh',
-    '    }',
-    r'    foreach name $srams {',
-    r'      if { "inst:$name" in $floating } {',
-    r'        puts stderr "The SRAM $name is not connected to the $net power grid"',
-    '        exit 1',
-    '      }',
-    '    }',
+    if (pins.isNotEmpty) ...[
+      '    set floating {}',
+      r'    if { [file exists $pg_report] } {',
+      r'      set fh [open $pg_report]',
+      r'      set floating [regexp -all -inline {inst:\S+} [read $fh]]',
+      r'      close $fh',
+      '    }',
+      r'    foreach name $srams {',
+      r'      if { "inst:$name" in $floating } {',
+      r'        puts stderr "The SRAM $name is not connected to the $net power grid"',
+      '        exit 1',
+      '      }',
+      '    }',
+    ],
     r'    puts stderr "The $net power grid is not connected: $err"',
     '    exit 1',
     '  }',

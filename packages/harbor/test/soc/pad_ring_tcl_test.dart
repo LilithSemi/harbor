@@ -49,8 +49,8 @@ read_verilog -sv $ipdir/rtl/*.sv
 read_verilog -lib $ipdir/blackboxes.v
 hierarchy -top top -keep_portwidths
 synth -top top -flatten
-dfflibmap -liberty $::env(LIB_FILE)
-abc -liberty $::env(LIB_FILE)
+dfflibmap -liberty $::env(LIB_FILE) -dont_use gf180mcu_fd_sc_mcu7t5v0__sdffq_1 -dont_use gf180mcu_fd_sc_mcu7t5v0__sdffq_2 -dont_use gf180mcu_fd_sc_mcu7t5v0__sdffq_4 -dont_use gf180mcu_fd_sc_mcu7t5v0__sdffrnq_1 -dont_use gf180mcu_fd_sc_mcu7t5v0__sdffrnq_2 -dont_use gf180mcu_fd_sc_mcu7t5v0__sdffrnq_4 -dont_use gf180mcu_fd_sc_mcu7t5v0__sdffrsnq_1 -dont_use gf180mcu_fd_sc_mcu7t5v0__sdffrsnq_2 -dont_use gf180mcu_fd_sc_mcu7t5v0__sdffrsnq_4 -dont_use gf180mcu_fd_sc_mcu7t5v0__sdffsnq_1 -dont_use gf180mcu_fd_sc_mcu7t5v0__sdffsnq_2 -dont_use gf180mcu_fd_sc_mcu7t5v0__sdffsnq_4
+abc -liberty $::env(LIB_FILE) -dont_use gf180mcu_fd_sc_mcu7t5v0__sdffq_1 -dont_use gf180mcu_fd_sc_mcu7t5v0__sdffq_2 -dont_use gf180mcu_fd_sc_mcu7t5v0__sdffq_4 -dont_use gf180mcu_fd_sc_mcu7t5v0__sdffrnq_1 -dont_use gf180mcu_fd_sc_mcu7t5v0__sdffrnq_2 -dont_use gf180mcu_fd_sc_mcu7t5v0__sdffrnq_4 -dont_use gf180mcu_fd_sc_mcu7t5v0__sdffrsnq_1 -dont_use gf180mcu_fd_sc_mcu7t5v0__sdffrsnq_2 -dont_use gf180mcu_fd_sc_mcu7t5v0__sdffrsnq_4 -dont_use gf180mcu_fd_sc_mcu7t5v0__sdffsnq_1 -dont_use gf180mcu_fd_sc_mcu7t5v0__sdffsnq_2 -dont_use gf180mcu_fd_sc_mcu7t5v0__sdffsnq_4
 setundef -zero
 hilomap -hicell gf180mcu_fd_sc_mcu7t5v0__tieh Z -locell gf180mcu_fd_sc_mcu7t5v0__tiel ZN
 opt_clean -purge
@@ -79,6 +79,7 @@ foreach _lef [lsort [glob -nocomplain $::env(CELL_LEF_DIR)/*.lef]] {
 read_verilog $::env(SYNTH_V)
 link_design top
 read_sdc $::env(SDC_FILE)
+set_dont_use {gf180mcu_fd_sc_mcu7t5v0__mux2_1 gf180mcu_fd_sc_mcu7t5v0__oai33_2}
 if {[info exists ::env(RC_TCL)]} {
     source $::env(RC_TCL)
 } else {
@@ -172,6 +173,9 @@ global_placement -density $::env(PLACEMENT_DENSITY) -skip_io
 place_pins -hor_layers Metal3 -ver_layers Metal2
 global_placement -density $::env(PLACEMENT_DENSITY)
 detailed_placement
+estimate_parasitics -placement
+repair_design
+detailed_placement
 
 estimate_parasitics -placement
 clock_tree_synthesis -buf_list {gf180mcu_fd_sc_mcu7t5v0__clkbuf_2 gf180mcu_fd_sc_mcu7t5v0__clkbuf_4 gf180mcu_fd_sc_mcu7t5v0__clkbuf_8 gf180mcu_fd_sc_mcu7t5v0__clkbuf_16}
@@ -179,6 +183,7 @@ set_propagated_clock [all_clocks]
 detailed_placement
 
 estimate_parasitics -placement
+repair_timing -setup
 repair_timing -hold
 detailed_placement
 
@@ -186,16 +191,16 @@ global_route -allow_congestion
 set _diode gf180mcu_fd_sc_mcu7t5v0__antenna
 repair_antennas $_diode -iterations 3 -ratio_margin 10 -allow_congestion
 if {[info exists ::env(DROUTE_END_ITER)]} {
-    detailed_route -droute_end_iter $::env(DROUTE_END_ITER)
+    detailed_route -droute_end_iter $::env(DROUTE_END_ITER) -output_drc top.drc.rpt
 } else {
-    detailed_route
+    detailed_route -output_drc top.drc.rpt
 }
 for {set _i 0} {$_i < 3 && [check_antennas]} {incr _i} {
     if {![repair_antennas $_diode -ratio_margin 10 -allow_congestion]} { break }
 if {[info exists ::env(DROUTE_END_ITER)]} {
-    detailed_route -droute_end_iter $::env(DROUTE_END_ITER)
+    detailed_route -droute_end_iter $::env(DROUTE_END_ITER) -output_drc top.drc.rpt
 } else {
-    detailed_route
+    detailed_route -output_drc top.drc.rpt
 }
 }
 check_antennas
@@ -204,6 +209,10 @@ filler_placement {gf180mcu_fd_sc_mcu7t5v0__fillcap_* gf180mcu_fd_sc_mcu7t5v0__fi
 
 global_connect
 report_checks -path_delay min_max > timing.rpt
+report_checks -path_delay max -group_path_count 5 >> timing.rpt
+report_checks -path_delay min >> timing.rpt
+tee -append -file timing.rpt {report_wns}
+tee -append -file timing.rpt {report_tns}
 tee -file area.rpt {report_design_area}
 report_power > power.rpt
 write_def top_final.def
@@ -237,6 +246,7 @@ read_liberty Tile.lib
 read_verilog $::env(SYNTH_V)
 link_design top
 read_sdc $::env(SDC_FILE)
+set_dont_use {gf180mcu_fd_sc_mcu7t5v0__mux2_1 gf180mcu_fd_sc_mcu7t5v0__oai33_2}
 if {[info exists ::env(RC_TCL)]} {
     source $::env(RC_TCL)
 } else {
@@ -339,6 +349,9 @@ global_placement -density $::env(PLACEMENT_DENSITY) -skip_io
 place_pins -hor_layers Metal3 -ver_layers Metal2
 global_placement -density $::env(PLACEMENT_DENSITY)
 detailed_placement
+estimate_parasitics -placement
+repair_design
+detailed_placement
 
 estimate_parasitics -placement
 clock_tree_synthesis -buf_list {gf180mcu_fd_sc_mcu7t5v0__clkbuf_2 gf180mcu_fd_sc_mcu7t5v0__clkbuf_4 gf180mcu_fd_sc_mcu7t5v0__clkbuf_8 gf180mcu_fd_sc_mcu7t5v0__clkbuf_16}
@@ -346,6 +359,7 @@ set_propagated_clock [all_clocks]
 detailed_placement
 
 estimate_parasitics -placement
+repair_timing -setup
 repair_timing -hold
 detailed_placement
 
@@ -355,16 +369,16 @@ global_route -allow_congestion
 set _diode gf180mcu_fd_sc_mcu7t5v0__antenna
 repair_antennas $_diode -iterations 3 -ratio_margin 10 -allow_congestion
 if {[info exists ::env(DROUTE_END_ITER)]} {
-    detailed_route -droute_end_iter $::env(DROUTE_END_ITER)
+    detailed_route -droute_end_iter $::env(DROUTE_END_ITER) -output_drc top.drc.rpt
 } else {
-    detailed_route
+    detailed_route -output_drc top.drc.rpt
 }
 for {set _i 0} {$_i < 3 && [check_antennas]} {incr _i} {
     if {![repair_antennas $_diode -ratio_margin 10 -allow_congestion]} { break }
 if {[info exists ::env(DROUTE_END_ITER)]} {
-    detailed_route -droute_end_iter $::env(DROUTE_END_ITER)
+    detailed_route -droute_end_iter $::env(DROUTE_END_ITER) -output_drc top.drc.rpt
 } else {
-    detailed_route
+    detailed_route -output_drc top.drc.rpt
 }
 }
 check_antennas
@@ -373,6 +387,10 @@ filler_placement {gf180mcu_fd_sc_mcu7t5v0__fillcap_* gf180mcu_fd_sc_mcu7t5v0__fi
 
 global_connect
 report_checks -path_delay min_max > timing.rpt
+report_checks -path_delay max -group_path_count 5 >> timing.rpt
+report_checks -path_delay min >> timing.rpt
+tee -append -file timing.rpt {report_wns}
+tee -append -file timing.rpt {report_tns}
 tee -file area.rpt {report_design_area}
 report_power > power.rpt
 write_def top_final.def

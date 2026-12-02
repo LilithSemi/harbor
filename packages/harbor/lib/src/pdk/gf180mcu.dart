@@ -137,6 +137,16 @@ class Gf180mcuProvider extends PdkProvider {
     // RT_MIN_LAYER and RT_MAX_LAYER of the LibreLane config in the PDK.
     signalRoutingLayers: 'Metal2-Metal5',
     clockRoutingLayers: 'Metal2-Metal5',
+    // synth_exclude.cells and pnr_exclude.cells of the LibreLane config in
+    // the PDK.
+    synthDontUseCells: [
+      for (final flop in ['sdffq', 'sdffrnq', 'sdffrsnq', 'sdffsnq'])
+        for (final drive in [1, 2, 4]) '${_libName}__${flop}_$drive',
+    ],
+    pnrDontUseCells: switch (voltage) {
+      Gf180mcuVoltage.v3_3 => ['${_libName}__mux2_1', '${_libName}__oai33_2'],
+      Gf180mcuVoltage.v5_0 => const [],
+    },
     powerPins: const ['VDD', 'VNW'],
     groundPins: const ['VSS', 'VPW'],
     tapCell: '${_libName}__filltie',

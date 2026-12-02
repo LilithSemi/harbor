@@ -56,6 +56,16 @@ void main() {
     }
   });
 
+  test('the timing report has the paths through the sram outputs', () {
+    final tcl = _target().generateOpenroadTcl(leafCells: _leaves);
+    const line =
+        '  report_checks -path_delay max -through \$sram_outs '
+        '-group_path_count 5 >> timing.rpt\n';
+    expect(tcl, contains(line));
+    expect(tcl.indexOf(line), greaterThan(tcl.indexOf('>> timing.rpt')));
+    expect(tcl, contains('-filter "direction == output"'));
+  });
+
   test('places every sram by rule inside the pad ring', () {
     final tcl = _target().generateOpenroadTcl(leafCells: _leaves);
     for (final line in [

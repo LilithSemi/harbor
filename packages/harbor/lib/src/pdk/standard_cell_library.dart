@@ -66,6 +66,14 @@ class StandardCellLibrary with HarborPrettyString {
   /// Clock routing layer range, such as `met3-met5`.
   final String? clockRoutingLayers;
 
+  /// Cell name patterns that Yosys must not map to. The list comes from the
+  /// synthesis exclusion file of the PDK LibreLane config.
+  final List<String> synthDontUseCells;
+
+  /// Cell name patterns that the resizer must not use. The list comes from
+  /// the place and route exclusion file of the PDK LibreLane config.
+  final List<String> pnrDontUseCells;
+
   /// Cell pin names that connect to the power net.
   final List<String> powerPins;
 
@@ -105,6 +113,8 @@ class StandardCellLibrary with HarborPrettyString {
     this.wireRcLayer,
     this.signalRoutingLayers,
     this.clockRoutingLayers,
+    this.synthDontUseCells = const [],
+    this.pnrDontUseCells = const [],
     this.powerPins = const ['VDD'],
     this.groundPins = const ['VSS'],
     this.tapCell,

@@ -1158,6 +1158,96 @@ void main() {
       );
     });
 
+    test('generateOpenroadTcl repairs the design before and after CTS', () {
+      final tcl = HarborAsicTarget(
+        provider: pdk,
+        topCell: 'MySoC',
+      ).generateOpenroadTcl();
+      final order = [
+        'global_placement',
+        'repair_design',
+        'clock_tree_synthesis',
+        'repair_timing -setup',
+        'repair_timing -hold',
+        'global_route',
+      ];
+      var at = 0;
+      for (final step in order) {
+        final i = tcl.indexOf(step, at);
+        expect(i, isNonNegative, reason: step);
+        at = i;
+      }
+      expect(tcl, contains('estimate_parasitics -placement\nrepair_design\n'));
+      expect(
+        tcl,
+        contains('estimate_parasitics -placement\nrepair_timing -setup\n'),
+      );
+    });
+
+    test('the sky130 hd flow keeps the PDK dont use cells out', () {
+      final lib = pdk.standardCellLibrary;
+      expect(lib.synthDontUseCells, isNotEmpty);
+      expect(lib.pnrDontUseCells, contains('sky130_fd_sc_hd__lpflow_*'));
+      final target = HarborAsicTarget(provider: pdk, topCell: 'MySoC');
+      final synth = target.generateYosysTcl();
+      expect(synth, contains('abc -liberty \$::env(LIB_FILE) -dont_use '));
+      expect(synth, contains('-dont_use sky130_fd_sc_hd__lpflow_*'));
+      expect(synth, contains('dfflibmap -liberty \$::env(LIB_FILE) -dont_use'));
+      final pnr = target.generateOpenroadTcl();
+      const line =
+          'set_dont_use {sky130_fd_sc_hd__lpflow_* '
+          'sky130_fd_sc_hd__probe*}\n';
+      expect(pnr, contains(line));
+      expect(pnr.indexOf(line), lessThan(pnr.indexOf('repair_design')));
+    });
+
+    test('the gf180 libraries list the PDK dont use cells', () {
+      final v3 = Gf180mcuProvider(pdkRoot: '/pdk/gf180mcuD');
+      final v5 = Gf180mcuProvider(
+        pdkRoot: '/pdk/gf180mcuD',
+        voltage: Gf180mcuVoltage.v5_0,
+      );
+      expect(v3.standardCellLibrary.synthDontUseCells, hasLength(12));
+      expect(v3.standardCellLibrary.pnrDontUseCells, hasLength(2));
+      expect(v5.standardCellLibrary.synthDontUseCells, hasLength(12));
+      expect(v5.standardCellLibrary.pnrDontUseCells, isEmpty);
+    });
+
+    test(
+      'detailed routing writes a DRC report and timing has full reports',
+      () {
+        final target = HarborAsicTarget(provider: pdk, topCell: 'MySoC');
+        final tcl = target.generateOpenroadTcl();
+        expect(
+          tcl,
+          contains(
+            '    detailed_route -droute_end_iter \$::env(DROUTE_END_ITER) '
+            '-output_drc MySoC.drc.rpt\n',
+          ),
+        );
+        expect(tcl, contains('    detailed_route -output_drc MySoC.drc.rpt\n'));
+        expect(
+          tcl,
+          isNot(contains(RegExp(r'detailed_route(?! -(droute|output_drc))'))),
+        );
+        for (final line in [
+          'report_checks -path_delay min_max > timing.rpt\n',
+          'report_checks -path_delay max -group_path_count 5 >> timing.rpt\n',
+          'report_checks -path_delay min >> timing.rpt\n',
+          'tee -append -file timing.rpt {report_wns}\n',
+          'tee -append -file timing.rpt {report_tns}\n',
+        ]) {
+          expect(tcl, contains(line));
+        }
+        expect(tcl, isNot(contains('sram_outs')));
+        final macro = target.generateMacroOpenroadTcl(
+          const HarborAsicMacro(moduleName: 'Core'),
+        );
+        expect(macro, contains('detailed_route -output_drc Core.drc.rpt'));
+        expect(macro, contains('repair_design'));
+      },
+    );
+
     test('generateOpenroadTcl writes the area report with tee', () {
       final target = HarborAsicTarget(provider: pdk, topCell: 'MySoC');
       expect(

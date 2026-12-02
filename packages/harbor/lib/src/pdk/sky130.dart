@@ -76,6 +76,32 @@ class Sky130Provider extends PdkProvider {
     // config in the PDK.
     signalRoutingLayers: _isHd ? 'met1-met5' : null,
     clockRoutingLayers: _isHd ? 'met3-met5' : null,
+    // synth_excluded.cells and pnr_excluded.cells of the LibreLane config in
+    // the PDK.
+    synthDontUseCells: _isHd
+        ? [
+            for (final c in [
+              'clkbuf*',
+              'clkinv*',
+              'clkinvlp*',
+              'clkdlybuf*',
+              'dlygate*',
+              'dlymetal*',
+              'tap*',
+              'decap*',
+              'fill*',
+              'diode*',
+              'lpflow_*',
+              'macro_sparecell',
+              'probe*',
+              's*',
+            ])
+              '${_libName}__$c',
+          ]
+        : const [],
+    pnrDontUseCells: _isHd
+        ? ['${_libName}__lpflow_*', '${_libName}__probe*']
+        : const [],
     // Only the hd library is checked against the PDK. The other variants
     // keep the default pins and get no tap cells or PDN.
     powerPins: _isHd ? const ['VPWR', 'VPB'] : const ['VDD'],
