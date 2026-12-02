@@ -7,6 +7,7 @@ import 'package:rohd/rohd.dart';
 import '../../bus/port/reg_fifo.dart';
 import 'ddr3_bank_machine.dart';
 import 'ddr3_dfi.dart';
+import 'ddr3_phy_xilinx.dart' show Ddr3KeepFlop;
 import 'ddr3_refresh.dart';
 import 'ddr3_timers.dart';
 
@@ -443,9 +444,17 @@ class Ddr3Scheduler extends Module {
     final casRankQ = Logic(name: 'cas_rank_q', width: rw);
     Logic rankIs(Logic rk, int r) =>
         ranks > 1 ? rk.eq(Const(r, width: rk.width)) : Const(1);
+    // Each rank reads its own kept copy of the CAS registers. Synthesis
+    // merges equal flops, and one copy for the DFI, the data pipes and the
+    // timers of both ranks has a large fanout.
+    final tV = [for (var r = 0; r < ranks; r++) Logic(name: 'cas_v_t$r')];
+    final tW = [for (var r = 0; r < ranks; r++) Logic(name: 'cas_w_t$r')];
+    final tRank = [
+      for (var r = 0; r < ranks; r++) Logic(name: 'cas_rank_t$r', width: rw),
+    ];
     final casLast = [
       for (var r = 0; r < ranks; r++)
-        (casV & rankIs(casRankQ, r)).named('cas_last$r'),
+        (tV[r] & rankIs(tRank[r], r)).named('cas_last$r'),
     ];
     // The quiet counter of a rank is 0 and holds no CAS of last cycle.
     final quietZ = [
@@ -540,7 +549,7 @@ class Ddr3Scheduler extends Module {
       for (var r = 0; r < ranks; r++)
         (casOk[r] &
                 ~mBlock[r] &
-                (kOtherLe1 || ranks == 1 ? Const(1) : ~(casV & ~casLast[r])))
+                (kOtherLe1 || ranks == 1 ? Const(1) : ~(tV[r] & ~casLast[r])))
             .named('cas_rank_ok$r'),
     ];
     // A bank granted last cycle offers stale commands, so it sits out one
@@ -606,6 +615,17 @@ class Ddr3Scheduler extends Module {
         .named('tag_room2');
     casFree <= go & (mode | mux<Logic>(rdPush, tagRoom2, tagFifo.pushReady));
     casGo <= casFree & casAny;
+    for (var r = 0; r < ranks; r++) {
+      Logic keep(Logic d, String n) =>
+          Ddr3KeepFlop(clk, reset, d, name: 'keep_$n$r').q;
+      tV[r] <= keep(casGo, 'cas_v');
+      tW[r] <= keep(mode, 'cas_w');
+      tRank[r] <=
+          [
+            for (var b = 0; b < rw; b++)
+              keep(ranks > 1 ? casIdx[bw + b] : Const(0), 'cas_rank${b}_'),
+          ].rconcat();
+    }
 
     // Mode.
     final anyRd = any(bm.map((b) => b.hasRead));
@@ -855,12 +875,13 @@ class Ddr3Scheduler extends Module {
     for (var r = 0; r < ranks; r++) {
       final actHere = actPend[r];
       final casHere = casLast[r];
-      final casOther = ranks > 1 ? casV & ~casLast[r] : Const(0);
+      final casOther = ranks > 1 ? tV[r] & ~casLast[r] : Const(0);
+      final casW = tW[r];
       // Gap counters: each loads one count, so a load is never below the
       // value it replaces. A CAS in a direction waits for its counters.
       final gaps = <(String, Logic, Logic, Logic, bool)>[
         ('rd_wsame', casHere & casW, kWrSame2, kWrSameLe2, false),
-        ('wr_rd', casV & ~casW, kRw2, kRwLe2, true),
+        ('wr_rd', tV[r] & ~casW, kRw2, kRwLe2, true),
         if (ranks > 1) ...[
           ('rd_wother', casOther & casW, kWrOther2, kWrOtherLe2, false),
           ('rd_rother', casOther & ~casW, kOther2, kOtherLe2, false),
@@ -913,7 +934,7 @@ class Ddr3Scheduler extends Module {
     }
 
     final wcNext =
-        wcount + enqWrQ.zeroExtend(wcw) - (casV & casW).zeroExtend(wcw);
+        wcount + enqWrQ.zeroExtend(wcw) - (tV[0] & tW[0]).zeroExtend(wcw);
 
     Sequential(clk, [
       If(
@@ -1391,18 +1412,12 @@ class Ddr3Scheduler extends Module {
     final w = n <= 2 ? 1 : (n - 1).bitLength;
     final upper = [for (var i = 0; i < n; i++) req[i] & mask[i]];
     final anyUp = upper.reduce((a, b) => a | b);
-    // Each grant bit is one OR of the requests below it, with no carry
-    // chain and no select after it.
-    Logic none(List<Logic> l) =>
-        l.isEmpty ? Const(1) : ~l.reduce((a, b) => a | b);
+    // The lowest request comes from a carry chain. Prefix ORs share their
+    // terms in synthesis and give a long chain of LUTs.
+    final ohUp = ddr3Lowest(upper);
+    final ohAll = ddr3Lowest(req);
     final oh = [
-      for (var i = 0; i < n; i++)
-        req[i] &
-            mux<Logic>(
-              mask[i],
-              none(upper.sublist(0, i)),
-              ~anyUp & none(req.sublist(0, i)),
-            ),
+      for (var i = 0; i < n; i++) mux<Logic>(anyUp, ohUp[i], ohAll[i]),
     ];
     final idx = ddr3AndOr(oh, [for (var i = 0; i < n; i++) Const(i, width: w)]);
     return (req.reduce((a, b) => a | b), idx, oh);
