@@ -14,6 +14,7 @@ import '../../soc/board_zon.dart'
 import '../../soc/device_tree.dart';
 import '../../soc/svd.dart';
 import '../../soc/target.dart';
+import '../ddr3_performance_monitor.dart';
 import '../memory_waist_beats.dart';
 import '../sim_dram.dart';
 import 'ddr3_compact.dart';
@@ -190,6 +191,18 @@ class HarborDdr3 extends BridgeModule
   /// How the memory is fitted to the board, for the board zon file.
   final HarborMemoryFormFactor memoryFormFactor;
 
+  /// Builds a [Ddr3PerformanceMonitor] on the controller clock. It needs
+  /// [sameClock], an AXI4 or TileLink port, the full [scheduler] and no
+  /// [HarborSimTarget]. The `perf_<event>` outputs and `perf_clk` carry the
+  /// events, see [performanceEvents].
+  ///
+  /// Per waist, the monitor counts requests, beats, stalls and read waits. A
+  /// controller event is a burst request of the front end to the scheduler
+  /// (`controller_accept` when the scheduler takes it, `controller_stall`
+  /// when it waits) or a read burst return. Read latency runs from a read
+  /// burst accept to its return, per waist, in controller clocks.
+  final bool performanceMonitor;
+
   /// Skips the power-up waits of the DRAM init. For simulation only. A
   /// [fastSim] build always does.
   final bool fastInit;
@@ -219,6 +232,13 @@ class HarborDdr3 extends BridgeModule
 
   /// The controller.
   late final Ddr3Controller controller;
+
+  /// The monitor events by name, each an output `perf_<name>`. Empty without
+  /// [performanceMonitor].
+  final Map<String, Logic> performanceEvents = {};
+
+  /// The clock of [performanceEvents], or null without [performanceMonitor].
+  Logic? performanceClock;
 
   /// The device model of a [fastSim] build, or null.
   Ddr3SimDevice? simDevice;
@@ -253,6 +273,7 @@ class HarborDdr3 extends BridgeModule
     this.useSpd = true,
     bool fastInit = false,
     this.simExternalMem = false,
+    this.performanceMonitor = false,
     this.memoryFormFactor = HarborMemoryFormFactor.chip,
     this.xilinxFault = Ddr3PhyXilinxFault.none,
     this.ecp5Fault = Ddr3PhyEcp5Fault.none,
@@ -313,6 +334,7 @@ class HarborDdr3 extends BridgeModule
            fastSim: fastSim,
            hostSim: target is HarborSimTarget,
            simExternalMem: simExternalMem,
+           performanceMonitor: performanceMonitor,
            phyStandIn: phyStandIn,
            useSpd: useSpd,
            fastInit: fastInit || fastSim,
@@ -440,6 +462,7 @@ class HarborDdr3 extends BridgeModule
     required bool fastSim,
     required bool hostSim,
     required bool simExternalMem,
+    required bool performanceMonitor,
     required bool phyStandIn,
     required bool useSpd,
     required bool fastInit,
@@ -482,6 +505,7 @@ class HarborDdr3 extends BridgeModule
         if (ckPeriodPs != null && ckPeriodPs != board.tCkPs) 'p$ckPeriodPs',
         if (cdcDepth != null) 'q$cdcDepth',
         if (sameClock && !hostSim) 'sc',
+        if (performanceMonitor) 'pm',
         if (phyStandIn) 'stand',
         if (fastInit && !fastSim) 'fi',
         if (xilinxFault != Ddr3PhyXilinxFault.none) 'xf${xilinxFault.index}',
@@ -555,6 +579,29 @@ class HarborDdr3 extends BridgeModule
       );
     }
     if (_oneClock) _validateSameClock();
+    if (performanceMonitor) {
+      if (_hostSim) {
+        throw ArgumentError('performanceMonitor needs a controller build');
+      }
+      if (!sameClock) {
+        throw ArgumentError('performanceMonitor needs sameClock');
+      }
+      if (protocol == HarborFabricKind.wishbone) {
+        throw ArgumentError(
+          'performanceMonitor needs an AXI4 or TileLink port',
+        );
+      }
+      if (scheduler != HarborDdr3Scheduler.full) {
+        throw ArgumentError('performanceMonitor needs the full scheduler');
+      }
+      if (readChannels > 8) {
+        throw ArgumentError.value(
+          readChannels,
+          'readChannels',
+          'the read latency tags take at most 8',
+        );
+      }
+    }
     if (simExternalMem && !_hostSim) {
       throw ArgumentError('simExternalMem needs a HarborSimTarget');
     }
@@ -727,6 +774,7 @@ class HarborDdr3 extends BridgeModule
       phyIdelayRdy: phyRdy,
       readCheck: board.readCheck,
       zqPeriodMs: board.zqPeriodMs,
+      perfTaps: performanceMonitor,
     );
 
     if (fastSim) {
@@ -747,6 +795,42 @@ class HarborDdr3 extends BridgeModule
       addOutput('cal_failed') <= Const(0);
     }
     _busError(clk, reset);
+    if (performanceMonitor) _performance(ddrClk);
+  }
+
+  /// The monitor, from the burst handshake taps of the controller. The
+  /// monitor registers its inputs, so the controller sees one load only.
+  void _performance(Logic clk) {
+    final reset = bus.reset;
+    Logic tap(String name) => controller.output('tap_$name');
+
+    final enqValid = tap('enq_valid');
+    final enqNull = tap('enq_null');
+    final enqWrite = tap('enq_write');
+    final enqReady = tap('enq_ready');
+    final enqWaist = tap('enq_waist');
+    final retValid = tap('ret_valid');
+    final retWaist = tap('ret_waist');
+    final monitor = Ddr3PerformanceMonitor(
+      clk: clk,
+      reset: reset,
+      clear: Const(0),
+      waists: [bus.waist, for (final p in readPorts) p.waist],
+      command: enqValid & ~enqNull,
+      stalled: ~enqReady,
+      returned: retValid,
+      readLatency: (
+        commandTag: [enqWaist.zeroExtend(3), ~enqWrite].concat(),
+        returnTag: [retWaist.zeroExtend(3), Const(1)].concat(),
+        depth: board.front.robDepth,
+      ),
+    );
+    for (final MapEntry(:key, :value) in monitor.events.entries) {
+      addOutput('perf_$key') <= value;
+      performanceEvents[key] = output('perf_$key');
+    }
+    addOutput('perf_clk') <= clk;
+    performanceClock = output('perf_clk');
   }
 
   /// The Verilator build: the bus ports on the fabric clock, joined to one

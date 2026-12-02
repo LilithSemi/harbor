@@ -189,6 +189,12 @@ class Ddr3Front extends Module {
   Logic get wrMask => output('wr_mask');
   Logic get addrErr => output('addr_err');
 
+  /// The waist number of a [tag], 1 bit wide with one waist.
+  static Logic tagWaist(Logic tag, int waists, Ddr3FrontConfig front) =>
+      waists > 1
+      ? tag.getRange(_w(max(front.robDepth, front.writeSlots)))
+      : Const(0);
+
   /// Tag width for [waists] waists with [front].
   static int tagWidthFor(int waists, Ddr3FrontConfig front) =>
       _w(max(front.robDepth, front.writeSlots)) + (waists > 1 ? _w(waists) : 0);

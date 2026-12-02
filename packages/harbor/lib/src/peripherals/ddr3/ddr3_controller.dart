@@ -81,6 +81,11 @@ import 'ddr3_train.dart';
 /// `start` does nothing. `load_err` is the sticky error of the timer and
 /// geometry load port (`load`, `load_index`, `load_value`), which is there
 /// only when [load] is given.
+/// With [perfTaps], the outputs `tap_enq_valid`, `tap_enq_null`,
+/// `tap_enq_write`, `tap_enq_ready`, `tap_enq_waist`, `tap_ret_valid` and
+/// `tap_ret_waist` show the burst handshake into the scheduler and the read
+/// data return of [Ddr3Front]. They are plain taps and need the full request
+/// path.
 /// `age_cap` sets the request age, in cycles, at which a request wins over
 /// row hits.
 class Ddr3Controller extends Module {
@@ -96,6 +101,9 @@ class Ddr3Controller extends Module {
   /// forwards it from its own simulation flag, never as a parameter of its
   /// own. Null uses the real clock, the DFI clock divided by the ratio.
   final int? spdSimClockHz;
+
+  /// Adds the `tap_*` outputs.
+  final bool perfTaps;
 
   /// A failed SPD read holds `start` low.
   final bool spdRequired;
@@ -141,7 +149,9 @@ class Ddr3Controller extends Module {
   /// (`dfi_*`) or a waist signal (`w<k>_*`).
   Map<String, Logic> get statusOutputs => {
     for (final e in outputs.entries)
-      if (!e.key.startsWith('dfi_') && !RegExp(r'^w\d+_').hasMatch(e.key))
+      if (!e.key.startsWith('dfi_') &&
+          !e.key.startsWith('tap_') &&
+          !RegExp(r'^w\d+_').hasMatch(e.key))
         e.key: e.value,
   };
 
@@ -181,6 +191,7 @@ class Ddr3Controller extends Module {
     Logic? phyIdelayRdy,
     Ddr3ReadCheckConfig? readCheck,
     int? zqPeriodMs,
+    this.perfTaps = false,
     super.name = 'ddr3_controller',
   }) : dfiConfig = dfi.config,
        super(
@@ -198,7 +209,8 @@ class Ddr3Controller extends Module {
                '${initReadyTimeout == 1 << 24 ? '' : '_o$initReadyTimeout'}'
                '${kind == HarborDdr3Scheduler.compact ? '_cmp' : ''}'
                '${readCheck == null ? '' : '_${readCheck.tag}'}'
-               '${zqPeriodMs == null ? '' : '_zqms$zqPeriodMs'}',
+               '${zqPeriodMs == null ? '' : '_zqms$zqPeriodMs'}'
+               '${perfTaps ? '_tap' : ''}',
          ),
        ) {
     final c = dfi.config;
@@ -389,6 +401,9 @@ class Ddr3Controller extends Module {
     );
 
     final full = kind == HarborDdr3Scheduler.full;
+    if (perfTaps && !full) {
+      throw ArgumentError('perfTaps needs the full scheduler');
+    }
     // The waists take requests only once the bus is released. After a failed
     // calibration the size is 0, so every burst answers with an error and
     // sends no command.
@@ -612,6 +627,18 @@ class Ddr3Controller extends Module {
       ].indexed) {
         evPulse[i] <= s.output(n);
       }
+    }
+
+    if (perfTaps) {
+      addOutput('tap_enq_valid') <= front.enqValid;
+      addOutput('tap_enq_null') <= front.enqNull;
+      addOutput('tap_enq_write') <= front.enqWrite;
+      addOutput('tap_enq_ready') <= enqReady;
+      addOutput('tap_ret_valid') <= retValid;
+      final enqWaist = Ddr3Front.tagWaist(front.enqTag, ws.length, frontConfig);
+      final retWaist = Ddr3Front.tagWaist(retTag, ws.length, frontConfig);
+      addOutput('tap_enq_waist', width: enqWaist.width) <= enqWaist;
+      addOutput('tap_ret_waist', width: retWaist.width) <= retWaist;
     }
 
     Logic rep(Logic x) => [for (var p = 0; p < c.ratio; p++) x].rconcat();
