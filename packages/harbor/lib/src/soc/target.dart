@@ -41,23 +41,6 @@ abstract interface class HarborPreferBlockRam {
   bool get preferBlockRam;
 }
 
-/// Marks a module whose registers must stay separate after flattening.
-///
-/// The module must reserve its definition name, so that the name in the
-/// output is the name the script uses. The FPGA synthesis script keeps its
-/// flops. The module stays portable ROHD.
-abstract interface class HarborPreserveRegisters {}
-
-/// A memory whose read register can go into target block RAM.
-///
-/// The register can be in the consumer. The module must reserve its
-/// definition name, so that the name in the output is the name the script
-/// uses, and contain only memories that accept a synchronous read.
-/// This is a synthesis preference. It does not change the simulated timing.
-abstract interface class HarborPreferBlockRam {
-  bool get preferBlockRam;
-}
-
 /// Build target describing whether the SoC targets an FPGA or ASIC,
 /// and which vendor/PDK to use.
 ///

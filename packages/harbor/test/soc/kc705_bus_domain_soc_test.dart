@@ -350,9 +350,7 @@ void main() {
   test(
     'a local reset bus domain has no reader of the bus reset sync',
     () async {
-      final target = HarborBoard.get(
-        'kc705',
-      ).fpgaTarget(useHimbaechel: true, extraPins: _ddrExtra);
+      final target = HarborBoard.get('kc705').fpgaTarget(useHimbaechel: true);
       final soc = _kc705Soc(target, localReset: {'bus'});
       final dir = Directory.systemTemp.createTempSync(
         'harbor_kc705_local_rst_',
@@ -360,12 +358,13 @@ void main() {
       addTearDown(() => dir.deleteSync(recursive: true));
       await soc.generateAll(dir);
       final top = File('${dir.path}/rtl/Kc705BusDomain.sv').readAsStringSync();
-      // The DRAM takes a second copy for its memory port.
-      expect(
-        top,
-        contains('HarborRegisteredResetBranch_x2  ddr3_reset_branch('),
-      );
-      expect(top, contains('HarborRegisteredResetBranch  uart_reset_branch('));
+      for (final name in ['ddr3_reset_branch', 'uart_reset_branch']) {
+        expect(
+          top,
+          contains('HarborRegisteredResetBranch  $name('),
+          reason: name,
+        );
+      }
       // The sync output and the domain reset have no reader but their assign.
       expect(RegExp(r'busRstSync\[1\]').allMatches(top), hasLength(1));
       expect(RegExp(r'\bbusReset\b').allMatches(top), hasLength(2));

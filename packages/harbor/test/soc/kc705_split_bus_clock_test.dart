@@ -4,8 +4,6 @@ import 'package:harbor/harbor.dart';
 import 'package:rohd/rohd.dart';
 import 'package:test/test.dart';
 
-import '../peripherals/ddr3_fast_bench.dart' show ax7203;
-
 const _ddrPads = [
   'sdram_ck',
   'sdram_ck_n',
@@ -86,7 +84,7 @@ Future<Directory> _generate({
     final shape = soc.memoryBusShape();
     final ddr3 = soc.addPeripheral(
       HarborDdr3(
-        config: ax7203,
+        config: const HarborDdrConfig.ax7203(),
         baseAddress: 0x80000000,
         clockHz: tree.controllerMhz.round() * 1000000,
         busAddressWidth: 32,
@@ -95,12 +93,13 @@ Future<Directory> _generate({
         idWidth: shape.idWidth,
         exclusive: shape.exclusive,
         target: target,
-        ckPeriodPs: (1000000 / tree.ddrCkMhz).round(),
+        ddrCkMhz: tree.ddrCkMhz,
       ),
     );
+    ddr3.input('ddr_clk').srcConnection! <= tree.controllerClk;
+    ddr3.input('ddr_reset').srcConnection! <= soc.clockDomain('core')!.reset;
     ddr3.input('ddr_ck_fast').srcConnection! <= tree.ddrCk;
     ddr3.input('ddr_ck90_fast').srcConnection! <= tree.ddrCk90;
-    ddr3.input('ddr_ck_dqs_fast').srcConnection! <= tree.ddrCkDqs;
     ddr3.input('ddr_idelay_ref').srcConnection! <= tree.idelayRef;
     for (final pad in _ddrPads) {
       soc.exposePin(ddr3, pad, externalName: pad);
