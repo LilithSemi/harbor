@@ -3927,3 +3927,16 @@ mixin HarborPinConstraintProvider {
     String instance,
   );
 }
+
+/// A module that puts some of its cells on fixed sites.
+///
+/// The SoC calls [cellPlacements] for each such module in its hierarchy, a
+/// bus peripheral or not, and puts the lines after the pin lines.
+mixin HarborCellPlacementProvider {
+  /// Constraint lines in the language of [target], or an empty list.
+  ///
+  /// [instance] is the path to the module from the top module, with `.`
+  /// between the instance names. This is the cell name prefix that Yosys
+  /// gives after it flattens the design.
+  List<String> cellPlacements(HarborFpgaTarget target, String instance);
+}

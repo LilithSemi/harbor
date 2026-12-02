@@ -227,6 +227,102 @@ void main() {
   });
 
   group('SoC', () {
+    final locLine = RegExp(
+      r'^set_property LOC SLICE_X(\d+)Y(\d+) \[get_cells (\S+)\]$',
+      multiLine: true,
+    );
+
+    test(
+      'a KC705 Himbächel SoC puts the TRN flops next to PCIE_X0Y0',
+      () async {
+        final dir = await _generateDirect(
+          board: 'kc705',
+          endpointTarget: _kintex,
+          himbaechel: true,
+        );
+        addTearDown(() => dir.deleteSync(recursive: true));
+        final xdc = _read(dir, 'RateSoc.xdc');
+        const cell = 'EndpointHost.pcie_endpoint.pcie_trn_axi';
+        expect(
+          xdc,
+          contains(
+            'set_property LOC SLICE_X125Y171 [get_cells $cell.trntd31_ff]',
+          ),
+        );
+        expect(
+          xdc,
+          contains(
+            'set_property LOC SLICE_X133Y161 [get_cells $cell.trntsrcrdy_ff]',
+          ),
+        );
+        expect(
+          xdc,
+          contains(
+            'set_property LOC SLICE_X133Y154 [get_cells $cell.trnrd0_ff]',
+          ),
+        );
+        final locs = locLine.allMatches(xdc).toList();
+        expect(locs, hasLength(157));
+        expect({for (final m in locs) '${m[1]} ${m[2]}'}, hasLength(157));
+        expect({for (final m in locs) m[3]}, hasLength(157));
+        for (final m in locs) {
+          final x = int.parse(m[1]!);
+          final y = int.parse(m[2]!);
+          // The CLB columns on the two sides of the hard block, and its rows.
+          expect(
+            (x >= 120 && x <= 125) || (x >= 132 && x <= 137),
+            isTrue,
+            reason: m[0],
+          );
+          expect(y, inInclusiveRange(150, 174), reason: m[0]);
+          expect(m[3], startsWith('$cell.'));
+        }
+      },
+    );
+
+    test('an AX7203 Himbächel SoC puts the TRN flops on xc7a200t', () async {
+      final dir = await _generateDirect(
+        board: 'ax7203',
+        endpointTarget: _artix,
+        himbaechel: true,
+      );
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final xdc = _read(dir, 'RateSoc.xdc');
+      expect(
+        xdc,
+        contains(
+          'set_property LOC SLICE_X35Y221 [get_cells '
+          'EndpointHost.pcie_endpoint.pcie_trn_axi.trntd31_ff]',
+        ),
+      );
+      expect(locLine.allMatches(xdc), hasLength(157));
+    });
+
+    test('a build without Himbächel gets no TRN flop sites', () async {
+      final dir = await _generateDirect(
+        board: 'kc705',
+        endpointTarget: _kintex,
+        himbaechel: false,
+      );
+      addTearDown(() => dir.deleteSync(recursive: true));
+      expect(locLine.allMatches(_read(dir, 'RateSoc.xdc')), isEmpty);
+    });
+
+    test('a Himbächel part with no TRN site table is refused', () async {
+      const part = HarborFpgaTarget.artix7(
+        device: 'xc7a75t',
+        package: 'fgg484',
+        useOpenXc7: true,
+        useHimbaechel: true,
+      );
+      final dut = _endpoint(part);
+      await dut.build();
+      expect(
+        () => dut.cellPlacements(part, 'pcie_endpoint'),
+        throwsUnsupportedError,
+      );
+    });
+
     test('a KC705 SoC gives the four rates to the nextpnr script', () async {
       final (dir, host) = await _generate(
         board: 'kc705',
@@ -382,7 +478,12 @@ void main() {
       final rtl = _rtl(kc705);
       expect(rtl, contains(".PSEN(1'h0),.PSINCDEC(lock_q0)"));
       expect(rtl, contains('lock_q0 <= LOCKED;'));
-      expect(_read(kc705, 'RateSoc.xdc'), isNot(contains('LOC')));
+      final locs = _read(
+        kc705,
+        'RateSoc.xdc',
+      ).split('\n').where((l) => l.contains('LOC'));
+      expect(locs, isNotEmpty);
+      expect(locs, everyElement(contains('.pcie_trn_axi.')));
       expect(_rtl(plain), isNot(contains('PSINCDEC')));
       expect(_rtl(ax7203), isNot(contains('PSINCDEC')));
     });

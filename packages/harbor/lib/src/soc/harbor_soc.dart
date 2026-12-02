@@ -1456,7 +1456,8 @@ class HarborSoC extends BridgeModule {
     }, constrained);
   }
 
-  /// Lines of every [HarborPinConstraintProvider] peripheral, each line once.
+  /// Lines of every [HarborPinConstraintProvider] peripheral and of every
+  /// [HarborCellPlacementProvider] module, each line once.
   List<String> _devicePinConstraints(HarborFpgaTarget t) {
     final lines = <String>{};
     for (final e in _peripherals) {
@@ -1470,6 +1471,20 @@ class HarborSoC extends BridgeModule {
           m.name,
         ),
       );
+    }
+    void walk(Module m, String path) {
+      if (m is HarborCellPlacementProvider) {
+        lines.addAll(
+          (m as HarborCellPlacementProvider).cellPlacements(t, path),
+        );
+      }
+      for (final child in m.subModules) {
+        walk(child, '$path.${child.uniqueInstanceName}');
+      }
+    }
+
+    for (final child in subModules) {
+      walk(child, child.uniqueInstanceName);
     }
     return lines.toList();
   }

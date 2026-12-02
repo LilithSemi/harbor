@@ -13,6 +13,7 @@ import 'pcie_pipe.dart';
 import 'pipe_clock.dart';
 import 'pcie_reset_counters.dart';
 import 'pcie_trn_axi.dart';
+import 'pcie_trn_sites.dart';
 
 class HarborPcieEndpointConfig {
   final int vendorId;
@@ -94,7 +95,8 @@ class HarborPcieEndpointConfig {
 /// oscillator. The reset counters use it to see PERST# on the pin. No
 /// endpoint clock runs while PERST# is low: PERST# resets the MMCM, and the
 /// host can stop the reference clock.
-class HarborPcieEndpoint extends Module with HarborClockRateProvider {
+class HarborPcieEndpoint extends Module
+    with HarborClockRateProvider, HarborCellPlacementProvider {
   Logic get txP => output('tx_p');
   Logic get txN => output('tx_n');
   Logic get userClk => output('user_clk');
@@ -416,6 +418,7 @@ class HarborPcieEndpoint extends Module with HarborClockRateProvider {
       trnTxDstReady: hardBlock.output('TRNTDSTRDY'),
       trnTxCfgReq: hardBlock.output('TRNTCFGREQ'),
     );
+    _stream = stream;
     final linkQ = stream.linkUpQ;
     trnRxReady <= stream.trnRxReady;
     trnTxData <= stream.trnTxData;
@@ -605,6 +608,34 @@ class HarborPcieEndpoint extends Module with HarborClockRateProvider {
   int get _linkWait => gtx ? gtxTimeouts.linkWait : timeouts.linkWait;
 
   late final HarborPciePhy _phy;
+
+  late final HarborPcieTrnAxi _stream;
+
+  /// LOC constraints that put the TRN flops of the hard block interface next
+  /// to the PCIE_2_1 site, see [harborPcieTrnSites]. Only an openXC7 build
+  /// with nextpnr-himbaechel gets them. Those flows have no timing arcs for
+  /// the hard block, so the place of the flops sets the TRN route delays.
+  ///
+  /// Throws an [UnsupportedError] for such a build on a part with no site
+  /// table.
+  @override
+  List<String> cellPlacements(HarborFpgaTarget target, String instance) {
+    if (target.vendor != HarborFpgaVendor.openXc7 || !target.useHimbaechel) {
+      return const [];
+    }
+    final sites = harborPcieTrnSites(target.device);
+    if (sites == null) {
+      throw UnsupportedError(
+        'no TRN flop sites for ${target.device}, the TRN paths to PCIE_2_1 '
+        'would have no timing',
+      );
+    }
+    final prefix = '$instance.${_stream.uniqueInstanceName}';
+    return [
+      for (final MapEntry(key: pin, value: cell) in _stream.placedFlops.entries)
+        'set_property LOC ${sites[pin]!} [get_cells $prefix.$cell]',
+    ];
+  }
 
   /// The pipe clocks and their rates in MHz. [instance] is the path to this
   /// endpoint from the top module, `pcie_endpoint` for the default name in the
