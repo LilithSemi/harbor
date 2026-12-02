@@ -1248,6 +1248,32 @@ void main() {
       },
     );
 
+    test('every flow with a PDN checks the VDD and VSS grids after pdngen', () {
+      final target = HarborAsicTarget(provider: pdk, topCell: 'MySoC');
+      const check =
+          'check_power_grid -net \$net -floorplanning '
+          '-dont_require_terminals -error_file \$pg_report';
+      final macro = target.generateMacroOpenroadTcl(
+        const HarborAsicMacro(moduleName: 'Core'),
+      );
+      for (final tcl in [target.generateOpenroadTcl(), macro]) {
+        expect(tcl, contains('foreach net {VDD VSS} {'));
+        expect(tcl, contains(check));
+        expect(tcl.indexOf(check), greaterThan(tcl.indexOf('pdngen')));
+        expect(tcl.indexOf(check), lessThan(tcl.indexOf('global_placement')));
+        expect(tcl, contains('puts stderr "The \$net power grid is not '));
+        expect(tcl, isNot(contains('has no net')));
+      }
+      final none = HarborAsicTarget(
+        provider: Sky130Provider(
+          pdkRoot: '/pdk/sky130A',
+          variant: Sky130Variant.hs,
+        ),
+        topCell: 'MySoC',
+      ).generateOpenroadTcl();
+      expect(none, isNot(contains('check_power_grid')));
+    });
+
     test('generateOpenroadTcl writes the area report with tee', () {
       final target = HarborAsicTarget(provider: pdk, topCell: 'MySoC');
       expect(

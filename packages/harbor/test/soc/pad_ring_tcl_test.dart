@@ -168,6 +168,15 @@ add_pdn_stripe -grid stdcell -layer Metal5 -width 1.6 -pitch 153.18 -offset 16.6
 add_pdn_connect -grid stdcell -layers {Metal1 Metal4}
 add_pdn_connect -grid stdcell -layers {Metal4 Metal5}
 pdngen
+# The core nets have no terminals. Cells that are not fixed yet are not checked.
+foreach net {VDD VSS} {
+  set pg_report pdn_$net.rpt
+  file delete -force $pg_report
+  if { [catch {check_power_grid -net $net -floorplanning -dont_require_terminals -error_file $pg_report} err] } {
+    puts stderr "The $net power grid is not connected: $err"
+    exit 1
+  }
+}
 
 global_placement -density $::env(PLACEMENT_DENSITY) -skip_io
 place_pins -hor_layers Metal3 -ver_layers Metal2
@@ -344,6 +353,15 @@ add_pdn_connect -grid stdcell -layers {Metal4 Metal5}
 define_pdn_grid -name macros -macro -cells {Tile} -voltage_domains CORE -grid_over_boundary
 add_pdn_connect -grid macros -layers {Metal4 Metal5}
 pdngen
+# The core nets have no terminals. Cells that are not fixed yet are not checked.
+foreach net {VDD VSS} {
+  set pg_report pdn_$net.rpt
+  file delete -force $pg_report
+  if { [catch {check_power_grid -net $net -floorplanning -dont_require_terminals -error_file $pg_report} err] } {
+    puts stderr "The $net power grid is not connected: $err"
+    exit 1
+  }
+}
 
 global_placement -density $::env(PLACEMENT_DENSITY) -skip_io
 place_pins -hor_layers Metal3 -ver_layers Metal2
@@ -507,7 +525,7 @@ void main() {
     ]) {
       expect(tcl, contains('puts stderr "$msg"'));
     }
-    expect(RegExp(r'exit 1').allMatches(tcl).length, 8);
+    expect(RegExp(r'exit 1').allMatches(tcl).length, 9);
     expect(tcl, isNot(contains('place_pins')));
 
     final order = [

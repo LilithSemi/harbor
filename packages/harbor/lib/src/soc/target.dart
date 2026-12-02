@@ -2248,7 +2248,7 @@ class HarborAsicTarget extends HarborDeviceTarget {
     final pins = sramPdk == null
         ? const <String>[]
         : [...sramPdk.sramPowerPins, ...sramPdk.sramGroundPins];
-    for (final line in sramPdk == null ? const <String>[] : _powerCheckTcl(pins, ring != null)) {
+    for (final line in _powerCheckTcl(pins, ring != null)) {
       buf.writeln(line);
     }
     buf.writeln();
