@@ -90,6 +90,10 @@ class HarborPcieDma extends BridgeModule {
   static const registerDescTail = 0x04c;
   static const registerDescHead = 0x050;
 
+  /// The `completer_id` input, the requester ID of the engine packets.
+  /// Read only.
+  static const registerCompleterId = 0x060;
+
   /// First of the 8 descriptor push DWs. A write to the last DW commits.
   static const registerPush = 0x080;
   static const registerPushCommit = 0x09c;
@@ -911,6 +915,7 @@ class HarborPcieDma extends BridgeModule {
         reg(registerIrqMask, mask),
         reg(registerStaleCompletions, tags.staleCount),
         reg(registerDebug, debug),
+        reg(registerCompleterId, completerId),
         if (_romStatus != null) reg(registerRomStatus, _romStatus!),
         if (_resetStatus != null) ...[
           reg(registerResetCounts, _resetStatus!.slice(31, 0)),

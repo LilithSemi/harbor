@@ -584,6 +584,10 @@ void main() {
       expect(await b.readReg(HarborPcieDma.registerId), 0x48444d41);
       expect(await b.readReg(HarborPcieDma.registerCaps), caps);
       expect(
+        await b.readReg(HarborPcieDma.registerCompleterId),
+        dmaCompleterId,
+      );
+      expect(
         await b.readReg(HarborPcieDma.registerStatus),
         config.queueDepth << HarborPcieDma.statusFreeShift,
       );
