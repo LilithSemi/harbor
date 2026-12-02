@@ -64,6 +64,12 @@ void main() {
     expect(tcl, contains(line));
     expect(tcl.indexOf(line), greaterThan(tcl.indexOf('>> timing.rpt')));
     expect(tcl, contains('-filter "direction == output"'));
+    const empty =
+        'if { [llength \$sram_outs] == 0 } {\n'
+        '    error "No SRAM output pin found for the timing report"\n';
+    expect(tcl, contains(empty));
+    expect(tcl.indexOf(empty), lessThan(tcl.indexOf(line)));
+    expect(tcl.indexOf(line), lessThan(tcl.indexOf('report_failed')));
   });
 
   test('places every sram by rule inside the pad ring', () {

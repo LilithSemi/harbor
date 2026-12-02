@@ -2903,10 +2903,11 @@ class HarborAsicTarget extends HarborDeviceTarget {
     r'    lappend sram_outs $pin',
     '  }',
     '}',
-    r'if { [llength $sram_outs] > 0 } {',
-    r'  report_checks -path_delay max -through $sram_outs '
-        r'-group_path_count 5 >> timing.rpt',
+    r'if { [llength $sram_outs] == 0 } {',
+    r'  error "No SRAM output pin found for the timing report"',
     '}',
+    r'report_checks -path_delay max -through $sram_outs '
+        r'-group_path_count 5 >> timing.rpt',
   ];
 
   /// Tcl that stops the flow when an SRAM supply pin in [pins] has no net or
