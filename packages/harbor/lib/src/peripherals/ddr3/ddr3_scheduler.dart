@@ -151,6 +151,8 @@ class Ddr3Scheduler extends Module {
   Logic get wrFreeTag => output('wr_free_tag');
   Logic get rdRetValid => output('rd_ret_valid');
   Logic get rdRetTag => output('rd_ret_tag');
+  Logic get rdRetNext => output('rd_ret_next');
+  Logic get rdRetNextTag => output('rd_ret_next_tag');
   Logic get rdRetData => output('rd_ret_data');
   Logic get refreshDebt => output('refresh_debt');
   Logic get err => output('err');
@@ -1379,6 +1381,8 @@ class Ddr3Scheduler extends Module {
       If(done, then: [retBank < gBank, retT < tagFifo.popData]),
     ]);
     addOutput('rd_ret_valid') <= retV;
+    addOutput('rd_ret_next') <= done;
+    addOutput('rd_ret_next_tag', width: tagWidth) <= tagFifo.popData;
     addOutput('rd_ret_tag', width: tagWidth) <= retT;
     addOutput('rd_ret_data', width: burstBits) <=
         harborBitMux(retBank, bank[1].rconcat(), bank[0].rconcat());

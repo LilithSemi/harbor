@@ -441,6 +441,8 @@ class Ddr3Controller extends Module {
     late final Logic retValid;
     late final Logic retTag;
     late final Logic retData;
+    late final Logic retNext;
+    late final Logic retNextTag;
     if (full) {
       enqReady = Logic(name: 'enq_ready');
       fetchTag = Logic(name: 'wr_fetch_tag', width: tagW);
@@ -449,6 +451,8 @@ class Ddr3Controller extends Module {
       retValid = Logic(name: 'rd_ret_valid');
       retTag = Logic(name: 'rd_ret_tag', width: tagW);
       retData = Logic(name: 'rd_ret_data', width: 8 * c.dataWidth);
+      retNext = Logic(name: 'rd_ret_next');
+      retNextTag = Logic(name: 'rd_ret_next_tag', width: tagW);
       front = Ddr3Front(
         clk,
         reset,
@@ -460,6 +464,8 @@ class Ddr3Controller extends Module {
         rdRetValid: retValid,
         rdRetTag: retTag,
         rdRetData: retData,
+        rdRetNext: retNext,
+        rdRetNextTag: retNextTag,
         geoColWidth: timers.geo(Ddr3GeomField.colWidth),
         geoRowWidth: timers.geo(Ddr3GeomField.rowWidth),
         geoRanks: timers.geo(Ddr3GeomField.ranks),
@@ -601,6 +607,8 @@ class Ddr3Controller extends Module {
       retValid <= scheduler.rdRetValid;
       retTag <= scheduler.rdRetTag;
       retData <= scheduler.rdRetData;
+      retNext <= scheduler.rdRetNext;
+      retNextTag <= scheduler.rdRetNextTag;
     } else {
       s = compact = Ddr3Compact(
         clk,

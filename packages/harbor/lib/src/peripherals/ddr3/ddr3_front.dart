@@ -10,6 +10,7 @@ import '../../bus/port/reg_fifo.dart';
 import 'ddr3_bank_machine.dart';
 import 'ddr3_dfi.dart';
 import 'ddr3_lane_ram.dart';
+import 'ddr3_phy_xilinx.dart' show Ddr3KeepFlop;
 import 'ddr3_train.dart' show Ddr3TrainRam;
 import 'ddr3_timers.dart';
 
@@ -210,6 +211,8 @@ class Ddr3Front extends Module {
     required Logic rdRetValid,
     required Logic rdRetTag,
     required Logic rdRetData,
+    required Logic rdRetNext,
+    required Logic rdRetNextTag,
     required Logic geoColWidth,
     required Logic geoRowWidth,
     required Logic geoRanks,
@@ -251,6 +254,8 @@ class Ddr3Front extends Module {
     rdRetValid = addInput('rd_ret_valid', rdRetValid);
     rdRetTag = addInput('rd_ret_tag', rdRetTag, width: tagWidth);
     rdRetData = addInput('rd_ret_data', rdRetData, width: 8 * dfi.dataWidth);
+    rdRetNext = addInput('rd_ret_next', rdRetNext);
+    rdRetNextTag = addInput('rd_ret_next_tag', rdRetNextTag, width: tagWidth);
     Logic g(Ddr3GeomField f, Logic v) =>
         addInput(f.portName, v, width: f.width);
     final gCol = g(Ddr3GeomField.colWidth, geoColWidth);
@@ -319,6 +324,8 @@ class Ddr3Front extends Module {
         rdRetValid: rdRetValid,
         rdRetTag: rdRetTag,
         rdRetData: rdRetData,
+        rdRetNext: rdRetNext,
+        rdRetNextTag: rdRetNextTag,
         inv: inv,
       );
       outs.add(r.out);
@@ -543,6 +550,8 @@ class Ddr3Front extends Module {
     required Logic rdRetValid,
     required Logic rdRetTag,
     required Logic rdRetData,
+    required Logic rdRetNext,
+    required Logic rdRetNextTag,
     required List<(Logic, Logic)> inv,
   }) {
     final m = map;
@@ -1030,17 +1039,41 @@ class Ddr3Front extends Module {
     final leadFill = (retMine & retIdx.eq(lIdx)).named('${p}_lead_fill');
     final retOh = ddr3Decode(retIdx, robN);
     final retSlot = ddr3AndOr(retOh, src);
-    headData <=
+    // The RAM write takes its slot and enable from the tag of the cycle
+    // before, in kept flop copies, one copy for each group of RAM bits. The
+    // slot of an entry does not change while its read is out.
+    final nextMine = ww == 0
+        ? rdRetNext
+        : rdRetNext & rdRetNextTag.getRange(iw).eq(Const(k, width: ww));
+    final nextSlot = ddr3AndOr(
+      ddr3Decode(rdRetNextTag.getRange(0, rw), robN),
+      src,
+    );
+    const groupBits = 64;
+    final groups = <Logic>[];
+    for (var lo = 0; lo < burstBits; lo += groupBits) {
+      final gw = min(groupBits, burstBits - lo);
+      final gi = lo ~/ groupBits;
+      Logic keep(Logic d, String s) =>
+          Ddr3KeepFlop(clk, reset, d, name: '${p}_rob_${s}_g$gi').q;
+      final en = keep(nextMine, 'we');
+      final addr = [
+        for (var b = 0; b < slw; b++) keep(nextSlot[b], 'wa$b'),
+      ].rconcat();
+      groups.add(
         Ddr3TrainRam(
           clk,
-          width: burstBits,
+          width: gw,
           depth: slotN,
-          wrEn: retMine,
-          wrAddr: retSlot,
-          wrData: rdRetData,
+          wrEn: en,
+          wrAddr: addr,
+          wrData: rdRetData.getRange(lo, lo + gw),
           rdAddr: headSrc,
-          name: '${p}_rob_ram',
-        ).rdData;
+          name: '${p}_rob_ram$gi',
+        ).rdData,
+      );
+    }
+    headData <= groups.rconcat();
     Logic fills(int i) => retMine & occ[i] & ~done[i] & src[i].eq(retSlot);
     // A reorder entry is written one cycle after its step, from these
     // registers, so the step does not fan out to every entry.
