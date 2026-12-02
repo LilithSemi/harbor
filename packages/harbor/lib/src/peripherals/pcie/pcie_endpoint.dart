@@ -29,6 +29,9 @@ class HarborPcieEndpointConfig {
   /// BAR2 size in bytes, 64-bit and prefetchable. 0 disables BAR2.
   final int bar2Bytes;
 
+  /// BAR4 size in bytes, 32-bit and not prefetchable. 0 disables BAR4.
+  final int bar4Bytes;
+
   /// Number of MSI vectors the endpoint asks for: 1, 2, 4 or 8.
   final int msiVectors;
 
@@ -53,6 +56,7 @@ class HarborPcieEndpointConfig {
     this.deviceSerialNumber = 0,
     this.packetMemoryEntries = 2048,
     this.bar2Bytes = 0,
+    this.bar4Bytes = 0,
     this.msiVectors = 1,
     this.minMsiIntervalNs = 0,
   });
@@ -363,6 +367,7 @@ class HarborPcieEndpoint extends Module with HarborClockRateProvider {
           'BAR2': _hex32(_barMask(config.bar2Bytes) | 0xc),
           'BAR3': _hex32(0xffffffff),
         },
+        if (config.bar4Bytes != 0) 'BAR4': _hex32(_barMask(config.bar4Bytes)),
         'MSI_CAP_MULTIMSGCAP': '${config.msiVectors.bitLength - 1}',
         ..._packetMemoryParameters(config.packetMemoryEntries),
         ..._gtxParameters,
@@ -706,6 +711,7 @@ class HarborPcieEndpoint extends Module with HarborClockRateProvider {
     _checkRegion('bar0Bytes', config.bar0Bytes, allowZero: false);
     _checkRegion('optionRomBytes', config.optionRomBytes, allowZero: true);
     _checkRegion('bar2Bytes', config.bar2Bytes, allowZero: true);
+    _checkRegion('bar4Bytes', config.bar4Bytes, allowZero: true);
     if (!const {1, 2, 4, 8}.contains(config.msiVectors)) {
       throw ArgumentError.value(
         config.msiVectors,
@@ -754,6 +760,7 @@ class HarborPcieEndpoint extends Module with HarborClockRateProvider {
     if (overrides.isNotEmpty) 'Ov${_overridesHash(overrides)}',
     if (config.packetMemoryEntries != 2048) 'Pm${config.packetMemoryEntries}',
     if (config.bar2Bytes != 0) 'Bar2x${config.bar2Bytes.toRadixString(16)}',
+    if (config.bar4Bytes != 0) 'Bar4x${config.bar4Bytes.toRadixString(16)}',
     if (config.msiVectors != 1) 'Msi${config.msiVectors}',
     if (pipeStages != 0) 'Pipe$pipeStages',
     if (linkWait != 0) 'LinkWd',

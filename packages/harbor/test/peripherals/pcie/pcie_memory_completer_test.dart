@@ -380,4 +380,353 @@ void main() {
     bench.checkMemory(touched);
     await bench.finish();
   });
+
+  test('the BAR size and hit bit come from the endpoint BAR4', () {
+    HarborPcieMemoryCompleter make(
+      HarborPcieEndpointConfig endpoint,
+      int? bit,
+    ) => HarborPcieMemoryCompleter(
+      clk: Logic(),
+      reset: Logic(),
+      maxPayload: Logic(width: 3),
+      rcb128: Logic(),
+      completerId: Logic(width: 16),
+      rx: HarborPcieStream(width: 64),
+      tx: HarborPcieStream(width: 64),
+      endpointConfig: endpoint,
+      barHitBit: bit,
+      registerMode: true,
+    );
+    const both = HarborPcieEndpointConfig(
+      bar2Bytes: 16 << 20,
+      bar4Bytes: 1 << 20,
+    );
+    final bar4 = make(both, 6);
+    expect(bar4.barBytes, 1 << 20);
+    expect(bar4.barHitBit, 6);
+    expect(make(both, null).barBytes, 16 << 20);
+    expect(make(both, 4).barHitBit, 4);
+    expect(() => make(both, 5), throwsArgumentError);
+    expect(
+      () => make(const HarborPcieEndpointConfig(bar2Bytes: 1 << 20), 6),
+      throwsArgumentError,
+      reason: 'no BAR4',
+    );
+    expect(bar4.maxPayloadBytes, 16);
+    expect(bar4.registerMode, isTrue);
+  });
+
+  test('register mode limits the buffer size', () {
+    HarborPcieMemoryCompleter make(bool registerMode, int? bytes) =>
+        HarborPcieMemoryCompleter(
+          clk: Logic(),
+          reset: Logic(),
+          maxPayload: Logic(width: 3),
+          rcb128: Logic(),
+          completerId: Logic(width: 16),
+          rx: HarborPcieStream(width: 64),
+          tx: HarborPcieStream(width: 64),
+          barBytes: 4096,
+          registerMode: registerMode,
+          maxPayloadBytes: bytes,
+        );
+    expect(make(false, null).maxPayloadBytes, 256);
+    expect(make(true, 8).maxPayloadBytes, 8);
+    expect(make(true, 128).maxPayloadBytes, 128);
+    expect(() => make(true, 4), throwsArgumentError);
+    expect(() => make(true, 256), throwsArgumentError);
+    expect(() => make(false, 16), throwsArgumentError);
+    expect(
+      make(true, 16).definitionName,
+      isNot(make(false, 128).definitionName),
+    );
+  });
+
+  group('register mode', () {
+    const widths = [(64, 32), (64, 64), (128, 128)];
+    CompleterConfig regs(int width, int dataWidth, {int bytes = 16}) =>
+        CompleterConfig(
+          width: width,
+          dataWidth: dataWidth,
+          maxPayloadBytes: bytes,
+          registerMode: true,
+          userBit: HarborPcieStream.userBar4,
+        );
+
+    for (final (width, dataWidth) in widths) {
+      final label = 'W$width D$dataWidth';
+
+      test('1 DW read and write with a partial byte enable, $label', () async {
+        final bench = await CompleterBench.create(
+          regs(width, dataWidth),
+          seed: 41,
+        );
+        await bench.start();
+        final r = Random(41);
+        final touched = <int>{};
+        final reads = <(PcieTlp, Uint8List)>[];
+        for (final (address, be) in [
+          (0xc0000104, 0x6),
+          (0xc000010c, 0x1),
+          (0xc0000110, 0x8),
+        ]) {
+          touched.addAll(bench.span(address, 4));
+          await bench.write(
+            PcieTlp.memWrite(
+              address: address,
+              data: randomBytes(r, 4),
+              firstBe: be,
+            ),
+          );
+          final read = PcieTlp.memRead(
+            address: address,
+            lengthDw: 1,
+            tag: reads.length,
+          );
+          reads.add((read, await bench.read(read)));
+        }
+        await bench.checkReads(reads, rcb: 64, maxPayload: 256);
+        bench.checkMemory(touched);
+        expect(bench.bus, [
+          for (final a in [0x4104, 0x410c, 0x4110]) ...[
+            ('w', a, 0, 2),
+            ('b', 0, 0, 0),
+            ('r', a, 0, 2),
+          ],
+        ]);
+        expect(bench.writeErrors, 0);
+        await bench.finish();
+      });
+
+      test('a 2 DW read is two single beats, $label', () async {
+        final bench = await CompleterBench.create(
+          regs(width, dataWidth),
+          seed: 43,
+        );
+        await bench.start();
+        final reads = <(PcieTlp, Uint8List)>[];
+        for (final address in [0xc0000108, 0xc0000234]) {
+          final tlp = PcieTlp.memRead(
+            address: address,
+            lengthDw: 2,
+            tag: reads.length,
+          );
+          reads.add((tlp, await bench.read(tlp)));
+        }
+        await bench.checkReads(reads, rcb: 64, maxPayload: 256);
+        expect(bench.bus, [
+          ('r', 0x4108, 0, 2),
+          ('r', 0x410c, 0, 2),
+          ('r', 0x4234, 0, 2),
+          ('r', 0x4238, 0, 2),
+        ]);
+        await bench.finish();
+      });
+
+      test(
+        'a 2 DW write is two single beats that wait for B, $label',
+        () async {
+          final bench = await CompleterBench.create(
+            regs(width, dataWidth),
+            seed: 45,
+          );
+          await bench.start();
+          final r = Random(45);
+          final touched = bench.span(0xc0000308, 8).toSet();
+          await bench.write(
+            PcieTlp.memWrite(
+              address: 0xc0000308,
+              data: randomBytes(r, 8),
+              firstBe: 0xc,
+              lastBe: 0x3,
+            ),
+          );
+          final flush = PcieTlp.memRead(address: 0xc0000308, lengthDw: 2);
+          final want = await bench.read(flush);
+          await bench.checkReads([(flush, want)], rcb: 64, maxPayload: 256);
+          bench.checkMemory(touched);
+          expect(bench.bus, [
+            ('w', 0x4308, 0, 2),
+            ('b', 0, 0, 0),
+            ('w', 0x430c, 0, 2),
+            ('b', 0, 0, 0),
+            ('r', 0x4308, 0, 2),
+            ('r', 0x430c, 0, 2),
+          ]);
+          await bench.finish();
+        },
+      );
+
+      test('a read has no side effect twice, $label', () async {
+        final bench = await CompleterBench.create(
+          regs(width, dataWidth),
+          seed: 47,
+        );
+        for (var a = 0x4200; a < 0x4210; a++) {
+          bench.memory.clearOnRead.add(a);
+        }
+        await bench.start();
+        final first = PcieTlp.memRead(address: 0xc0000200, lengthDw: 4);
+        final want = await bench.read(first);
+        await bench.checkReads([(first, want)], rcb: 64, maxPayload: 256);
+        final log = bench.memory.readLog;
+        expect(log, hasLength(4));
+        expect({for (final (a, _) in log) a}, {0x4200, 0x4204, 0x4208, 0x420c});
+        for (final (_, sel) in log) {
+          expect(sel.bitLength, greaterThan(0));
+          expect(sel.toRadixString(2).replaceAll('0', '').length, 4);
+        }
+        // A second read gets the cleared registers, again one read each.
+        final second = PcieTlp.memRead(
+          address: 0xc0000200,
+          lengthDw: 4,
+          tag: 1,
+        );
+        await bench.driver.send(second, user: bench.config.userBit);
+        await bench.sink.waitFor(2);
+        expect(bench.sink.received[1].data, everyElement(0));
+        expect(log, hasLength(8));
+        await bench.finish();
+      });
+
+      test('a DW with no byte enable skips the fabric, $label', () async {
+        final bench = await CompleterBench.create(
+          regs(width, dataWidth),
+          seed: 57,
+        );
+        for (var a = 0x4200; a < 0x4204; a++) {
+          bench.memory.clearOnRead.add(a);
+        }
+        await bench.start();
+        // A flush read and a write with no byte enable do not reach it.
+        await bench.driver.send(
+          PcieTlp.memRead(address: 0xc0000200, lengthDw: 1, tag: 1, firstBe: 0),
+          user: bench.config.userBit,
+        );
+        await bench.driver.send(
+          PcieTlp.memWrite(address: 0xc0000200, data: [9, 9, 9, 9], firstBe: 0),
+          user: bench.config.userBit,
+        );
+        await bench.sink.waitFor(1);
+        await bench.idle(100);
+        expect(bench.sink.received.first.status, PcieCplStatus.success);
+        expect(bench.memory.readLog, isEmpty);
+        expect(bench.bus, isEmpty);
+        // A normal read still reads the register once.
+        final tlp = PcieTlp.memRead(address: 0xc0000200, lengthDw: 1, tag: 2);
+        final want = await bench.read(tlp);
+        await bench.sink.waitFor(2);
+        expect(bench.memory.readLog, hasLength(1));
+        expect(bench.sink.received[1].data, want);
+        // The outer DWs of a read with no byte enable there are skipped.
+        await bench.driver.send(
+          PcieTlp.memRead(
+            address: 0xc0000300,
+            lengthDw: 3,
+            tag: 3,
+            firstBe: 0,
+            lastBe: 0,
+          ),
+          user: bench.config.userBit,
+        );
+        await bench.sink.waitFor(3);
+        expect(bench.memory.readLog.map((e) => e.$1), [0x4200, 0x4304]);
+        await bench.finish();
+      });
+
+      test('a read after a write sees the written value, $label', () async {
+        final bench = await CompleterBench.create(
+          regs(width, dataWidth),
+          seed: 49,
+          gapChance: 0.0,
+        );
+        await bench.start();
+        final r = Random(49);
+        final reads = <(PcieTlp, Uint8List)>[];
+        for (var i = 0; i < 12; i++) {
+          final address = 0xc0000400 + 4 * r.nextInt(4);
+          await bench.write(
+            PcieTlp.memWrite(
+              address: address,
+              data: randomBytes(r, 4),
+              firstBe: randomBe(r),
+            ),
+          );
+          final tlp = PcieTlp.memRead(address: address, lengthDw: 1, tag: i);
+          reads.add((tlp, await bench.read(tlp)));
+        }
+        await bench.checkReads(reads, rcb: 64, maxPayload: 256);
+        expect(bench.bus.where((e) => e.$1 == 'w'), hasLength(12));
+        expect(bench.bus.where((e) => e.$1 == 'b'), hasLength(12));
+        expect(bench.bus.every((e) => e.$1 == 'b' || e.$3 == 0), isTrue);
+        await bench.finish();
+      });
+    }
+
+    test('a read that the device never answers gets CA', () async {
+      final bench = await CompleterBench.create(
+        regs(64, 32),
+        seed: 51,
+        timeoutCycles: 32,
+      );
+      bench.memory.readLimit = 0;
+      await bench.start();
+      final tlp = PcieTlp.memRead(address: 0xc0000500, lengthDw: 1, tag: 9);
+      await bench.driver.send(tlp, user: bench.config.userBit);
+      await bench.sink.waitFor(1);
+      final c = bench.sink.received.first;
+      expect(c.status, PcieCplStatus.abort);
+      expect(c.tag, 9);
+      expect(bench.timeoutErrors, 1);
+      await bench.finish();
+    });
+
+    test('a write that the device never answers is counted', () async {
+      final bench = await CompleterBench.create(
+        regs(64, 64),
+        seed: 53,
+        timeoutCycles: 32,
+      );
+      bench.memory.writeLimit = 0;
+      await bench.start();
+      final tlp = PcieTlp.memWrite(
+        address: 0xc0000500,
+        data: [1, 2, 3, 4, 5, 6, 7, 8],
+      );
+      await bench.driver.send(tlp, user: bench.config.userBit);
+      await bench.idle(200);
+      expect(bench.timeoutErrors, 1);
+      expect(bench.writeErrors, 1);
+      await bench.finish();
+    });
+
+    test(
+      'a request longer than the buffer does not reach the fabric',
+      () async {
+        final bench = await CompleterBench.create(
+          regs(64, 64, bytes: 8),
+          seed: 55,
+        );
+        await bench.start();
+        final r = Random(55);
+        await bench.driver.send(
+          PcieTlp.memWrite(address: 0xc0000600, data: randomBytes(r, 12)),
+          user: bench.config.userBit,
+        );
+        await bench.idle(50);
+        expect(bench.writeErrors, 1);
+        final long = PcieTlp.memRead(address: 0xc0000600, lengthDw: 3, tag: 1);
+        final fits = PcieTlp.memRead(address: 0xc0000600, lengthDw: 2, tag: 2);
+        final reads = [
+          (long, await bench.read(long)),
+          (fits, await bench.read(fits)),
+        ];
+        await bench.checkReads(reads, rcb: 64, maxPayload: 256, aborted: {0});
+        expect(bench.bus, [('r', 0x4600, 0, 2), ('r', 0x4604, 0, 2)]);
+        expect(bench.writeErrors, 1);
+        expect(bench.timeoutErrors, 0);
+        await bench.finish();
+      },
+    );
+  });
 }

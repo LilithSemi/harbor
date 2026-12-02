@@ -27,8 +27,10 @@ void main() {
     Map<String, String> hardBlockOverrides = const {},
     bool debugSkipTxPhaseAlign = false,
     bool debugBuild = false,
+    HarborPcieEndpointConfig config = const HarborPcieEndpointConfig(),
   }) => HarborPcieEndpoint(
     target: target,
+    config: config,
     refClkP: Logic(),
     refClkN: Logic(),
     perstN: Logic(),
@@ -139,6 +141,18 @@ void main() {
     expect(param(sv, 'PL_FAST_TRAIN'), '"TRUE"');
     expect(dut.linkRetrains, isNull);
     expect(dut.definitionName, isNot(contains('LinkWd')));
+  });
+
+  test('the GTX endpoint carries the BAR4 parameter', () async {
+    final dut = endpoint(
+      _kintex,
+      config: const HarborPcieEndpointConfig(bar4Bytes: 1 << 20),
+    );
+    await dut.build();
+    final sv = dut.dumpSystemVerilog();
+    expect(param(sv, 'BAR4'), "32'hfff00000");
+    expect(param(sv, 'BAR5'), "32'h00000000");
+    expect(dut.definitionName, contains('_Bar4x100000'));
   });
 
   test('derived hard block parameters cannot be overridden', () {

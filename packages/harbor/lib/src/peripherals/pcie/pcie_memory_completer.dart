@@ -40,6 +40,17 @@ import 'pcie_stream.dart';
 /// - Other non-posted requests get a completion with status UR. Other
 ///   packets are dropped.
 ///
+/// With [registerMode], the block serves a register window. Each DW of a
+/// request is one single-beat fabric access, in rising address order, and
+/// a multi-DW packet is a sequence of such accesses. A write access waits
+/// for its response before the next access. Each fabric read happens once
+/// and nothing is read ahead. A fabric access has the size of one DW, and
+/// on a wide fabric only the lane of that DW has byte strobes. A request
+/// longer than [maxPayloadBytes] is not sent to the fabric: a write is
+/// dropped and counted in `write_errors`, and a read gets one completion
+/// with status CA. A DW with no byte enable is not sent to the fabric. A
+/// write skips it and a read gets 0 for it.
+///
 /// `max_payload` uses the CFGDEVCONTROLMAXPAYLOAD encoding. The block uses
 /// the smaller of it and [maxPayloadBytes].
 class HarborPcieMemoryCompleter extends BridgeModule {
@@ -62,7 +73,13 @@ class HarborPcieMemoryCompleter extends BridgeModule {
   final int barHitBit;
 
   /// Size of the buffer, the largest write payload and completion payload.
+  /// The default is 256, or 16 with [registerMode]. With [registerMode] it
+  /// is a power of two from 8 to 128.
   final int maxPayloadBytes;
+
+  /// High to serve registers with single-beat accesses, see the class
+  /// description.
+  final bool registerMode;
 
   /// Fabric kind of the memory port.
   final HarborFabricKind fabricKind;
@@ -98,18 +115,26 @@ class HarborPcieMemoryCompleter extends BridgeModule {
     int? barBytes,
     this.memoryOffset = 0,
     int? barHitBit,
-    this.maxPayloadBytes = 256,
+    int? maxPayloadBytes,
+    this.registerMode = false,
     this.timeoutCycles = 8192,
     String? name,
   }) : width = rx.width,
-       barBytes = _barSize(endpointConfig, barBytes),
+       maxPayloadBytes = maxPayloadBytes ?? (registerMode ? 16 : 256),
        barHitBit = _hitBit(endpointConfig, barHitBit),
+       barBytes = _barSize(
+         endpointConfig,
+         barBytes,
+         _hitBit(endpointConfig, barHitBit),
+       ),
        super(
          'HarborPcieMemoryCompleter_W${rx.width}_D${dataWidth}_A$addressWidth'
          '_${fabricKind.name}'
-         '_S${_barSize(endpointConfig, barBytes).toRadixString(16)}'
+         '_S${_barSize(endpointConfig, barBytes, _hitBit(endpointConfig, barHitBit)).toRadixString(16)}'
          '_O${memoryOffset.toRadixString(16)}'
-         '_B${_hitBit(endpointConfig, barHitBit)}_P${maxPayloadBytes}_T$timeoutCycles',
+         '_B${_hitBit(endpointConfig, barHitBit)}'
+         '_P${maxPayloadBytes ?? (registerMode ? 16 : 256)}'
+         '${registerMode ? '_R' : ''}_T$timeoutCycles',
          name: name ?? 'pcie_memory_completer',
        ) {
     _validate(tx);
@@ -156,36 +181,45 @@ class HarborPcieMemoryCompleter extends BridgeModule {
     _build(clk, reset, maxPayload, rcb128, completerId, rxs, txs);
   }
 
-  /// The BAR size: the BAR2 size of [endpoint] when it is given, else
-  /// [barBytes], else 16 MB. With both, they must be equal.
-  static int _barSize(HarborPcieEndpointConfig? endpoint, int? barBytes) {
+  /// The BAR size: the size of the BAR that [hitBit] marks in [endpoint]
+  /// when it is given, else [barBytes], else 16 MB. With both, they must be
+  /// equal.
+  static int _barSize(
+    HarborPcieEndpointConfig? endpoint,
+    int? barBytes,
+    int hitBit,
+  ) {
     if (endpoint == null) return barBytes ?? 16 << 20;
-    if (endpoint.bar2Bytes == 0) {
-      throw ArgumentError('the endpoint config has no BAR2');
+    final isBar4 = hitBit == _bar4Bit;
+    final size = isBar4 ? endpoint.bar4Bytes : endpoint.bar2Bytes;
+    if (size == 0) {
+      throw ArgumentError('the endpoint config has no BAR${isBar4 ? 4 : 2}');
     }
-    if (barBytes != null && barBytes != endpoint.bar2Bytes) {
+    if (barBytes != null && barBytes != size) {
       throw ArgumentError.value(
         barBytes,
         'barBytes',
-        'differs from the endpoint BAR2 size ${endpoint.bar2Bytes}',
+        'differs from the endpoint BAR${isBar4 ? 4 : 2} size $size',
       );
     }
-    return endpoint.bar2Bytes;
+    return size;
   }
 
-  /// The BAR hit bit: the BAR2 bit when [endpoint] is given, else
-  /// [barHitBit], else the BAR2 bit. With both, they must be equal.
+  static final _bar2Bit = HarborPcieStream.userBar2.bitLength - 1;
+  static final _bar4Bit = HarborPcieStream.userBar4.bitLength - 1;
+
+  /// The BAR hit bit: [barHitBit] when it is given, else the BAR2 bit. With
+  /// [endpoint], the bit must be the BAR2 bit or the BAR4 bit.
   static int _hitBit(HarborPcieEndpointConfig? endpoint, int? barHitBit) {
-    final bar2 = HarborPcieStream.userBar2.bitLength - 1;
-    if (endpoint == null) return barHitBit ?? bar2;
-    if (barHitBit != null && barHitBit != bar2) {
+    if (endpoint == null) return barHitBit ?? _bar2Bit;
+    if (barHitBit != null && barHitBit != _bar2Bit && barHitBit != _bar4Bit) {
       throw ArgumentError.value(
         barHitBit,
         'barHitBit',
-        'the endpoint BAR2 hit bit is $bar2',
+        'the endpoint BAR hit bit is $_bar2Bit or $_bar4Bit',
       );
     }
-    return bar2;
+    return barHitBit ?? _bar2Bit;
   }
 
   static int _log2(int v) => v.bitLength - 1;
@@ -204,13 +238,15 @@ class HarborPcieMemoryCompleter extends BridgeModule {
     if (!_pow2(barBytes) || barBytes < 4096) {
       throw ArgumentError.value(barBytes, 'barBytes', 'power of two >= 4096');
     }
+    final minPayload = registerMode ? 8 : 128;
+    final maxPayload = registerMode ? 128 : 4096;
     if (!_pow2(maxPayloadBytes) ||
-        maxPayloadBytes < 128 ||
-        maxPayloadBytes > 4096) {
+        maxPayloadBytes < minPayload ||
+        maxPayloadBytes > maxPayload) {
       throw ArgumentError.value(
         maxPayloadBytes,
         'maxPayloadBytes',
-        'power of two from 128 to 4096',
+        'power of two from $minPayload to $maxPayload',
       );
     }
     if (memoryOffset < 0 || memoryOffset % 4 != 0) {
@@ -242,13 +278,16 @@ class HarborPcieMemoryCompleter extends BridgeModule {
     final n = width ~/ 32;
     final dpb = dataWidth ~/ 32;
     final dpbLog = _log2(dpb);
+    // Buffer entries per fabric beat. In register mode a beat is one DW.
+    final bdpb = registerMode ? 1 : dpb;
+    final bdpbLog = _log2(bdpb);
     final beatBytes = dataWidth ~/ 8;
     final sizeLog = _log2(beatBytes);
     final maxDw = maxPayloadBytes ~/ 4;
-    final entries = maxDw + dpb;
+    final entries = maxDw + bdpb;
     final barBits = _log2(barBytes);
     final idxW = (entries + 8).bitLength + 1;
-    final maxCode = _log2(maxPayloadBytes ~/ 128);
+    final maxCode = registerMode ? 0 : _log2(maxPayloadBytes ~/ 128);
 
     const sRx = 0;
     const sDecode = 1;
@@ -323,7 +362,7 @@ class HarborPcieMemoryCompleter extends BridgeModule {
     final owed = Logic(name: 'owed', width: 9);
     final tmoWait = Logic(name: 'tmo_wait', width: _log2(timeoutCycles) + 1);
 
-    Logic laneOf(Logic addr) => dpb == 1
+    Logic laneOf(Logic addr) => bdpb == 1
         ? Const(0, width: 2)
         : addr.slice(3, 2) & Const(dpb - 1, width: 2);
 
@@ -404,7 +443,9 @@ class HarborPcieMemoryCompleter extends BridgeModule {
       Const(maxCode, width: 3),
       maxPayload,
     );
-    final mpsDw = Const(32, width: 12) << mpsCode;
+    final mpsDw = registerMode
+        ? Const(maxDw, width: 12)
+        : Const(32, width: 12) << mpsCode;
     final bound = mux(
       rdFirst,
       (rdA & ~(rcbDw - 1)) + rcbDw,
@@ -419,14 +460,24 @@ class HarborPcieMemoryCompleter extends BridgeModule {
         sizeLog;
     final left13 = beatsLeft.zeroExtend(13);
     final cap = mux(to4k.lt(256), to4k, Const(256, width: 13));
-    final burst = mux(left13.lt(cap), left13, cap).named('burst');
+    final burst = registerMode
+        ? Const(1, width: 13)
+        : mux(left13.lt(cap), left13, cap).named('burst');
+    final stepLog = registerMode ? 2 : sizeLog;
+    // Lane of the DW that the last access uses on a wide fabric.
+    final accLane = registerMode && dpb > 1
+        ? Logic(name: 'acc_lane', width: 2)
+        : Const(0, width: 2);
 
-    mem.reqValid <= inState(sReq);
+    // High in register mode for a DW with no byte enable.
+    final skipAccess = registerMode ? Logic(name: 'skip_access') : Const(0);
+    mem.reqValid <=
+        (registerMode ? inState(sReq) & ~skipAccess : inState(sReq));
     mem.reqId <= Const(0, width: mem.config.idWidth);
     mem.reqWrite <= opWrite;
     mem.reqAddr <= curAddr;
     mem.reqLen <= (burst - 1).slice(HarborMemoryWaistConfig.lenWidth - 1, 0);
-    mem.reqSize <= Const(sizeLog, width: HarborMemoryWaistConfig.sizeWidth);
+    mem.reqSize <= Const(stepLog, width: HarborMemoryWaistConfig.sizeWidth);
     mem.reqBurst <=
         Const(
           HarborMemoryBurst.incr.value,
@@ -436,14 +487,14 @@ class HarborPcieMemoryCompleter extends BridgeModule {
     final reqFire = mem.reqValid & mem.reqReady;
 
     // Entries of the payload buffer from the read start of the last cycle.
-    final banks = max(n, dpb);
+    final banks = max(n, bdpb);
     final window = [
       for (var k = 0; k < banks; k++) Logic(name: 'payload_lane_$k', width: 32),
     ];
 
     final strobes = <Logic>[];
-    for (var l = 0; l < dpb; l++) {
-      final p = (word << dpbLog) + l;
+    for (var l = 0; l < bdpb; l++) {
+      final p = (word << bdpbLog) + l;
       final k = p - lane0.zeroExtend(idxW);
       final kExt = k.zeroExtend(idxW + 11);
       final inRange =
@@ -459,11 +510,31 @@ class HarborPcieMemoryCompleter extends BridgeModule {
       );
       strobes.add(mux(inRange, be, Const(0, width: 4)));
     }
+    if (registerMode) {
+      final cur = rdA + word.zeroExtend(12);
+      final rdBe = mux(
+        cur.eq(aDw),
+        hFirstBe,
+        mux((cur + 1).eq(rdEnd), hLastBe, Const(0xf, width: 4)),
+      );
+      skipAccess <= inState(sReq) & mux(opWrite, strobes[0], rdBe).eq(0);
+    }
+    final skipRead = registerMode ? skipAccess & ~opWrite : Const(0);
     final drainW = owed.neq(0);
     mem.wdataValid <= inState(sWdata) | drainW;
     // Bytes with no strobe are driven 0.
-    final strb = strobes.rconcat();
-    final raw = [for (var l = dpb - 1; l >= 0; l--) window[l]].concat();
+    final strb = registerMode
+        ? [
+            for (var l = dpb - 1; l >= 0; l--)
+              mux(accLane.eq(l), strobes[0], Const(0, width: 4)),
+          ].concat()
+        : strobes.rconcat();
+    final raw = registerMode
+        ? [
+            for (var l = dpb - 1; l >= 0; l--)
+              mux(accLane.eq(l), window[0], Const(0, width: 32)),
+          ].concat()
+        : [for (var l = dpb - 1; l >= 0; l--) window[l]].concat();
     final liveData = [
       for (var b = beatBytes - 1; b >= 0; b--)
         mux(strb[b], raw.slice(8 * b + 7, 8 * b), Const(0, width: 8)),
@@ -554,6 +625,14 @@ class HarborPcieMemoryCompleter extends BridgeModule {
     final inRdata = inState(sRdata);
     final hdrWrite = inRx & hdrFire & capture.payloadInHeaderBeat;
     final rdataWrite = inRdata & rFire;
+    final rdSel = registerMode ? inRdata | skipRead : inRdata;
+    // In register mode the read data DW is the lane of the last access.
+    final rdataLane = registerMode && dpb > 1
+        ? accLane.slice(dpbLog - 1, 0).selectFrom([
+            for (var l = 0; l < dpb; l++)
+              mem.rdataData.slice(32 * l + 31, 32 * l),
+          ])
+        : null;
     final rxLanes = [
       for (var i = 0; i < n; i++)
         tlpSwapBytes(rxs.data.slice(32 * i + 31, 32 * i)),
@@ -568,23 +647,31 @@ class HarborPcieMemoryCompleter extends BridgeModule {
       clk,
       entries: entries,
       banks: banks,
-      wrEn: hdrWrite | payloadFire | rdataWrite,
+      wrEn: registerMode
+          ? hdrWrite | payloadFire | rdataWrite | skipRead
+          : hdrWrite | payloadFire | rdataWrite,
       wrStart: mux(
-        inRdata,
-        word << dpbLog,
+        rdSel,
+        word << bdpbLog,
         mux(hdrWrite, lane0Comb.zeroExtend(idxW), rxBase),
       ),
       wrCount: mux(
-        inRdata,
-        Const(dpb, width: 3),
+        rdSel,
+        Const(bdpb, width: 3),
         mux<Logic>(hdrWrite, Const(1, width: 3), Const(n, width: 3)),
       ),
       wrLanes: [
         for (var k = 0; k < banks; k++)
           mux(
-            inRdata,
-            k < dpb
-                ? mem.rdataData.slice(32 * k + 31, 32 * k)
+            rdSel,
+            k < bdpb
+                ? (registerMode
+                      ? mux(
+                          skipRead,
+                          Const(0, width: 32),
+                          rdataLane ?? mem.rdataData.slice(32 * k + 31, 32 * k),
+                        )
+                      : rdataLane ?? mem.rdataData.slice(32 * k + 31, 32 * k))
                 : Const(0, width: 32),
             k == 0
                 ? mux(
@@ -595,7 +682,7 @@ class HarborPcieMemoryCompleter extends BridgeModule {
                 : (k < n ? rxLanes[k] : Const(0, width: 32)),
           ),
       ],
-      rdStart: mux(inState(sTx) | inRdata, txBaseNext, wordNext << dpbLog),
+      rdStart: mux(inState(sTx) | rdSel, txBaseNext, wordNext << bdpbLog),
       name: 'payload',
     );
     for (var k = 0; k < banks; k++) {
@@ -611,9 +698,10 @@ class HarborPcieMemoryCompleter extends BridgeModule {
       return [
         lane0 < l0,
         opDw < dw,
-        curAddr < (start & ~Const(beatBytes - 1, width: aw)),
+        curAddr <
+            (registerMode ? start : start & ~Const(beatBytes - 1, width: aw)),
         beatsLeft <
-            ((l0.zeroExtend(12) + dw.zeroExtend(12) + (dpb - 1)) >> dpbLog),
+            ((l0.zeroExtend(12) + dw.zeroExtend(12) + (bdpb - 1)) >> bdpbLog),
         word < 0,
         fabErr < 0,
       ];
@@ -751,7 +839,11 @@ class HarborPcieMemoryCompleter extends BridgeModule {
                   rdStart < begin,
                   rdFab < fabStart,
                   opWrite < 0,
-                  If(dead, then: [...readAbort()], orElse: [state < sChunk]),
+                  If(
+                    registerMode ? dead | tooLong : dead,
+                    then: [...readAbort()],
+                    orElse: [state < sChunk],
+                  ),
                 ]),
                 ElseIf(nonPosted, [
                   cplStatus < statusUr,
@@ -772,12 +864,39 @@ class HarborPcieMemoryCompleter extends BridgeModule {
               state < sReq,
             ]),
             CaseItem(Const(sReq, width: 3), [
+              if (registerMode)
+                If(
+                  skipAccess,
+                  then: [
+                    word < word + 1,
+                    beatsLeft < beatsLeft - 1,
+                    curAddr < curAddr + 4,
+                    If(
+                      beatsLeft.eq(1),
+                      then: [
+                        If(
+                          opWrite,
+                          then: [state < sRx],
+                          orElse: [
+                            cplStatus < 0,
+                            txT < 0,
+                            totalDw < cDw.zeroExtend(12) + 3,
+                            txBase < lane0.zeroExtend(idxW) - 3,
+                            state < sTx,
+                          ],
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
               If(
                 reqFire,
                 then: [
                   burstLeft < burst.slice(8, 0),
                   beatsLeft < beatsLeft - burst.slice(11, 0),
-                  curAddr < curAddr + (burst.zeroExtend(aw) << sizeLog),
+                  curAddr < curAddr + (burst.zeroExtend(aw) << stepLog),
+                  if (registerMode && dpb > 1)
+                    accLane < curAddr.slice(3, 2) & Const(dpb - 1, width: 2),
                   state <
                       mux<Logic>(
                         opWrite,

@@ -29,6 +29,12 @@ class PcieFabricMemory {
 
   /// Read beats answered.
   int readBeats = 0;
+
+  /// Byte address and lane select of each answered read beat.
+  final List<(int, int)> readLog = [];
+
+  /// Byte addresses that read as 0 after a read beat selects them.
+  final Set<int> clearOnRead = {};
   final Logic _ack = Logic(name: 'tb_ack');
   final Logic _err = Logic(name: 'tb_err');
   final Logic _rdata;
@@ -98,11 +104,18 @@ class PcieFabricMemory {
       }
     } else {
       readBeats++;
+      final sel = top.output('t_sel').value.toInt();
+      readLog.add((top.output('t_addr').value.toInt(), sel));
       var data = BigInt.zero;
       for (var b = 0; b < busBytes; b++) {
         data |= BigInt.from(byte(base + b)) << (8 * b);
       }
       _rdata.inject(data);
+      for (var b = 0; b < busBytes; b++) {
+        if ((sel >> b) & 1 == 1 && clearOnRead.contains(base + b)) {
+          bytes[base + b] = 0;
+        }
+      }
     }
     _err.inject(fail ? 1 : 0);
     _ack.inject(1);

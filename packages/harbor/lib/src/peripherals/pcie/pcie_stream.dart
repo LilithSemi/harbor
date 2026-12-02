@@ -14,6 +14,9 @@ class HarborPcieStream {
   /// Bit in `user` for a BAR2 hit.
   static const userBar2 = 1 << 4;
 
+  /// Bit in `user` for a BAR4 hit.
+  static const userBar4 = 1 << 6;
+
   /// Bit in `user` for an expansion ROM hit.
   static const userRom = 1 << 8;
 

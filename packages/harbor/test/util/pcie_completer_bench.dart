@@ -23,6 +23,10 @@ class CompleterConfig {
   final HarborFabricKind kind;
   final int memoryOffset;
   final int maxPayloadBytes;
+  final bool registerMode;
+
+  /// The `user` bit of the BAR that the completer serves.
+  final int userBit;
 
   const CompleterConfig({
     this.width = 64,
@@ -30,6 +34,8 @@ class CompleterConfig {
     this.kind = HarborFabricKind.axi4,
     this.memoryOffset = 0x4000,
     this.maxPayloadBytes = 256,
+    this.registerMode = false,
+    this.userBit = HarborPcieStream.userBar2,
   });
 
   @override
@@ -44,6 +50,7 @@ class CompleterBench {
   final Logic reset;
   final Logic maxPayload;
   final Logic rcb128;
+  final HarborPcieMemoryCompleter dut;
   final MasterTop top;
   final PcieFabricMemory memory;
   final PcieStreamDriver driver;
@@ -52,12 +59,17 @@ class CompleterBench {
   /// Expected memory, by fabric address.
   final Map<int, int> shadow = {};
 
+  /// Fabric events in order: 'r' or 'w' for a request with its address, LEN
+  /// and SIZE, and 'b' for a write response.
+  final List<(String, int, int, int)> bus = [];
+
   CompleterBench._(
     this.config,
     this.clk,
     this.reset,
     this.maxPayload,
     this.rcb128,
+    this.dut,
     this.top,
     this.memory,
     this.driver,
@@ -90,6 +102,8 @@ class CompleterBench {
       barBytes: kBarBytes,
       memoryOffset: config.memoryOffset,
       maxPayloadBytes: config.maxPayloadBytes,
+      registerMode: config.registerMode,
+      barHitBit: config.userBit.bitLength - 1,
       timeoutCycles: timeoutCycles,
     );
     final top = MasterTop(
@@ -129,12 +143,13 @@ class CompleterBench {
       fill: completerFill,
     );
     memory.start();
-    return CompleterBench._(
+    final bench = CompleterBench._(
       config,
       clk,
       reset,
       maxPayload,
       rcb128,
+      dut,
       top,
       memory,
       PcieStreamDriver(clk: clk, stream: rx, seed: seed, gapChance: gapChance),
@@ -145,6 +160,22 @@ class CompleterBench {
         readyChance: readyChance,
       ),
     );
+    final waist = dut.memory.waist;
+    clk.negedge.listen((_) {
+      bool high(Logic l) => l.value == LogicValue.one;
+      if (high(waist.reqValid) && high(waist.reqReady)) {
+        bench.bus.add((
+          high(waist.reqWrite) ? 'w' : 'r',
+          waist.reqAddr.value.toInt(),
+          waist.reqLen.value.toInt(),
+          waist.reqSize.value.toInt(),
+        ));
+      }
+      if (high(waist.wrespValid) && high(waist.wrespReady)) {
+        bench.bus.add(('b', 0, 0, 0));
+      }
+    });
+    return bench;
   }
 
   static Logic _field(HarborPcieStream s, String f) => switch (f) {
@@ -202,7 +233,7 @@ class CompleterBench {
       rx.data.inject(data);
       rx.keep.inject(keep);
       rx.last.inject(end == dwords.length ? 1 : 0);
-      rx.user.inject(HarborPcieStream.userBar2);
+      rx.user.inject(config.userBit);
       rx.valid.inject(1);
       for (var moved = false; !moved;) {
         await clk.nextNegedge;
@@ -237,13 +268,13 @@ class CompleterBench {
         }
       }
     }
-    await driver.send(tlp, user: HarborPcieStream.userBar2);
+    await driver.send(tlp, user: config.userBit);
   }
 
   /// Sends a read. Returns the bytes the read must see.
   Future<Uint8List> read(PcieTlp tlp) async {
     final want = expectedHost(tlp.address, tlp.lengthDw * 4);
-    await driver.send(tlp, user: HarborPcieStream.userBar2);
+    await driver.send(tlp, user: config.userBit);
     return want;
   }
 

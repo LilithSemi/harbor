@@ -344,6 +344,71 @@ void main() {
     expect(sv, contains(".BAR0(32'hffff0000)"));
   }, timeout: const Timeout(Duration(minutes: 3)));
 
+  group('BAR4', () {
+    const target = HarborFpgaTarget.artix7(
+      device: 'xc7a200t',
+      package: 'fbg484',
+      useOpenXc7: true,
+    );
+
+    test('is absent by default', () async {
+      final dut = endpoint(target);
+      await dut.build();
+      final sv = dut.dumpSystemVerilog();
+      expect(sv, contains(".BAR4(32'h00000000)"));
+      expect(sv, contains(".BAR5(32'h00000000)"));
+      expect(dut.definitionName, isNot(contains('Bar4')));
+    }, timeout: const Timeout(Duration(minutes: 3)));
+
+    test(
+      'is a 32-bit memory BAR that is not prefetchable',
+      () async {
+        final dut = endpoint(
+          target,
+          config: const HarborPcieEndpointConfig(bar4Bytes: 1 << 20),
+        );
+        await dut.build();
+        final sv = dut.dumpSystemVerilog();
+        expect(sv, contains(".BAR4(32'hfff00000)"));
+        expect(sv, contains(".BAR5(32'h00000000)"));
+        expect(sv, contains(".BAR0(32'hffff0000)"));
+        expect(sv, contains(".BAR2(32'h00000000)"));
+        expect(sv, contains(".BAR3(32'h00000000)"));
+        expect(dut.definitionName, contains('_Bar4x100000'));
+      },
+      timeout: const Timeout(Duration(minutes: 3)),
+    );
+
+    test('keeps the BAR2 and BAR3 pair', () async {
+      final dut = endpoint(
+        target,
+        config: const HarborPcieEndpointConfig(
+          bar2Bytes: 16 << 20,
+          bar4Bytes: 1 << 20,
+        ),
+      );
+      await dut.build();
+      final sv = dut.dumpSystemVerilog();
+      expect(sv, contains(".BAR2(32'hff00000c)"));
+      expect(sv, contains(".BAR3(32'hffffffff)"));
+      expect(sv, contains(".BAR4(32'hfff00000)"));
+      expect(sv, contains(".BAR5(32'h00000000)"));
+      expect(dut.definitionName, contains('_Bar2x1000000_Bar4x100000'));
+    }, timeout: const Timeout(Duration(minutes: 3)));
+
+    test('rejects bad sizes', () {
+      for (final bytes in [3000, 2048, (1 << 20) + 1]) {
+        expect(
+          () => endpoint(
+            target,
+            config: HarborPcieEndpointConfig(bar4Bytes: bytes),
+          ),
+          throwsArgumentError,
+        );
+      }
+    });
+  });
+
   test('rejects bad BAR2 sizes and MSI vector counts', () {
     const target = HarborFpgaTarget.artix7(
       device: 'xc7a200t',
