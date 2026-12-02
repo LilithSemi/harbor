@@ -1,30 +1,82 @@
 import 'package:harbor/harbor.dart';
+import 'package:harbor/src/peripherals/ddr3/ddr3_front.dart';
+import 'package:harbor/src/peripherals/ddr3/ddr3_init.dart';
+import 'package:harbor/src/peripherals/ddr3/ddr3_phy_xilinx.dart';
 import 'package:harbor/src/peripherals/ddr3/ddr3_scheduler.dart';
+import 'package:harbor/src/peripherals/ddr3/ddr3_train.dart';
 import 'package:rohd/rohd.dart';
 import 'package:test/test.dart';
 
-bool _inScheduler(Module cell) {
+bool _inside<T>(Module cell) {
   for (Module? m = cell; m != null; m = m.parent) {
-    if (m is Ddr3Scheduler) return true;
+    if (m is T) return true;
   }
   return false;
 }
 
-void main() {
-  tearDown(Simulator.reset);
+List<Module> _cells(Module m) =>
+    m.subModules.isEmpty ? [m] : [for (final s in m.subModules) ..._cells(s)];
 
-  // The KC705 has the widest scheduler: two ranks, sixteen bank machines.
-  // The base had 13 levels, and the CAS pick went on into the rank timers.
-  test('kc705 scheduler paths are at most 8 LUT levels', () async {
-    final ddr = HarborDdr3(
+void main() {
+  // The KC705 has the widest controller: two ranks, sixteen bank machines
+  // and two read waists. Ddr3Train has Combinational blocks, which the depth
+  // walk does not cost, so it has no depth check here.
+  late HarborDdr3 ddr;
+
+  setUpAll(() async {
+    ddr = HarborDdr3(
       board: HarborDdr3Board.kc705(),
       baseAddress: 0x80000000,
       clockHz: 100000000,
       protocol: HarborFabricKind.axi4,
     );
     await ddr.build();
-    final p = harborWorstDepth(ddr, endIn: _inScheduler);
+  });
+
+  tearDownAll(Simulator.reset);
+
+  // The base had 13 levels, and the CAS pick went on into the rank timers.
+  test('scheduler paths are at most 8 LUT levels', () {
+    final p = harborWorstDepth(ddr, endIn: _inside<Ddr3Scheduler>);
     print(p);
     expect(p.levels, lessThanOrEqualTo(8), reason: '$p');
+  });
+
+  // The base had 14 levels, from the timers through the MR0 bits.
+  test('init paths are at most 8 LUT levels', () {
+    final p = harborWorstDepth(ddr, endIn: _inside<Ddr3Init>);
+    print(p);
+    expect(p.levels, lessThanOrEqualTo(8), reason: '$p');
+  });
+
+  test('the reorder RAM writes come from kept flops, 64 bits each', () {
+    final rams = [
+      for (final c in _cells(ddr))
+        if (c is Ddr3TrainRam &&
+            _inside<Ddr3Front>(c) &&
+            c.name.contains('_rob_ram'))
+          c,
+    ];
+    expect(rams, isNotEmpty);
+    final keeps = {
+      for (final c in _cells(ddr))
+        if (c.parent is Ddr3KeepFlop && _inside<Ddr3Front>(c)) c.parent!.name,
+    };
+    for (final r in rams) {
+      expect(r.width, lessThanOrEqualTo(64));
+      // One write enable and one copy of each address bit for each RAM.
+      final g = r.name.split('rob_ram').last;
+      final w = r.name.split('_rob_ram').first;
+      expect(keeps, contains('${w}_rob_we_g$g'));
+      for (var b = 0; b < r.addrWidth; b++) {
+        expect(keeps, contains('${w}_rob_wa${b}_g$g'));
+      }
+    }
+    final p = harborWorstDepth(
+      ddr,
+      endIn: (c) => _inside<Ddr3KeepFlop>(c) && _inside<Ddr3Front>(c),
+    );
+    print(p);
+    expect(p.levels, lessThanOrEqualTo(6), reason: '$p');
   });
 }

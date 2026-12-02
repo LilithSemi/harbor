@@ -2089,10 +2089,12 @@ class Ddr3Train extends Module {
       ),
     ]);
     // The last target of a sweep: the last lane and the last bit of the lane.
-    // Both flags load from the next values of the counters and the sequencer
-    // state, so they are flops.
-    final bitLastQ = Logic(name: 'hw_bit_last_q');
-    final lastTarget = Logic(name: 'hw_last_target_q');
+    // The bits per lane of the sequencer state and the last lane flag are
+    // flops, so the next state does not feed a compare into a flop.
+    final bplQ = Logic(name: 'hw_bpl_q', width: 4);
+    final liLastQ = Logic(name: 'hw_lane_last_q');
+    final bitLastQ = bi.eq(bplQ).named('hw_bit_last');
+    final lastTarget = (liLastQ & bitLastQ).named('hw_last_target');
     final stepNIs = ddr3Decode(stepN, 1 << sw);
     final bplM1N = mux<Logic>(
       subN.eq(hs(_H.base)),
@@ -2969,8 +2971,8 @@ class Ddr3Train extends Module {
           dmStep < 0,
           patStepNow < 0,
           lastStep < 0,
-          lastTarget < (lanes == 1 ? 1 : 0),
-          bitLastQ < 1,
+          liLastQ < (lanes == 1 ? 1 : 0),
+          bplQ < 0,
           latQ < 0,
           latOk < 0,
           for (final x in [
@@ -2996,8 +2998,8 @@ class Ddr3Train extends Module {
           dmStep < stepN.eq(ss(Ddr3CalState.dmCheck)),
           patStepNow < stepN.eq(ss(Ddr3CalState.patInit)),
           lastStep < stepN.eq(ss(steps.last)),
-          lastTarget < liN.eq(k0(lanes - 1, lw)) & biN.eq(bplM1N),
-          bitLastQ < biN.eq(bplM1N),
+          liLastQ < liN.eq(k0(lanes - 1, lw)),
+          bplQ < bplM1N,
           latQ < pickLat,
           latOk < (isH(_H.lat) & ~tgtStep & ~tgtReset),
           If(calDone | calFailed | winRelease, then: [relReq < 1]),
