@@ -2344,7 +2344,7 @@ class HarborAsicTarget extends HarborDeviceTarget {
       );
       route();
       buf.writeln('}');
-      buf.writeln('check_antennas -report_violating_nets');
+      buf.writeln('check_antennas -verbose');
     }
   }
 
