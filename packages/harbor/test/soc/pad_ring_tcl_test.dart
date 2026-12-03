@@ -213,7 +213,7 @@ if {[info exists ::env(DROUTE_END_ITER)]} {
     detailed_route -output_drc top.drc.rpt
 }
 }
-check_antennas
+check_antennas -report_violating_nets
 
 filler_placement {gf180mcu_fd_sc_mcu7t5v0__fillcap_* gf180mcu_fd_sc_mcu7t5v0__fill_1 gf180mcu_fd_sc_mcu7t5v0__fill_2 gf180mcu_fd_sc_mcu7t5v0__fill_4}
 
@@ -409,7 +409,7 @@ if {[info exists ::env(DROUTE_END_ITER)]} {
     detailed_route -output_drc top.drc.rpt
 }
 }
-check_antennas
+check_antennas -report_violating_nets
 
 filler_placement {gf180mcu_fd_sc_mcu7t5v0__fillcap_* gf180mcu_fd_sc_mcu7t5v0__fill_1 gf180mcu_fd_sc_mcu7t5v0__fill_2 gf180mcu_fd_sc_mcu7t5v0__fill_4}
 
