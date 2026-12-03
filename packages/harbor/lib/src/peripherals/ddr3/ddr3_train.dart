@@ -2124,13 +2124,18 @@ class Ddr3Train extends Module {
     final ramW = 3 * tw;
     final ramWe = Logic(name: 'ram_we');
     final ramWd = Logic(name: 'ram_wd', width: ramW);
+    // The write goes through registers, one cycle late, so the target logic
+    // does not reach the RAM write pins in the same cycle.
+    final ramWeQ = Logic(name: 'ram_we_q');
+    final ramWaQ = Logic(name: 'ram_wa_q', width: idxW);
+    final ramWdQ = Logic(name: 'ram_wd_q', width: ramW);
     final ram = Ddr3TrainRam(
       clk,
       width: ramW,
       depth: nt,
-      wrEn: ramWe,
-      wrAddr: idx,
-      wrData: ramWd,
+      wrEn: ramWeQ,
+      wrAddr: ramWaQ,
+      wrData: ramWdQ,
       rdAddr: idxN,
     );
     final eReg = Logic(name: 'e_q', width: ramW);
@@ -2463,19 +2468,27 @@ class Ddr3Train extends Module {
     final laneKeep = lanes == 1
         ? Const(1)
         : (~tgtReset & ~(tgtStep & (bitLast | wrapNow))).named('lane_keep');
+    // A write to the entry that is read next shows in the register. The
+    // registered write is not in the RAM until the end of the cycle.
+    final ramRd = mux<Logic>(
+      ramWeQ & ramWaQ.eq(idxN),
+      ramWdQ,
+      ram.rdData,
+    ).named('ram_rd_fwd');
+    Sequential(clk, [ramWaQ < idx, ramWdQ < ramWd]);
     Sequential(clk, [
       If(
         reset,
-        then: [li < 0, bi < 0, idx < 0, eReg < 0, laneE < 0],
+        then: [li < 0, bi < 0, idx < 0, eReg < 0, laneE < 0, ramWeQ < 0],
         orElse: [
           li < liN,
           bi < biN,
           idx < idxN,
-          // A write to the entry that is read next shows in the register.
+          ramWeQ < ramWe,
           eReg <
               (lanes == 1
-                  ? mux<Logic>(ramWe & idxN.eq(idx), ramWd, ram.rdData)
-                  : ram.rdData),
+                  ? mux<Logic>(ramWe & idxN.eq(idx), ramWd, ramRd)
+                  : ramRd),
           laneE < mux<Logic>(laneWe & laneKeep, laneWd, laneRam.rdData),
         ],
       ),
