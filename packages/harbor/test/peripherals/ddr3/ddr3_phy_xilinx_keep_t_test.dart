@@ -14,7 +14,7 @@ void main() {
 
   test('each DQ lane and each DQS has its own kept T1 flop', () async {
     final ddr = HarborDdr3(
-      board: HarborDdr3Board.artyS7(),
+      board: HarborDdr3Board.artyS7(alignedDqClkDiv: false),
       baseAddress: 0x80000000,
       clockHz: 83333333,
       protocol: HarborFabricKind.axi4,

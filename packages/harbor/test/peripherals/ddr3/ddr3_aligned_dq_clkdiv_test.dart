@@ -141,10 +141,18 @@ void main() {
       expect(sync, contains('div90_rst_2 <= div90_rst_1;'));
       expect(sv, contains('input logic ddr_clkdiv90_fast'));
       await Simulator.reset();
-      final base = await _sv(_ddr(HarborDdr3Board.artyS7()));
+      final base = await _sv(_ddr(HarborDdr3Board.artyS7(alignedDqClkDiv: false)));
       expect(base, isNot(contains('clkdiv90')));
     },
   );
+
+  test('artyS7 aligns the DQ CLKDIV by default', () {
+    expect(HarborDdr3Board.artyS7().xilinx!.alignedDqClkDiv, isTrue);
+    expect(
+      HarborDdr3Board.artyS7(alignedDqClkDiv: false).xilinx!.alignedDqClkDiv,
+      isFalse,
+    );
+  });
 
   test('HarborSoC connects ddr_clkdiv90_fast to the tree', () {
     final soc = _soc(treeDiv: true);

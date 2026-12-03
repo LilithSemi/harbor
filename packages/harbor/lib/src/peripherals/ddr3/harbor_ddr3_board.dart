@@ -143,7 +143,7 @@ class HarborDdr3Board {
   /// bring-up ([Ddr3PhyXilinxConfig.writeDriveSlip]). [dqsBeatSlip] moves the
   /// write DQS by one tCK against DQ ([Ddr3PhyXilinxConfig.dqsBeatSlip]).
   /// [forceWritePattern] makes training write all ones
-  /// ([Ddr3TrainConfig.forceWritePattern]). [alignedDqClkDiv] clocks the
+  /// ([Ddr3TrainConfig.forceWritePattern]). [alignedDqClkDiv] (default true) clocks the
   /// DQ and DM OSERDESE2s with an aligned CLKDIV
   /// ([Ddr3PhyXilinxConfig.alignedDqClkDiv]). [deskewDump] adds the read
   /// deskew status of every DQ ([Ddr3TrainConfig.deskewDump],
@@ -168,7 +168,7 @@ class HarborDdr3Board {
     bool writeDriveWiden = false,
     int dqsBeatSlip = 0,
     bool forceWritePattern = false,
-    bool alignedDqClkDiv = false,
+    bool alignedDqClkDiv = true,
     bool deskewDump = false,
     Ddr3ReadCheckConfig? readCheck,
     Ddr3MaskedFill maskedFill = Ddr3MaskedFill.zero,
