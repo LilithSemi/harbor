@@ -545,27 +545,37 @@ class Ddr3Scheduler extends Module {
     final mGo = (go & mHas).named('m_go');
 
     // Bank row commands.
-    // Rank timer flags, registered from the next counter values.
-    final actOk = [for (var r = 0; r < ranks; r++) Logic(name: 'act_ok$r')];
+    // Rank timer flags, registered from the next counter values. Each bank
+    // reads its own kept copy, so no flag net spans the controller.
+    final actOkD = [for (var r = 0; r < ranks; r++) Logic(name: 'act_ok_d$r')];
     // CAS allowed for the rank in the current direction, with no direction
-    // change in the last cycle, before the CAS of last cycle. It is a flop.
-    final casOk = [for (var r = 0; r < ranks; r++) Logic(name: 'cas_ok$r')];
+    // change in the last cycle, before the CAS of last cycle.
+    final casOkD = [for (var r = 0; r < ranks; r++) Logic(name: 'cas_ok_d$r')];
+    Logic okFlop(Logic d, String n, int i) =>
+        Ddr3KeepFlop(clk, reset, d, init: 1, name: 'keep_$n$i').q;
+    final actOk = [
+      for (var i = 0; i < nb; i++) okFlop(actOkD[i ~/ banks], 'act_ok', i),
+    ];
+    final casOk = [
+      for (var i = 0; i < nb; i++) okFlop(casOkD[i ~/ banks], 'cas_ok', i),
+    ];
     // The CAS of last cycle holds off the other rank for the rank gap. In
     // the same direction it does not hold off its own rank.
     final kOtherLe1 = ((c.rankGap + ratio - 1) >> shift) <= 1;
     final casRankOk = [
-      for (var r = 0; r < ranks; r++)
-        (casOk[r] &
-                ~mBlock[r] &
-                (kOtherLe1 || ranks == 1 ? Const(1) : ~(tV[r] & ~casLast[r])))
-            .named('cas_rank_ok$r'),
+      for (var i = 0; i < nb; i++)
+        (casOk[i] &
+                ~mBlock[i ~/ banks] &
+                (kOtherLe1 || ranks == 1
+                    ? Const(1)
+                    : ~(tV[i ~/ banks] & ~casLast[i ~/ banks])))
+            .named('cas_rank_ok$i'),
     ];
     // A bank granted last cycle offers stale commands, so it sits out one
     // cycle. CAS offers also sit out the cycle after a direction change.
     final rowReq = [
       for (var i = 0; i < nb; i++)
-        ((bm[i].actValid & actOk[i ~/ banks] & ~actPend[i ~/ banks]) |
-                bm[i].preValid) &
+        ((bm[i].actValid & actOk[i] & ~actPend[i ~/ banks]) | bm[i].preValid) &
             ~mBlock[i ~/ banks] &
             ~lastG[i] &
             ~pendBank[i],
@@ -579,7 +589,7 @@ class Ddr3Scheduler extends Module {
     // CAS.
     final casReq = [
       for (var i = 0; i < nb; i++)
-        bm[i].casValid & ~lastG[i] & ~pendBank[i] & casRankOk[i ~/ banks],
+        bm[i].casValid & ~lastG[i] & ~pendBank[i] & casRankOk[i],
     ];
     final casPtr = Logic(name: 'cas_mask', width: nb);
     final (casAny, casIdx, casOh) = _rr(casReq, casPtr);
@@ -589,7 +599,6 @@ class Ddr3Scheduler extends Module {
     final casGo = Logic(name: 'cas_go');
     final casFree = Logic(name: 'cas_free');
     final casCol = ddr3AndOr(casOh, [for (final b in bm) b.casCol]);
-    final casRank = ranks > 1 ? casIdx.getRange(bw) : Const(0);
     final mRankQBits = ranks > 1 ? mRankQ : Const(0);
 
     for (var i = 0; i < nb; i++) {
@@ -634,6 +643,18 @@ class Ddr3Scheduler extends Module {
               keep(ranks > 1 ? casIdx[bw + b] : Const(0), 'cas_rank${b}_'),
           ].rconcat();
     }
+    // The DFI and the round robin pointer read their own copies. Synthesis
+    // would merge plain flops into the rank copies.
+    Logic keepOne(Logic d, String n) =>
+        Ddr3KeepFlop(clk, reset, d, name: 'keep_$n').q;
+    final casGoQ = keepOne(casGo, 'cas_go_q');
+    casV <= keepOne(casGo, 'cas_v_dfi');
+    casW <= keepOne(mode, 'cas_w_dfi');
+    casRankQ <=
+        [
+          for (var b = 0; b < rw; b++)
+            keepOne(ranks > 1 ? casIdx[bw + b] : Const(0), 'cas_rank_dfi$b'),
+        ].rconcat();
 
     // Mode.
     final anyRd = any(bm.map((b) => b.hasRead));
@@ -921,20 +942,21 @@ class Ddr3Scheduler extends Module {
           orElse: [for (var j = 0; j < 4; j++) faw[r][j] < ddr3Dec(faw[r][j])],
         ),
         quiet[r] < mux<Logic>(casHere, kQuiet2, ddr3Dec(quiet[r])),
-        // A counter is 0 next cycle when it is at most 1 now and no command
-        // loads it with more.
-        actOk[r] <
-            mux<Logic>(actHere, kRrdLe1, le1(rrd[r])) &
-                mux<Logic>(actHere, le1(faw[r][2]), le1(faw[r][3])),
-        casOk[r] <
-            mux<Logic>(modeNext, wrOkNext, rdOkNext) & ~(modeNext ^ mode),
+      ]);
+      // A counter is 0 next cycle when it is at most 1 now and no command
+      // loads it with more.
+      actOkD[r] <=
+          mux<Logic>(actHere, kRrdLe1, le1(rrd[r])) &
+              mux<Logic>(actHere, le1(faw[r][2]), le1(faw[r][3]));
+      casOkD[r] <=
+          mux<Logic>(modeNext, wrOkNext, rdOkNext) & ~(modeNext ^ mode);
+      rankNext.addAll([
         mPreaQ[r] < mPrea[r],
         mRefQ[r] < mRef[r],
         mZqQ[r] < mZq[r],
       ]);
     }
 
-    final casGoQ = Logic(name: 'cas_go_q');
     // The round robin masks keep the banks above the last grant.
     Logic above(List<Logic> oh) {
       final g = oh.rconcat().zeroExtend(nb + 1);
@@ -961,17 +983,13 @@ class Ddr3Scheduler extends Module {
           mGoLast < 0,
           rowGoQ < 0,
           mGoQ < 0,
-          casGoQ < 0,
           for (final g in rankGLast) g < 0,
           for (var r = 0; r < ranks; r++) ...[
-            actOk[r] < 1,
-            casOk[r] < 1,
             mPreaQ[r] < 0,
             mRefQ[r] < 0,
             mZqQ[r] < 0,
           ],
           rowV < 0,
-          casV < 0,
           upd < 0,
           uCount < 0,
           uAcked < 0,
@@ -1025,7 +1043,6 @@ class Ddr3Scheduler extends Module {
           mPreaA < mIsPrea,
           mRefA < mIsRef,
           mZqA < mIsZq,
-          casGoQ < casGo,
           for (var i = 0; i < nb; i++) ...[
             rowOhQ[i] < rowOh[i],
             casOhQ[i] < casOh[i],
@@ -1079,9 +1096,6 @@ class Ddr3Scheduler extends Module {
                   Const(0, width: aw),
                 ),
               ),
-          casV < casGo,
-          casW < mode,
-          casRankQ < casRank,
           casBankQ < casIdx.getRange(0, bw),
           casColQ < casCol,
         ],
