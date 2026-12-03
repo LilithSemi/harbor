@@ -387,6 +387,36 @@ void main() {
       await b.finish();
     });
 
+    test(
+      'the PERST reset holds while por is high and releases 2 edges after',
+      () async {
+        final b = await _Bench.start();
+        final por = b.sig('por_reset');
+        final rst = b.sig('perst_rst');
+        var sawPor = false;
+        var lowFor = 0;
+        var released = false;
+        for (var i = 0; i < 400 && !released; i++) {
+          await b.pclk.nextPosedge;
+          await b.pclk.nextNegedge;
+          if (por.value == LogicValue.one) {
+            sawPor = true;
+            expect(rst.value, LogicValue.one);
+            lowFor = 0;
+          } else if (sawPor) {
+            lowFor++;
+            if (rst.value == LogicValue.zero) {
+              expect(lowFor, 3);
+              released = true;
+            }
+          }
+        }
+        expect(sawPor, isTrue);
+        expect(released, isTrue);
+        await b.finish();
+      },
+    );
+
     test('skipTxPhaseAlign goes from reset done to idle', () async {
       final b = await _Bench.start(skipTxPhaseAlign: true);
       await b.waitFor(_S.idle);
@@ -1420,7 +1450,7 @@ void main() {
           )
           .toList();
       expect(readers, hasLength(1), reason: '$readers');
-      expect(top, contains('.release_in((~perst_rst))'));
+      expect(top, matches(RegExp(r'\.release_in\([^\n]*perst_rst')));
       for (final g in [
         'sync',
         'state',

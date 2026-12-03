@@ -132,6 +132,11 @@ Logic harborGrayToBin(Logic g) {
 /// the result is a flop output in the [clk] domain. A peer pulse of any width
 /// that the reset pins of the chain accept resets the full domain for at least
 /// [stages] edges of [clk]. [powerUpValue] is as for [HarborCdcSync].
+///
+/// With [otherSynchronous], [other] is a signal of the [clk] domain. It does
+/// not reach the reset pins. It sets every flop of the chain through the data
+/// input, so it asserts one edge late and releases [stages] edges after it
+/// falls.
 Logic harborCdcJoinReset(
   Logic clk,
   Logic own,
@@ -139,17 +144,23 @@ Logic harborCdcJoinReset(
   int stages = 2,
   int? powerUpValue,
   String name = 'join_reset',
+  bool otherSynchronous = false,
 }) {
   assert(stages >= 2, 'reset synchronizer needs >= 2 stages');
-  final raw = (own | other).named('${name}_raw');
+  final raw = (otherSynchronous ? own : own | other).named('${name}_raw');
   final chain = [
     for (var i = 0; i < stages; i++) Logic(name: '${name}_sync_$i'),
   ];
   Sequential(
     clk,
     [
-      chain[0] < Const(0),
-      for (var i = 1; i < stages; i++) chain[i] < chain[i - 1],
+      if (otherSynchronous) ...[
+        chain[0] < other,
+        for (var i = 1; i < stages; i++) chain[i] < (chain[i - 1] | other),
+      ] else ...[
+        chain[0] < Const(0),
+        for (var i = 1; i < stages; i++) chain[i] < chain[i - 1],
+      ],
     ],
     reset: raw,
     asyncReset: true,

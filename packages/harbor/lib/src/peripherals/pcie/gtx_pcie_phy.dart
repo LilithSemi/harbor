@@ -593,7 +593,13 @@ class HarborGtxPciePhy extends Module {
       asyncReset: true,
     );
     final por = (~porCount[6]).named('por_reset');
-    final rst = harborCdcJoinReset(pclk, ~perstN, por, name: 'perst_rst');
+    final rst = harborCdcJoinReset(
+      pclk,
+      ~perstN,
+      por,
+      name: 'perst_rst',
+      otherSynchronous: true,
+    );
     // Each group of flops takes its own kept copy of the reset, so no one
     // reset net spans the PHY. The copies release one edge after `rst`.
     final groups = [
@@ -611,8 +617,9 @@ class HarborGtxPciePhy extends Module {
       copies: groups.length,
     );
     branch.input('clk').srcConnection! <= pclk;
-    branch.input('reset_assert').srcConnection! <= ~perstN | por;
-    branch.input('release_in').srcConnection! <= ~rst;
+    // Only PERST# drives the async pin. The power-on reset enters through D.
+    branch.input('reset_assert').srcConnection! <= ~perstN;
+    branch.input('release_in').srcConnection! <= ~rst & ~por;
     final rsts = {
       for (var i = 0; i < groups.length; i++)
         groups[i]: branch.resetOuts[i].named('perst_rst_${groups[i]}'),
