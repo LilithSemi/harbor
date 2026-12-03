@@ -1158,6 +1158,23 @@ void main() {
       );
     });
 
+    test('generateOpenroadTcl writes the database after CTS', () {
+      final tcl = HarborAsicTarget(
+        provider: pdk,
+        topCell: 'MySoC',
+      ).generateOpenroadTcl();
+      expect(
+        tcl,
+        contains(
+          'set_propagated_clock [all_clocks]\n'
+          'write_db MySoC_cts.odb\n'
+          'detailed_placement\n',
+        ),
+      );
+      expect(tcl, isNot(contains('-max_displacement')));
+      expect(tcl, isNot(contains('setHalo')));
+    });
+
     test('generateOpenroadTcl repairs the design before and after CTS', () {
       final tcl = HarborAsicTarget(
         provider: pdk,

@@ -2526,7 +2526,7 @@ class HarborAsicTarget extends HarborDeviceTarget {
     buf.writeln('detailed_placement');
     buf.writeln();
 
-    // CTS
+    // CTS. The database before the legalization stays for a failed run.
     if (lib.clockBufferCells.isNotEmpty) {
       buf.writeln('estimate_parasitics -placement');
       buf.writeln(
@@ -2534,6 +2534,7 @@ class HarborAsicTarget extends HarborDeviceTarget {
         '{${lib.clockBufferCells.join(" ")}}',
       );
       buf.writeln('set_propagated_clock [all_clocks]');
+      buf.writeln('write_db ${top}_cts.odb');
       buf.writeln('detailed_placement');
       buf.writeln();
     }

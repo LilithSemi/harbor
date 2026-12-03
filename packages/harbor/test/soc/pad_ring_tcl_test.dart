@@ -189,6 +189,7 @@ detailed_placement
 estimate_parasitics -placement
 clock_tree_synthesis -buf_list {gf180mcu_fd_sc_mcu7t5v0__clkbuf_2 gf180mcu_fd_sc_mcu7t5v0__clkbuf_4 gf180mcu_fd_sc_mcu7t5v0__clkbuf_8 gf180mcu_fd_sc_mcu7t5v0__clkbuf_16}
 set_propagated_clock [all_clocks]
+write_db top_cts.odb
 detailed_placement
 
 estimate_parasitics -placement
@@ -382,6 +383,7 @@ detailed_placement
 estimate_parasitics -placement
 clock_tree_synthesis -buf_list {gf180mcu_fd_sc_mcu7t5v0__clkbuf_2 gf180mcu_fd_sc_mcu7t5v0__clkbuf_4 gf180mcu_fd_sc_mcu7t5v0__clkbuf_8 gf180mcu_fd_sc_mcu7t5v0__clkbuf_16}
 set_propagated_clock [all_clocks]
+write_db top_cts.odb
 detailed_placement
 
 estimate_parasitics -placement
