@@ -584,6 +584,7 @@ class Ddr3Controller extends Module {
         enqWrite: front.enqWrite,
         enqRank: front.enqRank,
         enqBank: front.enqBank,
+        enqOh: front.enqOh,
         enqRow: front.enqRow,
         enqCol: front.enqCol,
         enqTag: front.enqTag,

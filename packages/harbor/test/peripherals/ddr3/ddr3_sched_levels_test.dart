@@ -49,6 +49,31 @@ void main() {
     expect(p.levels, lessThanOrEqualTo(8), reason: '$p');
   });
 
+  // The front stage pops on the bank ready of the scheduler. That loop
+  // from the stage flops through `enq_ready` and back went across the chip
+  // when the ready took the bank decode that the bank machines also take.
+  test('the stage ready loop is at most 5 LUT levels, not by enq_bank', () {
+    final cut = <Logic>{};
+    var worst = 0;
+    HarborDepthPath? at;
+    for (var k = 0; k < 400; k++) {
+      final p = harborWorstDepth(ddr, cut: cut, endIn: _inside<Ddr3Front>);
+      if (p.levels <= 2) break;
+      final names = {for (final s in p.signals) s.name};
+      if (names.contains('enq_ready')) {
+        expect(names.intersection({'enq_bank', 'enq_idx'}), isEmpty);
+        if (p.levels > worst) {
+          worst = p.levels;
+          at = p;
+        }
+      }
+      cut.add(p.signals.last);
+    }
+    print(at);
+    expect(at, isNotNull);
+    expect(worst, lessThanOrEqualTo(5), reason: '$at');
+  });
+
   test('the reorder RAM writes come from kept flops, 64 bits each', () {
     final rams = [
       for (final c in _cells(ddr))

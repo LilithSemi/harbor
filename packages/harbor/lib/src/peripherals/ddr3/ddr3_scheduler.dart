@@ -172,6 +172,7 @@ class Ddr3Scheduler extends Module {
     required Logic enqWrite,
     required Logic enqRank,
     required Logic enqBank,
+    required Logic enqOh,
     required Logic enqRow,
     required Logic enqCol,
     required Logic enqTag,
@@ -258,6 +259,7 @@ class Ddr3Scheduler extends Module {
     enqWrite = addInput('enq_write', enqWrite);
     enqRank = addInput('enq_rank', enqRank, width: rw);
     enqBank = addInput('enq_bank', enqBank, width: bw);
+    enqOh = addInput('enq_oh', enqOh, width: nb);
     enqRow = addInput('enq_row', enqRow, width: c.rowWidth);
     enqCol = addInput('enq_col', enqCol, width: colW);
     enqTag = addInput('enq_tag', enqTag, width: tagWidth);
@@ -385,7 +387,11 @@ class Ddr3Scheduler extends Module {
       );
     }
     final bankReady = [for (final b in bm) b.enqReady];
-    final selReady = ddr3Pick(bankReady, enqIdx);
+    // The ready takes the one-hot bank of the request, which has its own
+    // flops in the front, and the bank machines take the decode of the bank.
+    final selReady = ddr3AndOr([
+      for (var i = 0; i < nb; i++) enqOh[i],
+    ], bankReady).named('sel_ready');
     addOutput('enq_ready') <= enqNull | selReady;
     for (var i = 0; i < nb; i++) {
       enqFire[i] <=

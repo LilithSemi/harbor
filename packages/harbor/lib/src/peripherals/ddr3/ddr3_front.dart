@@ -183,6 +183,7 @@ class Ddr3Front extends Module {
   Logic get enqWrite => output('enq_write');
   Logic get enqRank => output('enq_rank');
   Logic get enqBank => output('enq_bank');
+  Logic get enqOh => output('enq_oh');
   Logic get enqRow => output('enq_row');
   Logic get enqCol => output('enq_col');
   Logic get enqTag => output('enq_tag');
@@ -425,6 +426,18 @@ class Ddr3Front extends Module {
       dRank = (legs.reduce((a, b) => a | b) & gRanks.gt(1)).named('dec_rank');
     }
     final rkw = dfi.rankWidth;
+    // The bank of the entry, one-hot and kept in the entry, for the ready
+    // check of the scheduler only. So the ready does not wait for a decode
+    // that also drives the bank machines.
+    final nb = dfi.ranks * dfi.banks;
+    final pBank = pAddr.getRange(0, bw);
+    final dOh = [
+      for (var i = 0; i < nb; i++)
+        pBank.eq(Const(i % dfi.banks, width: bw)) &
+            (dfi.ranks > 1
+                ? dRank.eq(Const(i ~/ dfi.banks, width: 1))
+                : Const(1)),
+    ].rconcat();
 
     final stagePop = Logic(name: 'stage_pop');
     final stage = HarborRegFifo(
@@ -433,7 +446,14 @@ class Ddr3Front extends Module {
       reset: reset,
       depth: 2,
       pushValid: preV,
-      pushData: [picked, selIdx, dRank.zeroExtend(rkw), dRow, dCol].rconcat(),
+      pushData: [
+        picked,
+        selIdx,
+        dRank.zeroExtend(rkw),
+        dRow,
+        dCol,
+        dOh,
+      ].rconcat(),
       popReady: stagePop,
       // Entries in place load only on a push, so the pop, which waits for
       // the bank ready of the scheduler, does not enable every entry bit.
@@ -475,6 +495,7 @@ class Ddr3Front extends Module {
     final hRank = field(rkw);
     final hRow = field(rMax);
     final hCol = field(cMax);
+    final hOh = field(nb);
     stagePop <= stage.popValid & enqReady;
     stageReady <= stage.pushReady;
     // Events of a burst entering its bank land one cycle later from flops:
@@ -515,6 +536,7 @@ class Ddr3Front extends Module {
     addOutput('enq_write') <= hWrite;
     addOutput('enq_rank', width: rkw) <= hRank;
     addOutput('enq_bank', width: bw) <= hAddr.getRange(0, bw);
+    addOutput('enq_oh', width: nb) <= hOh;
     addOutput('enq_row', width: rMax) <= hRow;
     addOutput('enq_col', width: cMax) <= hCol;
     addOutput('enq_tag', width: tagWidth) <=
