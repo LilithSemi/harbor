@@ -1195,7 +1195,6 @@ class Ddr3Train extends Module {
     Logic rankBit(Logic r) => ranks == 1 ? Const(1) : rankCs(r) ^ k0(3, 2);
     final allCs = k0((1 << ranks) - 1, ranks);
     final other = ranks == 1 ? Const(0) : ~eRank;
-    final otherIn = ranks == 1 ? Const(0) : ~inRank;
 
     List<Conditional> mrs(Logic r, int mr, int v) => [
       csQ < rankCs(r),
@@ -1614,46 +1613,51 @@ class Ddr3Train extends Module {
                   eVal < inVal,
                   eGate < inGate,
                   eErr < 0,
-                  If.block([
-                    Iff(cmdIs(inCmd, Ddr3TrainCmd.dly), [
-                      dlyReqQ < 1,
-                      cnt < k0(train.dlyTimeout - 1, cw),
-                      eSt < es(_E.dly),
-                    ]),
-                    ElseIf(cmdIs(inCmd, Ddr3TrainCmd.mprRead), [
-                      ...mrs(inRank, 3, mprOn),
-                      gateEnQ < inGate,
-                      cnt < waitMod,
-                      eSt < es(_E.mrsWait),
-                    ]),
-                    ElseIf(
-                      cmdIs(inCmd, Ddr3TrainCmd.patWrite) |
-                          cmdIs(inCmd, Ddr3TrainCmd.patMask) |
-                          cmdIs(inCmd, Ddr3TrainCmd.patRead),
-                      [
-                        ...rowCmd(inRank, act: true),
-                        cnt < waitRcd,
-                        eSt < es(_E.actWait),
-                      ],
-                    ),
-                    ElseIf(cmdIs(inCmd, Ddr3TrainCmd.wrlvl), [
-                      If(
-                        twoRanks,
-                        then: [
-                          ...mrs(otherIn, 1, mr1Qoff),
-                          cnt < waitMod,
-                          eSt < es(_E.qoffWait),
-                        ],
-                        orElse: [
-                          ...mrs(inRank, 1, mr1Wl),
-                          cnt < waitMod,
-                          eSt < es(_E.wlMod),
-                        ],
-                      ),
-                    ]),
-                    Else([engFinQ < 1, eSt < es(_E.finish)]),
-                  ]),
+                  eSt < es(_E.issue),
                 ]),
+              ]),
+            ]),
+            // The command decodes from the engine registers, one cycle after
+            // the accept, so no source mux is in front of the decode.
+            CaseItem(es(_E.issue), [
+              If.block([
+                Iff(cmdIs(eCmd, Ddr3TrainCmd.dly), [
+                  dlyReqQ < 1,
+                  cnt < k0(train.dlyTimeout - 1, cw),
+                  eSt < es(_E.dly),
+                ]),
+                ElseIf(cmdIs(eCmd, Ddr3TrainCmd.mprRead), [
+                  ...mrs(eRank, 3, mprOn),
+                  gateEnQ < eGate,
+                  cnt < waitMod,
+                  eSt < es(_E.mrsWait),
+                ]),
+                ElseIf(
+                  cmdIs(eCmd, Ddr3TrainCmd.patWrite) |
+                      cmdIs(eCmd, Ddr3TrainCmd.patMask) |
+                      cmdIs(eCmd, Ddr3TrainCmd.patRead),
+                  [
+                    ...rowCmd(eRank, act: true),
+                    cnt < waitRcd,
+                    eSt < es(_E.actWait),
+                  ],
+                ),
+                ElseIf(cmdIs(eCmd, Ddr3TrainCmd.wrlvl), [
+                  If(
+                    twoRanks,
+                    then: [
+                      ...mrs(other, 1, mr1Qoff),
+                      cnt < waitMod,
+                      eSt < es(_E.qoffWait),
+                    ],
+                    orElse: [
+                      ...mrs(eRank, 1, mr1Wl),
+                      cnt < waitMod,
+                      eSt < es(_E.wlMod),
+                    ],
+                  ),
+                ]),
+                Else([engFinQ < 1, eSt < es(_E.finish)]),
               ]),
             ]),
             CaseItem(es(_E.ref), [
@@ -3219,8 +3223,9 @@ class Ddr3Train extends Module {
         pickSel(rRd, 'win_sel_rd_q'),
         pickSel(rWr, 'win_sel_wr_q'),
       ];
+      // Busy holds through `eng_done`, the cycle before the last error loads.
       final status = [
-        engBusy | winPendQ,
+        engBusy | winPendQ | pdone,
         relQ,
         calDone,
         calFailed,
@@ -3412,6 +3417,7 @@ enum _E {
   casWait,
   preWait,
   finish,
+  issue,
 }
 
 enum _H {
