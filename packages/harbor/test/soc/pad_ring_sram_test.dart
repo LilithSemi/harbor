@@ -99,9 +99,12 @@ void main() {
       // South first, then north, never automatic placement.
       r'  if { [sram_pack $name south] ne "placed" && '
           r'[sram_pack $name north] ne "placed" } {',
+      r'  $inst setHalo $halo_dbu $halo_dbu $halo_dbu $halo_dbu 0',
       r'cut_rows -halo_width_x $halo -halo_width_y $halo',
+      r'set sram_disp [list ',
+      r'detailed_placement -max_displacement $sram_disp',
       r'define_pdn_grid -name sram -macro -instances $srams '
-          '-voltage_domains CORE -grid_over_boundary',
+          r'-voltage_domains CORE -grid_over_boundary -halo $halo',
       'add_pdn_connect -grid sram -layers {Metal3 Metal4}',
       '  foreach pin {VDD VSS} {',
       r'    if { $iterm eq "NULL" || [$iterm getNet] eq "NULL" } {',
@@ -131,7 +134,9 @@ void main() {
       'remove_io_rows',
       'proc sram_try',
       r'foreach name $srams {',
+      'setHalo',
       'cut_rows',
+      'set sram_disp',
       'tapcell',
       'define_pdn_grid -name stdcell',
       'define_pdn_grid -name sram',

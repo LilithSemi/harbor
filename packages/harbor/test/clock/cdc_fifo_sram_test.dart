@@ -331,6 +331,59 @@ void main() {
     expect(sv, isNot(contains('mem_0')));
   });
 
+  test('the sram halos are hard and bound the detailed placement', () {
+    final tcl = _sky130.generateOpenroadTcl(
+      leafCells: ['sky130_sram_1kbyte_1rw1r_32x256_8'],
+    );
+    for (final line in [
+      r'set halo_dbu [expr {round($halo * $dbu)}]',
+      r'  $inst setHalo $halo_dbu $halo_dbu $halo_dbu $halo_dbu 0',
+      r'  lappend sram_xs [$box xMin] [$box xMax]',
+      r'set sram_span [expr {int(ceil(max('
+          r'[tcl::mathfunc::max {*}$sram_xs] - [tcl::mathfunc::min {*}$sram_xs], '
+          r'[tcl::mathfunc::max {*}$sram_ys] - [tcl::mathfunc::min {*}$sram_ys]) '
+          r'/ double($dbu) + 2 * $halo))}]',
+      r'set row_site [[lindex [$block getRows] 0] getSite]',
+      'set sram_disp [list '
+          r'[expr {max($sram_span, int(ceil(500 * [$row_site getWidth] / double($dbu))))}] '
+          r'[expr {max($sram_span, int(ceil(100 * [$row_site getHeight] / double($dbu))))}]]',
+    ]) {
+      expect(tcl, contains('$line\n'));
+    }
+
+    // The first legalization after global placement keeps the default.
+    const dpl =
+        r'detailed_placement -max_displacement $sram_disp'
+        '\n';
+    expect(dpl.allMatches(tcl), hasLength(3));
+    expect(
+      tcl,
+      contains(
+        'set_propagated_clock [all_clocks]\n'
+        'write_db top_cts.odb\n'
+        '$dpl',
+      ),
+    );
+    expect(tcl, contains('repair_timing -hold\n$dpl'));
+    expect(tcl, contains('repair_design\n$dpl'));
+
+    final order = [
+      'place_macro',
+      'setHalo',
+      'cut_rows',
+      'set sram_disp',
+      'define_pdn_grid -name sram',
+      'global_placement',
+      'clock_tree_synthesis',
+      'write_db top_cts.odb',
+      'repair_timing -hold',
+      'global_route',
+    ];
+    final at = [for (final s in order) tcl.indexOf(s)];
+    expect(at, isNot(contains(-1)));
+    expect(at, orderedEquals([...at]..sort()));
+  });
+
   test('a core-only sky130 pnr.tcl reads, places and powers the macros', () async {
     final leaves = <String>[];
     for (final (w, d) in [(8, 2048), (40, 32)]) {
@@ -386,7 +439,7 @@ void main() {
       r'add_global_connection -net VDD -pin_pattern {^vccd1$} -power',
       r'add_global_connection -net VSS -pin_pattern {^vssd1$} -ground',
       r'define_pdn_grid -name sram -macro -instances $srams '
-          '-voltage_domains CORE -grid_over_boundary',
+          r'-voltage_domains CORE -grid_over_boundary -halo $halo',
       'add_pdn_connect -grid sram -layers {met4 met5}',
       '  foreach pin {vccd1 vssd1} {',
       r'        puts stderr "The SRAM $name is not connected to the $net power grid"',

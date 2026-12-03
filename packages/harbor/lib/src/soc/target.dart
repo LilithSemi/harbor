@@ -2255,7 +2255,7 @@ class HarborAsicTarget extends HarborDeviceTarget {
     if (sramPdk != null) {
       buf.writeln(
         r'define_pdn_grid -name sram -macro -instances $srams '
-        '-voltage_domains CORE -grid_over_boundary',
+        r'-voltage_domains CORE -grid_over_boundary -halo $halo',
       );
       buf.writeln(
         'add_pdn_connect -grid sram -layers '
@@ -2523,7 +2523,11 @@ class HarborAsicTarget extends HarborDeviceTarget {
     buf.writeln('detailed_placement');
     buf.writeln('estimate_parasitics -placement');
     buf.writeln('repair_design');
-    buf.writeln('detailed_placement');
+    // The resizer does not see the SRAM halos.
+    final legalize = srams.isEmpty
+        ? 'detailed_placement'
+        : r'detailed_placement -max_displacement $sram_disp';
+    buf.writeln(legalize);
     buf.writeln();
 
     // CTS. The database before the legalization stays for a failed run.
@@ -2535,13 +2539,13 @@ class HarborAsicTarget extends HarborDeviceTarget {
       );
       buf.writeln('set_propagated_clock [all_clocks]');
       buf.writeln('write_db ${top}_cts.odb');
-      buf.writeln('detailed_placement');
+      buf.writeln(legalize);
       buf.writeln();
     }
     buf.writeln('estimate_parasitics -placement');
     buf.writeln('repair_timing -setup');
     buf.writeln('repair_timing -hold');
-    buf.writeln('detailed_placement');
+    buf.writeln(legalize);
     buf.writeln();
 
     // Routing: skip lower metal layers in hierarchical mode
@@ -2768,7 +2772,7 @@ class HarborAsicTarget extends HarborDeviceTarget {
     r'  set x [expr $x + $w + $sram_channel]',
     r'  set row_h [expr max($row_h, $h)]',
     '}',
-    r'cut_rows -halo_width_x $halo -halo_width_y $halo',
+    ..._sramHaloTcl,
   ];
 
   /// Writes the SRAM placement inside the pad ring and the row cuts at the
@@ -2891,7 +2895,37 @@ class HarborAsicTarget extends HarborDeviceTarget {
     '    exit 1',
     '  }',
     '}',
+    ..._sramHaloTcl,
+  ];
+
+  /// Tcl that puts a hard halo on each placed SRAM, cuts the rows at the
+  /// halos and sets `sram_disp`, the detailed placement window.
+  ///
+  /// CTS and the placers keep cells out of a hard halo, so no cell goes into
+  /// a channel that is only halo. A cell that the resizer puts in such a
+  /// channel can move across the full SRAM area, so the window is the larger
+  /// side of that area, and never less than the default of 500 sites and
+  /// 100 rows.
+  static const _sramHaloTcl = [
+    r'set halo_dbu [expr {round($halo * $dbu)}]',
+    'set sram_xs {}',
+    'set sram_ys {}',
+    r'foreach name $srams {',
+    r'  set inst [$block findInst $name]',
+    r'  $inst setHalo $halo_dbu $halo_dbu $halo_dbu $halo_dbu 0',
+    r'  set box [$inst getBBox]',
+    r'  lappend sram_xs [$box xMin] [$box xMax]',
+    r'  lappend sram_ys [$box yMin] [$box yMax]',
+    '}',
     r'cut_rows -halo_width_x $halo -halo_width_y $halo',
+    r'set sram_span [expr {int(ceil(max('
+        r'[tcl::mathfunc::max {*}$sram_xs] - [tcl::mathfunc::min {*}$sram_xs], '
+        r'[tcl::mathfunc::max {*}$sram_ys] - [tcl::mathfunc::min {*}$sram_ys]) '
+        r'/ double($dbu) + 2 * $halo))}]',
+    r'set row_site [[lindex [$block getRows] 0] getSite]',
+    'set sram_disp [list '
+        r'[expr {max($sram_span, int(ceil(500 * [$row_site getWidth] / double($dbu))))}] '
+        r'[expr {max($sram_span, int(ceil(100 * [$row_site getHeight] / double($dbu))))}]]',
   ];
 
   /// Tcl that appends the paths through the SRAM output pins to the timing
