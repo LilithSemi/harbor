@@ -128,6 +128,13 @@ Future<void> _random(
 // bits than the full IDs, so it also remaps.
 const _oneSlave = [SlaveCfg('s0', 2, 4, 0x00000, 0x10000)];
 const _oneSlaveTimeout = [SlaveCfg('s0', 5, 8, 0x00000, 0x10000, timeout: 64)];
+// Masters with one request in flight per direction, which take one-entry
+// FIFOs at the compact level.
+const _mastersOne = [
+  MasterCfg('m0', 2, 1),
+  MasterCfg('m1', 3, 8),
+  MasterCfg('m3', 1, 1, lite: true),
+];
 const _oneLiteSlave = [
   SlaveCfg('s3', 0, 1, 0x30000, 0x8000, timeout: 64, lite: true),
 ];
@@ -139,6 +146,7 @@ void main() {
         ('one slave', masters3, _oneSlave),
         ('one slave with a timeout', masters3, _oneSlaveTimeout),
         ('one AXI4-Lite slave', _mastersLite, _oneLiteSlave),
+        ('masters with one request in flight', _mastersOne, _slavesLite),
       ]) {
         test(
           '${pipeline.name} ${topology.name} random traffic, $name',

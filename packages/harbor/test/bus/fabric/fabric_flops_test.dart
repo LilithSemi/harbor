@@ -192,4 +192,17 @@ void main() {
       expect(await _totals(p), _bits[p]);
     });
   }
+
+  test('compact: a debug master with one request in flight', () async {
+    final bits = await _totals(
+      HarborFabricPipeline.compact,
+      debugOutstanding: 1,
+    );
+    expect(bits, {
+      'fabric_primary': 2539,
+      'fabric_dma': _bits[HarborFabricPipeline.compact]!['fabric_dma'],
+      'converge_dram_2':
+          _bits[HarborFabricPipeline.compact]!['converge_dram_2'],
+    });
+  });
 }

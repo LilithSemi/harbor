@@ -560,6 +560,18 @@ class HarborAxi4Fabric extends HarborFabricModule {
     // register, the push, the pop and the registered pop. With one more
     // slot for the grant in each cycle, one request per cycle goes on.
     const grantDepth = 5;
+    // At the compact level a master with one request in flight per
+    // direction needs one entry in its AW, AR and B FIFOs, and an AXI4-Lite
+    // master of that kind also one entry in its W and R FIFOs, as each of
+    // its requests has one beat.
+    final oneReq = [
+      for (final m in masters)
+        !headOn && m.outstandingOn(HarborFabricKind.axi4) == 1,
+    ];
+    final oneBeat = [
+      for (var m = 0; m < nm; m++)
+        oneReq[m] && masters[m].interface is Axi4LiteInterface,
+    ];
 
     // The read channel each master uses at each slave, by master index.
     final chanOf = [
@@ -837,6 +849,7 @@ class HarborAxi4Fabric extends HarborFabricModule {
           tgtIn.add(~anyOf(hits));
           final f = _stage(
             pass,
+            depth: oneReq[m] ? 1 : 2,
             name: '${mn}_${d.toLowerCase()}',
             clk: c,
             reset: r,
@@ -1951,19 +1964,30 @@ class HarborAxi4Fabric extends HarborFabricModule {
     // At the fast level each master has a 2 entry W stage also with one
     // slave, so WREADY to the master comes from a flop and WVALID does not
     // go through the target logic back to the master.
-    final wStage = fast ? _inStage : _stage;
     final wHead = [
       for (var m = 0; m < nm; m++)
-        wStage(
-          pass && !fast,
-          name: '${masters[m].name}_w',
-          clk: c,
-          reset: r,
-          valid: ma[m].wValid,
-          data: harborPack([ma[m].wData, ma[m].wStrb, ma[m].wLast]),
-          ready: ma[m].wReady,
-          pop: wPop[m],
-        ),
+        fast
+            ? _inStage(
+                false,
+                name: '${masters[m].name}_w',
+                clk: c,
+                reset: r,
+                valid: ma[m].wValid,
+                data: harborPack([ma[m].wData, ma[m].wStrb, ma[m].wLast]),
+                ready: ma[m].wReady,
+                pop: wPop[m],
+              )
+            : _stage(
+                pass,
+                depth: oneBeat[m] ? 1 : 2,
+                name: '${masters[m].name}_w',
+                clk: c,
+                reset: r,
+                valid: ma[m].wValid,
+                data: harborPack([ma[m].wData, ma[m].wStrb, ma[m].wLast]),
+                ready: ma[m].wReady,
+                pop: wPop[m],
+              ),
     ];
     // With a real-time master the fabric ends each write piece itself: the
     // last beat of a piece is the one the piece length names. A piece of a
@@ -2365,7 +2389,11 @@ class HarborAxi4Fabric extends HarborFabricModule {
           name: '${masters[m].name}_$d',
           clk: c,
           reset: r,
-          depth: fast ? respDepth : 2,
+          depth: fast
+              ? respDepth
+              : (dir == 0 ? oneReq[m] : oneBeat[m])
+              ? 1
+              : 2,
           pushValid: push[m],
           pushData: data,
           popReady: ready,
@@ -2776,10 +2804,11 @@ class HarborAxi4Fabric extends HarborFabricModule {
 
   static int _ones(int s) => s == 0 ? 0 : (s & 1) + _ones(s >> 1);
 
-  // The request stage of a master channel: a 2 entry FIFO, or with [pass]
-  // the port itself, whose READY is then [pop].
+  // The request stage of a master channel: a FIFO of [depth] entries, or
+  // with [pass] the port itself, whose READY is then [pop].
   static ({Logic valid, Logic data}) _stage(
     bool pass, {
+    int depth = 2,
     required String name,
     required Logic clk,
     required Logic reset,
@@ -2796,7 +2825,7 @@ class HarborAxi4Fabric extends HarborFabricModule {
       name: name,
       clk: clk,
       reset: reset,
-      depth: 2,
+      depth: depth,
       pushValid: valid,
       pushData: data,
       popReady: pop,
