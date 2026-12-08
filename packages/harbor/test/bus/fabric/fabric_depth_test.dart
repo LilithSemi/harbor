@@ -103,10 +103,10 @@ final _configs = {
 // The compact worst depth per config and topology. A change in the fabric
 // or the model must update it.
 const _compact = {
-  ('kc705', HarborFabricTopology.shared): 23,
-  ('kc705', HarborFabricTopology.crossbar): 21,
-  ('2x3', HarborFabricTopology.shared): 16,
-  ('2x3', HarborFabricTopology.crossbar): 15,
+  ('kc705', HarborFabricTopology.shared): 27,
+  ('kc705', HarborFabricTopology.crossbar): 25,
+  ('2x3', HarborFabricTopology.shared): 17,
+  ('2x3', HarborFabricTopology.crossbar): 16,
   ('rt2', HarborFabricTopology.shared): 20,
   ('rt2', HarborFabricTopology.crossbar): 19,
 };
@@ -568,7 +568,7 @@ void main() {
 
   test('pathCyclesOf counts the AXI4 stages of each level', () {
     const stages = {
-      HarborFabricPipeline.compact: 5,
+      HarborFabricPipeline.compact: 4,
       HarborFabricPipeline.balanced: 7,
       HarborFabricPipeline.fast: 9,
     };

@@ -12,6 +12,7 @@
 // entries in flops, which is not a real-time change either.
 // All but the Wishbone shells moved once more when a wide two-entry FIFO
 // kept its head in a register, which is not a real-time change either.
+// The compact hashes moved when that level lost the grant register queue.
 
 import 'package:harbor/harbor.dart';
 import 'package:rohd/rohd.dart';
@@ -163,14 +164,14 @@ Future<String> _soc(
 
 void main() {
   const golden = <String, (int, int)>{
-    'axi4_crossbar': (9048633610761300352, 755123),
-    'axi4_shared': (587208914305476340, 730309),
+    'axi4_crossbar': (2378072364106374942, 744105),
+    'axi4_shared': (-2233792237248751150, 717282),
     'axi4_balanced_crossbar': (-364518964419636626, 1064638),
     'axi4_balanced_shared': (-3144447683575098850, 1011500),
     'axi4_fast_crossbar': (-8227438551569281512, 1275922),
     'axi4_fast_shared': (-2283139551552412964, 1227626),
     'soc_axi4': (6326267449611672928, 777180),
-    'soc_axi4_compact': (4531339805870799658, 736781),
+    'soc_axi4_compact': (-8744682785622077188, 722987),
     'soc_tilelink': (1363559888109688134, 679905),
     'soc_wishbone': (-4535241143259648020, 536803),
     'tl_crossbar': (6555667716849449850, 158771),

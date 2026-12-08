@@ -10,12 +10,12 @@ import 'axi4_fabric_harness.dart';
 // The cycle of the first AR at the slave, counted from the first rise after
 // the master issues. With one slave the master has no input FIFO.
 const _firstArOneSlave = {
-  HarborFabricPipeline.compact: 4,
+  HarborFabricPipeline.compact: 3,
   HarborFabricPipeline.balanced: 6,
   HarborFabricPipeline.fast: 6,
 };
 const _firstArTwoSlaves = {
-  HarborFabricPipeline.compact: 5,
+  HarborFabricPipeline.compact: 4,
   HarborFabricPipeline.balanced: 7,
   HarborFabricPipeline.fast: 7,
 };
@@ -76,7 +76,7 @@ Burst _wr(int id, int addr) => Burst(
 // The slot frees at the slave, and at the fast level the R beat reaches
 // the master 2 cycles after that.
 const _slotReuse = {
-  HarborFabricPipeline.compact: 2,
+  HarborFabricPipeline.compact: 1,
   HarborFabricPipeline.balanced: 4,
   HarborFabricPipeline.fast: 2,
 };

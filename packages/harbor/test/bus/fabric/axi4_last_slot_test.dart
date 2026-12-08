@@ -54,9 +54,14 @@ bool _combPath(Logic from, Set<Logic> to) {
   return false;
 }
 
-/// The push of the grant register of [slave] in direction [d].
-Logic _push(Module fabric, String slave, String d) =>
-    _internal(fabric, '${slave}_${d}_grant_push_fire');
+/// The push of the grant register of [slave] in direction [d]. The compact
+/// level has no grant register, so it is the push of the slave queue.
+Logic _push(Module fabric, String slave, String d) => _internal(
+  fabric,
+  harnessPipeline == HarborFabricPipeline.compact
+      ? '${slave}_${d}_push_fire'
+      : '${slave}_${d}_grant_push_fire',
+);
 
 String _sv(Module m) => [
   for (final f in SynthBuilder(
@@ -76,17 +81,17 @@ String _sv(Module m) => [
 }
 
 // The SV of fabrics where every target is real-time, built with the
-// registered grant. It moved when a two-entry FIFO kept its entries in
-// flops, and at the fast level when the master head registered the write
-// data. Neither is a real-time change.
+// registered grant, except at compact, which has none. It moved when a
+// two-entry FIFO kept its entries in flops, and at the fast level when the
+// master head registered the write data. Neither is a real-time change.
 const _realtimeGolden = {
   (HarborFabricPipeline.compact, HarborFabricTopology.shared): (
-    1215567667034242579,
-    748098,
+    2319945013563808210,
+    728913,
   ),
   (HarborFabricPipeline.compact, HarborFabricTopology.crossbar): (
-    -7431163789162371714,
-    766929,
+    -7113091657095946558,
+    748431,
   ),
   (HarborFabricPipeline.balanced, HarborFabricTopology.shared): (
     -1575789517351621756,

@@ -1850,12 +1850,17 @@ class HarborAxi4Fabric extends HarborFabricModule {
       ]);
     }
 
-    // The grant goes through a register stage into each target, so no path
-    // goes from a master queue to a slave request queue in one cycle. The
-    // order check and the outstanding count stay at the grant.
+    // At the balanced and fast levels the grant goes through a register
+    // stage into each target, so no path goes from a master queue to a slave
+    // request queue in one cycle. The order check and the outstanding count
+    // stay at the grant. The compact level has no stage and the slave side
+    // queue takes the grant.
     final slaveTake = [
       for (var t = 0; t < nt; t++) [Logic(), Logic()],
     ];
+    final List<List<HarborRegFifo>>? grantQ;
+    final List<List<_Req>> gReq;
+    final List<List<Logic>> gSid;
     if (headOn) {
       requestCut.addAll([
         for (var m = 0; m < nm; m++) ...[...mDone[m], ...mDoneId[m]],
@@ -1864,70 +1869,80 @@ class HarborAxi4Fabric extends HarborFabricModule {
         for (var t = 0; t < nt; t++) ...[bResp[t].id, rResp[t].id],
         for (final x in slaveTake) ...x,
       ]);
-    }
-    final grantQ = [
-      for (var t = 0; t < nt; t++)
-        [
-          for (var dir = 0; dir < 2; dir++)
-            HarborRegFifo(
-              name: '${tName[t]}_${dir == 0 ? 'aw' : 'ar'}_grant',
-              clk: c,
-              reset: r,
-              depth: headOn ? grantDepth : 2,
-              pushValid: tReq[t][dir].valid,
-              pushData: harborPack([tSid[t][dir], tReq[t][dir].rest]),
-              popReady: slaveTake[t][dir],
-            ),
-        ],
-    ];
-    final gFields = [
-      for (var t = 0; t < nt; t++)
-        [
-          for (var dir = 0; dir < 2; dir++)
-            harborUnpack(grantQ[t][dir].popData, [tIdW[t], restW]),
-        ],
-    ];
-    // A request leaves the stage when the slave side queue takes it.
-    final gReq = [
-      for (var t = 0; t < nt; t++)
-        [
-          for (var dir = 0; dir < 2; dir++)
-            _Req(
-              grantQ[t][dir].popFire,
-              gFields[t][dir][0],
-              gFields[t][dir][1],
-            ),
-        ],
-    ];
-    for (var t = 0; t < nt; t++) {
-      for (var dir = 0; dir < 2; dir++) {
-        inReady[t][dir] <= grantQ[t][dir].pushReady;
+      final q = [
+        for (var t = 0; t < nt; t++)
+          [
+            for (var dir = 0; dir < 2; dir++)
+              HarborRegFifo(
+                name: '${tName[t]}_${dir == 0 ? 'aw' : 'ar'}_grant',
+                clk: c,
+                reset: r,
+                depth: grantDepth,
+                pushValid: tReq[t][dir].valid,
+                pushData: harborPack([tSid[t][dir], tReq[t][dir].rest]),
+                popReady: slaveTake[t][dir],
+              ),
+          ],
+      ];
+      grantQ = q;
+      // A request leaves the stage when the slave side queue takes it.
+      gReq = [
+        for (var t = 0; t < nt; t++)
+          [
+            for (var dir = 0; dir < 2; dir++)
+              () {
+                final f = harborUnpack(q[t][dir].popData, [tIdW[t], restW]);
+                return _Req(q[t][dir].popFire, f[0], f[1]);
+              }(),
+          ],
+      ];
+      gSid = [
+        for (var t = 0; t < nt; t++) [for (final x in gReq[t]) x.id],
+      ];
+      for (var t = 0; t < nt; t++) {
+        for (var dir = 0; dir < 2; dir++) {
+          inReady[t][dir] <= q[t][dir].pushReady;
+        }
+      }
+    } else {
+      grantQ = null;
+      gReq = tReq;
+      gSid = tSid;
+      for (var t = 0; t < nt; t++) {
+        for (var dir = 0; dir < 2; dir++) {
+          inReady[t][dir] <= slaveTake[t][dir];
+        }
       }
     }
     if (headOn) {
       Sequential(c, reset: r, [
         for (var t = 0; t < nt; t++)
           for (var dir = 0; dir < 2; dir++)
-            grantPopQ[t][dir] < grantQ[t][dir].popFire,
+            grantPopQ[t][dir] < grantQ![t][dir].popFire,
       ]);
     }
 
     // Write data. A master's beats go to the targets of its AWs in order,
     // and a target takes beats from the masters of its AWs in order. A beat
     // for a target waits until the AW of its burst is in the slave side
-    // queue.
+    // queue. At the compact level the grant pushes the AW into that queue,
+    // and the W order FIFOs let the first beat go one cycle later.
     final wSlaveReady = [for (var t = 0; t < nt; t++) Logic()];
     final wLastBeat = [
       for (var t = 0; t < nt; t++) Logic(name: '${tName[t]}_w_last_beat'),
     ];
     final wReady = <Logic>[];
     for (var t = 0; t < nt; t++) {
+      if (!headOn) {
+        wReady.add(wSlaveReady[t]);
+        continue;
+      }
       final cw = widthOf(tN[t] + 2);
       final held = Logic(name: '${tName[t]}_w_aw_held', width: cw);
       Sequential(c, reset: r, [
         held <
             held +
-                grantQ[t][0].popFire.zeroExtend(cw) -
+                grantQ![t][0].popFire.zeroExtend(cw) -
                 wLastBeat[t].zeroExtend(cw),
       ]);
       wReady.add(wSlaveReady[t] & held.neq(0));
@@ -2230,9 +2245,9 @@ class HarborAxi4Fabric extends HarborFabricModule {
         outstanding: tN[t],
         timeout: slaves[tSlave[t]].timeout,
         aw: gReq[t][0],
-        awSid: gReq[t][0].id,
+        awSid: gSid[t][0],
         ar: gReq[t][1],
-        arSid: gReq[t][1].id,
+        arSid: gSid[t][1],
         w: tBeat[t],
         awReady: slaveTake[t][0],
         arReady: slaveTake[t][1],
@@ -2252,9 +2267,9 @@ class HarborAxi4Fabric extends HarborFabricModule {
       c,
       r,
       aw: gReq[nst][0],
-      awSid: gReq[nst][0].id,
+      awSid: gSid[nst][0],
       ar: gReq[nst][1],
-      arSid: gReq[nst][1].id,
+      arSid: gSid[nst][1],
       w: tBeat[nst],
       awReady: slaveTake[nst][0],
       arReady: slaveTake[nst][1],

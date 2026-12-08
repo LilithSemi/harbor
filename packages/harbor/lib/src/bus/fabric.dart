@@ -546,10 +546,10 @@ abstract final class HarborFabric {
   ///   a channel fabric and a converge fabric.
   /// - A fabric has 2 stages on Wishbone (the grant register and the
   ///   response), 4 on TileLink (the request FIFOs of the master and the
-  ///   slave side, the response FIFO, and the response arbitration), and 5 on
-  ///   AXI4 (those 4 and the grant register of the target). The `balanced`
-  ///   and `fast` AXI4 levels add 2: the head register of each master and
-  ///   the register of the arbiter grant. The `fast` level adds 2 more: the
+  ///   slave side, the response FIFO, and the response arbitration), and 4 on
+  ///   AXI4 at the `compact` level. The `balanced` and `fast` AXI4 levels add
+  ///   3: the grant register of the target, the head register of each master
+  ///   and the register of the arbiter grant. The `fast` level adds 2 more: the
   ///   response stage of each target and the register of the response
   ///   grant.
   /// - [memoryPorts] is the number of memory master and slave port pairs. A
@@ -576,7 +576,7 @@ abstract final class HarborFabric {
           switch (kind) {
             HarborFabricKind.wishbone => 2,
             HarborFabricKind.axi4 => switch (pipeline) {
-              HarborFabricPipeline.compact => 5,
+              HarborFabricPipeline.compact => 4,
               HarborFabricPipeline.balanced => 7,
               HarborFabricPipeline.fast => 9,
             },

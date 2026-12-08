@@ -1,5 +1,6 @@
-// The grant goes through a register stage into each target request queue,
-// so no combinational path goes from a master queue to a slave queue push.
+// At the balanced and fast levels the grant goes through a register stage
+// into each target request queue, so no combinational path goes from a master
+// queue to a slave queue push. The compact level has no such stage.
 
 import 'package:harbor/harbor.dart';
 import 'package:rohd/rohd.dart';
@@ -9,7 +10,7 @@ import '../port/memory_harness.dart';
 import 'axi4_fabric_harness.dart';
 
 /// The cycle of the first AR at the slave, counted from the first rise after
-/// the master issues, in the fabric before the grant stage.
+/// the master issues, in the fabric with no pipeline register.
 const _baseFirstAr = 3;
 
 Iterable<Module> _tree(Module m) sync* {
@@ -51,6 +52,7 @@ void main() {
 
     for (final t in HarborFabricTopology.values) {
       group(t.name, () {
+        // At compact only the master FIFO cuts the path to the slave queue.
         test(
           'no path from a master queue head to a slave request queue',
           () async {
@@ -65,19 +67,16 @@ void main() {
                   _internal(shell.fabric, '${s.name}_${d}_push_fire'),
                 };
                 for (final m in ['m0', 'm1']) {
-                  must(
-                    _combPath(
-                      _internal(
-                        shell.fabric,
-                        p == HarborFabricPipeline.compact
-                            ? '${m}_${d}_pop_valid'
-                            : '${m}_${d}_head_valid',
+                  if (p != HarborFabricPipeline.compact) {
+                    must(
+                      _combPath(
+                        _internal(shell.fabric, '${m}_${d}_head_valid'),
+                        push,
                       ),
-                      push,
-                    ),
-                    isFalse,
-                    reason: '$m $d head to ${s.name}',
-                  );
+                      isFalse,
+                      reason: '$m $d head to ${s.name}',
+                    );
+                  }
                   must(
                     _combPath(
                       shell.input('${m}_${d.toUpperCase()}VALID'),
@@ -115,11 +114,11 @@ void main() {
           await b.sim.stop();
           must(b.errors, isEmpty);
           must(seen.length, 16);
-          // The balanced and fast levels add the head register and the
-          // register of the arbiter grant.
+          // The balanced and fast levels add the grant register, the head
+          // register and the register of the arbiter grant.
           must(
             seen.first,
-            _baseFirstAr + (p == HarborFabricPipeline.compact ? 1 : 3),
+            _baseFirstAr + (p == HarborFabricPipeline.compact ? 0 : 3),
           );
           for (var i = 1; i < seen.length; i++) {
             must(seen[i], seen[i - 1] + 1, reason: 'AR $i');
@@ -154,7 +153,10 @@ void main() {
             final fab = b.sim.dut;
             final err = addr == unmapped;
             final p = err ? 'err' : 's0';
-            final held = _internal(fab, '${p}_w_aw_held');
+            final compact = harnessPipeline == HarborFabricPipeline.compact;
+            // The compact level has no held count. The bench counts the
+            // AWs in the slave side queue in its place.
+            final held = compact ? null : _internal(fab, '${p}_w_aw_held');
             final awFire = _internal(
               fab,
               err
@@ -162,9 +164,7 @@ void main() {
                   : slave.lite
                   // The staged AXI4-Lite entry takes the AW as it leaves the
                   // grant FIFO.
-                  ? (harnessPipeline == HarborFabricPipeline.compact
-                        ? 's0_req_push_fire'
-                        : 's0_aw_grant_pop_fire')
+                  ? (compact ? 's0_req_push_fire' : 's0_aw_grant_pop_fire')
                   : 's0_aw_push_fire',
             );
             final lastBeat = _internal(fab, '${p}_w_last_beat');
@@ -173,9 +173,10 @@ void main() {
             var bursts = 0;
             var early = 0;
             b.sim.onRise(() {
-              if (wFire != null &&
-                  wFire.previousValue!.toInt() == 1 &&
-                  held.previousValue!.toInt() == 0) {
+              final none = held == null
+                  ? awPushed == bursts
+                  : held.previousValue!.toInt() == 0;
+              if (wFire != null && wFire.previousValue!.toInt() == 1 && none) {
                 early++;
               }
               if (lastBeat.previousValue!.toInt() == 1) {
