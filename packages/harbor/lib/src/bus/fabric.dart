@@ -57,8 +57,9 @@ class HarborFabricMaster {
 
   /// Most requests in flight per direction from this master. Null gives 1
   /// on Wishbone and 4 on the other kinds (see [outstandingOn]). With 1, a
-  /// compact AXI4 fabric gives the master one-entry request FIFOs, which
-  /// cost half the flops.
+  /// compact AXI4 fabric gives the master one-entry AW, AR and B FIFOs. An
+  /// AXI4-Lite master also gets one-entry W and R FIFOs. Those FIFOs cost
+  /// half the flops.
   final int? outstanding;
 
   /// Names of the slaves this master can reach. Null reaches every slave.

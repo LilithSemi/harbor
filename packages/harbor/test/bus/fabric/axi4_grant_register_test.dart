@@ -54,7 +54,9 @@ void main() {
       group(t.name, () {
         // At compact only the master FIFO cuts the path to the slave queue.
         test(
-          'no path from a master queue head to a slave request queue',
+          p == HarborFabricPipeline.compact
+              ? 'no path from a master input VALID to a slave request queue push'
+              : 'no path from a master queue head to a slave request queue',
           () async {
             final shell = FabricShell(
               t,

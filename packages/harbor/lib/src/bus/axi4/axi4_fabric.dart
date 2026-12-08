@@ -375,9 +375,11 @@ class _Tracker {
 /// - Each master port takes AW, AR and W into 2 entry FIFOs, and each full
 ///   AXI4 slave port drives AW, AR and W from 2 entry FIFOs. An AXI4-Lite
 ///   slave port drives AW or AR from one shared entry and W from one entry.
-///   B and R reach a master through 2 entry FIFOs. At the fast level each
-///   target has a 2 entry response stage, and the master FIFOs have 4
-///   entries.
+///   B and R reach a master through 2 entry FIFOs. At the compact level a
+///   master with outstanding 1 has one entry AW, AR and B FIFOs, and an
+///   AXI4-Lite master with outstanding 1 has one entry W and R FIFOs too.
+///   At the fast level each target has a 2 entry response stage, and the
+///   master FIFOs have 4 entries.
 /// - A fabric with one slave has no master FIFOs. The slave FIFOs are its
 ///   one request stage, so AWREADY, ARREADY and WREADY to a master follow
 ///   its VALID in the same cycle.
@@ -2382,6 +2384,8 @@ class HarborAxi4Fabric extends HarborFabricModule {
               if (dir == 1) more != null ? iLast[t] & ~more : iLast[t],
             ]),
         ]);
+        // A one entry FIFO at outstanding 1 can hold a later response of the
+        // same target while the master holds BREADY or RREADY low.
         final data = Logic(width: items[m].first.width);
         pushData.add(data);
         final ready = dir == 0 ? a.bReady : a.rReady;

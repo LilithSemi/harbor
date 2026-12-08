@@ -1,7 +1,8 @@
-// Counts the flop bits of the AXI4 fabrics of an Arty S7 SoC with a CPU, a
-// debug master and a DMA channel: the primary fabric, the DMA fabric and
-// the converge fabric in front of DRAM. Synthesis removes the flops that
-// drive nothing, so it keeps fewer bits than this count.
+// Counts the flop bits of the AXI4 fabrics of a shape like River's on the
+// Arty S7: a CPU, a debug master and a DMA channel on the primary fabric, the
+// DMA fabric and the converge fabric in front of DRAM. The count is an upper
+// bound of the ROHD flop bits. Synthesis removes the flops that drive
+// nothing, so it keeps fewer bits.
 
 import 'package:harbor/harbor.dart';
 import 'package:harbor/src/bus/port/reg_fifo.dart' show HarborFifoRam;

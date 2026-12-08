@@ -789,4 +789,74 @@ void main() {
       }
     }
   });
+
+  group('one-entry master FIFOs at compact', () {
+    const p = HarborFabricPipeline.compact;
+    const one = [SlaveCfg('s0', 4, 8, 0x00000, 0x10000)];
+    for (final t in HarborFabricTopology.values) {
+      test('${t.name}: a full AXI4 master at outstanding 1 sends 8 W beats '
+          'in 8 cycles', () async {
+        final b = await Bench.start(
+          t,
+          pipeline: p,
+          stall: 0,
+          masters: const [MasterCfg('m0', 2, 1)],
+          slaves: one,
+        );
+        var cycle = 0;
+        final atMaster = <int>[];
+        b.sim.onRise(() {
+          cycle++;
+          if (b.sim.pre('m0_WVALID') == 1 && b.sim.pre('m0_WREADY') == 1) {
+            atMaster.add(cycle);
+          }
+        });
+        b.managers['m0']!.write(_wrLen(1, 0x100, 7));
+        await b.drain(limit: 20000);
+        await b.sim.stop();
+        must(b.errors, isEmpty);
+        _consecutive(atMaster, 8);
+      });
+
+      // Cycles from each AR at the master to its R beat, for 8 reads.
+      Future<List<int>> liteLatency(int outstanding) async {
+        final b = await Bench.start(
+          t,
+          pipeline: p,
+          stall: 0,
+          masters: [MasterCfg('m0', 2, outstanding, lite: true)],
+          slaves: one,
+        );
+        var cycle = 0;
+        final ar = <int>[];
+        final r = <int>[];
+        b.sim.onRise(() {
+          cycle++;
+          if (b.sim.pre('m0_ARVALID') == 1 && b.sim.pre('m0_ARREADY') == 1) {
+            ar.add(cycle);
+          }
+          if (b.sim.pre('m0_RVALID') == 1 && b.sim.pre('m0_RREADY') == 1) {
+            r.add(cycle);
+          }
+        });
+        for (var i = 0; i < 8; i++) {
+          b.managers['m0']!.read(_rd(0, i * 4));
+        }
+        await b.drain(limit: 20000);
+        await b.sim.stop();
+        must(b.errors, isEmpty);
+        must(r.length, 8);
+        return [for (var i = 0; i < 8; i++) r[i] - ar[i]];
+      }
+
+      test('${t.name}: an AXI4-Lite master at outstanding 1 has the read '
+          'latency of one at outstanding 2', () async {
+        final o1 = await liteLatency(1);
+        await endAndReset();
+        final o2 = await liteLatency(2);
+        must(o1.first, o2.first);
+        must(o1.toSet().length, 1);
+      });
+    }
+  });
 }
