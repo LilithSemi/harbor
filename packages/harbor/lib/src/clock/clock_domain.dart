@@ -2019,6 +2019,10 @@ class Ecp5Ddr3Clocks {
   final double vcoMhz;
 }
 
+/// The real rate in Hz of the controller clock net of a DDR3 clock tree. The
+/// tree builders set it, and the SoC reads it for the device tree.
+final ddr3ControllerClockHz = Expando<double>('ddr3ControllerClockHz');
+
 /// Builds the ECP5 DDR3 clock tree in [parent]: one EHXPLLL (CLKOP = DDR CK,
 /// CLKOS = CK/4 controller clock) driven by [source] at [sourceHz]. Both
 /// outputs share one VCO so their rising edges stay aligned, the contract
@@ -2119,10 +2123,12 @@ Ecp5Ddr3Clocks buildEcp5Ddr3ClockTree(
   feedback <= pll.output('CLKOP');
 
   final ddrCk = pll.output('CLKOP');
+  final controllerClk = pll.output('CLKOS');
+  ddr3ControllerClockHz[controllerClk] = sol.fout / 4;
 
   return Ecp5Ddr3Clocks(
     ddrCk: ddrCk,
-    controllerClk: pll.output('CLKOS'),
+    controllerClk: controllerClk,
     ddrCk90: ddrCk,
     ddrCkDqs: ddrCk,
     idelayRef: ddrCk,

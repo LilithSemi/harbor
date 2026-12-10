@@ -97,6 +97,30 @@ const _dts = r'''
     #address-cells = <1>;
     #size-cells = <1>;
 
+    clocks {
+
+        sys: clock-sys {
+            compatible = "fixed-clock";
+            #clock-cells = <0>;
+            clock-frequency = <25000000>;
+            clock-output-names = "sys";
+        };
+
+        pixel: clock-pixel {
+            compatible = "fixed-clock";
+            #clock-cells = <0>;
+            clock-frequency = <25000000>;
+            clock-output-names = "pixel";
+        };
+
+        shift: clock-shift {
+            compatible = "fixed-clock";
+            #clock-cells = <0>;
+            clock-frequency = <125000000>;
+            clock-output-names = "shift";
+        };
+    };
+
     memory@80000000 {
         device_type = "memory";
         reg = <0x80000000 0x1e00000>;
@@ -137,6 +161,7 @@ const _dts = r'''
         sdram-controller@80000000 {
             compatible = "harbor,sdram-controller", "harbor,sdr-sdram";
             reg = <0x80000000 0x2000000>;
+            clocks = <&sys>;
             sdram-type = "sdr";
             data-width = <16>;
             clock-frequency = <25000000>;
@@ -152,6 +177,7 @@ const _dts = r'''
             compatible = "harbor,display";
             reg = <0x10008000 0x1000>;
             interrupts = <0x1>;
+            clocks = <&sys>;
             harbor,hactive = <640>;
             harbor,hfront-porch = <16>;
             harbor,hsync-len = <96>;

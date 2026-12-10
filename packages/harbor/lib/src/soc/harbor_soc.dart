@@ -27,6 +27,7 @@ import '../pdk/chip_top.dart';
 import '../pdk/klayout.dart';
 import '../pdk/pad_library.dart';
 import '../pdk/pad_plan.dart';
+import '../peripherals/clint.dart';
 import '../peripherals/flash.dart';
 import '../peripherals/ddr3/harbor_ddr3.dart';
 import '../peripherals/harbor_sdram.dart';
@@ -403,6 +404,9 @@ class HarborSoC extends BridgeModule {
 
   // Domain name to the name of the first domain of its phase aligned group.
   final Map<String, String> _phaseAlignedRoots = {};
+
+  // The domains from addClockDomainFromNet with no phaseAlignedWith.
+  final Set<String> _netDomains = {};
 
   // Related domain name to its group root and ratio.
   final Map<String, HarborClockRatio> _clockRatios = {};
@@ -1157,12 +1161,39 @@ class HarborSoC extends BridgeModule {
         hardReset: _hardReset,
       );
     }
+    _netDomains.add(config.name);
     return _clockDomains[config.name] = _clockGen.createDomainFromClock(
       config,
       clk,
       locked: locked,
       hardReset: _hardReset,
     );
+  }
+
+  // The domain whose clock or buffer input the net domain [name] takes
+  // through wires and clock buffers, such as a clock gate on it. Null when
+  // [name] is not such a domain, the source is not a domain, or the source
+  // has a different nominal rate, as the path then has a PLL in it. Only a
+  // domain added before [name] can be the source, so two domains on one net
+  // do not point at each other.
+  String? _netSourceOf(String name) {
+    if (!_netDomains.contains(name)) return null;
+    final own = _clockDomains[name]!;
+    final others = _clockDomains.values
+        .takeWhile((d) => d.name != name)
+        .toList();
+    Logic? x = own.clk;
+    final seen = <Logic>{};
+    while (x != null && seen.add(x)) {
+      for (final d in others) {
+        if (identical(x, d.clk) || identical(x, d.bufferInput)) {
+          return d.frequency == own.frequency ? d.name : null;
+        }
+      }
+      final b = _bufferOf(x);
+      x = b != null ? b.clockBufferInput : x.srcConnection;
+    }
+    return null;
   }
 
   void _addDdr3ControllerClock(HarborClockConfig config) {
@@ -1334,7 +1365,9 @@ class HarborSoC extends BridgeModule {
   /// The real rate in Hz of the domain [name], where Harbor knows it, else the
   /// nominal rate. A related domain gives the real rate of its root times its
   /// ratio. A domain on the core PLL of the DDR3 tree gives the rate of that
-  /// PLL. Throws when there is no such domain.
+  /// PLL. A domain from [addClockDomainFromNet] whose net comes from the clock
+  /// of another domain through wires and clock buffers gives the rate of
+  /// that domain. Throws when there is no such domain.
   double realHzOf(String name) {
     final d = _clockDomains[name];
     if (d == null) {
@@ -1342,6 +1375,8 @@ class HarborSoC extends BridgeModule {
     }
     final ratio = _clockRatios[name];
     if (ratio != null) return realHzOf(ratio.root) * ratio.mul / ratio.div;
+    final source = _netSourceOf(name);
+    if (source != null) return realHzOf(source);
     final core = _xilinxCoreClkMhz;
     if (d.config.source == HarborClockSource.ddr3Core && core != null) {
       return core * 1e6;
@@ -1614,15 +1649,163 @@ class HarborSoC extends BridgeModule {
   }
 
   /// Rate in Hz of the clock a peripheral registered under [clockDomainName]
-  /// actually runs on.
+  /// actually runs on, from [realHzOf] and rounded to a whole number of Hz.
   ///
   /// Returns 0 when no clock domains are configured, because the peripheral
   /// then rides the raw `clk` pin and only the board knows its rate. 0 leaves
   /// the property OUT rather than emitting a guess: a missing `clock-frequency`
   /// stops a driver at probe with a clear message, while a wrong one makes it
   /// compute a wrong divider and fail somewhere much less obvious.
-  int inputClockHzFor(String? clockDomainName) =>
-      domainFor(clockDomainName)?.config.frequency ?? 0;
+  int inputClockHzFor(String? clockDomainName) {
+    final domain = domainFor(clockDomainName);
+    return domain == null ? 0 : realHzOf(domain.name).round();
+  }
+
+  // The device tree clock of each DDR3 controller, and a fixed clock for
+  // each DDR3 tree net that drives a `ddr_clk` and that no domain has. A DDR3
+  // with no `ddr_clk` runs on its domain. A `ddr_clk` from an unknown source
+  // gives no clock. Throws when the DDR3 clockHz is not the real rate.
+  ({Map<HarborDdr3, String> names, List<HarborDeviceTreeClock> nets})
+  _ddr3Clocks() {
+    final names = <HarborDdr3, String>{};
+    final nets = <Logic, HarborDeviceTreeClock>{};
+    for (final e in _peripherals) {
+      final ddr = e.module;
+      if (ddr is! HarborDdr3) continue;
+      final port = ddr.tryInput('ddr_clk');
+      final source = port == null
+          ? domainFor(e.clockDomainName)
+          : _ddrClkSource(port);
+      final int hz;
+      final String name;
+      if (source is HarborClockDomain) {
+        name = source.name;
+        hz = realHzOf(name).round();
+      } else if (source is Logic) {
+        final c = nets.putIfAbsent(
+          source,
+          () => HarborDeviceTreeClock.fixed(
+            nets.isEmpty ? 'ddr_clk' : 'ddr_clk${nets.length}',
+            hz: ddr3ControllerClockHz[source]!.round(),
+          ),
+        );
+        name = c.name;
+        hz = c.hz!;
+      } else {
+        continue;
+      }
+      if (ddr.clockHz != hz) {
+        throw ArgumentError.value(
+          ddr.clockHz,
+          'HarborDdr3.clockHz',
+          '${ddr.name} has clockHz ${ddr.clockHz} Hz, but its controller '
+              'clock "$name" runs at $hz Hz. Pass the real rate',
+        );
+      }
+      names[ddr] = name;
+    }
+    return (names: names, nets: nets.values.toList());
+  }
+
+  // The domain, or the DDR3 tree net with no domain, that drives [port]
+  // through wires and clock buffers. Null when the source is not known.
+  Object? _ddrClkSource(Logic port) {
+    Logic? x = port.srcConnection;
+    final seen = <Logic>{};
+    while (x != null && seen.add(x)) {
+      for (final d in _clockDomains.values) {
+        if (identical(x, d.clk) || identical(x, d.bufferInput)) return d;
+      }
+      if (ddr3ControllerClockHz[x] != null) return x;
+      final b = _bufferOf(x);
+      x = b != null ? b.clockBufferInput : x.srcConnection;
+    }
+    return null;
+  }
+
+  // The device tree clock provider of each domain. A dynamic domain is a
+  // fixed clock at its nominal rate.
+  List<HarborDeviceTreeClock> _deviceTreeClocks() => [
+    for (final d in _clockDomains.values)
+      if (d.config.relation case final r?)
+        HarborDeviceTreeClock.factor(
+          d.name,
+          parent: r.relatedTo,
+          mult: r.mul,
+          div: r.div,
+        )
+      else if (_phaseAlignedRoots[d.name] ?? _netSourceOf(d.name)
+          case final source?)
+        HarborDeviceTreeClock.factor(d.name, parent: source)
+      else
+        HarborDeviceTreeClock.fixed(d.name, hz: realHzOf(d.name).round()),
+  ];
+
+  // The harts with their clock domain, clock rate and timebase from the SoC
+  // clocks. The clock rate is the real rate of the hart domain. The timebase
+  // is the real rate of the CLINT domain. A caller value that is not the real
+  // rate throws.
+  List<HarborCpu> _resolvedCpus() {
+    final fabric = _fabricDomain;
+    if (fabric == null) {
+      for (final cpu in cpus) {
+        if (cpu.clockDomain != null) {
+          throw ArgumentError.value(
+            cpu.clockDomain,
+            'HarborCpu.clockDomain',
+            'hart ${cpu.hartId} names a clock domain, but the SoC has no '
+                'clock domains',
+          );
+        }
+      }
+      return cpus;
+    }
+    final clint = _peripherals
+        .where((e) => e.module is HarborClint)
+        .firstOrNull;
+    final timebase = clint == null
+        ? null
+        : inputClockHzFor(clint.clockDomainName);
+    return [for (final cpu in cpus) _resolvedCpu(cpu, fabric.name, timebase)];
+  }
+
+  HarborCpu _resolvedCpu(HarborCpu cpu, String fabric, int? timebase) {
+    final domain = cpu.clockDomain ?? fabric;
+    if (!_clockDomains.containsKey(domain)) {
+      throw ArgumentError.value(
+        domain,
+        'HarborCpu.clockDomain',
+        'hart ${cpu.hartId} names a clock domain that does not exist '
+            '(domains: ${_clockDomains.keys.join(', ')})',
+      );
+    }
+    final hz = realHzOf(domain).round();
+    if (cpu.clockFrequency != null && cpu.clockFrequency != hz) {
+      throw ArgumentError.value(
+        cpu.clockFrequency,
+        'HarborCpu.clockFrequency',
+        'hart ${cpu.hartId} has clockFrequency ${cpu.clockFrequency} Hz, but '
+            'its domain "$domain" runs at $hz Hz. Leave clockFrequency null '
+            'to use the domain rate',
+      );
+    }
+    if (timebase != null &&
+        cpu.timebaseFrequency != null &&
+        cpu.timebaseFrequency != timebase) {
+      throw ArgumentError.value(
+        cpu.timebaseFrequency,
+        'HarborCpu.timebaseFrequency',
+        'hart ${cpu.hartId} has timebaseFrequency ${cpu.timebaseFrequency} '
+            'Hz, but the CLINT domain runs at $timebase Hz. Leave '
+            'timebaseFrequency null to use the CLINT rate',
+      );
+    }
+    return cpu.copyWith(
+      clockDomain: domain,
+      clockFrequency: hz,
+      timebaseFrequency: timebase,
+    );
+  }
 
   /// Maps a second slave interface of an already-added peripheral into
   /// the fabric at [range]. Unlike [addPeripheral] it does NOT register the
@@ -2091,7 +2274,10 @@ class HarborSoC extends BridgeModule {
         }
       }
     }
-    if (_peripherals.isEmpty || _masters.isEmpty) return;
+    if (_peripherals.isEmpty || _masters.isEmpty) {
+      _ddr3Clocks();
+      return;
+    }
     if (fabrics.isNotEmpty) {
       throw StateError('buildFabric was already called');
     }
@@ -2122,6 +2308,7 @@ class HarborSoC extends BridgeModule {
       );
     }
     _checkClockDomains();
+    _ddr3Clocks();
 
     // The slaves each channel reaches. Null when every master reaches all.
     final channels = {for (final m in _masters) m.channel};
@@ -2742,6 +2929,7 @@ class HarborSoC extends BridgeModule {
 
   /// Generates a ACPICA compatible `.asl` file.
   String generateAcpi() {
+    _ddr3Clocks();
     final assign = interruptAssignments();
     final providers = _peripherals
         .map((e) => e.module)
@@ -2750,7 +2938,7 @@ class HarborSoC extends BridgeModule {
     return HarborAcpiGenerator(
       oemId: acpiOemId,
       oemTableId: acpiOemTableId,
-      cpus: cpus,
+      cpus: _resolvedCpus(),
       peripherals: providers,
       interrupts: {
         for (final p in providers)
@@ -2762,6 +2950,7 @@ class HarborSoC extends BridgeModule {
 
   /// Generates a Linux/U-Boot compatible `.dts` file.
   String generateDts() {
+    final ddr3 = _ddr3Clocks();
     final assign = interruptAssignments();
     final providers = _peripherals
         .map((e) => e.module)
@@ -2777,7 +2966,17 @@ class HarborSoC extends BridgeModule {
     return HarborDeviceTreeGenerator(
       model: model,
       compatible: compatible,
-      cpus: cpus,
+      cpus: _resolvedCpus(),
+      clocks: [..._deviceTreeClocks(), ...ddr3.nets],
+      deviceClocks: {
+        for (final e in _peripherals)
+          if (e.module case final HarborDeviceTreeNodeProvider p)
+            if (p is HarborDdr3
+                    ? ddr3.names[p]
+                    : domainFor(e.clockDomainName)?.name
+                case final name?)
+              p: name,
+      },
       peripherals: providers,
       memories: memories,
       reservedMemories: _peripherals
@@ -2802,7 +3001,7 @@ class HarborSoC extends BridgeModule {
     vendor: manufacturer,
     product: _explicitModel,
     family: name,
-    cpus: cpus,
+    cpus: _resolvedCpus(),
     memories: _peripherals
         .map((e) => e.module)
         .whereType<HarborSystemMemoryProvider>()

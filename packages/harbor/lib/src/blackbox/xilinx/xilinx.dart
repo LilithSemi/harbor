@@ -3,6 +3,7 @@ import 'package:rohd_bridge/rohd_bridge.dart';
 
 import '../ram_sim_group.dart';
 import '../../clock/clock_buffer.dart';
+import '../../clock/clock_domain.dart' show ddr3ControllerClockHz;
 
 /// Xilinx 7-series MMCME2_ADV: Mixed-mode clock manager.
 class XilinxMmcme2Adv extends BridgeModule {
@@ -568,14 +569,17 @@ XilinxDdr3Clocks buildXilinxDdr3ClockTree(
   final ctrlGearNet = geared
       ? bufOut('CLKOUT5', 'ctrlgear').named('ddr_clk')
       : null;
+  final controllerClk = ctrlGearNet ?? ctrlNet;
+  final controllerClkMhz = ctrlGearDivide == null
+      ? sol.vco / sol.ctrlDivide / 1e6
+      : sol.vco / ctrlGearDivide / 1e6;
+  ddr3ControllerClockHz[controllerClk] = controllerClkMhz * 1e6;
   return XilinxDdr3Clocks(
     ddrCk: bufOut('CLKOUT0', 'ck'),
     controller: ctrlNet,
     // gearRatio 1: the sequencer clock IS CK/4 (same net, byte-identical).
-    controllerClk: ctrlGearNet ?? ctrlNet,
-    controllerClkMhz: ctrlGearDivide == null
-        ? sol.vco / sol.ctrlDivide / 1e6
-        : sol.vco / ctrlGearDivide / 1e6,
+    controllerClk: controllerClk,
+    controllerClkMhz: controllerClkMhz,
     // When the VCO does not divide to the reference, the reference is the
     // source. The source is then on a global clock net.
     idelayRef: refDivide == null ? source : bufOut('CLKOUT2', 'idelayref'),

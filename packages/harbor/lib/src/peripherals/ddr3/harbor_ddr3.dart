@@ -123,7 +123,8 @@ class HarborDdr3 extends BridgeModule
   final int baseAddress;
 
   /// Controller clock in Hz, for the device tree. The controller clock
-  /// itself is `ddr_clk`.
+  /// itself is `ddr_clk`. When the SoC knows the real rate of that clock, it
+  /// must be that rate rounded to a whole number of Hz.
   final int clockHz;
 
   /// Build target. A [HarborSimTarget] builds the host simulation memory.

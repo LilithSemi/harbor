@@ -1,6 +1,7 @@
-// A SoC with no related clock domain gives the same files as before related
-// clock groups. The golden hashes are of the files that commit c7cf3c43
-// generated for the same SoCs.
+// A SoC with no related clock domain gives the same RTL, constraint and
+// other files as before related clock groups. The golden hashes are of the files that commit c7cf3c43
+// generated for the same SoCs, except the .dts files, which now have the
+// clock provider nodes.
 
 import 'dart:io';
 
@@ -115,7 +116,7 @@ const _golden = <String, Map<String, (int, int)>>{
     'SameSoc.asl': (7470617933230681178, 1804),
     'SameSoc.board.zon': (-6589013096454627945, 30),
     'SameSoc.dot': (-2149597148694511815, 707),
-    'SameSoc.dts': (1214919791992214905, 749),
+    'SameSoc.dts': (-4752648085314914180, 1223),
     'SameSoc.lpf': (1337399614674271354, 135),
     'SameSoc.mermaid.md': (5741161713959148040, 278),
     'SameSoc.svd': (-6655472510253444097, 4842),
@@ -131,7 +132,7 @@ const _golden = <String, Map<String, (int, int)>>{
     'SameSoc.asl': (2147641182289869341, 950),
     'SameSoc.board.zon': (-6589013096454627945, 30),
     'SameSoc.dot': (-4084993997186451352, 541),
-    'SameSoc.dts': (1328938875505037680, 497),
+    'SameSoc.dts': (-5000684561134702642, 738),
     'SameSoc.lpf': (1337399614674271354, 135),
     'SameSoc.mermaid.md': (2635185933585697679, 177),
     'SameSoc.svd': (5138338741275487232, 2676),
@@ -147,7 +148,7 @@ const _golden = <String, Map<String, (int, int)>>{
     'SameSoc.asl': (-5152760225575466754, 950),
     'SameSoc.board.zon': (-6589013096454627945, 30),
     'SameSoc.dot': (-4084993997186451352, 541),
-    'SameSoc.dts': (6855763269903807849, 497),
+    'SameSoc.dts': (8557031782924080298, 738),
     'SameSoc.mermaid.md': (2635185933585697679, 177),
     'SameSoc.pcf': (7135374137636439768, 36),
     'SameSoc.svd': (5138338741275487232, 2676),
@@ -163,7 +164,7 @@ const _golden = <String, Map<String, (int, int)>>{
     'SameSoc.asl': (-4153540468769233408, 1804),
     'SameSoc.board.zon': (-6589013096454627945, 30),
     'SameSoc.dot': (-2149597148694511815, 707),
-    'SameSoc.dts': (4986118798420575440, 748),
+    'SameSoc.dts': (3929508069911477244, 1221),
     'SameSoc.mermaid.md': (5741161713959148040, 278),
     'SameSoc.svd': (-6655472510253444097, 4842),
     'filelist.f': (8253695743297555114, 86),
@@ -177,7 +178,7 @@ const _golden = <String, Map<String, (int, int)>>{
     'SameSoc.asl': (397536079683848712, 1804),
     'SameSoc.board.zon': (-6589013096454627945, 30),
     'SameSoc.dot': (-2149597148694511815, 707),
-    'SameSoc.dts': (-2626823315476940149, 748),
+    'SameSoc.dts': (5626380889198415388, 1221),
     'SameSoc.mermaid.md': (5741161713959148040, 278),
     'SameSoc.svd': (-6655472510253444097, 4842),
     'SameSoc.xdc': (-6221002852093531583, 255),
@@ -193,7 +194,7 @@ const _golden = <String, Map<String, (int, int)>>{
     'SameSoc.asl': (7412525891477192275, 1804),
     'SameSoc.board.zon': (-6589013096454627945, 30),
     'SameSoc.dot': (-2149597148694511815, 707),
-    'SameSoc.dts': (-5641519131362454698, 749),
+    'SameSoc.dts': (-2559847139917859394, 1223),
     'SameSoc.mermaid.md': (5741161713959148040, 278),
     'SameSoc.svd': (-6655472510253444097, 4842),
     'SameSoc.xdc': (5675218752929593860, 157),
@@ -210,7 +211,7 @@ const _golden = <String, Map<String, (int, int)>>{
     'SameSoc.asl': (7412525891477192275, 1804),
     'SameSoc.board.zon': (-6589013096454627945, 30),
     'SameSoc.dot': (-2149597148694511815, 707),
-    'SameSoc.dts': (-5641519131362454698, 749),
+    'SameSoc.dts': (-2559847139917859394, 1223),
     'SameSoc.mermaid.md': (5741161713959148040, 278),
     'SameSoc.svd': (-6655472510253444097, 4842),
     'SameSoc.xdc': (-5432929697504731895, 257),

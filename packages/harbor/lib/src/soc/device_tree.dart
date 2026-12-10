@@ -67,6 +67,50 @@ class HarborDeviceTreeRegion {
   const HarborDeviceTreeRegion(this.range);
 }
 
+/// A clock provider node under `/clocks`, one for each SoC clock domain.
+///
+/// A root clock is a `fixed-clock` at [hz]. A clock made from another
+/// clock is a `fixed-factor-clock`: its rate is the rate of [parent] times
+/// [mult] divided by [div].
+class HarborDeviceTreeClock {
+  /// The clock domain name. It is the `clock-output-names` value, and the
+  /// node label is [harborDeviceTreeLabel] of it.
+  final String name;
+
+  /// The rate in Hz of a `fixed-clock`, or null for a `fixed-factor-clock`.
+  final int? hz;
+
+  /// The clock domain this clock is made from, or null for a `fixed-clock`.
+  final String? parent;
+
+  /// Multiplier of a `fixed-factor-clock`.
+  final int mult;
+
+  /// Divider of a `fixed-factor-clock`.
+  final int div;
+
+  /// A `fixed-clock` at [hz].
+  const HarborDeviceTreeClock.fixed(this.name, {required int this.hz})
+    : parent = null,
+      mult = 1,
+      div = 1;
+
+  /// A `fixed-factor-clock` at the rate of [parent] times [mult] / [div].
+  const HarborDeviceTreeClock.factor(
+    this.name, {
+    required String this.parent,
+    this.mult = 1,
+    this.div = 1,
+  }) : hz = null;
+}
+
+/// The device tree label of [name]: each character that a label cannot
+/// have becomes `_`, and a leading digit gets a `_` before it.
+String harborDeviceTreeLabel(String name) {
+  final s = name.replaceAll(RegExp(r'[^A-Za-z0-9_]'), '_');
+  return s.isEmpty || RegExp(r'^[0-9]').hasMatch(s) ? '_$s' : s;
+}
+
 /// One context (hart-facing register block) of an interrupt controller.
 ///
 /// A RISC-V PLIC gives each privilege level that claims interrupts its own
@@ -348,6 +392,14 @@ class HarborDeviceTreeGenerator {
   /// property out, which is what a SoC with no interrupt controller wants.
   final List<HarborInterruptContext> interruptContexts;
 
+  /// The clock providers, emitted under `/clocks`. Empty leaves the node out.
+  final List<HarborDeviceTreeClock> clocks;
+
+  /// The clock of each peripheral, by the name of an entry in [clocks]. Each
+  /// node of the peripheral gets `clocks = <&label>`, unless the node sets
+  /// `clocks` itself. A hart gets the clock of [HarborCpu.clockDomain].
+  final Map<HarborDeviceTreeNodeProvider, String> deviceClocks;
+
   const HarborDeviceTreeGenerator({
     required this.model,
     required this.compatible,
@@ -359,6 +411,8 @@ class HarborDeviceTreeGenerator {
     this.reservedMemories = const [],
     this.interrupts = const {},
     this.interruptContexts = const [],
+    this.clocks = const [],
+    this.deviceClocks = const {},
   });
 
   /// All device tree nodes from the peripherals.
@@ -423,6 +477,34 @@ class HarborDeviceTreeGenerator {
     buf.writeln('    #address-cells = <$addressCells>;');
     buf.writeln('    #size-cells = <$sizeCells>;');
 
+    if (clocks.isNotEmpty) {
+      buf.writeln();
+      buf.writeln('    clocks {');
+      for (final c in clocks) {
+        buf.writeln();
+        buf.writeln(
+          '        ${harborDeviceTreeLabel(c.name)}: ${_clockNodeName(c.name)} {',
+        );
+        final parent = c.parent;
+        if (parent == null) {
+          buf.writeln('            compatible = "fixed-clock";');
+          buf.writeln('            #clock-cells = <0>;');
+          buf.writeln('            clock-frequency = <${c.hz}>;');
+        } else {
+          buf.writeln('            compatible = "fixed-factor-clock";');
+          buf.writeln('            #clock-cells = <0>;');
+          buf.writeln(
+            '            clocks = <&${harborDeviceTreeLabel(parent)}>;',
+          );
+          buf.writeln('            clock-mult = <${c.mult}>;');
+          buf.writeln('            clock-div = <${c.div}>;');
+        }
+        buf.writeln('            clock-output-names = "${_str(c.name)}";');
+        buf.writeln('        };');
+      }
+      buf.writeln('    };');
+    }
+
     if (cpus.isNotEmpty) {
       buf.writeln();
       buf.writeln('    cpus {');
@@ -470,6 +552,11 @@ class HarborDeviceTreeGenerator {
         }
         if (cpu.clockFrequency != null) {
           buf.writeln('            clock-frequency = <${cpu.clockFrequency}>;');
+        }
+        if (cpu.clockDomain case final domain?) {
+          buf.writeln(
+            '            clocks = <&${harborDeviceTreeLabel(domain)}>;',
+          );
         }
         if (cpu.timebaseFrequency != null) {
           buf.writeln(
@@ -638,6 +725,13 @@ class HarborDeviceTreeGenerator {
           }
         }
 
+        final clock = deviceClocks[p];
+        if (clock != null && !node.properties.containsKey('clocks')) {
+          buf.writeln(
+            '            clocks = <&${harborDeviceTreeLabel(clock)}>;',
+          );
+        }
+
         for (final entry in node.properties.entries) {
           _emitProperty(buf, '            ', entry.key, entry.value);
         }
@@ -656,12 +750,27 @@ class HarborDeviceTreeGenerator {
     return buf.toString();
   }
 
+  // The node name of the clock [name] under `/clocks`.
+  static String _clockNodeName(String name) =>
+      'clock-${name.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]'), '-')}';
+
   /// Throws when two nodes share a label or a reference names no label.
   void _checkLabels() {
     final seen = <String>{};
+    final clockLabels = {
+      for (final c in clocks) harborDeviceTreeLabel(c.name): c.name,
+    };
     void add(String? label) {
       if (label == null) return;
       if (!seen.add(label)) {
+        if (clockLabels[label] case final clock?) {
+          throw ArgumentError.value(
+            label,
+            'label',
+            'clock domain "$clock" has the label "$label", which another '
+                'node also has. Rename the domain or the node',
+          );
+        }
         throw ArgumentError.value(
           label,
           'label',
@@ -688,6 +797,35 @@ class HarborDeviceTreeGenerator {
     }
     for (final r in reservedMemories) {
       add(r.label);
+    }
+    final clockNodes = <String>{};
+    for (final c in clocks) {
+      if (c.mult < 1 || c.div < 1) {
+        throw ArgumentError.value(
+          c.name,
+          'clocks',
+          'clock-mult and clock-div must be 1 or more, not ${c.mult} and '
+              '${c.div}',
+        );
+      }
+      add(harborDeviceTreeLabel(c.name));
+      if (!clockNodes.add(_clockNodeName(c.name))) {
+        throw ArgumentError.value(
+          c.name,
+          'clocks',
+          'more than one clock has the node name ${_clockNodeName(c.name)}',
+        );
+      }
+    }
+    final clockNames = {for (final c in clocks) c.name};
+    for (final name in [
+      for (final c in clocks) ?c.parent,
+      for (final cpu in cpus) ?cpu.clockDomain,
+      ...deviceClocks.values,
+    ]) {
+      if (!clockNames.contains(name)) {
+        throw ArgumentError.value(name, 'clocks', 'no clock has this name');
+      }
     }
     for (final cpu in cpus) {
       if (peripherals.any((p) => p.dtNode.interruptController)) {

@@ -69,7 +69,7 @@ Future<Directory> _generate({
           ? const HarborDdrConfig.ax7203()
           : const HarborDdrConfig.artyS7(),
       baseAddress: 0x80000000,
-      clockHz: tree.controllerMhz.round() * 1000000,
+      clockHz: (tree.controllerClkMhz * 1e6).round(),
       busAddressWidth: 32,
       busDataWidth: 32,
       target: target,

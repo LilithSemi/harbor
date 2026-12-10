@@ -26,15 +26,22 @@ class HarborCpu with HarborPrettyString {
   /// MMU type, e.g. `"riscv,sv39"` (optional).
   final String? mmu;
 
-  /// Clock frequency in Hz (optional).
+  /// Clock frequency in Hz (optional). When it is null, a SoC with clock
+  /// domains uses the real rate of [clockDomain]. A value that is not that
+  /// rate makes the SoC throw.
   final int? clockFrequency;
 
   /// Timer (`mtime`) tick rate in Hz, emitted as the device tree
   /// `timebase-frequency` (optional). The Harbor CLINT increments `mtime`
-  /// once per bus clock, so this equals the clock the CLINT runs at. RISC-V
-  /// requires it for the timer, so a DTS without it leaves an OS with no
-  /// working time source.
+  /// once per clock of its domain, so this equals the rate of that domain.
+  /// RISC-V requires it for the timer, so a DTS without it leaves an OS with
+  /// no working time source. When it is null, the SoC uses the real rate of
+  /// the CLINT domain. A value that is not that rate makes the SoC throw.
   final int? timebaseFrequency;
+
+  /// Name of the SoC clock domain the hart runs on. Null is the fabric
+  /// domain.
+  final String? clockDomain;
 
   /// Product name for the device tree `model` property (optional).
   final String? model;
@@ -51,9 +58,28 @@ class HarborCpu with HarborPrettyString {
     this.mmu,
     this.clockFrequency,
     this.timebaseFrequency,
+    this.clockDomain,
     this.model,
     this.compatible = const [],
   });
+
+  /// A copy of this hart with the given fields changed.
+  HarborCpu copyWith({
+    int? clockFrequency,
+    int? timebaseFrequency,
+    String? clockDomain,
+  }) => HarborCpu(
+    hartId: hartId,
+    isa: isa,
+    isaBase: isaBase,
+    isaExtensions: isaExtensions,
+    mmu: mmu,
+    clockFrequency: clockFrequency ?? this.clockFrequency,
+    timebaseFrequency: timebaseFrequency ?? this.timebaseFrequency,
+    clockDomain: clockDomain ?? this.clockDomain,
+    model: model,
+    compatible: compatible,
+  );
 
   @override
   String toString() => 'HarborCpu(hart$hartId, $isa)';
@@ -75,6 +101,7 @@ class HarborCpu with HarborPrettyString {
       buf.writeln('${c}clockFrequency: $clockFrequency,');
     if (timebaseFrequency != null)
       buf.writeln('${c}timebaseFrequency: $timebaseFrequency,');
+    if (clockDomain != null) buf.writeln('${c}clockDomain: $clockDomain,');
     if (model != null) buf.writeln('${c}model: $model,');
     if (compatible.isNotEmpty)
       buf.writeln('${c}compatible: ${compatible.join(" ")},');
