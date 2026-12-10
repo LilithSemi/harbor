@@ -286,7 +286,7 @@ void main() {
       expect(ddr.tryInput('ddr_clk'), isNull);
       final body = moduleBody(ddr.definitionName);
       expect(body, isNot(contains('Cdc')));
-      expect(body, isNot(contains('ddr_clk')));
+      expect(body, isNot(contains(RegExp(r'\bddr_clk\b'))));
     });
 
     test('the DDR3 times its parts at the CK the tree realises', () {
@@ -342,7 +342,7 @@ void main() {
 
     test('no clock net is constrained twice, the ddr_clk net at most once', () {
       final nets = _clockNet.allMatches(xdcText).map((m) => m.group(1)!);
-      expect(nets.where((n) => n.contains('ddr_clk')).length, lessThan(2));
+      expect(nets.where((n) => n == 'ddr_clk').length, lessThan(2));
       expect(nets.toSet(), hasLength(nets.length), reason: '$nets');
     });
   });

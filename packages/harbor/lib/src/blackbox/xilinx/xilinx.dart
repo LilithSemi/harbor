@@ -307,11 +307,12 @@ class XilinxDdr3TreeSpec {
   /// MHz. At 300 MHz the VCO is 1200 MHz and the divides are exact: CK/4, the
   /// controller clock, is 75 MHz and the IDELAYCTRL reference is 200 MHz.
   /// Other rates get the closest legal CK above [ckHz]. See
-  /// [solveDdr3ClockTree].
+  /// [solveDdr3ClockTree]. [alignedDqClkDiv] is on, the same as
+  /// `HarborDdr3Board.kc705`.
   const XilinxDdr3TreeSpec.kc705({
     required this.coreClkHz,
     this.ddrCkHz = 333333333,
-    this.alignedDqClkDiv = false,
+    this.alignedDqClkDiv = true,
   }) : sourceHz = 200000000,
        idelayRefHz = 200000000,
        dqsPhaseDeg = 180.0,

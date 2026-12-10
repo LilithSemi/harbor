@@ -196,6 +196,14 @@ void main() {
     );
   }
 
+  test('kc705 aligns the DQ CLKDIV by default', () {
+    expect(HarborDdr3Board.kc705().xilinx!.alignedDqClkDiv, isTrue);
+    expect(
+      HarborDdr3Board.kc705(alignedDqClkDiv: false).xilinx!.alignedDqClkDiv,
+      isFalse,
+    );
+  });
+
   test('a fixed write shift with a training window is rejected', () {
     final base = HarborDdr3Board.artyS7();
     final board = HarborDdr3Board.custom(

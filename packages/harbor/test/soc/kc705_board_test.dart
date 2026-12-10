@@ -1,4 +1,7 @@
+import 'dart:io';
+
 import 'package:harbor/harbor.dart';
+import 'package:rohd/rohd.dart';
 import 'package:test/test.dart';
 
 /// Sites written again from the Xilinx KC705 board file (part0_pins.xml).
@@ -159,6 +162,76 @@ void main() {
       ),
     );
   });
+
+  test(
+    'the DDR3 tree gives the DQ CLKDIV on CLKOUT5 and the XDC times it',
+    () async {
+      final soc = HarborSoC(
+        name: 'Kc705DqDiv',
+        compatible: 'test,kc705-dq-div',
+        target: board.fpgaTarget(useHimbaechel: true),
+        fabricKind: HarborFabricKind.axi4,
+        fabricClockDomain: 'bus',
+        clocks: const [
+          HarborClockConfig(
+            name: 'core',
+            rate: HarborFixedClockRate(50000000),
+            sourceFrequency: 200000000,
+            source: HarborClockSource.ddr3Core,
+            isPrimary: true,
+          ),
+          HarborClockConfig(
+            name: 'bus',
+            rate: HarborFixedClockRate(83333333),
+            sourceFrequency: 200000000,
+            source: HarborClockSource.ddr3Controller,
+          ),
+        ],
+        xilinxDdr3Tree: const XilinxDdr3TreeSpec.kc705(coreClkHz: 50000000),
+      );
+      final tree = soc.xilinxDdr3Clocks!;
+      expect(tree.ddrClkDiv90, isNotNull);
+      final ddr = soc.addPeripheral(
+        HarborDdr3(
+          board: HarborDdr3Board.kc705(),
+          baseAddress: 0x80000000,
+          clockHz: (tree.controllerClkMhz * 1e6).round(),
+          busAddressWidth: 32,
+          busDataWidth: 32,
+          protocol: HarborFabricKind.axi4,
+          idWidth: 4,
+          sameClock: true,
+          target: soc.target,
+          ddrCkMhz: tree.ddrCkMhz,
+          useSpd: false,
+        ),
+        clockDomainName: 'bus',
+      );
+      ddr.input('ddr_ck_fast').srcConnection! <= tree.ddrCk;
+      ddr.input('ddr_ck90_fast').srcConnection! <= tree.ddrCk90;
+      ddr.input('ddr_idelay_ref').srcConnection! <= tree.idelayRef;
+      final dir = Directory.systemTemp.createTempSync('harbor_kc705_dq_div_');
+      addTearDown(() async {
+        dir.deleteSync(recursive: true);
+        await Simulator.reset();
+      });
+      await soc.generateAll(dir);
+      final top = File('${dir.path}/rtl/Kc705DqDiv.sv').readAsStringSync();
+      // VCO 1000 MHz: /12 is the 83.33 MHz controller rate.
+      expect(top, contains('.CLKFBOUT_MULT(5)'));
+      expect(top, contains('.CLKOUT1_DIVIDE(12)'));
+      expect(top, contains('.CLKOUT5_DIVIDE(12)'));
+      expect(top, contains('.CLKOUT5_PHASE(112.5)'));
+      expect(top, contains('ddr3clk_clkdiv90_bufg'));
+      expect(top, contains('(* keep = 1 *) logic ddr_clkdiv90;'));
+      final xdc = File('${dir.path}/Kc705DqDiv.xdc').readAsStringSync();
+      expect(
+        xdc,
+        contains('create_clock -period 12.000 [get_nets ddr_clkdiv90]'),
+      );
+    },
+    timeout: const Timeout(Duration(minutes: 5)),
+  );
 
   group('PCIe', () {
     const pcie = [

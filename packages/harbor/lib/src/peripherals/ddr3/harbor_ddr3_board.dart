@@ -221,9 +221,12 @@ class HarborDdr3Board {
   /// xc7k325t, with fly-by CK routing. The SPD is on I2C mux channel 6.
   /// CK is 333.33 MHz, the CK of `XilinxDdr3TreeSpec.kc705`, so the
   /// controller clock is 83.33 MHz. A [tCkPs] of 2500 gives 400 MHz.
+  /// [alignedDqClkDiv] (default true) clocks the DQ and DM OSERDESE2s with
+  /// an aligned CLKDIV ([Ddr3PhyXilinxConfig.alignedDqClkDiv]).
   factory HarborDdr3Board.kc705({
     int tCkPs = 3000,
     bool runtimeTrain = false,
+    bool alignedDqClkDiv = true,
   }) => HarborDdr3Board._(
     name: 'kc705',
     config: const HarborDdrConfig.kc705(),
@@ -235,6 +238,7 @@ class HarborDdr3Board {
       // into every clock region with delay cells, and Vivado does the same
       // for an IDELAYCTRL with an IODELAY_GROUP and no LOC.
       idelayBanks: 1,
+      alignedDqClkDiv: alignedDqClkDiv,
     ),
     train: _xilinxTrain(runtimeTrain),
     sched: _sched,
