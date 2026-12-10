@@ -470,7 +470,10 @@ class Ddr3CoreTop extends BridgeModule {
           zqPeriodMs: t.zqPeriodMs,
         );
     for (final e in ctrl.outputs.entries) {
-      if (e.key.startsWith('rdchk_') || e.key == 'cal_desk_eye') {
+      if (e.key.startsWith('rdchk_') ||
+          e.key == 'cal_desk_eye' ||
+          e.key == 'cal_desk_beat' ||
+          e.key == 'cal_stress_pass') {
         addOutput(e.key, width: e.value.width) <= e.value;
       }
     }

@@ -909,6 +909,8 @@ class Ddr3Controller extends Module {
         'cal_rd_valid_count',
         'cal_wlane_rd_count',
         if (train!.deskewDump) 'cal_desk_eye',
+        if (train.deskewDump && train.readBeatSearch) 'cal_desk_beat',
+        if (train.stressReads > 0) 'cal_stress_pass',
       ]) {
         addOutput(n, width: tr.output(n).width) <= tr.output(n);
       }

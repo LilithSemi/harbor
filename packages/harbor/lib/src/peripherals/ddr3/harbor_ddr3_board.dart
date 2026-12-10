@@ -222,11 +222,16 @@ class HarborDdr3Board {
   /// CK is 333.33 MHz, the CK of `XilinxDdr3TreeSpec.kc705`, so the
   /// controller clock is 83.33 MHz. A [tCkPs] of 2500 gives 400 MHz.
   /// [alignedDqClkDiv] (default true) clocks the DQ and DM OSERDESE2s with
-  /// an aligned CLKDIV ([Ddr3PhyXilinxConfig.alignedDqClkDiv]).
+  /// an aligned CLKDIV ([Ddr3PhyXilinxConfig.alignedDqClkDiv]). Training
+  /// searches the capture beat of each DQ and reads stress bursts
+  /// ([Ddr3TrainConfig.readBeatSearch], [Ddr3TrainConfig.stressReads]), as
+  /// the eyes of some lanes on the board are cut by IDELAYE2 count 0.
+  /// [deskewDump] (default true) adds the read deskew state of every DQ.
   factory HarborDdr3Board.kc705({
     int tCkPs = 3000,
     bool runtimeTrain = false,
     bool alignedDqClkDiv = true,
+    bool deskewDump = true,
   }) => HarborDdr3Board._(
     name: 'kc705',
     config: const HarborDdrConfig.kc705(),
@@ -239,8 +244,15 @@ class HarborDdr3Board {
       // for an IDELAYCTRL with an IODELAY_GROUP and no LOC.
       idelayBanks: 1,
       alignedDqClkDiv: alignedDqClkDiv,
+      deskewDump: deskewDump,
+      readBeat: true,
     ),
-    train: _xilinxTrain(runtimeTrain),
+    train: _xilinxTrain(
+      runtimeTrain,
+      deskewDump: deskewDump,
+      readBeatSearch: true,
+      stressReads: kc705StressReads,
+    ),
     sched: _sched,
     rttNom: Ddr3Rtt.rzq4,
     rttWr: Ddr3RttWr.rzq2,
@@ -271,16 +283,24 @@ class HarborDdr3Board {
   /// each bank in the whole design. The bank machine alone grows by about 159.
   static const Ddr3SchedConfig _sched = Ddr3SchedConfig(queueDepth: 2);
 
+  /// Stress reads of each column in the KC705 read training: each stress
+  /// burst once.
+  static const int kc705StressReads = Ddr3Train.stressBursts;
+
   /// A window build waits for firmware to start training.
   static Ddr3TrainConfig _xilinxTrain(
     bool runtime, {
     bool forceWritePattern = false,
     bool deskewDump = false,
+    bool readBeatSearch = false,
+    int stressReads = 0,
   }) => Ddr3TrainConfig(
     runtimeTrainable: runtime,
     firmwareStart: runtime,
     forceWritePattern: forceWritePattern,
     deskewDump: deskewDump,
+    readBeatSearch: readBeatSearch,
+    stressReads: stressReads,
   );
 
   /// One training step is [Ddr3PhyEcp5Config.dqStep] DELAYF steps, and a
