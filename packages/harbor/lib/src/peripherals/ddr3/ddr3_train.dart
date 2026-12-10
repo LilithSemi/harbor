@@ -3175,7 +3175,7 @@ class Ddr3Train extends Module {
     if (train.flyByLatCheck) {
       final ht = ((tCkPs ~/ 2) + train.tapPs ~/ 2) ~/ train.tapPs;
       final ew = dlw + 2;
-      final wants = <Logic>[
+      var wants = <Logic>[
         lats[0].signExtend(3) + mux<Logic>(latFixed, k0(0, 3), chainOff),
       ];
       for (var l = 1; l < lanes; l++) {
@@ -3184,9 +3184,16 @@ class Ddr3Train extends Module {
         final up = (a + k0(ht, ew)).lt(b);
         final down = a.gt(b + k0(ht, ew));
         wants.add(
-          wants.last +
-              mux<Logic>(up, k0(1, 3), mux<Logic>(down, k0(7, 3), k0(0, 3))),
+          mux<Logic>(up, k0(1, 3), mux<Logic>(down, k0(7, 3), k0(0, 3))),
         );
+      }
+      // Lane l wants the sum of the steps up to l, in a prefix tree of
+      // log2(lanes) adders.
+      for (var dist = 1; dist < lanes; dist *= 2) {
+        final w = wants;
+        wants = [
+          for (var l = 0; l < lanes; l++) l >= dist ? w[l] + w[l - dist] : w[l],
+        ];
       }
       Logic mis = Const(0);
       Logic bad = Const(0);
