@@ -72,7 +72,8 @@ void _expectOnBuffer(String sv) {
   expect(_padLoads(sv), hasLength(1), reason: _padLoads(sv).join('\n'));
   expect(sv, contains('(* keep = 1 *) logic sysosc_clk;'));
   expect(sv, contains('uart(.clk(sysosc_clk)'));
-  expect(sv, contains('always_ff @(posedge sysosc_clk)'));
+  expect(sv, contains('always_ff @(posedge sysosc_clk or posedge porReset)'));
+  expect(sv, contains('always_ff @(posedge clk) begin'));
 }
 
 void main() {
