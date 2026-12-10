@@ -1,9 +1,11 @@
 @Tags(['slow'])
 library;
 
+import 'package:harbor/harbor.dart';
 import 'package:test/test.dart';
 
 import 'ddr3_kc705_wlat_bench.dart';
+import 'ddr3_pad_model.dart';
 import 'ddr3_waist_driver.dart';
 
 void main() {
@@ -15,6 +17,15 @@ void main() {
       'kc705_wlat_edge',
       wlatBoardTrain,
       flyByPs: wlatEdgeFlyByPs,
+      // With no per bit write skew the writes need no wcenter or dmCheck,
+      // which keeps the three attempts short. The stress pass, which
+      // rejects the wrong chain, stays.
+      pads: const Ddr3PadParams(
+        tckOffIsolatedOk: true,
+        writeBitPs: 0,
+        dmSkewPs: 0,
+      ),
+      skip: const {Ddr3CalState.wcenter, Ddr3CalState.dmCheck},
     );
     expect(r.out('cal_attempts'), greaterThanOrEqualTo(2));
     await expectWlatRight(r, want: const [1, 1]);

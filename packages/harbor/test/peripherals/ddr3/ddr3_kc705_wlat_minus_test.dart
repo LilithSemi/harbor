@@ -1,6 +1,7 @@
 @Tags(['slow'])
 library;
 
+import 'package:harbor/src/peripherals/ddr3/ddr3_train.dart';
 import 'package:test/test.dart';
 
 import 'ddr3_kc705_wlat_bench.dart';
@@ -20,7 +21,8 @@ void main() {
       );
       expect(r.out('cal_attempts'), 4);
       expect(r.high('cal_failed'), isTrue);
-      expect(r.out('cal_fail_code'), isNot(0));
+      // The streamed stress pass rejects the -1 attempt.
+      expect(r.out('cal_fail_code'), Ddr3CalFail.stressNoEye.index);
       // The last attempt ran at -1: lane 0 at -1 and lane 1 at 0.
       expect(wlatOf(r, 0), -1);
       expect(wlatOf(r, 1), 0);

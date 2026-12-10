@@ -97,8 +97,9 @@ class Ddr3TrainConfig {
   /// chain starts from the `wlane` latency of lane 0, which can itself be a
   /// whole tCK off. So after an attempt that fails in a step after
   /// `wlane`, the next attempt runs the chain at the same offset, then the
-  /// whole chain moves by +1, then by -1. A chain fail moves to +1 at once.
-  /// All ranks share the offset.
+  /// whole chain moves by +1, then by -1. A chain that needs a latency
+  /// outside -1 to 1 moves to +1 at once, then a fail there moves to -1, so
+  /// +1 gets one attempt. All ranks share the offset.
   /// The read back of `wlane` alone can pass at the wrong latency. Needs
   /// write leveling and a PHY with write delays.
   final bool flyByLatCheck;
@@ -3141,8 +3142,9 @@ class Ddr3Train extends Module {
     final latFixedN = Logic(name: 'hw_lat_fixed_next');
     // Chain tries: 0 and 1 run at offset 0, 2 at +1 and 3 at -1. A try ends
     // with an attempt that fails on the chain or in a step after wlane of
-    // its rank. A chain fail goes to try 2 at once, as offset 0 gives the
-    // same chain again. All ranks share the offset.
+    // its rank. A chain that cannot be fixed goes to try 2 at once, as
+    // offset 0 gives the same chain again. A wlane fail after a fix is an
+    // eye fault and ends a try as usual. All ranks share the offset.
     final chainTry = Logic(name: 'hw_chain_try', width: 2);
     final chainOff = mux<Logic>(
       chainTry[1],
@@ -3680,7 +3682,7 @@ class Ddr3Train extends Module {
                   then: [
                     chainTry <
                         mux<Logic>(
-                          latFixedQ & ~chainTry[1],
+                          chainFail & ~chainTry[1],
                           k0(2, 2),
                           chainTry + 1,
                         ),

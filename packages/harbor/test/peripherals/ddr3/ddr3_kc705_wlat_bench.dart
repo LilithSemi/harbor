@@ -21,6 +21,7 @@ Future<Ddr3CoreRun> wlatRun(
   String name,
   Ddr3TrainConfig train, {
   void Function(Ddr3CoreRun r)? setup,
+  Set<Ddr3CalState> skip = const {},
   List<int> flyByPs = wlatFlyByPs,
   Ddr3PadParams pads = const Ddr3PadParams(tckOffIsolatedOk: true),
   bool twoRankBuild = false,
@@ -32,6 +33,7 @@ Future<Ddr3CoreRun> wlatRun(
     capPads: true,
     train: train,
     pads: pads,
+    skip: skip,
     xilinx: HarborDdr3Board.kc705().xilinx!,
   ),
   seed: 1,
