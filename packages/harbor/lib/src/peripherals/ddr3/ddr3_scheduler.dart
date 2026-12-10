@@ -610,12 +610,14 @@ class Ddr3Scheduler extends Module {
       casGrant[i] <= casFree & casOh[i];
     }
 
-    // Read tags in command order. The tag of a CAS is taken from its bank
-    // in the cycle after the pick, so the pick has no tag select.
+    // The tag of a CAS goes through a flop after the pick, so the write
+    // fetch tag can come from flops.
     final casOhQ = [for (var i = 0; i < nb; i++) Logic(name: 'cas_oh_q$i')];
-    final casTagQ = ddr3AndOr(casOhQ, [
-      for (final b in bm) b.casTagGranted,
-    ]).named('cas_tag_q');
+    final casTagPick = ddr3AndOr(casOh, [
+      for (final b in bm) b.casTag,
+    ]).named('cas_tag_pick');
+    final casTagQ = Logic(name: 'cas_tag_q', width: tagWidth);
+    Sequential(clk, [casTagQ < casTagPick]);
     final rdPush = (casV & ~casW).named('rd_push');
     final retDone = Logic(name: 'ret_done');
     final tagFifo = HarborRegFifo(
@@ -1172,9 +1174,32 @@ class Ddr3Scheduler extends Module {
     ];
     wqV[0] <= casV & casW;
     wqT[0] <= casTagQ;
-    final fetchSel = reg('wr_fetch_sel', dcW - 1);
-    final fetchV = ddr3Pick(wqV, fetchSel).named('wr_fetch_v');
-    final fetchT = ddr3Pick(wqT, fetchSel).named('wr_fetch_t');
+    // The fetch valid and tag are flops: their next value is the queue
+    // entry one stage before, or the CAS picked now when the fetch is in
+    // the cycle of the CAS. The select gates the flop side, so the pick
+    // gets no extra level.
+    final fetchNow = reg('wr_fetch_now', dcW.eq(1));
+    final fetchSel = reg('wr_fetch_sel', ddr3Dec(dcW - 1));
+    final fetchV = Logic(name: 'wr_fetch_v');
+    final fetchT = Logic(name: 'wr_fetch_t', width: tagWidth);
+    final nowW = (fetchNow & mode).named('wr_fetch_now_w');
+    final nowMask = fetchNow.replicate(tagWidth);
+    Sequential(clk, [
+      If(
+        reset,
+        then: [fetchV < 0],
+        orElse: [
+          fetchV <
+              (casFree & casAny & nowW) |
+                  (ddr3Pick(wqV, fetchSel) & ~fetchNow),
+        ],
+      ),
+      fetchT <
+          ddr3AndOr(
+            [...casOh, ~fetchNow],
+            [for (final b in bm) b.casTag & nowMask, ddr3Pick(wqT, fetchSel)],
+          ),
+    ]);
     addOutput('wr_fetch_tag', width: tagWidth) <= fetchT;
     addOutput('wr_free') <= fetchV;
     addOutput('wr_free_tag', width: tagWidth) <= fetchT;
