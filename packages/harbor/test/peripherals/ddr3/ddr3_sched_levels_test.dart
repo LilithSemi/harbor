@@ -42,6 +42,27 @@ void main() {
     expect(p.levels, lessThanOrEqualTo(8), reason: '$p');
   });
 
+  // A KC705 route had a 15.2 ns path from a bank queue valid flop through
+  // the read and write trees and `mode_next` into a kept CAS flag.
+  test('the CAS flags do not see the bank queue trees', () {
+    final cut = <Logic>{};
+    HarborDepthPath? first;
+    for (var k = 0; k < 400; k++) {
+      final p = harborWorstDepth(
+        ddr,
+        cut: cut,
+        endIn: (c) => c.parent?.name.startsWith('keep_cas_ok') ?? false,
+      );
+      first ??= p;
+      if (p.levels <= 1) break;
+      final names = {for (final s in p.signals) s.name};
+      expect(names.intersection({'has_read', 'has_write'}), isEmpty);
+      cut.add(p.signals[1]);
+    }
+    print(first);
+    expect(first!.levels, greaterThan(0));
+  });
+
   // The base had 14 levels, from the timers through the MR0 bits.
   test('init paths are at most 8 LUT levels', () {
     final p = harborWorstDepth(ddr, endIn: _inside<Ddr3Init>);

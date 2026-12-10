@@ -658,11 +658,15 @@ class Ddr3Scheduler extends Module {
             keepOne(ranks > 1 ? casIdx[bw + b] : Const(0), 'cas_rank_dfi$b'),
         ].rconcat();
 
-    // Mode.
-    final anyRd = any(bm.map((b) => b.hasRead));
-    final anyWr = any(bm.map((b) => b.hasWrite));
-    final urgWr = any(bm.map((b) => b.urgentWrite));
-    final urgRd = any(bm.map((b) => b.urgent & ~b.urgentWrite));
+    // Mode. The queue summary comes from flops, one cycle late, so the
+    // bank queue trees do not reach the CAS flags in one cycle.
+    final anyRd = reg('any_rd_q', any(bm.map((b) => b.hasRead)));
+    final anyWr = reg('any_wr_q', any(bm.map((b) => b.hasWrite)));
+    final urgWr = reg('urg_wr_q', any(bm.map((b) => b.urgentWrite)));
+    final urgRd = reg(
+      'urg_rd_q',
+      any(bm.map((b) => b.urgent & ~b.urgentWrite)),
+    );
     final wcw = (nb * (sched.queueDepth + 1) + 1).bitLength;
     final wcount = Logic(name: 'wcount', width: wcw);
     // A flop of `wcount` at or above the drain mark.
