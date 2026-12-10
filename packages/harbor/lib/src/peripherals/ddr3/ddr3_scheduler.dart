@@ -1034,9 +1034,10 @@ class Ddr3Scheduler extends Module {
         gapRegs.add(g);
         final gNext = mux<Logic>(gLoad, k2, ddr3Dec(g));
         rankNext.add(g < gNext);
-        // A flop of `g <= 1`, so the flags read no counter. The next count
-        // is at most 1 when the load is at most 1 or the count is at most 2,
-        // so no decrement is on the path.
+        // A flop of `g <= 1`, so the flags read no counter. With a load,
+        // the next count is at most 1 when the load is at most 1. Else it
+        // is at most 1 when the count is at most 2. No decrement is on the
+        // path.
         final gLe1 = Ddr3KeepFlop(
           clk,
           reset,

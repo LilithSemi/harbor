@@ -1447,8 +1447,9 @@ class Ddr3Train extends Module {
     // from the command slot to the first data slot. A phase p is in the
     // burst when p < y <= p + 4.
     // The write count runs one cycle ahead in `wr_y_lead`, so
-    // `dfi_wrdata_en` comes from flops. A CWL of 5 or more puts no data
-    // phase in the cycle of the WR, so the lead count loads one cycle of
+    // `dfi_wrdata_en` comes from flops. `Ddr3DfiConfig.validate` keeps the
+    // first data phase after the cycle of the WR for a CWL of 5 or more, and
+    // `Ddr3Timers` refuses a lower CWL. So the lead count loads one cycle of
     // slots less.
     const yw = 6;
     final wrYL = Logic(name: 'wr_y_lead', width: yw);

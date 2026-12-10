@@ -171,6 +171,24 @@ void main() {
     expect(Ddr3TimerField.values.map((f) => f.name), isNot(contains('al')));
   });
 
+  test('a preset CWL below 5 is rejected with a clear message', () {
+    final t = Ddr3Timings.forPart(Ddr3SpeedBin.s1600k, DdrDensity.gb2, 2500);
+    expect(
+      () => Ddr3Timers(Logic(), Logic(), preset: t.copyWith(cwl: 4).clocks()),
+      throwsA(
+        isA<ArgumentError>().having(
+          (e) => e.toString(),
+          'message',
+          allOf(contains('cwl'), contains('below 5')),
+        ),
+      ),
+    );
+    expect(
+      () => Ddr3Timers(Logic(), Logic(), preset: t.clocks()),
+      returnsNormally,
+    );
+  });
+
   test('a preset value above its field width is rejected', () {
     final t = Ddr3Timings.forPart(Ddr3SpeedBin.s1600k, DdrDensity.gb2, 2500);
     final big = t.copyWith(tMod: 1000000).clocks();

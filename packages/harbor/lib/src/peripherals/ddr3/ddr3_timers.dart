@@ -269,6 +269,9 @@ class Ddr3Timers extends Module {
       if (v < 0 || v.bitLength > f.width) {
         throw ArgumentError.value(v, f.name, 'outside ${f.width} bits');
       }
+      if (v < f.minValue) {
+        throw ArgumentError.value(v, f.name, 'below ${f.minValue}');
+      }
     }
     final geo = geometry;
     final gMax = this.maxGeometry;
