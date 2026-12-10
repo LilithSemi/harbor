@@ -251,6 +251,11 @@ class Ddr3XilinxPinBench implements Ddr3BenchView {
   /// bits read 0. Empty means all 8 bits on every lane.
   List<int> wlBits = const [];
 
+  /// Mask of DQ pins whose OSERDESE2 loads its word one CK late, 2 beats
+  /// after the other pins. This is a model of a CLKDIV with edges that are
+  /// not on the edges of CLK. The drive and DM do not move.
+  BigInt lateDq = BigInt.zero;
+
   // The last sample of the falling edge DQ words, with the aligned CLKDIV.
   (BigInt, BigInt, int)? _negWord;
 
@@ -464,8 +469,12 @@ class Ddr3XilinxPinBench implements Ddr3BenchView {
         ..dqs = vs;
       final oq = _out.putIfAbsent(8 * (n + 2) + j + ds, _Out.new)
         ..dqWord = ~dqTSrc & all
-        ..dq = v
+        ..dq = (_out[8 * (n + 2) + j + ds]!.dq & lateDq) | (v & ~lateDq)
         ..dm = vm;
+      if (lateDq != BigInt.zero) {
+        final late = _out.putIfAbsent(8 * (n + 2) + j + ds + 2, _Out.new);
+        late.dq = (late.dq & ~lateDq) | (v & lateDq);
+      }
       // The pads of a cycle drive for its word and for the next one.
       final curS = _out.putIfAbsent(8 * (n + 1) + j, _Out.new);
       curS.dqsDrive = os.dqsWord | curS.dqsWord;

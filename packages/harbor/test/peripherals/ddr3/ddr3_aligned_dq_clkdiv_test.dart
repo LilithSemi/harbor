@@ -9,6 +9,7 @@ import 'ddr3_core_bench.dart';
 import 'ddr3_pad_model.dart';
 import 'ddr3_phy_xilinx_bench.dart';
 import 'ddr3_train_bench.dart';
+import 'ddr3_train_kc705_333.dart';
 import 'ddr3_waist_driver.dart';
 
 /// The `.port(net)` of instance [inst] in [sv].
@@ -141,7 +142,9 @@ void main() {
       expect(sync, contains('div90_rst_2 <= div90_rst_1;'));
       expect(sv, contains('input logic ddr_clkdiv90_fast'));
       await Simulator.reset();
-      final base = await _sv(_ddr(HarborDdr3Board.artyS7(alignedDqClkDiv: false)));
+      final base = await _sv(
+        _ddr(HarborDdr3Board.artyS7(alignedDqClkDiv: false)),
+      );
       expect(base, isNot(contains('clkdiv90')));
     },
   );
@@ -266,5 +269,36 @@ void main() {
       await r.finish();
     },
     timeout: const Timeout(Duration(minutes: 20)),
+  );
+
+  // Write leveling passes, and the write eye fails, as on the board.
+  test(
+    'KC705: DQ pins that load one CK late fail with writeNoEye',
+    () async {
+      final r = await trainRun(
+        kc705PhySetup(
+          'kc705_late_dq',
+          ranks: 1,
+          config: kc705Small1At333,
+          capPads: true,
+          xilinx: const Ddr3PhyXilinxConfig(
+            bank: Ddr3XilinxBank.hp,
+            tCkPs: 3000,
+            maxRoundTripPs: 3500,
+          ),
+        ),
+        seed: 1,
+        setup: (r) =>
+            (r.bench as Ddr3XilinxPinBench).lateDq = BigInt.from(0xFFFF),
+      );
+      expect(r.bench.violation, isNull);
+      expect(r.high('cal_failed'), isTrue);
+      expect(
+        Ddr3CalFail.values[r.out('cal_fail_code')],
+        Ddr3CalFail.writeNoEye,
+      );
+      await r.finish();
+    },
+    timeout: const Timeout(Duration(minutes: 30)),
   );
 }
