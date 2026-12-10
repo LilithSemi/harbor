@@ -548,16 +548,26 @@ class Ddr3Scheduler extends Module {
     // Rank timer flags, registered from the next counter values. Each bank
     // reads its own kept copy, so no flag net spans the controller.
     final actOkD = [for (var r = 0; r < ranks; r++) Logic(name: 'act_ok_d$r')];
-    // CAS allowed for the rank in the current direction, with no direction
-    // change in the last cycle, before the CAS of last cycle.
-    final casOkD = [for (var r = 0; r < ranks; r++) Logic(name: 'cas_ok_d$r')];
+    // RD and WR allowed for the rank, before the CAS of last cycle. The
+    // direction is applied at the pick, so the flags read no mode logic.
+    final rdOkD = [for (var r = 0; r < ranks; r++) Logic(name: 'rd_ok_d$r')];
+    final wrOkD = [for (var r = 0; r < ranks; r++) Logic(name: 'wr_ok_d$r')];
     Logic okFlop(Logic d, String n, int i) =>
         Ddr3KeepFlop(clk, reset, d, init: 1, name: 'keep_$n$i').q;
     final actOk = [
       for (var i = 0; i < nb; i++) okFlop(actOkD[i ~/ banks], 'act_ok', i),
     ];
+    // No direction change in the last cycle.
+    final modeSame = Logic(name: 'mode_same');
     final casOk = [
-      for (var i = 0; i < nb; i++) okFlop(casOkD[i ~/ banks], 'cas_ok', i),
+      for (var i = 0; i < nb; i++)
+        (mux<Logic>(
+                  mode,
+                  okFlop(wrOkD[i ~/ banks], 'wr_ok', i),
+                  okFlop(rdOkD[i ~/ banks], 'rd_ok', i),
+                ) &
+                modeSame)
+            .named('cas_ok$i'),
     ];
     // The CAS of last cycle holds off the other rank for the rank gap. In
     // the same direction it does not hold off its own rank.
@@ -908,6 +918,7 @@ class Ddr3Scheduler extends Module {
     Logic le2(Logic v) => v.lte(2);
     Logic less2(Logic v) => mux<Logic>(v.gt(2), v - 2, Const(0, width: kw));
     final kRrdLe1 = reg('k_rrd_le1', le1(kRrd));
+    final kRrdLe2 = reg('k_rrd_le2', le2(kRrd));
     final kWrSameLe2 = reg('k_wr_same_le2', le2(kWrSame));
     final kWrOtherLe2 = reg('k_wr_other_le2', le2(kWrOther));
     final kRwLe2 = reg('k_rw_le2', le2(kRw));
@@ -920,22 +931,10 @@ class Ddr3Scheduler extends Module {
     final kQuiet2 = reg('k_quiet_d2', less2(kQuiet));
     final modeNext = mux<Logic>(mode, ~toRead, toWrite).named('mode_next');
     // The rank flags and their counters read their own kept copies of the
-    // mode, the row pick and the CAS of last cycle. A flop that the DFI
-    // side also loads pulls the flag logic across the chip.
+    // row pick and the CAS of last cycle. A flop that the DFI side also
+    // loads pulls the flag logic across the chip.
     Logic okc(Logic d, String n) =>
         Ddr3KeepFlop(clk, reset, d, name: 'keep_okc_$n').q;
-    final modeC = okc(modeNext, 'mode');
-    final servedC = okc(servedD, 'served');
-    final anyRdC = okc(anyRdD, 'any_rd');
-    final anyWrC = okc(anyWrD, 'any_wr');
-    final urgWrC = okc(urgWrD, 'urg_wr');
-    final urgRdC = okc(urgRdD, 'urg_rd');
-    final wHighC = okc(wHighD, 'wcount_high');
-    final modeNextC = mux<Logic>(
-      modeC,
-      ~toReadOf(anyWrC, anyRdC, urgWrC, urgRdC, servedC),
-      toWriteOf(anyWrC, anyRdC, urgWrC, urgRdC, wHighC, servedC),
-    ).named('mode_next_c');
     final rankNext = <Conditional>[];
     final gapRegs = <Logic>[];
     for (var r = 0; r < ranks; r++) {
@@ -1007,6 +1006,19 @@ class Ddr3Scheduler extends Module {
           rdOkNext = rdOkNext & z;
         }
       }
+      // Flops of `<= 1` for the ACT counters of next cycle, so the ACT
+      // flags read no counter.
+      Logic le1Flop(Logic d, String n) =>
+          Ddr3KeepFlop(clk, reset, d, init: 1, name: 'keep_${n}_le1$r').q;
+      final rrdLe1 = le1Flop(mux<Logic>(actHere, kRrdLe2, le2(rrd[r])), 'rrd');
+      final faw2Le1 = le1Flop(
+        mux<Logic>(actHere, le2(faw[r][1]), le2(faw[r][2])),
+        'faw2',
+      );
+      final faw3Le1 = le1Flop(
+        mux<Logic>(actHere, le2(faw[r][2]), le2(faw[r][3])),
+        'faw3',
+      );
       rankNext.addAll([
         rrd[r] < mux<Logic>(actHere, ddr3Dec(kRrd), ddr3Dec(rrd[r])),
         If(
@@ -1022,10 +1034,10 @@ class Ddr3Scheduler extends Module {
       // A counter is 0 next cycle when it is at most 1 now and no command
       // loads it with more.
       actOkD[r] <=
-          mux<Logic>(actHere, kRrdLe1, le1(rrd[r])) &
-              mux<Logic>(actHere, le1(faw[r][2]), le1(faw[r][3]));
-      casOkD[r] <=
-          mux<Logic>(modeNextC, wrOkNext, rdOkNext) & ~(modeNextC ^ modeC);
+          mux<Logic>(actHere, kRrdLe1, rrdLe1) &
+              mux<Logic>(actHere, faw2Le1, faw3Le1);
+      rdOkD[r] <= rdOkNext;
+      wrOkD[r] <= wrOkNext;
       rankNext.addAll([
         mPreaQ[r] < mPrea[r],
         mRefQ[r] < mRef[r],
@@ -1050,6 +1062,7 @@ class Ddr3Scheduler extends Module {
         reset,
         then: [
           mode < 0,
+          modeSame < 1,
           served < 0,
           phyIgnore < 0,
           phyWait < 0,
@@ -1087,6 +1100,7 @@ class Ddr3Scheduler extends Module {
         ],
         orElse: [
           mode < modeNext,
+          modeSame < ~(modeNext ^ mode),
           served < servedD,
           If.block([
             Iff(isU(_Upd.phyAck) & uCount.gte(c.tUpdMax - 1) & phyupdReq, [
@@ -1262,8 +1276,7 @@ class Ddr3Scheduler extends Module {
         then: [fetchV < 0],
         orElse: [
           fetchV <
-              (casFree & casAny & nowW) |
-                  (ddr3Pick(wqV, fetchSel) & ~fetchNow),
+              (casFree & casAny & nowW) | (ddr3Pick(wqV, fetchSel) & ~fetchNow),
         ],
       ),
       fetchT <
