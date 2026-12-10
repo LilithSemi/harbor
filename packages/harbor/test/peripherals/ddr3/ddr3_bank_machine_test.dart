@@ -97,8 +97,9 @@ void main() {
 
     test('row hits go before an older miss until the age cap', () async {
       await build(12);
-      // Offers are registered, and a bank sits out the cycle after a grant,
-      // as the scheduler does.
+      // Offers are registered. As in the scheduler, a CAS grant comes one
+      // cycle after the pick of its offer, and no grant comes in the two
+      // cycles after it.
       Future<void> settle() async {
         await cycle();
         await clk.nextNegedge;
@@ -119,6 +120,7 @@ void main() {
         await clk.nextNegedge;
         if (hi(b.casValid)) {
           issued.add(b.casCol.value.toInt());
+          await cycle();
           await cycle({'cas_grant': 1});
           if (b.count.value.toInt() < 3) await enq(5, 4 + n % 3);
           await cycle();
@@ -140,6 +142,34 @@ void main() {
         await cycle();
       }
       expect(b.actRow.value.toInt(), 9);
+      await Simulator.endSimulation();
+    });
+
+    test('a CAS grant one cycle after its pick is issued once', () async {
+      await build(1023);
+      await enq(5, 2);
+      for (var n = 0; n < 8 && !hi(b.actValid); n++) {
+        await cycle();
+        await clk.nextNegedge;
+      }
+      await cycle({'act_grant': 1, 'act_grant_row': 5});
+      for (var n = 0; n < 8 && !hi(b.casValid); n++) {
+        await cycle();
+        await clk.nextNegedge;
+      }
+      expect(hi(b.casValid), isTrue);
+      expect(b.casCol.value.toInt(), 2);
+      // The pick cycle, then the grant, which takes the offer picked.
+      await cycle();
+      await cycle({'cas_grant': 1});
+      await clk.nextNegedge;
+      expect(b.casTagGranted.value.toInt(), 2);
+      expect(b.count.value.toInt(), 0);
+      for (var n = 0; n < 4; n++) {
+        await cycle();
+        await clk.nextNegedge;
+        expect(hi(b.casValid), isFalse);
+      }
       await Simulator.endSimulation();
     });
 

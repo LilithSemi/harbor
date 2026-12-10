@@ -120,6 +120,60 @@ void main() {
     expect(hit, greaterThan(0.9));
   });
 
+  // The CAS pick is one cycle before its grant. This pins the cycles from
+  // the send of a row hit to its RD and WR, with the bank open and idle.
+  test('full: a row hit RD and WR go out at a fixed cycle', () async {
+    final r = await Ddr3CoreRun.start(
+      const Ddr3CoreSetup(
+        'cas_lat',
+        config: _arty,
+        waistBits: 64,
+        tRefiPs: 7800000,
+      ),
+      idle: 0,
+      stall: 0,
+    );
+    final a = r.at(0, 2, 7, 4);
+    final b = r.at(0, 2, 7, 12);
+    await r.drive([
+      (0, _wr(a, [1], size: 3)),
+    ]);
+    await r.s.cycles(20);
+    final rdSent = r.bench.cycle;
+    r.req[0].send(_rd(a, size: 3));
+    await _waitRead(r, 0, 0);
+    await r.s.cycles(20);
+    final wrSent = r.bench.cycle;
+    r.req[0].send(_wr(b, [2], size: 3));
+    while (r.req[0].writeResp.length < 2) {
+      await r.s.cycles(1);
+    }
+    await r.finish();
+    _report(r);
+    final map = Ddr3AddressMap(r.t.dfi);
+    int? after(int addr, bool write, int from) {
+      final (rank, bank, _, col) = map.decode(addr);
+      for (final (slot, c) in r.bench.commands) {
+        if (slot ~/ r.t.ratio < from) continue;
+        expect(c.op, isNot(anyOf(Ddr3Op.act, Ddr3Op.pre)), reason: '$c');
+        if ((write ? c.isWrite : c.isRead) &&
+            c.rank == rank &&
+            c.bank == bank &&
+            c.col == col << 3) {
+          return slot ~/ r.t.ratio - from;
+        }
+      }
+      return null;
+    }
+
+    final rd = after(a, false, rdSent);
+    final wr = after(b, true, wrSent);
+    print('cas_lat: RD after $rd cycles, WR after $wr cycles');
+    // One cycle more than a pick in the grant cycle: 14 and 13.
+    expect(rd, 15);
+    expect(wr, 14);
+  });
+
   test('narrow sequential reads use the held burst', () async {
     final r = await Ddr3CoreRun.start(
       const Ddr3CoreSetup('hold', config: _arty, waistBits: 64),

@@ -73,12 +73,14 @@ Logic ddr3Max(Logic a, Logic b) => mux<Logic>(a.gt(b), a, b);
 /// `k_rp` PRE to ACT, `k_rtp` RD to PRE and `k_wr_pre` WR to PRE. The
 /// count itself must be at least 1.
 ///
-/// `act_grant`, `pre_grant` and `cas_grant` take the command the outputs
-/// offered. `cas_tag_granted` holds the tag of the last CAS grant from the
-/// next cycle on. `act_grant_row` is the row the ACT opens, the one the scheduler
-/// sent. `pre_grant` on a closed bank does nothing, so the
-/// scheduler can use it for PREA. A `cas_grant` must not come in the cycle
-/// after another grant to the bank, as the offers of that cycle are old.
+/// `act_grant` and `pre_grant` take the command the outputs offer.
+/// `cas_grant` takes the CAS the outputs offered one cycle before, as the
+/// scheduler picks a CAS one cycle before its grant. `cas_tag_granted` holds
+/// the tag of the last CAS grant from the next cycle on. `act_grant_row` is
+/// the row the ACT opens, the one the scheduler sent. `pre_grant` on a closed
+/// bank does nothing, so the scheduler can use it for PREA. A `cas_grant`
+/// must not come in the two cycles after another grant to the bank, as the
+/// CAS offer it takes is then old.
 class Ddr3BankMachine extends Module {
   final int depth;
   final int rowWidth;
@@ -257,6 +259,15 @@ class Ddr3BankMachine extends Module {
     // The slot of the offered CAS, which a grant frees.
     final casSlot = [for (var i = 0; i < depth; i++) Logic(name: 'cas_s$i')];
     final casWq = Logic(name: 'cas_write_q');
+    // The CAS offer of the cycle before, which a `cas_grant` takes.
+    final casTd = Logic(name: 'cas_tag_d', width: tagWidth);
+    final casWd = Logic(name: 'cas_write_d');
+    final casSlotD = [for (var i = 0; i < depth; i++) Logic(name: 'cas_sd$i')];
+    Sequential(clk, [
+      casTd < casT,
+      casWd < casWq,
+      for (var i = 0; i < depth; i++) casSlotD[i] < casSlot[i],
+    ]);
     final actV = Logic(name: 'act_valid_q');
     final actR = Logic(name: 'act_row_q', width: rowWidth);
     final preV = Logic(name: 'pre_valid_q');
@@ -290,7 +301,7 @@ class Ddr3BankMachine extends Module {
         reset,
         then: [tagG < 0],
         orElse: [
-          If(casGrant, then: [tagG < casT]),
+          If(casGrant, then: [tagG < casTd]),
         ],
       ),
     ]);
@@ -310,7 +321,7 @@ class Ddr3BankMachine extends Module {
     addOutput('count', width: cw + 1) <=
         [...vs, pV].map((v) => v.zeroExtend(cw + 1)).reduce((a, b) => a + b);
 
-    final casWrite = casWq;
+    final casWrite = casWd;
     final rem = casGrant;
     final enq = (pV & ~full & ~hazard).named('in_move');
     // A new entry takes the lowest free slot.
@@ -323,7 +334,7 @@ class Ddr3BankMachine extends Module {
       next.addAll([
         If.block([
           Iff(put[i], [vs[i] < 1]),
-          ElseIf(rem & casSlot[i], [vs[i] < 0]),
+          ElseIf(rem & casSlotD[i], [vs[i] < 0]),
         ]),
         If(
           put[i],

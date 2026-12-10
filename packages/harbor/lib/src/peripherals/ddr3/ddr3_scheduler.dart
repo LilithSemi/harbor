@@ -131,7 +131,10 @@ enum _Upd { idle, ctrlQuiet, ctrlReq, phyQuiet, phyAck }
 ///
 /// The command offers of the banks are flops, so a bank sits out the cycle
 /// after any grant to it: one bank issues a CAS at most every other cycle.
-/// A row command is picked in one cycle and granted in the next.
+/// A row command or a CAS is picked in one cycle and granted in the next.
+/// The grant drops a CAS pick when the direction changed, the rank went
+/// into maintenance, the read tag FIFO has no room, or the CAS of the cycle
+/// before was on the other rank and the rank gap is more than one cycle.
 /// CAS also pauses for one cycle when the direction changes. A PHY update
 /// waits while a refresh is forced or a rank is in maintenance.
 ///
@@ -524,6 +527,15 @@ class Ddr3Scheduler extends Module {
     final mZqA = Logic(name: 'm_zq_a');
     final rowRankQ = ranks > 1 ? rowIdxQ.getRange(bw) : Const(0);
     final pendBank = [for (var i = 0; i < nb; i++) rowGoQ & rowOhQ[i]];
+    // A CAS is picked in one cycle and granted in the next, from these
+    // registers. The bank of a pick sits out both picks in the grant cycle.
+    final casPV = Logic(name: 'cas_pick_v');
+    final casOhP = [for (var i = 0; i < nb; i++) Logic(name: 'cas_oh_p$i')];
+    final casIdxP = Logic(name: 'cas_idx_p', width: iwr);
+    final casWP = Logic(name: 'cas_w_p');
+    final busyBank = [
+      for (var i = 0; i < nb; i++) pendBank[i] | (casPV & casOhP[i]),
+    ];
     final actPend = [
       for (var r = 0; r < ranks; r++) rowGoQ & rowIsActQ & rankIs(rowRankQ, r),
     ];
@@ -588,7 +600,7 @@ class Ddr3Scheduler extends Module {
         ((bm[i].actValid & actOk[i] & ~actPend[i ~/ banks]) | bm[i].preValid) &
             ~mBlock[i ~/ banks] &
             ~lastG[i] &
-            ~pendBank[i],
+            ~busyBank[i],
     ];
     final urg = [for (final b in bm) b.urgent];
     final rowPtr = Logic(name: 'row_mask', width: nb);
@@ -599,16 +611,27 @@ class Ddr3Scheduler extends Module {
     // CAS.
     final casReq = [
       for (var i = 0; i < nb; i++)
-        bm[i].casValid & ~lastG[i] & ~pendBank[i] & casRankOk[i],
+        bm[i].casValid & ~lastG[i] & ~busyBank[i] & casRankOk[i],
     ];
     final casPtr = Logic(name: 'cas_mask', width: nb);
     final (casAny, casIdx, casOh) = _rr(casReq, casPtr);
-    // One more entry than the reads in flight: a pick checks for room
-    // before the push of the CAS in front of it is counted.
-    final readFifoDepth = ((pc + 14 + c.tphyRdlat + 4) >> shift) + 4;
+    // Two more entries than the reads in flight: a grant checks for room
+    // from a flop of the count, before the pushes of the two CAS in front
+    // of it are counted.
+    final readFifoDepth = ((pc + 14 + c.tphyRdlat + 4) >> shift) + 5;
     final casGo = Logic(name: 'cas_go');
-    final casFree = Logic(name: 'cas_free');
-    final casCol = ddr3AndOr(casOh, [for (final b in bm) b.casCol]);
+    final casPick = (go & casAny).named('cas_pick');
+    final casColP = Logic(name: 'cas_col_p', width: colW);
+    final casTagP = Logic(name: 'cas_tag_p', width: tagWidth);
+    Sequential(clk, [
+      If(reset, then: [casPV < 0], orElse: [casPV < casPick]),
+      for (var i = 0; i < nb; i++) casOhP[i] < casOh[i],
+      casIdxP < casIdx,
+      casWP < mode,
+      casColP < ddr3AndOr(casOh, [for (final b in bm) b.casCol]),
+      casTagP < ddr3AndOr(casOh, [for (final b in bm) b.casTag]),
+    ]);
+    final casRankP = ranks > 1 ? casIdxP.getRange(bw) : Const(0);
     final mRankQBits = ranks > 1 ? mRankQ : Const(0);
 
     for (var i = 0; i < nb; i++) {
@@ -617,17 +640,14 @@ class Ddr3Scheduler extends Module {
       actGrant[i] <= pendBank[i] & rowIsActQ;
       preGrant[i] <=
           (pendBank[i] & ~rowIsActQ) | (mGoQ & mPreaA & rankIs(mRankQ, r));
-      casGrant[i] <= casFree & casOh[i];
+      casGrant[i] <= casGo & casOhP[i];
     }
 
     // The tag of a CAS goes through a flop after the pick, so the write
     // fetch tag can come from flops.
     final casOhQ = [for (var i = 0; i < nb; i++) Logic(name: 'cas_oh_q$i')];
-    final casTagPick = ddr3AndOr(casOh, [
-      for (final b in bm) b.casTag,
-    ]).named('cas_tag_pick');
     final casTagQ = Logic(name: 'cas_tag_q', width: tagWidth);
-    Sequential(clk, [casTagQ < casTagPick]);
+    Sequential(clk, [casTagQ < casTagP]);
     final rdPush = (casV & ~casW).named('rd_push');
     final retDone = Logic(name: 'ret_done');
     final tagFifo = HarborRegFifo(
@@ -639,11 +659,23 @@ class Ddr3Scheduler extends Module {
       pushData: casTagQ,
       popReady: retDone,
     );
-    final tagRoom2 = tagFifo.count
-        .lte(Const(readFifoDepth - 2, width: tagFifo.count.width))
-        .named('tag_room2');
-    casFree <= go & (mode | mux<Logic>(rdPush, tagRoom2, tagFifo.pushReady));
-    casGo <= casFree & casAny;
+    final tagRoom = reg(
+      'tag_room3',
+      tagFifo.count.lte(Const(readFifoDepth - 3, width: tagFifo.count.width)),
+    );
+    // A grant reads flops and a few terms only. The pick did not see the CAS
+    // of this cycle and the state of this cycle, so the grant checks them:
+    // the direction has not changed, the rank is not in maintenance, there
+    // is room for the read tag, and the CAS of last cycle was not on the
+    // other rank when the rank gap is more than one cycle.
+    final mBlockP = ranks > 1
+        ? mux<Logic>(casRankP, mBlock[1], mBlock[0])
+        : mBlock[0];
+    final gapOkP = kOtherLe1 || ranks == 1
+        ? Const(1)
+        : ~(casV & (casRankQ ^ casRankP));
+    casGo <=
+        casPV & go & ~(mode ^ casWP) & (casWP | tagRoom) & ~mBlockP & gapOkP;
     for (var r = 0; r < ranks; r++) {
       Logic keep(Logic d, String n) =>
           Ddr3KeepFlop(clk, reset, d, name: 'keep_$n$r').q;
@@ -652,7 +684,7 @@ class Ddr3Scheduler extends Module {
       tRank[r] <=
           [
             for (var b = 0; b < rw; b++)
-              keep(ranks > 1 ? casIdx[bw + b] : Const(0), 'cas_rank${b}_'),
+              keep(ranks > 1 ? casIdxP[bw + b] : Const(0), 'cas_rank${b}_'),
           ].rconcat();
     }
     // The DFI and the round robin pointer read their own copies. Synthesis
@@ -665,7 +697,7 @@ class Ddr3Scheduler extends Module {
     casRankQ <=
         [
           for (var b = 0; b < rw; b++)
-            keepOne(ranks > 1 ? casIdx[bw + b] : Const(0), 'cas_rank_dfi$b'),
+            keepOne(ranks > 1 ? casIdxP[bw + b] : Const(0), 'cas_rank_dfi$b'),
         ].rconcat();
 
     // Mode. The queue summary comes from flops, one cycle late, so the
@@ -941,10 +973,7 @@ class Ddr3Scheduler extends Module {
       final rowRank = ranks > 1 ? rowIdx.getRange(bw) : Const(0);
       final actHere = okc(rowGo & rowIsAct & rankIs(rowRank, r), 'act$r');
       final casSent = okc(casGo, 'cas_v$r');
-      final casHere = okc(
-        casGo & rankIs(ranks > 1 ? casIdx.getRange(bw) : Const(0), r),
-        'cas_here$r',
-      );
+      final casHere = okc(casGo & rankIs(casRankP, r), 'cas_here$r');
       final casOther = ranks > 1 ? casSent & ~casHere : Const(0);
       final casW = okc(mode, 'cas_w$r');
       // The gap counters read their own copies of the CAS, so no logic
@@ -952,10 +981,7 @@ class Ddr3Scheduler extends Module {
       Logic okg(Logic d, String n) =>
           Ddr3KeepFlop(clk, reset, d, name: 'keep_okg_$n$r').q;
       final gSent = okg(casGo, 'cas_v');
-      final gHere = okg(
-        casGo & rankIs(ranks > 1 ? casIdx.getRange(bw) : Const(0), r),
-        'cas_here',
-      );
+      final gHere = okg(casGo & rankIs(casRankP, r), 'cas_here');
       final gOther = ranks > 1 ? gSent & ~gHere : Const(0);
       final gW = okg(mode, 'cas_w');
       // Gap counters: each loads one count, so a load is never below the
@@ -1133,7 +1159,7 @@ class Ddr3Scheduler extends Module {
           mZqA < mIsZq,
           for (var i = 0; i < nb; i++) ...[
             rowOhQ[i] < rowOh[i],
-            casOhQ[i] < casOh[i],
+            casOhQ[i] < casOhP[i],
           ],
           If(rowGoQ, then: [rowPtr < above(rowOhQ)]),
           If(casGoQ, then: [casPtr < above(casOhQ)]),
@@ -1184,8 +1210,8 @@ class Ddr3Scheduler extends Module {
                   Const(0, width: aw),
                 ),
               ),
-          casBankQ < casIdx.getRange(0, bw),
-          casColQ < casCol,
+          casBankQ < casIdxP.getRange(0, bw),
+          casColQ < casColP,
         ],
       ),
     ]);
@@ -1268,22 +1294,16 @@ class Ddr3Scheduler extends Module {
     final fetchSel = reg('wr_fetch_sel', ddr3Dec(dcW - 1));
     final fetchV = Logic(name: 'wr_fetch_v');
     final fetchT = Logic(name: 'wr_fetch_t', width: tagWidth);
-    final nowW = (fetchNow & mode).named('wr_fetch_now_w');
-    final nowMask = fetchNow.replicate(tagWidth);
+    final nowW = (fetchNow & casWP).named('wr_fetch_now_w');
     Sequential(clk, [
       If(
         reset,
         then: [fetchV < 0],
         orElse: [
-          fetchV <
-              (casFree & casAny & nowW) | (ddr3Pick(wqV, fetchSel) & ~fetchNow),
+          fetchV < (casGo & nowW) | (ddr3Pick(wqV, fetchSel) & ~fetchNow),
         ],
       ),
-      fetchT <
-          ddr3AndOr(
-            [...casOh, ~fetchNow],
-            [for (final b in bm) b.casTag & nowMask, ddr3Pick(wqT, fetchSel)],
-          ),
+      fetchT < mux<Logic>(fetchNow, casTagP, ddr3Pick(wqT, fetchSel)),
     ]);
     addOutput('wr_fetch_tag', width: tagWidth) <= fetchT;
     addOutput('wr_free') <= fetchV;
