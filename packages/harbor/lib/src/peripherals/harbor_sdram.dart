@@ -65,7 +65,9 @@ import 'sim_dram.dart';
 /// cycles. A write gets its response when
 /// the arbiter has taken its last sdram request, so writes are not posted
 /// across the crossing. A request that a reset cuts off ends with an error
-/// response, which sets the sticky `bus_error`.
+/// response, which sets the sticky `bus_error`. A memory slave port of a
+/// kind with a `write_error` (see [HarborMemorySlavePort.writeError]) also
+/// has the sticky `bus_write_error`.
 ///
 /// Everything after the crossing runs on `mem_clk`. With [busClockSync] the
 /// bus clock is `mem_clk`, so there is no `mem_clk` port and no crossing,
@@ -783,6 +785,7 @@ class HarborSdram extends BridgeModule
       ),
     ]);
     addOutput('bus_error') <= busErr;
+    if (port.writeError case final e?) addOutput('bus_write_error') <= e;
   }
 
   /// Adds the scanout port pins.

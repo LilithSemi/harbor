@@ -103,6 +103,10 @@ export 'harbor_ddr3_board.dart';
 /// `phy_rank_fifo_err` on a 7-series board, `phy_init_err`, `phy_dll_lock`,
 /// `phy_dll_lost`, `phy_pll_lost`, `phy_upd_timeout`, `phy_rd_fifo_err` and
 /// `phy_rd_underflow` on an ECP5 board. `bus_error` is sticky.
+///
+/// A Wishbone build also has the sticky `bus_write_error`: a master left a
+/// write burst early and its error response had no beat to end with ERR.
+/// That response also sets `bus_error`.
 class HarborDdr3 extends BridgeModule
     with
         HarborDeviceTreeNodeProvider,
@@ -1010,6 +1014,7 @@ class HarborDdr3 extends BridgeModule
       ),
     ]);
     addOutput('bus_error') <= err;
+    if (bus.writeError case final e?) addOutput('bus_write_error') <= e;
   }
 
   void _xilinxPhy(Logic ddrClk, Ddr3Dfi dfi) {
