@@ -75,12 +75,12 @@ void laneTests(HarborFabricKind kind) {
 
     const nSources = 4;
 
-    Future<void> setUpDut({required int dataWidth}) async {
+    Future<void> setUpDut({required int dataWidth, int contexts = 1}) async {
       busBytes = dataWidth ~/ 8;
       plic = HarborPlic(
         baseAddress: 0x0C000000,
         sources: nSources,
-        contexts: 1,
+        contexts: contexts,
         busAddressWidth: 32,
         busDataWidth: dataWidth,
         fabricKind: kind,
@@ -189,6 +189,97 @@ void laneTests(HarborFabricKind kind) {
     test('32-bit bus keeps the plain word behaviour', () async {
       await setUpDut(dataWidth: 32);
       await claimCompleteFlow();
+      await Simulator.endSimulation();
+    });
+
+    // A claim takes one source only. With two sources pending at the same
+    // priority, the lower id comes first and the other source stays pending
+    // until its own claim.
+    test('two pending sources are claimed one at a time', () async {
+      await setUpDut(dataWidth: 64);
+      await coreWrite(0x4, 4, BigInt.one);
+      await coreWrite(0x8, 4, BigInt.one);
+      await coreWrite(0x2000, 4, BigInt.from(6));
+
+      srcs[1].inject(1);
+      srcs[2].inject(1);
+      await clk.nextPosedge;
+      await clk.nextPosedge;
+
+      expect(await coreRead(0x200004, 4), equals(BigInt.one));
+      await clk.nextPosedge;
+      expect(plic.output('ext_irq_0').value.toInt(), equals(1));
+      expect(await coreRead(0x200004, 4), equals(BigInt.two));
+      await clk.nextPosedge;
+      expect(plic.output('ext_irq_0').value.toInt(), equals(0));
+
+      await coreWrite(0x200004, 4, BigInt.two);
+      await coreWrite(0x200004, 4, BigInt.one);
+      await clk.nextPosedge;
+      await clk.nextPosedge;
+      expect(plic.output('ext_irq_0').value.toInt(), equals(1));
+      await Simulator.endSimulation();
+    });
+
+    test('a claim takes the highest priority first', () async {
+      await setUpDut(dataWidth: 32);
+      await coreWrite(0x4, 4, BigInt.from(1));
+      await coreWrite(0x8, 4, BigInt.from(3));
+      await coreWrite(0xc, 4, BigInt.from(2));
+      await coreWrite(0x2000, 4, BigInt.from(0xe));
+      srcs[1].inject(1);
+      srcs[2].inject(1);
+      srcs[3].inject(1);
+      await clk.nextPosedge;
+      await clk.nextPosedge;
+      expect(await coreRead(0x200004, 4), equals(BigInt.from(2)));
+      expect(await coreRead(0x200004, 4), equals(BigInt.from(3)));
+      expect(await coreRead(0x200004, 4), equals(BigInt.from(1)));
+      expect(await coreRead(0x200004, 4), equals(BigInt.zero));
+      await Simulator.endSimulation();
+    });
+
+    test('a source at the threshold is claimed after it is lowered', () async {
+      await setUpDut(dataWidth: 32);
+      await coreWrite(0x4, 4, BigInt.from(2));
+      await coreWrite(0x2000, 4, BigInt.from(2));
+      await coreWrite(0x200000, 4, BigInt.from(2));
+      srcs[1].inject(1);
+      await clk.nextPosedge;
+      await clk.nextPosedge;
+      expect(plic.output('ext_irq_0').value.toInt(), equals(0));
+      expect(await coreRead(0x200004, 4), equals(BigInt.zero));
+      await coreWrite(0x200000, 4, BigInt.one);
+      await clk.nextPosedge;
+      expect(plic.output('ext_irq_0').value.toInt(), equals(1));
+      expect(await coreRead(0x200004, 4), equals(BigInt.one));
+      await Simulator.endSimulation();
+    });
+
+    test('source 0 is never claimed', () async {
+      await setUpDut(dataWidth: 32);
+      await coreWrite(0x0, 4, BigInt.from(5));
+      await coreWrite(0x2000, 4, BigInt.one);
+      srcs[0].inject(1);
+      await clk.nextPosedge;
+      await clk.nextPosedge;
+      expect(plic.output('ext_irq_0').value.toInt(), equals(0));
+      expect(await coreRead(0x200004, 4), equals(BigInt.zero));
+      expect(await coreRead(0x1000, 4), equals(BigInt.one));
+      await Simulator.endSimulation();
+    });
+
+    test('two contexts with one source enabled claim it once', () async {
+      await setUpDut(dataWidth: 32, contexts: 2);
+      await coreWrite(0x4, 4, BigInt.one);
+      await coreWrite(0x2000, 4, BigInt.two);
+      await coreWrite(0x2080, 4, BigInt.two);
+      srcs[1].inject(1);
+      await clk.nextPosedge;
+      await clk.nextPosedge;
+      expect(await coreRead(0x200004, 4), equals(BigInt.one));
+      expect(await coreRead(0x201004, 4), equals(BigInt.zero));
+      await coreWrite(0x200004, 4, BigInt.one);
       await Simulator.endSimulation();
     });
 

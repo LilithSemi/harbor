@@ -1,3 +1,5 @@
+import 'dart:math';
+
 import 'package:rohd/rohd.dart';
 import 'package:rohd_bridge/rohd_bridge.dart';
 
@@ -7,6 +9,29 @@ import '../bus/bus_slave_port.dart';
 import '../soc/acpi.dart';
 import '../soc/device_tree.dart';
 import '../soc/svd.dart';
+
+class _PlicNode {
+  final Logic valid;
+  final Logic priority;
+  final Logic id;
+
+  _PlicNode(this.valid, this.priority, this.id);
+}
+
+_PlicNode _plicTree(List<_PlicNode> nodes, int lo, int hi) {
+  if (hi - lo == 1) {
+    return nodes[lo];
+  }
+  final mid = lo + (hi - lo) ~/ 2;
+  final l = _plicTree(nodes, lo, mid);
+  final r = _plicTree(nodes, mid, hi);
+  final rightWins = r.valid & (~l.valid | r.priority.gt(l.priority));
+  return _PlicNode(
+    l.valid | r.valid,
+    mux(rightWins, r.priority, l.priority),
+    mux(rightWins, r.id, l.id),
+  );
+}
 
 /// RISC-V Platform-Level Interrupt Controller (PLIC), SiFive-compatible.
 ///
@@ -142,16 +167,46 @@ class HarborPlic extends BridgeModule
       (i) => Logic(name: 'threshold_$i', width: priorityBits),
     );
 
+    // The source a claim of each context takes: the highest priority over the
+    // threshold, and the lowest id of equal priorities. Source 0 does not
+    // exist and never takes part. The winner is a balanced tree, and the right
+    // child wins only with a strictly higher priority.
+    final idWidth = max(1, (sources - 1).bitLength);
+    final winner = <Logic>[];
+    final winnerValid = <Logic>[];
+    final claimHit = <List<Logic>>[];
     for (var ctx = 0; ctx < contexts; ctx++) {
-      Logic anyPending = Const(0);
-      for (var src = 0; src < sources; src++) {
-        final active =
+      final leaves = <_PlicNode>[
+        for (var src = 1; src < sources; src++)
+          _PlicNode(
             pending[src] &
-            enable[ctx][src] &
-            ~claimed[src] &
-            priority[src].gt(threshold[ctx]);
-        anyPending = anyPending | active;
-      }
+                enable[ctx][src] &
+                ~claimed[src] &
+                priority[src].gt(threshold[ctx]),
+            priority[src],
+            Const(src, width: idWidth),
+          ),
+      ];
+      final top = leaves.isEmpty
+          ? _PlicNode(
+              Const(0),
+              Const(0, width: priorityBits),
+              Const(0, width: idWidth),
+            )
+          : _plicTree(leaves, 0, leaves.length);
+      final anyPending = top.valid;
+      final valid = anyPending.named('claim_valid_$ctx');
+      final id = mux(
+        valid,
+        top.id,
+        Const(0, width: idWidth),
+      ).named('claim_id_$ctx');
+      winner.add(id.zeroExtend(32));
+      winnerValid.add(valid);
+      claimHit.add([
+        for (var src = 0; src < sources; src++)
+          src == 0 ? Const(0) : valid & id.eq(Const(src, width: idWidth)),
+      ]);
       if (registeredOutput) {
         final irq = Logic(name: 'ext_irq_q_$ctx');
         Sequential(clk, [irq < mux(reset, Const(0), anyPending)]);
@@ -317,14 +372,12 @@ class HarborPlic extends BridgeModule
                         If(
                           laneSel(0x200004 + ctx * 0x1000),
                           then: [
+                            datOut[laneOf(0x200004 + ctx * 0x1000)] <
+                                winner[ctx],
                             for (var src = 0; src < sources; src++)
                               If(
-                                pending[src] & enable[ctx][src] & ~claimed[src],
-                                then: [
-                                  datOut[laneOf(0x200004 + ctx * 0x1000)] <
-                                      Const(src, width: 32),
-                                  claimed[src] < Const(1),
-                                ],
+                                claimHit[ctx][src],
+                                then: [claimed[src] < Const(1)],
                               ),
                           ],
                         ),
