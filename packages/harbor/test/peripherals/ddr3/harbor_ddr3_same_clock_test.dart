@@ -181,12 +181,16 @@ void main() {
     final splitSv = _sv(split);
     expect(splitSv, contains('HarborMemoryWaistCdc'));
     expect(splitSv, contains('Cdc'));
+    // The PHY port ddr_clkdiv90_fast is in both builds.
+    final ddrClk = RegExp(r'\bddr_clk\b');
+    expect(splitSv, contains(ddrClk));
     await Simulator.reset();
     final same = _ddr(board: board, readChannels: 2, sameClock: true);
     await same.build();
     final sameSv = _sv(same);
     expect(sameSv, isNot(contains('Cdc')));
-    expect(sameSv, isNot(contains('ddr_clk')));
+    expect(sameSv, isNot(contains(ddrClk)));
+    expect(same.tryInput('ddr_clk'), isNull);
   });
 
   group('refused', () {
