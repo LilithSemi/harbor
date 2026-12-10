@@ -228,8 +228,8 @@ class HarborDdr3Board {
   /// the eyes of some lanes on the board are cut by IDELAYE2 count 0. The
   /// stress pass writes back to back, and the write latency of each lane
   /// must fit the fly-by order ([Ddr3TrainConfig.flyByLatCheck]). Four
-  /// attempts give the chain of write latencies the offsets 0, +1, -1 and
-  /// 0 again.
+  /// attempts give the chain of write latencies the offsets 0, 0, +1 and
+  /// -1.
   /// [deskewDump] (default true) adds the read deskew state of every DQ.
   factory HarborDdr3Board.kc705({
     int tCkPs = 3000,

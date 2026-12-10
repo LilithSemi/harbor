@@ -709,9 +709,12 @@ class Ddr3XilinxPinBench implements Ddr3BenchView {
         final ok = pads.cleanAt(ps);
         final kb = pads.beatsAt(ps);
         final shaped = pads.bitEye.containsKey((r.rank, l, b));
+        final bad = pads.badReadLanes.contains(l);
         for (var j = 0; j < 8; j++) {
           final i = _in.putIfAbsent(nominal + kb + j, () => _In(c.lanes));
-          final v = shaped
+          final v = bad
+              ? _noise.nextInt(2)
+              : shaped
               ? pads.eyeBit(r.rank, l, b, ps, r.beats, j, _noise)
               : ok
               ? r.beats[j] >> (8 * l + b) & 1

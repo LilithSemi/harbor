@@ -20,6 +20,7 @@ const wlatFlyByPs = [2730, 3390];
 Future<Ddr3CoreRun> wlatRun(
   String name,
   Ddr3TrainConfig train, {
+  void Function(Ddr3CoreRun r)? setup,
   List<int> flyByPs = wlatFlyByPs,
   Ddr3PadParams pads = const Ddr3PadParams(tckOffIsolatedOk: true),
   bool twoRankBuild = false,
@@ -39,6 +40,7 @@ Future<Ddr3CoreRun> wlatRun(
     for (var l = 0; l < 2; l++) {
       r.pads!.setFlyBy(0, l, flyByPs[l]);
     }
+    setup?.call(r);
   },
 );
 
@@ -115,4 +117,44 @@ Future<void> expectWlatRight(
   await r.drive(streamTraffic(r), inFlight: 8);
   await r.finish();
   expect(r.errors, isEmpty);
+}
+
+/// Reads of lane 0 come back random while `cal_state` is [at] and
+/// `cal_attempts` is [untilAttempt] or less: a fault after `wlane` that is
+/// not a write latency fault.
+void wlatReadFault(
+  Ddr3CoreRun r, {
+  required int untilAttempt,
+  Ddr3CalState at = Ddr3CalState.center,
+}) {
+  final pads = r.pads!;
+  void update() {
+    pads.badReadLanes.clear();
+    final st = r.s.dut.output('cal_state').value;
+    final a = r.s.dut.output('cal_attempts').value;
+    if (!st.isValid || !a.isValid) return;
+    if (st.toInt() == at.index && a.toInt() <= untilAttempt) {
+      pads.badReadLanes.add(0);
+    }
+  }
+
+  r.s.dut.output('cal_state').changed.listen((_) => update());
+  r.s.dut.output('cal_attempts').changed.listen((_) => update());
+}
+
+/// The fly-by check, the streamed stress pass and lane 1 one tCK late
+/// together, on a one or [twoRankBuild] two rank build.
+Future<void> wlatComboCheck(String name, {required bool twoRankBuild}) async {
+  final r = await wlatRun(
+    name,
+    const Ddr3TrainConfig(
+      flyByLatCheck: true,
+      readBeatSearch: true,
+      stressReads: 8,
+      maxAttempts: 1,
+    ),
+    twoRankBuild: twoRankBuild,
+  );
+  expect(r.out('cal_stress_pass'), 1);
+  await expectWlatRight(r);
 }

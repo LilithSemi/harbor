@@ -95,9 +95,10 @@ class Ddr3TrainConfig {
   /// runs `wlane` again, and a lane that then fails, or a chain that needs
   /// a latency outside -1 to 1, fails with [Ddr3CalFail.wlatStep]. The
   /// chain starts from the `wlane` latency of lane 0, which can itself be a
-  /// whole tCK off, so an attempt that fails on the chain or in a step
-  /// after `wlane` moves the whole chain by +1, then -1, then back to 0, on
-  /// the next attempts.
+  /// whole tCK off. So after an attempt that fails in a step after
+  /// `wlane`, the next attempt runs the chain at the same offset, then the
+  /// whole chain moves by +1, then by -1. A chain fail moves to +1 at once.
+  /// All ranks share the offset.
   /// The read back of `wlane` alone can pass at the wrong latency. Needs
   /// write leveling and a PHY with write delays.
   final bool flyByLatCheck;
@@ -2217,6 +2218,7 @@ class Ddr3Train extends Module {
     // Debug of the lane write sweep: the pass run start and length of each
     // write latency try (0, +1, -1), wide enough for the taps of a sweep,
     // and the DQ pass bits of the lane at the last tap of the last try.
+    // The sweep after a fly-by fix writes slot 2, over a -1 try if one ran.
     final wlw = train.taps.bitLength;
     final wlLo = [
       for (var i = 0; i < nrl * 3; i++) Logic(name: 'wl_dbg_lo$i', width: wlw),
@@ -3137,10 +3139,16 @@ class Ddr3Train extends Module {
     // than half a tCK above is one tCK less.
     final latFixed = Logic(name: 'hw_lat_fixed');
     final latFixedN = Logic(name: 'hw_lat_fixed_next');
-    // Chain offset of the attempt: 0, +1, -1, then 0 again, one step after
-    // each attempt that failed on the chain or in any step after wlane, as
-    // a whole tCK off can break any later step.
-    final chainOff = Logic(name: 'hw_chain_off', width: 3);
+    // Chain tries: 0 and 1 run at offset 0, 2 at +1 and 3 at -1. A try ends
+    // with an attempt that fails on the chain or in a step after wlane of
+    // its rank. A chain fail goes to try 2 at once, as offset 0 gives the
+    // same chain again. All ranks share the offset.
+    final chainTry = Logic(name: 'hw_chain_try', width: 2);
+    final chainOff = mux<Logic>(
+      chainTry[1],
+      mux<Logic>(chainTry[0], k0(7, 3), k0(1, 3)),
+      k0(0, 3),
+    ).named('hw_chain_off');
     final wlDone = Logic(name: 'hw_wl_done');
     final chainLane = Logic(name: 'hw_chain_lane_q', width: lw);
     Logic latFixGo = Const(0);
@@ -3565,7 +3573,7 @@ class Ddr3Train extends Module {
           wdHitQ < 0,
           quit < 0,
           wlRetry < 0,
-          if (train.flyByLatCheck) ...[latFixed < 0, chainOff < 0, wlDone < 0],
+          if (train.flyByLatCheck) ...[latFixed < 0, chainTry < 0, wlDone < 0],
           col < 0,
           if (stress) ...[rr < 0, sp < 0],
           if (beatSearch) bp < 0,
@@ -3618,7 +3626,7 @@ class Ddr3Train extends Module {
               hwWait < 0,
               attempts < 1,
               wd < 0,
-              if (train.flyByLatCheck) ...[chainOff < 0, wlDone < 0],
+              if (train.flyByLatCheck) ...[chainTry < 0, wlDone < 0],
               ...clearRun(),
             ],
           ),
@@ -3670,11 +3678,11 @@ class Ddr3Train extends Module {
                 If(
                   latFixedQ | wlDone,
                   then: [
-                    chainOff <
+                    chainTry <
                         mux<Logic>(
-                          chainOff.eq(0),
-                          k0(1, 3),
-                          mux<Logic>(chainOff.eq(1), k0(7, 3), k0(0, 3)),
+                          latFixedQ & ~chainTry[1],
+                          k0(2, 2),
+                          chainTry + 1,
                         ),
                   ],
                 ),
@@ -3685,8 +3693,11 @@ class Ddr3Train extends Module {
           If(failAny & ~atts, then: [hwOn < 0, calFailed < 1]),
           If(goEv & isH(_H.fin), then: recordFin()),
           ...deskRec,
-          if (train.flyByLatCheck)
+          if (train.flyByLatCheck) ...[
             If(decideOk & isS(Ddr3CalState.wlane), then: [wlDone < 1]),
+            // Each rank sets it again in its own wlane.
+            If(isS(steps.first), then: [wlDone < 0]),
+          ],
           if (train.flyByLatCheck)
             If(
               latFixGo,

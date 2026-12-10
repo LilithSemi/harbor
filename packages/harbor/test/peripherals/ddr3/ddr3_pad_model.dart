@@ -282,6 +282,10 @@ class Ddr3PadModel implements Ddr3PadHooks {
   /// Lanes of the burst being written that came right after another burst.
   final Set<int> streamed = {};
 
+  /// Lanes whose reads come back as random data, for a fault a test turns
+  /// on and off. Only the Xilinx pin bench reads it.
+  final Set<int> badReadLanes = {};
+
   int _eyeError(int rank, int lane, int bit, int skew) =>
       dqAboveDqsPs(rank, lane, bit) - (tCkPs ~/ 4 + skew);
 

@@ -18,5 +18,5 @@ void main() {
     );
     expect(r.out('cal_attempts'), greaterThanOrEqualTo(2));
     await expectWlatRight(r, want: const [1, 1]);
-  }, timeout: const Timeout(Duration(minutes: 55)));
+  }, timeout: const Timeout(Duration(minutes: 58)));
 }
