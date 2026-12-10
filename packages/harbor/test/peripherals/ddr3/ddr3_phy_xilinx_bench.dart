@@ -13,6 +13,64 @@ import 'ddr3_device_core.dart';
 import 'ddr3_dfi_bench.dart';
 import 'ddr3_pad_model.dart';
 
+/// Read eye of one DQ that changes with the data, for
+/// [Ddr3XilinxPadModel.bitEye].
+///
+/// The eye of the even beats moves by [evenShiftPs]. A beat unlike the
+/// beats before and after it in the burst is a short pulse: its eye is
+/// [pulsePs] smaller, and [xtalkPs] smaller again for each other bit of
+/// the lane that changes the other way into that beat. The early edge of a
+/// pulse also comes [runPs] later for each beat of the other level before
+/// it past the first, up to 3 such beats, as a slow edge after a long run.
+/// A pulse with no eye left reads as the beat before it. A sample less than
+/// [bandPs] inside an eye edge reads a random bit, more often nearer the
+/// edge.
+class Ddr3BitEye {
+  final int evenShiftPs;
+  final int pulsePs;
+  final int xtalkPs;
+  final int runPs;
+  final int bandPs;
+
+  const Ddr3BitEye({
+    this.evenShiftPs = 0,
+    this.pulsePs = 0,
+    this.xtalkPs = 0,
+    this.runPs = 0,
+    this.bandPs = 0,
+  });
+
+  /// Eye margin in ps of beat [j] of DQ [bit] of [lane] in [beats], with
+  /// the sample at [ps], a beat of [halfPs] and an eye of [eyePs], and
+  /// whether the beat is a pulse.
+  (int, bool) margin(
+    int ps,
+    int halfPs,
+    int eyePs,
+    List<int> beats,
+    int lane,
+    int bit,
+    int j,
+  ) {
+    int v(int b, int x) => beats[x] >> (8 * lane + b) & 1;
+    final x = v(bit, j);
+    final d = ps % halfPs - (halfPs ~/ 2 + (j.isEven ? evenShiftPs : 0));
+    final pulse = j > 0 && j < 7 && v(bit, j - 1) != x && v(bit, j + 1) != x;
+    if (!pulse) return (eyePs ~/ 2 - d.abs(), false);
+    var agg = 0;
+    for (var b = 0; b < 8; b++) {
+      if (b != bit && v(b, j - 1) == x && v(b, j) != x) agg++;
+    }
+    var run = 0;
+    for (var k = j - 1; k >= 0 && v(bit, k) != x; k--) {
+      run++;
+    }
+    final early = eyePs ~/ 2 + d - runPs * min<int>(run - 1, 3);
+    final late = eyePs ~/ 2 - d;
+    return (min<int>(early, late) - pulsePs - xtalkPs * agg, true);
+  }
+}
+
 /// [Ddr3PadModel] with its timing taken from the pins: the bench sets the
 /// DQS launch and DQ offsets it sees on each write burst, and the DQ
 /// IDELAYE2 delay on each read burst, per rank.
@@ -79,6 +137,33 @@ class Ddr3XilinxPadModel extends Ddr3PadModel {
   /// Read round trip per rank and lane, and bit skew per rank and DQ, in ps.
   final List<List<int>> rho = [];
   final List<List<int>> sigma = [];
+
+  /// DQ with an eye that changes with the data, by rank, lane and bit.
+  /// The other DQ have the plain eye of [cleanAt].
+  final Map<(int, int, int), Ddr3BitEye> bitEye = {};
+
+  /// Read beat [j] of DQ [bit] of [lane] from the burst [beats], with the
+  /// DQ sample at offset [ps], for a DQ in [bitEye].
+  int eyeBit(
+    int rank,
+    int lane,
+    int bit,
+    int ps,
+    List<int> beats,
+    int j,
+    Random noise,
+  ) {
+    final e = bitEye[(rank, lane, bit)]!;
+    int v(int b, int x) => beats[x] >> (8 * lane + b) & 1;
+    final x = v(bit, j);
+    final (m, pulse) = e.margin(ps, _half, p.readEyePs, beats, lane, bit, j);
+    if (pulse && m <= 0) return v(bit, j - 1);
+    if (m <= 0) return noise.nextInt(2);
+    if (m < e.bandPs && noise.nextInt(2 * e.bandPs) >= e.bandPs + m) {
+      return 1 - x;
+    }
+    return x;
+  }
 
   int get _half => tCkPs ~/ 2;
 
@@ -623,9 +708,14 @@ class Ddr3XilinxPinBench implements Ddr3BenchView {
         final ps = pads.dqAt(r.rank, l, b, pads.pointPs[(r.rank, l, b)]!);
         final ok = pads.cleanAt(ps);
         final kb = pads.beatsAt(ps);
+        final shaped = pads.bitEye.containsKey((r.rank, l, b));
         for (var j = 0; j < 8; j++) {
           final i = _in.putIfAbsent(nominal + kb + j, () => _In(c.lanes));
-          final v = ok ? r.beats[j] >> (8 * l + b) & 1 : _noise.nextInt(2);
+          final v = shaped
+              ? pads.eyeBit(r.rank, l, b, ps, r.beats, j, _noise)
+              : ok
+              ? r.beats[j] >> (8 * l + b) & 1
+              : _noise.nextInt(2);
           i.dq[l] = (i.dq[l] & ~(1 << b)) | v << b;
         }
       }
