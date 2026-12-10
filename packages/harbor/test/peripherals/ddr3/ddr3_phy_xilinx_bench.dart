@@ -879,6 +879,12 @@ class Ddr3XilinxPinBench implements Ddr3BenchView {
         continue;
       }
       final b = found;
+      // A burst right after another has DQS high where a preamble is low.
+      if (dqsOn(b - 2) && dqsAt(b - 2) == 1) {
+        pads.streamed.add(l);
+      } else {
+        pads.streamed.remove(l);
+      }
       // DQS drives from the cycle before the cycle of its preamble, and DQ
       // from the cycle before the cycle of its first beat. The DQ words of
       // the aligned CLKDIV start 2 beats later.

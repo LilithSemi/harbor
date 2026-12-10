@@ -1,0 +1,95 @@
+/// A two lane KC705 bench where lane 1 sits one tCK past lane 0 on the
+/// fly-by, like lanes 4 to 7 of the board, and the DRAM takes an isolated
+/// burst with its DQS a whole tCK off.
+library;
+
+import 'package:harbor/harbor.dart';
+import 'package:test/test.dart';
+
+import 'ddr3_core_bench.dart';
+import 'ddr3_pad_model.dart';
+import 'ddr3_train_bench.dart';
+import 'ddr3_train_kc705_333.dart';
+import 'ddr3_waist_driver.dart';
+
+/// Fly-by of lane 0 (write DQS 35 taps) and lane 1 (one tCK and 5 taps).
+const wlatFlyByPs = [2730, 3390];
+
+/// Trains [train] on the board PHY, one rank.
+Future<Ddr3CoreRun> wlatRun(String name, Ddr3TrainConfig train) => trainRun(
+  kc705PhySetup(
+    name,
+    ranks: 1,
+    config: kc705Small1At333,
+    capPads: true,
+    train: train,
+    pads: const Ddr3PadParams(tckOffIsolatedOk: true),
+    xilinx: HarborDdr3Board.kc705().xilinx!,
+  ),
+  seed: 1,
+  limit: 3000000,
+  setup: (r) {
+    for (var l = 0; l < 2; l++) {
+      r.pads!.setFlyBy(0, l, wlatFlyByPs[l]);
+    }
+  },
+);
+
+/// Write latency of [lane] from `cal_lane_wlat`, signed.
+int wlatOf(Ddr3CoreRun r, int lane) {
+  final v = r.out('cal_lane_wlat') >> (2 * lane) & 3;
+  return v == 3 ? -1 : v;
+}
+
+/// Back to back writes of 16 bytes (one burst of the 16-bit bus) over
+/// 0x800 bytes of row 5, then every burst read.
+List<(int, Burst)> streamTraffic(Ddr3CoreRun r) {
+  final base = r.at(0, 0, 5, 0);
+  var id = 0;
+  int nextId() => id++ & ((1 << r.t.idWidth) - 1);
+  return [
+    for (var a = 0; a < 0x800; a += 16)
+      (
+        0,
+        Burst(
+          id: nextId(),
+          write: true,
+          addr: base + a,
+          len: 3,
+          size: 2,
+          burst: 1,
+          data: [for (var i = 0; i < 4; i++) 0x5a3c0000 | a + i],
+          strb: const [0xF, 0xF, 0xF, 0xF],
+        ),
+      ),
+    for (var a = 0; a < 0x800; a += 16)
+      (
+        0,
+        Burst(
+          id: nextId(),
+          write: false,
+          addr: base + a,
+          len: 3,
+          size: 2,
+          burst: 1,
+        ),
+      ),
+  ];
+}
+
+/// Checks that training passed with the right write latency on both lanes
+/// and that streamed writes read back.
+Future<void> expectWlatRight(Ddr3CoreRun r) async {
+  expect(
+    r.high('cal_failed'),
+    isFalse,
+    reason: 'code ${r.out('cal_fail_code')}',
+  );
+  expect(wlatOf(r, 0), 0);
+  expect(wlatOf(r, 1), 1);
+  final e = r.pads!.dqssError(0, 1);
+  expect(e.abs() * 4, lessThanOrEqualTo(r.t.config.tCkPs), reason: '$e ps');
+  await r.drive(streamTraffic(r), inFlight: 8);
+  await r.finish();
+  expect(r.errors, isEmpty);
+}

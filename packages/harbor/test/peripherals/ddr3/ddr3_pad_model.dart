@@ -64,6 +64,11 @@ class Ddr3PadParams {
   /// sampler this many ps before its DQ, less the bit skew.
   final int dqsDqPs;
 
+  /// A burst with a preamble lands right with its DQS a whole tCK early or
+  /// late, as some DRAMs do. A burst right after another (no preamble) is
+  /// lost.
+  final bool tckOffIsolatedOk;
+
   const Ddr3PadParams({
     this.tapPs = 78,
     this.readEyePs = 560,
@@ -81,6 +86,7 @@ class Ddr3PadParams {
     this.wlJitterPs = 50,
     this.readPhase,
     this.dqsDqPs = 0,
+    this.tckOffIsolatedOk = false,
   });
 }
 
@@ -256,7 +262,16 @@ class Ddr3PadModel implements Ddr3PadHooks {
           _d(rank, lane, ddr3DlyBitDqs, Ddr3DlySel.writeDqs)) *
       p.tapPs;
 
-  bool _laneOk(int rank, int lane) => dqssError(rank, lane).abs() * 4 <= tCkPs;
+  bool _laneOk(int rank, int lane) {
+    final e = dqssError(rank, lane);
+    if (e.abs() * 4 <= tCkPs) return true;
+    return p.tckOffIsolatedOk &&
+        !streamed.contains(lane) &&
+        ((e.abs() - tCkPs).abs() * 4 <= tCkPs);
+  }
+
+  /// Lanes of the burst being written that came right after another burst.
+  final Set<int> streamed = {};
 
   int _eyeError(int rank, int lane, int bit, int skew) =>
       dqAboveDqsPs(rank, lane, bit) - (tCkPs ~/ 4 + skew);
