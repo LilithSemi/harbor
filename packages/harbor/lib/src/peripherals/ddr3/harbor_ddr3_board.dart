@@ -227,7 +227,9 @@ class HarborDdr3Board {
   /// ([Ddr3TrainConfig.readBeatSearch], [Ddr3TrainConfig.stressReads]), as
   /// the eyes of some lanes on the board are cut by IDELAYE2 count 0. The
   /// stress pass writes back to back, and the write latency of each lane
-  /// must fit the fly-by order ([Ddr3TrainConfig.flyByLatCheck]).
+  /// must fit the fly-by order ([Ddr3TrainConfig.flyByLatCheck]). Four
+  /// attempts give the chain of write latencies the offsets 0, +1, -1 and
+  /// 0 again.
   /// [deskewDump] (default true) adds the read deskew state of every DQ.
   factory HarborDdr3Board.kc705({
     int tCkPs = 3000,
@@ -255,6 +257,7 @@ class HarborDdr3Board {
       readBeatSearch: true,
       stressReads: kc705StressReads,
       flyByLatCheck: true,
+      maxAttempts: 4,
     ),
     sched: _sched,
     rttNom: Ddr3Rtt.rzq4,
@@ -298,6 +301,7 @@ class HarborDdr3Board {
     bool readBeatSearch = false,
     int stressReads = 0,
     bool flyByLatCheck = false,
+    int maxAttempts = 2,
   }) => Ddr3TrainConfig(
     runtimeTrainable: runtime,
     firmwareStart: runtime,
@@ -306,6 +310,7 @@ class HarborDdr3Board {
     readBeatSearch: readBeatSearch,
     stressReads: stressReads,
     flyByLatCheck: flyByLatCheck,
+    maxAttempts: maxAttempts,
   );
 
   /// One training step is [Ddr3PhyEcp5Config.dqStep] DELAYF steps, and a

@@ -1,3 +1,6 @@
+@Tags(['slow'])
+library;
+
 import 'package:harbor/harbor.dart';
 import 'package:harbor/src/peripherals/ddr3/ddr3_train.dart';
 import 'package:test/test.dart';

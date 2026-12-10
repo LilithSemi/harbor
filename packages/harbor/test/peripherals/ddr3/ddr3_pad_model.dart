@@ -65,9 +65,14 @@ class Ddr3PadParams {
   final int dqsDqPs;
 
   /// A burst with a preamble lands right with its DQS a whole tCK early or
-  /// late, as some DRAMs do. A burst right after another (no preamble) is
-  /// lost.
+  /// late. A burst right after another (no preamble) is lost. This models
+  /// one guess at the KC705 lanes 4 to 7 fault.
   final bool tckOffIsolatedOk;
+
+  /// As [tckOffIsolatedOk], but a burst right after another lands with its
+  /// last 2 beats not written: the DRAM keeps the old data there. This
+  /// models a second guess at the same fault.
+  final bool tckOffTailLost;
 
   const Ddr3PadParams({
     this.tapPs = 78,
@@ -87,6 +92,7 @@ class Ddr3PadParams {
     this.readPhase,
     this.dqsDqPs = 0,
     this.tckOffIsolatedOk = false,
+    this.tckOffTailLost = false,
   });
 }
 
@@ -262,12 +268,15 @@ class Ddr3PadModel implements Ddr3PadHooks {
           _d(rank, lane, ddr3DlyBitDqs, Ddr3DlySel.writeDqs)) *
       p.tapPs;
 
+  bool _tckOff(int rank, int lane) =>
+      (dqssError(rank, lane).abs() - tCkPs).abs() * 4 <= tCkPs;
+
   bool _laneOk(int rank, int lane) {
     final e = dqssError(rank, lane);
     if (e.abs() * 4 <= tCkPs) return true;
-    return p.tckOffIsolatedOk &&
-        !streamed.contains(lane) &&
-        ((e.abs() - tCkPs).abs() * 4 <= tCkPs);
+    if (!_tckOff(rank, lane)) return false;
+    if (p.tckOffTailLost) return true;
+    return p.tckOffIsolatedOk && !streamed.contains(lane);
   }
 
   /// Lanes of the burst being written that came right after another burst.
@@ -350,6 +359,14 @@ class Ddr3PadModel implements Ddr3PadHooks {
           bit = from >= 0 && from < bits.length ? bits[from] : 0;
         }
         out[b] = (out[b] & ~(1 << l)) | bit << l;
+      }
+    }
+    if (p.tckOffTailLost) {
+      for (var l = 0; l < cfg.lanes; l++) {
+        if (!streamed.contains(l) || !_tckOff(rank, l)) continue;
+        for (final b in [6, 7]) {
+          if (b < out.length) out[b] |= 1 << l;
+        }
       }
     }
     return (_garble(beats, _badMask(rank, (l, b) => writeOk(rank, l, b))), out);

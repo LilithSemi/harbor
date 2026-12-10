@@ -92,11 +92,14 @@ class Ddr3TrainConfig {
   /// (leveling taps plus latency in tCK) less than half a tCK from the
   /// lane before it, as the fly-by delay grows in small steps along a
   /// module. A lane that jumps takes the step that removes the jump and
-  /// runs `wlane` again, and a lane that then fails, or a jump of more than
-  /// one tCK, fails with [Ddr3CalFail.wlatStep]. A DRAM can take an
-  /// isolated burst with its DQS a whole tCK off, so the read back alone
-  /// can pass at the wrong latency. Needs write leveling and a PHY with
-  /// write delays.
+  /// runs `wlane` again, and a lane that then fails, or a chain that needs
+  /// a latency outside -1 to 1, fails with [Ddr3CalFail.wlatStep]. The
+  /// chain starts from the `wlane` latency of lane 0, which can itself be a
+  /// whole tCK off, so an attempt that fails on the chain or in a step
+  /// after `wlane` moves the whole chain by +1, then -1, then back to 0, on
+  /// the next attempts.
+  /// The read back of `wlane` alone can pass at the wrong latency. Needs
+  /// write leveling and a PHY with write delays.
   final bool flyByLatCheck;
 
   const Ddr3TrainConfig({
@@ -672,8 +675,8 @@ class Ddr3TrainAlu extends Module {
 /// then `deskew` and `center` run again on them. Each tap reads the stress
 /// bursts in turn, and a bit passes only when every read is right. A tap
 /// stops its reads when every DQ has failed one. The stress writes go out back
-/// to back, each after a write to a spare column, so a DQS a whole tCK off
-/// fails the pass. With
+/// to back: the inverse, the data, then the inverse to a spare column,
+/// so a DQS a whole tCK off fails the pass. With
 /// [Ddr3TrainConfig.readBeatSearch] the beat search and the own eye middle
 /// are for this pass only. The rank ends with the `center` of the stress
 /// pass, and a fail in this pass has the code [Ddr3CalFail.stressNoEye].
@@ -690,8 +693,10 @@ class Ddr3TrainAlu extends Module {
 /// fail code and its rank ended the last step. After `cal_failed` the bus is
 /// released and stays failed until reset.
 ///
-/// The pattern goes to bank 0, row 0, columns 0, 8 and 16 of each rank, so
-/// training changes those bursts.
+/// The pattern goes to bank 0, row 0, columns 0, 8 and 16 of each rank, the
+/// dmCheck write to column 24, and with [Ddr3TrainConfig.stressReads] the
+/// stress bursts to columns 32 to 8 x (stress bursts + 3) and a spare burst
+/// to column 504, so training changes those bursts.
 ///
 /// Register window, 32-bit words at byte offset 4 x [Ddr3TrainReg] index:
 /// - `cmd` (0x00): write [3:0] [Ddr3TrainCmd], [4] gate enable (on patRead:
@@ -1031,7 +1036,7 @@ class Ddr3Train extends Module {
         3 *
         (bs1 + (stressOn ? bs : 0));
     // A write latency retry waits one cycle per lane for the registered pick.
-    final latWait = t.writeLatSearch ? 2 * (l + 1) : 0;
+    final latWait = t.writeLatSearch ? (t.flyByLatCheck ? 3 : 2) * (l + 1) : 0;
     return t.maxAttempts *
             ((base + c.ranks * rank) * w + c.ranks * (steps + latWait)) +
         waitCycles +
@@ -1409,6 +1414,19 @@ class Ddr3Train extends Module {
       Const(1),
       if (aw > 13) Const(0, width: aw - 13),
     ].rconcat().named('pat_column');
+    // The writes of the stress pass go out back to back, one cycle (tCCD)
+    // apart: the inverse data to the pattern column, the data to the
+    // pattern column, then the inverse to a spare column (8 x 63, which no
+    // pattern uses). The burst that is read has a burst on each side and
+    // replaces the inverse, so a lane whose DQS is a whole tCK off fails.
+    final streamOn = stress && c.ratio == 4;
+    final spareCol = streamOn
+        ? [
+            colAddr.getRange(0, 3),
+            k0(63, 7),
+            colAddr.getRange(10),
+          ].rconcat().named('pat_spare_column')
+        : null;
     List<Conditional> casCmd(
       Logic r, {
       required bool write,
@@ -1419,13 +1437,8 @@ class Ddr3Train extends Module {
       casQ < 0,
       weQ < (write ? 0 : 1),
       bankQ < 0,
-      addrQ < (spare ? colAddr | k0(1 << 9, aw) : colAddr),
+      addrQ < (spare ? spareCol! : colAddr),
     ];
-    // The writes of the stress pass go out back to back: a WR to a spare
-    // column (A9 set) first, then the WR to the column of the pattern one
-    // cycle (tCCD) later with no preamble, so a lane whose DQS is a whole
-    // tCK off fails the pass.
-    final streamOn = stress && c.ratio == 4;
     final streamWr = streamOn ? Logic(name: 'eng_stream_wr') : Const(0);
 
     // Write data and read enables from a slot count: y is 4 past the slots
@@ -1518,15 +1531,19 @@ class Ddr3Train extends Module {
       final wIn =
           (wrY.gt(p) &
                   (streamOn
-                      ? mux<Logic>(streamWr, wrY.lte(p + 8), wrY.lte(p + 4))
+                      ? mux<Logic>(streamWr, wrY.lte(p + 12), wrY.lte(p + 4))
                       : wrY.lte(p + 4)))
               .named('wr_in$p');
+      // The first and third bursts of a stream carry the inverse.
+      final inv = streamOn
+          ? (streamWr & (wrY.gt(p + 8) | wrY.lte(p + 4))).named('wr_inv$p')
+          : Const(0);
       final wk = (k0(p + 4, yw) - wrY).getRange(0, 2);
       enPh.add(wIn);
       dataPh.add(
         harborBitMux(
           wIn,
-          stressMix(patPair(wk), wk) ^ maskMode.replicate(2 * dw),
+          stressMix(patPair(wk), wk) ^ (maskMode | inv).replicate(2 * dw),
           Const(0, width: 2 * dw),
         ),
       );
@@ -2067,11 +2084,7 @@ class Ddr3Train extends Module {
                     if (streamOn)
                       If(
                         streamWr,
-                        then: [
-                          ...casCmd(eRank, write: true, spare: true),
-                          wrY < wrYInit + k0(4, yw),
-                          eSt < es(_E.cas2),
-                        ],
+                        then: [wrY < wrYInit + k0(8, yw), eSt < es(_E.cas2)],
                       ),
                   ],
                   orElse: [
@@ -2093,6 +2106,11 @@ class Ddr3Train extends Module {
             if (streamOn)
               CaseItem(es(_E.cas2), [
                 ...casCmd(eRank, write: true),
+                eSt < es(_E.cas3),
+              ]),
+            if (streamOn)
+              CaseItem(es(_E.cas3), [
+                ...casCmd(eRank, write: true, spare: true),
                 eSt < es(_E.casWait),
               ]),
             CaseItem(es(_E.preWait), [
@@ -2787,7 +2805,7 @@ class Ddr3Train extends Module {
         : Const(0);
     final stCodeFail = train.flyByLatCheck
         ? mux<Logic>(
-            isS(Ddr3CalState.wlane) & latFixedQ,
+            latFixedQ,
             k0(Ddr3CalFail.wlatStep.index, fw),
             stCodeRead,
           ).named('hw_fail_code_lat')
@@ -3113,18 +3131,27 @@ class Ddr3Train extends Module {
                 (isH(_H.decide) & ~anyFail & dmStep))
             .named('step_advance');
     final failEv = (primEnd & engErr).named('hw_prim_fail');
-    // Fly-by check: the latency each lane wants from the lane before it,
-    // lane 0 as it is. A DQS more than half a tCK below the one before is
-    // one tCK more, more than half a tCK above is one tCK less.
+    // Fly-by check: the latency each lane wants from the lane before it.
+    // Lane 0 keeps its wlane latency plus the chain offset of the attempt.
+    // A DQS more than half a tCK below the one before is one tCK more, more
+    // than half a tCK above is one tCK less.
     final latFixed = Logic(name: 'hw_lat_fixed');
     final latFixedN = Logic(name: 'hw_lat_fixed_next');
+    // Chain offset of the attempt: 0, +1, -1, then 0 again, one step after
+    // each attempt that failed on the chain or in any step after wlane, as
+    // a whole tCK off can break any later step.
+    final chainOff = Logic(name: 'hw_chain_off', width: 3);
+    final wlDone = Logic(name: 'hw_wl_done');
+    final chainLane = Logic(name: 'hw_chain_lane_q', width: lw);
     Logic latFixGo = Const(0);
     Logic chainFail = Const(0);
     final wantLat = <Logic>[];
     if (train.flyByLatCheck) {
       final ht = ((tCkPs ~/ 2) + train.tapPs ~/ 2) ~/ train.tapPs;
       final ew = dlw + 2;
-      final wants = <Logic>[lats[0].signExtend(3)];
+      final wants = <Logic>[
+        lats[0].signExtend(3) + mux<Logic>(latFixed, k0(0, 3), chainOff),
+      ];
       for (var l = 1; l < lanes; l++) {
         final a = dqs[l].zeroExtend(ew);
         final b = dqs[l - 1].zeroExtend(ew);
@@ -3137,10 +3164,14 @@ class Ddr3Train extends Module {
       }
       Logic mis = Const(0);
       Logic bad = Const(0);
-      for (var l = 0; l < lanes; l++) {
+      // The first lane that breaks the chain, for cal_fail_lane.
+      Logic first = k0(lanes - 1, lw);
+      for (var l = lanes - 1; l >= 0; l--) {
         final ok = wants[l].eq(0) | wants[l].eq(1) | wants[l].eq(7);
+        final off = ~ok | wants[l].getRange(0, 2).neq(lats[l]);
         bad = bad | ~ok;
         mis = mis | (ok & wants[l].getRange(0, 2).neq(lats[l]));
+        first = mux<Logic>(off, k0(l, lw), first);
       }
       // The lane results are final long before the decide, so the chain
       // is in flops.
@@ -3152,6 +3183,7 @@ class Ddr3Train extends Module {
       Sequential(clk, [
         misQ < mis,
         badQ < bad,
+        chainLane < first,
         for (var l = 0; l < lanes; l++) wantLat[l] < wants[l].getRange(0, 2),
       ]);
       final wlDecide = (isH(_H.decide) & ~anyFail & isS(Ddr3CalState.wlane))
@@ -3160,7 +3192,9 @@ class Ddr3Train extends Module {
       chainFail = (wlDecide & (badQ | (misQ & latFixed))).named(
         'hw_lat_chain_fail',
       );
-      latFixedQ <= latFixed | chainFail;
+      latFixedQ <=
+          chainFail |
+              (latFixed & isS(Ddr3CalState.wlane) & isH(_H.decide) & anyFail);
     }
     final latRetry =
         (isH(_H.decide) &
@@ -3465,7 +3499,12 @@ class Ddr3Train extends Module {
         for (var l = 0; l < lanes; l++) ...[
           for (var t = 0; t < 3; t++)
             If(
-              wlEval & rankIs(r) & li.eq(k0(l, lw)) & wlRetry.eq(k0(t, 2)),
+              wlEval &
+                  rankIs(r) &
+                  li.eq(k0(l, lw)) &
+                  (train.flyByLatCheck
+                      ? mux<Logic>(latFixed, k0(2, 2), wlRetry).eq(k0(t, 2))
+                      : wlRetry.eq(k0(t, 2))),
               then: [
                 wlLo[(r * lanes + l) * 3 + t] < eLo.getRange(0, wlw),
                 wlLen[(r * lanes + l) * 3 + t] < eLen.getRange(0, wlw),
@@ -3526,7 +3565,7 @@ class Ddr3Train extends Module {
           wdHitQ < 0,
           quit < 0,
           wlRetry < 0,
-          if (train.flyByLatCheck) latFixed < 0,
+          if (train.flyByLatCheck) ...[latFixed < 0, chainOff < 0, wlDone < 0],
           col < 0,
           if (stress) ...[rr < 0, sp < 0],
           if (beatSearch) bp < 0,
@@ -3574,7 +3613,14 @@ class Ddr3Train extends Module {
           If(winRelease, then: [calDone < 1]),
           If(
             startGo,
-            then: [hwOn < 1, hwWait < 0, attempts < 1, wd < 0, ...clearRun()],
+            then: [
+              hwOn < 1,
+              hwWait < 0,
+              attempts < 1,
+              wd < 0,
+              if (train.flyByLatCheck) ...[chainOff < 0, wlDone < 0],
+              ...clearRun(),
+            ],
           ),
           If(hwOn & accept, then: [hwWait < 1]),
           If(hwOn & hwWait & pdone, then: [hwWait < 0]),
@@ -3609,15 +3655,38 @@ class Ddr3Train extends Module {
                   mux<Logic>(
                     failEv,
                     mux<Logic>(dlyCmd, eLane, k0(0, lw)),
-                    firstFail,
+                    train.flyByLatCheck
+                        ? mux<Logic>(chainFail, chainLane, firstFail)
+                        : firstFail,
                   ),
               failRank < rank,
             ],
           ),
-          If(failAny & atts, then: [attempts < attempts + 1, ...clearRun()]),
+          If(
+            failAny & atts,
+            then: [
+              attempts < attempts + 1,
+              if (train.flyByLatCheck)
+                If(
+                  latFixedQ | wlDone,
+                  then: [
+                    chainOff <
+                        mux<Logic>(
+                          chainOff.eq(0),
+                          k0(1, 3),
+                          mux<Logic>(chainOff.eq(1), k0(7, 3), k0(0, 3)),
+                        ),
+                  ],
+                ),
+              if (train.flyByLatCheck) wlDone < 0,
+              ...clearRun(),
+            ],
+          ),
           If(failAny & ~atts, then: [hwOn < 0, calFailed < 1]),
           If(goEv & isH(_H.fin), then: recordFin()),
           ...deskRec,
+          if (train.flyByLatCheck)
+            If(decideOk & isS(Ddr3CalState.wlane), then: [wlDone < 1]),
           if (train.flyByLatCheck)
             If(
               latFixGo,
@@ -4004,6 +4073,7 @@ enum _E {
   actWait,
   casWait,
   cas2,
+  cas3,
   preWait,
   finish,
   issue,
