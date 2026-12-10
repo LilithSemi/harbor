@@ -233,6 +233,84 @@ void main() {
     timeout: const Timeout(Duration(minutes: 5)),
   );
 
+  group('DDR3 dbg_sel', () {
+    Future<(HarborSoC, HarborDdr3)> build(
+      String name, {
+      bool pull = false,
+    }) async {
+      final soc = HarborSoC(
+        name: name,
+        compatible: 'test,kc705-dbg-sel',
+        target: board.fpgaTarget(useHimbaechel: true),
+        fabricKind: HarborFabricKind.axi4,
+        fabricClockDomain: 'bus',
+        clocks: const [
+          HarborClockConfig(
+            name: 'core',
+            rate: HarborFixedClockRate(50000000),
+            sourceFrequency: 200000000,
+            source: HarborClockSource.ddr3Core,
+            isPrimary: true,
+          ),
+          HarborClockConfig(
+            name: 'bus',
+            rate: HarborFixedClockRate(83333333),
+            sourceFrequency: 200000000,
+            source: HarborClockSource.ddr3Controller,
+          ),
+        ],
+        xilinxDdr3Tree: const XilinxDdr3TreeSpec.kc705(coreClkHz: 50000000),
+      );
+      final tree = soc.xilinxDdr3Clocks!;
+      final ddr = soc.addPeripheral(
+        HarborDdr3(
+          board: HarborDdr3Board.kc705(),
+          baseAddress: 0x80000000,
+          clockHz: (tree.controllerClkMhz * 1e6).round(),
+          busAddressWidth: 32,
+          busDataWidth: 32,
+          protocol: HarborFabricKind.axi4,
+          idWidth: 4,
+          sameClock: true,
+          target: soc.target,
+          ddrCkMhz: tree.ddrCkMhz,
+          useSpd: false,
+        ),
+        clockDomainName: 'bus',
+      );
+      ddr.input('ddr_ck_fast').srcConnection! <= tree.ddrCk;
+      ddr.input('ddr_ck90_fast').srcConnection! <= tree.ddrCk90;
+      ddr.input('ddr_idelay_ref').srcConnection! <= tree.idelayRef;
+      if (pull) soc.exposePin(ddr, 'dbg_sel');
+      return (soc, ddr);
+    }
+
+    tearDown(Simulator.reset);
+
+    test('a dbg_sel that nothing drives is 0', () async {
+      final (soc, ddr) = await build('Kc705DbgSelTie');
+      final dir = Directory.systemTemp.createTempSync('harbor_kc705_dbg_sel_');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      await soc.generateAll(dir);
+      expect(soc.tryInput('${ddr.name}_dbg_sel'), isNull);
+      final sel = ddr.input('dbg_sel');
+      expect(sel.value.isValid, isTrue);
+      expect(sel.value.toInt(), 0);
+      expect(sel.srcConnection!.srcConnection, isA<Const>());
+      final sv = File('${dir.path}/rtl/Kc705DbgSelTie.sv').readAsStringSync();
+      expect(sv, contains(".dbg_sel(8'h0)"));
+    });
+
+    test('a dbg_sel pulled up to the SoC is a SoC input', () async {
+      final (soc, ddr) = await build('Kc705DbgSelPull', pull: true);
+      await soc.build();
+      final top = soc.input('${ddr.name}_dbg_sel');
+      expect(top.width, ddr.debugSelWidth);
+      top.put(0x5a);
+      expect(ddr.input('dbg_sel').value.toInt(), 0x5a);
+    });
+  });
+
   group('PCIe', () {
     const pcie = [
       'clk',

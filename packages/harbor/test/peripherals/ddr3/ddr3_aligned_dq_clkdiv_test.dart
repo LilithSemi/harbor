@@ -252,7 +252,7 @@ void main() {
       final tw = r.s.dut.output('cal_desk_eye').width ~/ 32;
       final eye = big('cal_desk_eye');
       final taps = big('phy_dbg_idelay_dq');
-      final tapW = r.s.dut.output('phy_dbg_idelay_dq').width ~/ 16;
+      const tapW = 5;
       for (var dq = 0; dq < 16; dq++) {
         final lo = bits(eye, dq * 2 * tw, tw);
         final hi = bits(eye, dq * 2 * tw + tw, tw);

@@ -134,10 +134,11 @@ class Ddr3PhyXilinxConfig {
   /// acks `readDqBeat` with no change.
   final bool readBeat;
 
-  /// Adds `phy_dbg_idelay_dq`, the IDELAYE2 tap of every DQ,
-  /// `phy_dbg_rd_code`, the capture code of every DQ of every rank, rank 0
-  /// low, and `phy_dbg_wr_last`, the DFI enables, data and masks of the last
-  /// write: enables low, then the data of two cycles, then their masks.
+  /// Adds `phy_dbg_idelay_dq`, the IDELAYE2 tap of every DQ of every rank,
+  /// rank 0 low, `phy_dbg_rd_code`, the capture code of every DQ of every
+  /// rank, rank 0 low, and `phy_dbg_wr_last`, the DFI enables, data and masks
+  /// of the last write: enables low, then the data of two cycles, then their
+  /// masks.
   final bool deskewDump;
 
   const Ddr3PhyXilinxConfig({
@@ -1996,11 +1997,8 @@ class Ddr3PhyXilinx extends Module {
         wrDataQ.rconcat();
     addOutput('phy_dbg_dq_d', width: 2 * dqDAll.width) <= dqDQ.rconcat();
     if (config.deskewDump) {
-      addOutput(
-            'phy_dbg_idelay_dq',
-            width: idlyDqCnt.length * idlyDqCnt.first.width,
-          ) <=
-          idlyDqCnt.rconcat();
+      addOutput('phy_dbg_idelay_dq', width: idlyQ.length * 5) <=
+          idlyQ.rconcat();
       addOutput('phy_dbg_rd_code', width: codeQ.length * shW) <=
           codeQ.rconcat();
       // The last write as the PHY got it: the enables, then the data and

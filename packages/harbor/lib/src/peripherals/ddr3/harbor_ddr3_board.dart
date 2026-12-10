@@ -230,7 +230,8 @@ class HarborDdr3Board {
   /// must fit the fly-by order ([Ddr3TrainConfig.flyByLatCheck]). Four
   /// attempts give the chain of write latencies the offsets 0, 0, +1 and
   /// -1.
-  /// [deskewDump] (default true) adds the read deskew state of every DQ.
+  /// [deskewDump] (default true) adds the read deskew state of every DQ, on
+  /// the diagnostic read port of `HarborDdr3`.
   factory HarborDdr3Board.kc705({
     int tCkPs = 3000,
     bool runtimeTrain = false,

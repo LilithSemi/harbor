@@ -175,7 +175,13 @@ void main() {
           expect(n.startsWith('dfi_'), isFalse, reason: n);
           expect(RegExp(r'^w\d+_').hasMatch(n), isFalse, reason: n);
         }
+        // A wide diagnostic on the read port is not a port of its own.
+        final dbg = {for (final e in ddr.debugMap) e.name};
+        for (final n in dbg) {
+          expect(ddr.outputs.containsKey(n), isFalse, reason: n);
+        }
         for (final n in inner.keys) {
+          if (dbg.contains(n)) continue;
           expect(ddr.outputs.containsKey(n), isTrue, reason: n);
           expect(
             identical(ddr.output(n).srcConnection, inner[n]),

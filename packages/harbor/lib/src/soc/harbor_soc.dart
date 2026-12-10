@@ -1621,6 +1621,25 @@ class HarborSoC extends BridgeModule {
     return peripheral;
   }
 
+  @override
+  Future<void> build() async {
+    _tieDdr3DebugSel();
+    await super.build();
+  }
+
+  /// Ties `dbg_sel` of each [HarborDdr3] to 0 when nothing drives it, so
+  /// `dbg_data` reads word 0 and the net is not undriven.
+  void _tieDdr3DebugSel() {
+    for (final p in _peripherals) {
+      final m = p.module;
+      if (m is! HarborDdr3) continue;
+      final sel = m.tryInput('dbg_sel')?.srcConnection;
+      if (sel != null && sel.srcConnection == null) {
+        sel <= Const(0, width: sel.width);
+      }
+    }
+  }
+
   /// Connects `ddr_clkdiv90_fast` of [ddr] to the tree. Throws when the tree
   /// has no [XilinxDdr3Clocks.ddrClkDiv90].
   void _wireDdr3ClkDiv90(HarborDdr3 ddr) {

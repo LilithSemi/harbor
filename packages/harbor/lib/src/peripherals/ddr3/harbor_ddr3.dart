@@ -20,6 +20,7 @@ import '../sim_dram.dart';
 import 'ddr3_compact.dart';
 import 'ddr3_config.dart';
 import 'ddr3_controller.dart';
+import 'ddr3_debug_mux.dart';
 import 'ddr3_dram_store.dart';
 import 'ddr3_dfi.dart';
 import 'ddr3_jedec.dart';
@@ -31,6 +32,7 @@ import 'ddr3_timers.dart';
 import 'harbor_ddr3_board.dart';
 
 export 'ddr3_compact.dart' show HarborDdr3Scheduler;
+export 'ddr3_debug_mux.dart' show HarborDdr3DebugEntry;
 export 'ddr3_front.dart' show Ddr3MaskedFill;
 export 'ddr3_read_check.dart' show Ddr3ReadCheck, Ddr3ReadCheckConfig;
 export 'harbor_ddr3_board.dart';
@@ -107,6 +109,20 @@ export 'harbor_ddr3_board.dart';
 /// A Wishbone build also has the sticky `bus_write_error`: a master left a
 /// write burst early and its error response had no beat to end with ERR.
 /// That response also sets `bus_error`.
+///
+/// A trained build with [Ddr3TrainConfig.deskewDump] or
+/// [Ddr3PhyXilinxConfig.deskewDump] has a diagnostic read port in place of
+/// the wide diagnostics in [debugMap]: the input `dbg_sel` ([debugSelWidth]
+/// bits), a word index, and the output `dbg_data` (32 bits), a flop. Both
+/// are on the controller clock (`ddr_clk`, or `clk` with [sameClock]).
+/// `dbg_sel` goes through two flops, so it can come from another clock if it
+/// is stable for 4 controller clocks before the read. [HarborSoC] ties a
+/// `dbg_sel` that nothing drives to 0 at build. `dbg_data` shows the
+/// word of `dbg_sel` [debugLatency] controller clocks after `dbg_sel`
+/// changes, and holds it while `dbg_sel` and the source do not change. One
+/// word is from one clock, but the words of one signal are not: a signal
+/// that changes between two word reads gives a torn value. Training changes
+/// the taps and eyes, and each write burst changes `phy_dbg_wr_last`.
 class HarborDdr3 extends BridgeModule
     with
         HarborDeviceTreeNodeProvider,
@@ -249,6 +265,42 @@ class HarborDdr3 extends BridgeModule
 
   /// The PHY, or null with [fastSim].
   Module? phyModule;
+
+  /// The words of the diagnostic read port, in `dbg_sel` order. Empty when
+  /// the build has no port.
+  List<HarborDdr3DebugEntry> get debugMap => _debugMap;
+  List<HarborDdr3DebugEntry> _debugMap = const [];
+
+  /// Width of `dbg_sel`, 0 when the build has no port.
+  int get debugSelWidth {
+    if (debugMap.isEmpty) return 0;
+    final last = debugMap.last;
+    return (last.firstWord + last.words - 1).bitLength.clamp(1, 32);
+  }
+
+  /// Controller clocks from a `dbg_sel` change to its word on `dbg_data`:
+  /// two `dbg_sel` flops, the word flop of each source and `dbg_data`.
+  static const int debugLatency = 4;
+
+  /// The status outputs that go to the diagnostic read port, when the build
+  /// has one.
+  static const List<String> debugSignals = [
+    ...debugControllerSignals,
+    ...debugPhySignals,
+  ];
+
+  /// The [debugSignals] of the controller.
+  static const List<String> debugControllerSignals = [
+    'cal_lane_taps',
+    'cal_desk_eye',
+    'cal_desk_beat',
+  ];
+
+  /// The [debugSignals] of the PHY.
+  static const List<String> debugPhySignals = [
+    'phy_dbg_idelay_dq',
+    'phy_dbg_wr_last',
+  ];
 
   @override
   Logic get busError => output('bus_error');
@@ -679,6 +731,12 @@ class HarborDdr3 extends BridgeModule
 
   bool get _oneClock => sameClock && !_hostSim;
 
+  /// The build has the diagnostic read port.
+  bool get _hasDebugPort =>
+      !fastSim &&
+      !_hostSim &&
+      (board.train.deskewDump || (board.xilinx?.deskewDump ?? false));
+
   /// Byte lanes of the DRAM data bus.
   int get lanes => config.dataWidth ~/ 8;
 
@@ -795,14 +853,74 @@ class HarborDdr3 extends BridgeModule
     }
 
     for (final e in controller.statusOutputs.entries) {
+      if (_hasDebugPort && debugSignals.contains(e.key)) continue;
       addOutput(e.key, width: e.value.width) <= e.value;
     }
     if (!trained) {
       addOutput('cal_done') <= Const(1);
       addOutput('cal_failed') <= Const(0);
     }
+    if (_hasDebugPort) _debugPort(ddrClk);
     _busError(clk, reset);
     if (performanceMonitor) _performance(ddrClk);
+  }
+
+  /// `dbg_sel` and `dbg_data`. The controller and the PHY sources each get a
+  /// [Ddr3DebugMux], so the wide nets stay at their sources and only two
+  /// words come to `dbg_data`.
+  void _debugPort(Logic clk) {
+    final reset = bus.reset;
+    final groups = [
+      [
+        for (final n in debugControllerSignals)
+          if (controller.tryOutput(n) case final o?) (n, o),
+      ],
+      [
+        for (final n in debugPhySignals)
+          if (phyModule!.tryOutput(n) case final o?) (n, o),
+      ],
+    ];
+    final map = <HarborDdr3DebugEntry>[];
+    final sources = <List<(HarborDdr3DebugEntry, Logic)>>[];
+    var next = 0;
+    for (final g in groups) {
+      final s = <(HarborDdr3DebugEntry, Logic)>[];
+      for (final (n, o) in g) {
+        final e = HarborDdr3DebugEntry(
+          name: n,
+          firstWord: next,
+          words: (o.width + 31) ~/ 32,
+          width: o.width,
+        );
+        next += e.words;
+        map.add(e);
+        s.add((e, o));
+      }
+      sources.add(s);
+    }
+    _debugMap = List.unmodifiable(map);
+    final selIn = addInput(
+      'dbg_sel',
+      Logic(width: debugSelWidth),
+      width: debugSelWidth,
+    );
+    final sel1 = Logic(name: 'dbg_sel_q1', width: debugSelWidth);
+    final sel2 = Logic(name: 'dbg_sel_q2', width: debugSelWidth);
+    Sequential(clk, reset: reset, [sel1 < selIn, sel2 < sel1]);
+    final words = [
+      for (final (i, s) in sources.indexed)
+        if (s.isNotEmpty)
+          Ddr3DebugMux(
+            clk,
+            reset,
+            sel2,
+            sources: s,
+            name: i == 0 ? 'dbg_ctrl_mux' : 'dbg_phy_mux',
+          ).word,
+    ];
+    final data = Logic(name: 'dbg_data_q', width: 32);
+    Sequential(clk, reset: reset, [data < words.reduce((a, b) => a | b)]);
+    addOutput('dbg_data', width: 32) <= data;
   }
 
   /// The monitor, from the burst handshake taps of the controller. The
@@ -1079,11 +1197,7 @@ class HarborDdr3 extends BridgeModule
       'phy_dbg_wr_data',
       'phy_dbg_dq_d',
       'phy_dbg_rd_q',
-      if (x.deskewDump) ...[
-        'phy_dbg_idelay_dq',
-        'phy_dbg_rd_code',
-        'phy_dbg_wr_last',
-      ],
+      if (x.deskewDump) 'phy_dbg_rd_code',
     ]) {
       addOutput(n, width: phy.output(n).width) <= phy.output(n);
     }
