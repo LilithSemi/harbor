@@ -1518,16 +1518,32 @@ class Ddr3PhyXilinx extends Module {
     // Burst starts and the rank of each write burst, from the WR commands.
     // This rank state runs on the seam before the input register, one cycle
     // ahead of the write stream, so its register `w_srank` is in time with
-    // the stream.
+    // the stream. Each start and each bit of the next count is a table of
+    // the 4 enables and the count, so each is one LUT6 after the seam.
     final enCnt = Logic(name: 'w_en_cnt', width: 2);
-    var cb = enCnt;
-    final starts = <Logic>[];
-    for (var q = 0; q < 4; q++) {
-      starts.add(raw.wrdataEn[q] & cb.eq(0));
-      cb = mux<Logic>(raw.wrdataEn[q], cb + 1, k(0, 2));
+    final stIdx = [raw.wrdataEn, enCnt].rconcat().named('w_start_idx');
+    // Tables 0 to 3: start in phase q. 4: any start. 5 and 6: next count.
+    final stTab = List.filled(7, BigInt.zero);
+    for (var i = 0; i < 64; i++) {
+      var cb = i >> 4;
+      for (var q = 0; q < 4; q++) {
+        final en = (i >> q) & 1 == 1;
+        if (en && cb == 0) {
+          stTab[q] |= BigInt.one << i;
+          stTab[4] |= BigInt.one << i;
+        }
+        cb = en ? (cb + 1) & 3 : 0;
+      }
+      for (var b = 0; b < 2; b++) {
+        if ((cb >> b) & 1 == 1) stTab[5 + b] |= BigInt.one << i;
+      }
     }
-    Sequential(clk, reset: reset, [enCnt < cb]);
-    final startAny = orAll(starts).named('w_start');
+    Logic look(int t) =>
+        Const(stTab[t], width: 64).named('w_start_tab$t')[stIdx];
+    final starts = [for (var q = 0; q < 4; q++) look(q).named('w_start_ph$q')];
+    final cbNext = [look(5), look(6)].rconcat().named('w_en_cnt_next');
+    Sequential(clk, reset: reset, [enCnt < cbNext]);
+    final startAny = look(4).named('w_start');
 
     final fifoErr = Logic(name: 'w_fifo_err');
     Logic popRank = Const(0, width: rw);
