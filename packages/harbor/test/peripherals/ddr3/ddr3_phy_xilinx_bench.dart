@@ -247,6 +247,10 @@ class Ddr3XilinxPinBench implements Ddr3BenchView {
   /// [hrLaneBeats] beat, a lane with margin for two write phases.
   Set<int> hrLaneWide = const {};
 
+  /// Per lane, the DQ bits that give the write leveling result. The other
+  /// bits read 0. Empty means all 8 bits on every lane.
+  List<int> wlBits = const [];
+
   // The last sample of the falling edge DQ words, with the aligned CLKDIV.
   (BigInt, BigInt, int)? _negWord;
 
@@ -546,7 +550,7 @@ class Ddr3XilinxPinBench implements Ddr3BenchView {
           for (final (from, b) in _wlResp[l]) {
             if (from <= x) bit = b;
           }
-          byte = bit == 1 ? 0xFF : 0;
+          byte = bit == 1 ? (l < wlBits.length ? wlBits[l] : 0xFF) : 0;
           s = 0;
         }
         for (var b = 0; b < 8; b++) {

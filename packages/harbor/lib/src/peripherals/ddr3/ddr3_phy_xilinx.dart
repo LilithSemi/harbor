@@ -1784,15 +1784,18 @@ class Ddr3PhyXilinx extends Module {
     d.rddataValid <= reg(enO, 'rd_valid_q');
     d.rdlvlResp <= reg(resp.rconcat(), 'rd_resp_q');
 
-    // Write leveling: sample DQ0 of each lane a fixed time after the
-    // strobe.
+    // Write leveling: sample every DQ of each lane a fixed time after the
+    // strobe. The DRAM can give the result on any DQ of the byte, and the
+    // board can swap the bits in a byte, so the result is the OR of the lane.
     final wlWait = 8 + (3 + p.tWloSlots + 3) ~/ 4;
     final wlCnt = Logic(name: 'wl_cnt', width: _bits(wlWait + 1));
     final wlValid = Logic(name: 'wl_valid_q');
     final wlResp = Logic(name: 'wl_resp_q', width: lanes);
-    final wlSample = [
-      for (var l = 0; l < lanes; l++) qDq[l * 64 + 7],
-    ].rconcat();
+    final wlRaw = [
+      for (var l = 0; l < lanes; l++)
+        [for (var b = 0; b < 8; b++) qDq[(l * 8 + b) * 8 + 7]].rconcat(),
+    ];
+    final wlSample = [for (final v in wlRaw) v.or()].rconcat();
     Sequential(clk, reset: reset, [
       wlValid < 0,
       If.block([
