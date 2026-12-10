@@ -195,7 +195,10 @@ void main() {
       final p = harborWorstDepth(
         ddr,
         cut: cut,
-        endIn: (c) => c.parent?.name.startsWith('keep_cas_ok') ?? false,
+        endIn: (c) {
+          final n = c.parent?.name ?? '';
+          return n.startsWith('keep_rd_ok') || n.startsWith('keep_wr_ok');
+        },
       );
       first ??= p;
       if (p.levels <= 1) break;
