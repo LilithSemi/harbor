@@ -2141,7 +2141,6 @@ class Ddr3Train extends Module {
     final eReg = Logic(name: 'e_q', width: ramW);
     final eLo = eReg.getRange(0, tw).named('e_lo');
     final eLen = eReg.getRange(tw, 2 * tw).named('e_len');
-    final eCur = eReg.getRange(2 * tw, 3 * tw).named('e_cur');
 
     // Lane state RAM: zeros, ones, cand, found, longest run, lowest middle.
     final laneW = 2 * zw + tw + 1 + tw + cw2;
@@ -2211,16 +2210,55 @@ class Ddr3Train extends Module {
                 ], stPass) &
                 inRange)
             .named('t_pass');
-    final kx = k.zeroExtend(tw);
-    final cur1 = (eCur + 1).named('cur_next');
-    final longer = (tPass & cur1.gt(eLen)).named('run_longer');
-    final updEntry = [
-      mux<Logic>(longer, kx - eCur, eLo),
-      mux<Logic>(longer, cur1, eLen),
-      mux<Logic>(tPass, cur1, k0(0, tw)),
-    ].rconcat().named('upd_entry');
+    // The entry after a test step: lo, len and cur of the run, or 0 to
+    // clear.
+    Logic entryOf(Logic pass, Logic e, Logic kx, Logic clear) {
+      final lo = e.getRange(0, tw);
+      final len = e.getRange(tw, 2 * tw);
+      final cur = e.getRange(2 * tw, 3 * tw);
+      final cur1 = cur + 1;
+      final longer = pass & cur1.gt(len);
+      return mux<Logic>(
+        clear,
+        k0(0, ramW),
+        [
+          mux<Logic>(longer, kx - cur, lo),
+          mux<Logic>(longer, cur1, len),
+          mux<Logic>(pass, cur1, k0(0, tw)),
+        ].rconcat(),
+      );
+    }
+
     ramWe <= hwOn & (isH(_H.upd) | isH(_H.clear));
-    ramWd <= mux<Logic>(isH(_H.clear), k0(0, ramW), updEntry);
+    // With more than one lane the pass, the entry and the step go through a
+    // stage register first, so the pass pick does not reach the RAM write
+    // data in the same cycle. The write is then one cycle later.
+    final staged = lanes > 1;
+    final sWe = Logic(name: 'upd_s_we');
+    final sWa = Logic(name: 'upd_s_wa', width: idxW);
+    final sClear = Logic(name: 'upd_s_clear');
+    final sPass = Logic(name: 'upd_s_pass');
+    final sE = Logic(name: 'upd_s_e', width: ramW);
+    final sK = Logic(name: 'upd_s_k', width: tw);
+    if (staged) {
+      Sequential(clk, [
+        If(reset, then: [sWe < 0], orElse: [sWe < ramWe]),
+        sWa < idx,
+        sClear < isH(_H.clear),
+        sPass < tPass,
+        sE < eReg,
+        sK < k.zeroExtend(tw),
+      ]);
+      ramWd <= entryOf(sPass, sE, sK, sClear).named('upd_entry');
+    } else {
+      ramWd <=
+          entryOf(
+            tPass,
+            eReg,
+            k.zeroExtend(tw),
+            isH(_H.clear),
+          ).named('upd_entry');
+    }
 
     // The window math runs on one adder, see [Ddr3TrainAlu]. R is the
     // picked write delay or leveling candidate, loaded while the sub-state
@@ -2475,7 +2513,11 @@ class Ddr3Train extends Module {
       ramWdQ,
       ram.rdData,
     ).named('ram_rd_fwd');
-    Sequential(clk, [ramWaQ < idx, ramWdQ < ramWd]);
+    // The stage holds a newer write than the RAM write registers.
+    final ramRdS = staged
+        ? mux<Logic>(sWe & sWa.eq(idxN), ramWd, ramRd).named('ram_rd_fwd_s')
+        : ramRd;
+    Sequential(clk, [ramWaQ < (staged ? sWa : idx), ramWdQ < ramWd]);
     Sequential(clk, [
       If(
         reset,
@@ -2484,11 +2526,11 @@ class Ddr3Train extends Module {
           li < liN,
           bi < biN,
           idx < idxN,
-          ramWeQ < ramWe,
+          ramWeQ < (staged ? sWe : ramWe),
           eReg <
               (lanes == 1
                   ? mux<Logic>(ramWe & idxN.eq(idx), ramWd, ramRd)
-                  : ramRd),
+                  : ramRdS),
           laneE < mux<Logic>(laneWe & laneKeep, laneWd, laneRam.rdData),
         ],
       ),
