@@ -95,6 +95,10 @@ class Ecp5Ehxplll extends BridgeModule {
     // [clkos2Div] != null, so every other PLL user stays byte-identical.
     int? clkos2Div,
     int clkos2Cphase = 0,
+    // Optional third secondary output (CLKOS3). Emitted only when [clkos3Div]
+    // is not null.
+    int? clkos3Div,
+    int clkos3Cphase = 0,
     // CLKOP coarse phase. Defaults to CLKOP_DIV/2 (a 50%-duty 0-degree output)
     // which a USED CLKOP (e.g. the sys clock) needs. When CLKOP is only the
     // FEEDBACK clock (FEEDBK_PATH=CLKOP, CLKOP not used as a clock: the DDR
@@ -154,6 +158,11 @@ class Ecp5Ehxplll extends BridgeModule {
       createParameter('CLKOS2_ENABLE', '"ENABLED"');
       createParameter('CLKOS2_DIV', '$clkos2Div');
       createParameter('CLKOS2_CPHASE', '$clkos2Cphase');
+    }
+    if (clkos3Div != null) {
+      createParameter('CLKOS3_ENABLE', '"ENABLED"');
+      createParameter('CLKOS3_DIV', '$clkos3Div');
+      createParameter('CLKOS3_CPHASE', '$clkos3Cphase');
     }
   }
 }

@@ -106,6 +106,9 @@ class XilinxMmcme2Adv extends BridgeModule {
 /// actually realises correctly alongside the PHY. Integer divides only (no
 /// fractional _F). PLLE2 VCO band is 800-1600 MHz.
 class XilinxPlle2Adv extends BridgeModule {
+  /// The highest CLKOUT rate of the -1 speed grade (DS181, DS182, DS189).
+  static const int outMaxHz = 800000000;
+
   XilinxPlle2Adv({
     required int clkfboutMult,
     required int clkout0Divide,
