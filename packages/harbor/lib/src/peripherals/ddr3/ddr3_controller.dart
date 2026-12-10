@@ -404,6 +404,14 @@ class Ddr3Controller extends Module {
     if (perfTaps && !full) {
       throw ArgumentError('perfTaps needs the full scheduler');
     }
+    // A waist that waits for a free slot takes no beats and holds off
+    // `wr_flush`, so the slots must reach the drain mark.
+    if (full && frontConfig.writeSlots < sched.drainHigh) {
+      throw ArgumentError(
+        'writeSlots ${frontConfig.writeSlots} is below drainHigh '
+        '${sched.drainHigh}',
+      );
+    }
     // The waists take requests only once the bus is released. After a failed
     // calibration the size is 0, so every burst answers with an error and
     // sends no command.

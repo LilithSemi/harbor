@@ -50,6 +50,9 @@ void main() {
     soc.buildFabric();
     expect(soc.exposeBusError, returnsNormally);
     expect(ddr.busError.width, 1);
+    // The Wishbone port flag for a write error no beat carried.
+    expect(ddr.busWriteError, isNotNull);
+    expect(soc.output('bus_write_error').width, 1);
     expect(ddr.fastSim, isFalse);
   });
 

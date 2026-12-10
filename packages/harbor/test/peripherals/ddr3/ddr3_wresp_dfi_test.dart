@@ -5,6 +5,7 @@ import 'dart:math';
 import 'package:harbor/src/bus/port/fabric_kind.dart';
 import 'package:harbor/src/peripherals/ddr3/ddr3_compact.dart';
 import 'package:harbor/src/peripherals/ddr3/ddr3_config.dart';
+import 'package:harbor/src/peripherals/ddr3/ddr3_dfi.dart';
 import 'package:harbor/src/peripherals/ddr3/ddr3_front.dart';
 import 'package:harbor/src/peripherals/ddr3/ddr3_jedec.dart';
 import 'package:harbor/src/peripherals/ddr3/ddr3_scheduler.dart';
@@ -532,5 +533,17 @@ void main() {
         sched: _sched,
       ),
     );
+  });
+
+  // A waist that waits for a write slot holds off wr_flush, so fewer slots
+  // than the drain mark could leave writes for the age cap.
+  test('fewer write slots than drainHigh is refused', () {
+    const t = Ddr3CoreSetup(
+      'wresp_slots',
+      config: arty,
+      front: Ddr3FrontConfig(writeSlots: 2),
+      sched: Ddr3SchedConfig(drainHigh: 3),
+    );
+    expect(() => Ddr3CoreTop(t, Ddr3Dfi(t.dfi)), throwsArgumentError);
   });
 }

@@ -176,7 +176,13 @@ class HarborSoC extends BridgeModule {
   ///
   /// An unmapped access from a master that has an error signal gets the
   /// native decode error and does not set it. Call it after [buildFabric].
-  Logic exposeBusError({String portName = 'bus_error'}) {
+  ///
+  /// When a peripheral has a [HarborBusErrorSource.busWriteError], the SoC
+  /// also gets [writePortName], the OR of those flags.
+  Logic exposeBusError({
+    String portName = 'bus_error',
+    String writePortName = 'bus_write_error',
+  }) {
     if (fabrics.isEmpty) {
       throw StateError('exposeBusError needs buildFabric first');
     }
@@ -191,6 +197,14 @@ class HarborSoC extends BridgeModule {
     ];
     final port = addOutput(portName);
     port <= sources.reduce((a, b) => a | b);
+    final writes = [
+      for (final e in _peripherals)
+        if (e.module case final HarborBusErrorSource m)
+          if (m.busWriteError case final w?) w,
+    ];
+    if (writes.isNotEmpty) {
+      addOutput(writePortName) <= writes.reduce((a, b) => a | b);
+    }
     return port;
   }
 

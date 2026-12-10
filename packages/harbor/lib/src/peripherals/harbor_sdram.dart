@@ -228,6 +228,9 @@ class HarborSdram extends BridgeModule
   @override
   Logic get busError => output('bus_error');
 
+  @override
+  Logic? get busWriteError => tryOutput('bus_write_error');
+
   HarborSdram({
     required this.config,
     required this.baseAddress,

@@ -253,6 +253,9 @@ class HarborDdr3 extends BridgeModule
   @override
   Logic get busError => output('bus_error');
 
+  @override
+  Logic? get busWriteError => tryOutput('bus_write_error');
+
   HarborDdr3({
     HarborDdrConfig? config,
     HarborDdr3Board? board,

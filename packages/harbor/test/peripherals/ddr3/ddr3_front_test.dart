@@ -419,6 +419,7 @@ void main() {
           'fill_${fill.name}',
           config: _arty,
           front: Ddr3FrontConfig(writeSlots: 1, maskedFill: fill),
+          sched: const Ddr3SchedConfig(drainHigh: 1),
         ),
         idle: 0,
         stall: 0,
