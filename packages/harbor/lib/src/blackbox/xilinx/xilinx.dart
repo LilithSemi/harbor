@@ -618,13 +618,26 @@ XilinxDdr3Clocks buildXilinxDdr3ClockTree(
 /// [source] must already be BUFG-buffered and shared with the DDR PLL. Returns
 /// the (global-BUFG) core clock, the BUFG input, the PLL LOCKED, and the
 /// realised MHz.
-({Logic coreClk, Logic bufferInput, Logic locked, double coreMhz})
+///
+/// Each entry of [related] adds an output at the core clock * `mul` / `div`
+/// on CLKOUT1 to CLKOUT5, on the same VCO, with a BUFG named after `name`.
+/// [related] gives these outputs in the same order. Throws [ArgumentError]
+/// when there are more than 5, or when the VCO does not divide to a rate
+/// exactly with a divide of 1-128.
+({
+  Logic coreClk,
+  Logic bufferInput,
+  Logic locked,
+  double coreMhz,
+  List<({Logic clk, Logic bufferInput, double mhz})> related,
+})
 buildXilinxCorePll(
   BridgeModule parent, {
   required Logic source,
   required int sourceHz,
   required int coreClkHz,
   String name = 'coreclk',
+  List<({String name, int mul, int div})> related = const [],
 }) {
   // Solve VCO = sourceHz * mult in the PLLE2 800..1600 MHz band with an integer
   // CLKOUT0 divide (1..128) landing coreClkHz. Prefer the highest in-band VCO
@@ -650,10 +663,46 @@ buildXilinxCorePll(
       '(VCO 800-1600 MHz with an integer CLKOUT0 divide unreachable).',
     );
   }
+  final coreDiv = bestDiv!;
+  if (related.length > 5) {
+    throw ArgumentError(
+      'core PLL group: ${related.length} related outputs '
+      '(${related.map((r) => r.name).join(', ')}), but the core PLLE2 has 5 '
+      'free outputs (CLKOUT1-CLKOUT5)',
+    );
+  }
+  final divides = <int>[];
+  for (final r in related) {
+    final num = coreDiv * r.div;
+    final o = num ~/ r.mul;
+    if (num % r.mul != 0 || o < 1 || o > 128) {
+      throw ArgumentError(
+        'core PLL group: "${r.name}" at the core clock '
+        '${(bestVco / coreDiv).round()} Hz * ${r.mul} / ${r.div} is not an '
+        'exact divide (1-128) of the core PLL VCO ${bestVco.round()} Hz '
+        '(the core clock sets the VCO)',
+      );
+    }
+    final hz = (bestVco / o).round();
+    if (hz > XilinxPlle2Adv.outMaxHz) {
+      throw ArgumentError(
+        'core PLL group: "${r.name}" at the core clock '
+        '${(bestVco / coreDiv).round()} Hz * ${r.mul} / ${r.div} = $hz Hz is '
+        'above the PLLE2 output limit of ${XilinxPlle2Adv.outMaxHz} Hz',
+      );
+    }
+    divides.add(o);
+  }
+  int? at(int i) => i < divides.length ? divides[i] : null;
   final pll = parent.addSubModule(
     XilinxPlle2Adv(
       clkfboutMult: bestMult,
-      clkout0Divide: bestDiv!,
+      clkout0Divide: coreDiv,
+      clkout1Divide: at(0),
+      clkout2Divide: at(1),
+      clkout3Divide: at(2),
+      clkout4Divide: at(3),
+      clkout5Divide: at(4),
       divclkDivide: 1,
       clkinPeriod: 1e9 / sourceHz,
       name: '${name}_pll',
@@ -671,7 +720,22 @@ buildXilinxCorePll(
     coreClk: b.output('O'),
     bufferInput: pll.output('CLKOUT0'),
     locked: pll.output('LOCKED'),
-    coreMhz: bestVco / bestDiv / 1e6,
+    coreMhz: bestVco / coreDiv / 1e6,
+    related: [
+      for (var i = 0; i < related.length; i++)
+        () {
+          final out = pll.output('CLKOUT${i + 1}');
+          final rb = parent.addSubModule(
+            XilinxBufg(name: '${related[i].name}_bufg'),
+          );
+          rb.input('I').srcConnection! <= out;
+          return (
+            clk: rb.output('O'),
+            bufferInput: out,
+            mhz: bestVco / divides[i] / 1e6,
+          );
+        }(),
+    ],
   );
 }
 

@@ -404,6 +404,16 @@ class HarborSoC extends BridgeModule {
   // Domain name to the name of the first domain of its phase aligned group.
   final Map<String, String> _phaseAlignedRoots = {};
 
+  // Related domain name to its group root and ratio.
+  final Map<String, HarborClockRatio> _clockRatios = {};
+
+  // Group root name to the members of the group, root first.
+  final Map<String, List<({HarborClockConfig config, int mul, int div})>>
+  _clockGroups = {};
+
+  // Sim clock port to its half period in ps, for the ports of a group.
+  final Map<String, int> _simHalfPeriodsPs = {};
+
   // The named output net of each buffered phase aligned domain, with its
   // rate in MHz. The top RTL keeps these nets and the build constrains them.
   final Map<String, double> _alignedClockMhz = {};
@@ -803,6 +813,21 @@ class HarborSoC extends BridgeModule {
         ? ~input('reset_n')
         : null;
 
+    final resolved = HarborClockConfig.resolveRelated(clocks);
+    clocks = resolved.configs;
+    _clockRatios.addAll(resolved.ratios);
+    final byName = {for (final c in clocks) c.name: c};
+    for (final c in clocks) {
+      final r = _clockRatios[c.name];
+      if (r == null) continue;
+      _clockGroups
+          .putIfAbsent(
+            r.root,
+            () => [(config: byName[r.root]!, mul: 1, div: 1)],
+          )
+          .add((config: c, mul: r.mul, div: r.div));
+    }
+
     // Without a DDR3 tree, a domain on the input clock and every MMCM share
     // one input BUFG, so the pin has a single load.
     final passthroughBuffer =
@@ -832,7 +857,20 @@ class HarborSoC extends BridgeModule {
     // openXC7 accepts two PLLs on the pin's single clock-capable route.
     _hasDdr3ClockTree = xilinxDdr3Tree != null;
     final ddrSpec = xilinxDdr3Tree;
-    ({Logic coreClk, Logic bufferInput, Logic locked, double coreMhz})? corePll;
+    ({
+      Logic coreClk,
+      Logic bufferInput,
+      Logic locked,
+      double coreMhz,
+      List<({Logic clk, Logic bufferInput, double mhz})> related,
+    })?
+    corePll;
+    // The members of the groups on the core PLL, in the order of its outputs.
+    final coreMembers = [
+      for (final c in clocks)
+        if (c.source == HarborClockSource.ddr3Core)
+          ...?_clockGroups[c.name]?.skip(1),
+    ];
     if (ddrSpec != null) {
       // The core PLL is built first and uses DIVCLK_DIVIDE 1, so check the
       // source here. Then a bad source gets the message for its real cause.
@@ -855,6 +893,10 @@ class HarborSoC extends BridgeModule {
         source: shared,
         sourceHz: ddrSpec.sourceHz,
         coreClkHz: ddrSpec.coreClkHz,
+        related: [
+          for (final m in coreMembers)
+            (name: m.config.name, mul: m.mul, div: m.div),
+        ],
       );
       _xilinxCoreClkMhz = corePll.coreMhz;
       _xilinxSourceClkMhz = ddrSpec.sourceHz / 1e6;
@@ -881,7 +923,15 @@ class HarborSoC extends BridgeModule {
     }
 
     for (final clkConfig in clocks) {
+      // A related domain is built with the root of its group.
+      if (clkConfig.relation != null) continue;
       if (clkConfig.source == HarborClockSource.ddr3Controller) {
+        if (_clockGroups.containsKey(clkConfig.name)) {
+          throw ArgumentError(
+            'clock group "${clkConfig.name}": a group rooted at a ddr3Controller '
+            'domain is not supported',
+          );
+        }
         _addDdr3ControllerClock(clkConfig);
         continue;
       }
@@ -925,6 +975,30 @@ class HarborSoC extends BridgeModule {
           locked: combinedLocked,
           hardReset: _hardReset,
         );
+        // The related outputs of the core PLL share its lock and reset hold.
+        for (final m
+            in _clockGroups[clkConfig.name]?.skip(1) ?? const <Never>[]) {
+          final i = coreMembers.indexWhere(
+            (c) => identical(c.config, m.config),
+          );
+          final out = corePll.related[i];
+          final net = '${m.config.name}_clk';
+          final clk =
+              (target as HarborFpgaTarget).vendor == HarborFpgaVendor.openXc7
+              ? out.clk.named(net)
+              : out.clk;
+          if (!identical(clk, out.clk)) {
+            _xilinxPllClockMhz[net] = out.mhz;
+            _domainClockNet[m.config.name] = net;
+          }
+          _clockDomains[m.config.name] = _clockGen.createDomainFromClock(
+            m.config,
+            clk,
+            bufferInput: out.bufferInput,
+            locked: combinedLocked,
+            hardReset: _hardReset,
+          );
+        }
         continue;
       }
       _addPllClock(clkConfig);
@@ -962,6 +1036,14 @@ class HarborSoC extends BridgeModule {
   /// adds the secondary domain too. Returns the domain of [config]. Call it
   /// before [build], and not for a name that already has a domain.
   HarborClockDomain addClockDomain(HarborClockConfig config) {
+    if (config.relation != null) {
+      throw ArgumentError.value(
+        config.name,
+        'config',
+        'a related clock domain must be in the clocks list of the SoC '
+            'constructor, with its group root',
+      );
+    }
     if (_clockDomains.containsKey(config.name)) {
       throw ArgumentError.value(
         config.name,
@@ -1121,6 +1203,8 @@ class HarborSoC extends BridgeModule {
   bool _isPassthrough(HarborClockConfig c) =>
       c.source == HarborClockSource.pll &&
       c.coClkosSecondary == null &&
+      c.relation == null &&
+      !_clockGroups.containsKey(c.name) &&
       (c.isPrimary || (c.sourceFrequency == c.frequency && !c.forcePll));
 
   bool _needsInputBuffer(List<HarborClockConfig> clocks) =>
@@ -1164,8 +1248,19 @@ class HarborSoC extends BridgeModule {
     final namePllClock =
         t is HarborFpgaTarget && t.vendor == HarborFpgaVendor.openXc7;
     final sec = clkConfig.coClkosSecondary;
+    final group = _clockGroups[clkConfig.name];
     final List<HarborClockDomain> domains;
-    if (sec != null) {
+    if (group != null) {
+      if (sec != null) {
+        throw ArgumentError(
+          'clock group "${clkConfig.name}": a group root cannot also have a '
+          'coClkosSecondary',
+        );
+      }
+      domains = _clockGen.createGroup(group, namePllClock: namePllClock);
+      if (_isXilinxFpga) _xilinxPadPlls = true;
+      if (t is HarborSimTarget) _addSimGroupClocks(group, domains);
+    } else if (sec != null) {
       // One EHXPLLL drives both: CLKOP = this domain, CLKOS = the secondary.
       // Avoids a 2nd PLL block that may not lock on silicon.
       final shared = _clockGen.createDomainWithSecondary(
@@ -1205,6 +1300,61 @@ class HarborSoC extends BridgeModule {
       _domainClockNet[domain.name] = pll.net;
     }
   }
+
+  void _addSimGroupClocks(
+    List<({HarborClockConfig config, int mul, int div})> group,
+    List<HarborClockDomain> domains,
+  ) {
+    final halves = harborRelatedHalfPeriodsPs(group.first.config.frequency, {
+      for (var i = 0; i < group.length; i++)
+        domains[i].simPort ?? 'clk': (mul: group[i].mul, div: group[i].div),
+    });
+    for (final e in halves.entries) {
+      final had = _simHalfPeriodsPs[e.key];
+      if (had != null && had != e.value) {
+        throw StateError(
+          'sim clock port ${e.key} is in two clock groups with different '
+          'half periods ($had and ${e.value} ps)',
+        );
+      }
+      _simHalfPeriodsPs[e.key] = e.value;
+    }
+  }
+
+  /// The group root and the exact ratio `rate = root rate * mul / div` of the
+  /// related domain [domain], or null when [domain] is not a related domain.
+  HarborClockRatio? relatedOf(String domain) => _clockRatios[domain];
+
+  /// The related domains of each group root, in the order of the clocks list.
+  Map<String, List<String>> get clockGroups => {
+    for (final e in _clockGroups.entries)
+      e.key: [for (final m in e.value.skip(1)) m.config.name],
+  };
+
+  /// The real rate in Hz of the domain [name], where Harbor knows it, else the
+  /// nominal rate. A related domain gives the real rate of its root times its
+  /// ratio. A domain on the core PLL of the DDR3 tree gives the rate of that
+  /// PLL. Throws when there is no such domain.
+  double realHzOf(String name) {
+    final d = _clockDomains[name];
+    if (d == null) {
+      throw ArgumentError.value(name, 'name', 'no such clock domain');
+    }
+    final ratio = _clockRatios[name];
+    if (ratio != null) return realHzOf(ratio.root) * ratio.mul / ratio.div;
+    final core = _xilinxCoreClkMhz;
+    if (d.config.source == HarborClockSource.ddr3Core && core != null) {
+      return core * 1e6;
+    }
+    return _realHz(d);
+  }
+
+  /// The half period in ps of each sim clock port of a related group, under
+  /// [HarborSimTarget]. The Verilator harness uses these, so that the ratios
+  /// in a group are exact. Drive the ports of a ROHD bench with a
+  /// [HarborSimClockGroup] of these values.
+  Map<String, int> get simClockHalfPeriodsPs =>
+      Map.unmodifiable(_simHalfPeriodsPs);
 
   // Throws when the hold of [controller] on [clockDomainName] is under 4
   // edges of the slowest clock domain. A domain added later can make it so.
@@ -2957,6 +3107,7 @@ class HarborSoC extends BridgeModule {
             t.generateMain(
               topCell: t.topCell,
               clockPorts: domains,
+              halfPeriodsPs: _simHalfPeriodsPs,
               models: models,
               hasJtag: jtag.isNotEmpty,
             ),

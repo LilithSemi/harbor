@@ -3590,12 +3590,15 @@ extension HarborSimTargetHarness on HarborSimTarget {
   /// The Verilated testbench.
   ///
   /// [clockPorts] maps each derived clock's top-level port name to its
-  /// frequency in Hz; the primary input clock is added at [frequency]. Each
-  /// clock keeps its own next-edge time, so domains genuinely run at different
-  /// rates and the crossings are exercised.
+  /// frequency in Hz. The primary input clock is added at [frequency].
+  /// [halfPeriodsPs] sets the half period of the ports of a related group,
+  /// see [harborRelatedHalfPeriodsPs]. These ports rise together at time 0.
+  /// Each clock keeps its own next-edge time, so domains genuinely run at
+  /// different rates and the crossings are exercised.
   String generateMain({
     required String topCell,
     required Map<String, int> clockPorts,
+    Map<String, int> halfPeriodsPs = const {},
     List<HarborSimModel> models = const [],
     bool hasJtag = false,
     String resetPort = 'reset',
@@ -3652,8 +3655,10 @@ extension HarborSimTargetHarness on HarborSimTarget {
     b.writeln();
     b.writeln('static ClockPort clocks[] = {');
     for (final e in all.entries) {
-      // Half period in ps. 1e12 / (2*f), rounded to at least one ps.
-      final halfPs = (1000000000000 / (2 * e.value)).round();
+      // Half period in ps. 1e12 / (2*f), rounded to at least one ps. A clock
+      // of a related group takes the half period of its group.
+      final halfPs =
+          halfPeriodsPs[e.key] ?? (1000000000000 / (2 * e.value)).round();
       b.writeln(
         '  {"${e.key}", ${halfPs < 1 ? 1 : halfPs}, 0, nullptr}, '
         '// ${e.value} Hz',
@@ -3669,7 +3674,12 @@ extension HarborSimTargetHarness on HarborSimTarget {
     var i = 0;
     for (final e in all.entries) {
       b.writeln('  clocks[$i].sig = &top->${e.key};');
-      b.writeln('  clocks[$i].next_ps = clocks[$i].half_ps;');
+      // A clock of a related group rises at time 0, so the rising edges of
+      // the group line up as on the outputs of one PLL.
+      final first = halfPeriodsPs.containsKey(e.key)
+          ? '0'
+          : 'clocks[$i].half_ps';
+      b.writeln('  clocks[$i].next_ps = $first;');
       i++;
     }
     b.writeln('}');
