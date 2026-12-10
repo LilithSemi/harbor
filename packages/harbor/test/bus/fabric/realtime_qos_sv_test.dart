@@ -13,6 +13,9 @@
 // All but the Wishbone shells moved once more when a wide two-entry FIFO
 // kept its head in a register, which is not a real-time change either.
 // The compact hashes moved when that level lost the grant register queue.
+// The balanced, fast and AXI4 SoC hashes moved when the master stages and
+// the response arbiters stopped taking VALID and the grant into each data
+// flop enable, which is not a real-time change either.
 
 import 'package:harbor/harbor.dart';
 import 'package:rohd/rohd.dart';
@@ -166,11 +169,11 @@ void main() {
   const golden = <String, (int, int)>{
     'axi4_crossbar': (2378072364106374942, 744105),
     'axi4_shared': (-2233792237248751150, 717282),
-    'axi4_balanced_crossbar': (-364518964419636626, 1064638),
-    'axi4_balanced_shared': (-3144447683575098850, 1011500),
-    'axi4_fast_crossbar': (-8227438551569281512, 1275922),
-    'axi4_fast_shared': (-2283139551552412964, 1227626),
-    'soc_axi4': (6326267449611672928, 777180),
+    'axi4_balanced_crossbar': (8911775345102770290, 1054504),
+    'axi4_balanced_shared': (-3909657007067281356, 1004514),
+    'axi4_fast_crossbar': (-2666222497683733617, 1253638),
+    'axi4_fast_shared': (-8269890620308318332, 1204756),
+    'soc_axi4': (-5123704664419535056, 772460),
     'soc_axi4_compact': (-8744682785622077188, 722987),
     'soc_tilelink': (1363559888109688134, 679905),
     'soc_wishbone': (-8198902450400240745, 537122),

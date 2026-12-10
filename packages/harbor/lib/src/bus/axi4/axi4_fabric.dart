@@ -1377,11 +1377,9 @@ class HarborAxi4Fabric extends HarborFabricModule {
               entryOk,
             );
           }
-          Sequential(c, [
-            iid < harborLoad(iid, fire, hid),
-            irest < harborLoad(irest, fire, pieceRest),
-            itgt < harborLoad(itgt, fire, tgtIdx),
-          ]);
+          // These registers take the head in each cycle. Only the cycle after
+          // a grant reads them, so the grant does not go to each flop.
+          Sequential(c, [iid < hid, irest < pieceRest, itgt < tgtIdx]);
           Sequential(c, reset: r, [popQ < pop, fireQ < fire]);
           mPop[m][dir] <= popQ;
           mFire[m][dir] <= fireQ;
@@ -1454,7 +1452,7 @@ class HarborAxi4Fabric extends HarborFabricModule {
             Sequential(c, reset: r, [
               found <
                   harborLoad(foundOf(hid, tgt), advance, foundOf(eid, eTgt)),
-              ifound < harborLoad(ifound, fire, found),
+              ifound < found,
             ]);
             hFound[m][dir] = found;
             iFound[m][dir] = ifound;
@@ -1968,9 +1966,9 @@ class HarborAxi4Fabric extends HarborFabricModule {
     // go through the target logic back to the master.
     final wHead = [
       for (var m = 0; m < nm; m++)
-        fast
+        headOn
             ? _inStage(
-                false,
+                pass && !fast,
                 name: '${masters[m].name}_w',
                 clk: c,
                 reset: r,
@@ -2493,12 +2491,21 @@ class HarborAxi4Fabric extends HarborFabricModule {
         final elig = [
           for (final mc in masters) Logic(name: '${mc.name}_${d}_resp_elig'),
         ];
+        // A request of target t for the masters [ms]. The grant register
+        // selects the entry only at the end, so it does not go through the
+        // wide AND and OR terms of the arbiter inputs.
+        Logic want(int t, List<int> ms) {
+          final x = stage[t];
+          Logic of(Logic v, List<Logic> dst) =>
+              v & anyOf([for (final m in ms) dst[m] & elig[m]]);
+          return (x.pop & of(x.v1, x.dest1)) | (~x.pop & of(x.v0, x.dest0));
+        }
+
         final sel = <List<Logic>>[];
         if (topology == HarborFabricTopology.crossbar) {
           for (var m = 0; m < nm; m++) {
             final g = _roundRobin('${masters[m].name}_${d}_resp', c, r, [
-              for (var t = 0; t < nt; t++)
-                stage[t].valid & stage[t].dest[m] & elig[m],
+              for (var t = 0; t < nt; t++) want(t, [m]),
             ]);
             final reg = Logic(
               name: '${masters[m].name}_${d}_resp_grant_reg',
@@ -2513,10 +2520,7 @@ class HarborAxi4Fabric extends HarborFabricModule {
         } else {
           final g = _roundRobin('bus_${d}_resp', c, r, [
             for (var t = 0; t < nt; t++)
-              stage[t].valid &
-                  anyOf([
-                    for (var m = 0; m < nm; m++) stage[t].dest[m] & elig[m],
-                  ]),
+              want(t, [for (var m = 0; m < nm; m++) m]),
           ]);
           final reg = Logic(name: 'bus_${d}_resp_grant_reg', width: nt);
           Sequential(c, reset: r, [reg < g.rconcat()]);
@@ -2525,7 +2529,7 @@ class HarborAxi4Fabric extends HarborFabricModule {
           }
           for (var m = 0; m < nm; m++) {
             sel.add([
-              for (var t = 0; t < nt; t++) reg[t] & stage[t].popDest[m],
+              for (var t = 0; t < nt; t++) reg[t] & stage[t].dest0[m],
             ]);
           }
         }
@@ -2604,7 +2608,9 @@ class HarborAxi4Fabric extends HarborFabricModule {
   // The request stage of a master channel at the balanced and fast levels:
   // a 2 entry FIFO whose flags take no adder, or with [pass] the port
   // itself, whose READY is then [pop]. The front entry is a register, so
-  // [data] comes from a flop.
+  // [data] comes from a flop. The entry registers load also when no entry
+  // goes in, into a free entry only. So [valid] goes only to the two flags,
+  // and not to the enable of each data flop.
   static ({Logic valid, Logic data}) _inStage(
     bool pass, {
     required String name,
@@ -2630,11 +2636,8 @@ class HarborAxi4Fabric extends HarborFabricModule {
       full < (full & ~take) | (has & ~full & push & ~take),
     ]);
     Sequential(clk, [
-      If(
-        (push & (~has | take)) | (take & full),
-        then: [head < harborBitMux(full, tail, data)],
-      ),
-      If(push & has & ~take, then: [tail < data]),
+      If(~has | pop, then: [head < harborBitMux(full, tail, data)]),
+      If(~full, then: [tail < data]),
     ]);
     ready <= ~full;
     return (valid: has, data: head);
@@ -2643,16 +2646,18 @@ class HarborAxi4Fabric extends HarborFabricModule {
   // The response stage of a target at the fast level: two entries, each with
   // the master side ID, the payload, the last flag and the destination
   // master one-hot. [pop] is the grant register, which takes the front
-  // entry. [valid] and [dest] are of the entry after it, which the arbiter
-  // sees, and [mid], [payload], [last] and [popDest] are of the front entry.
+  // entry. The arbiter sees the entry after it: with [pop] high the second
+  // entry ([v1], [dest1]), else the front entry ([v0], [dest0]). [mid],
+  // [payload] and [last] are of the front entry.
   static ({
-    Logic valid,
-    List<Logic> dest,
+    Logic v0,
+    Logic v1,
+    List<Logic> dest0,
+    List<Logic> dest1,
     Logic pop,
     Logic mid,
     Logic payload,
     Logic last,
-    List<Logic> popDest,
   })
   _respStage(
     Logic clk,
@@ -2693,15 +2698,16 @@ class HarborAxi4Fabric extends HarborFabricModule {
       e1 < harborLoad(e1, push & valid, data),
     ]);
     final f = harborUnpack(e0, widths);
-    final next = harborUnpack(front, widths).last;
+    final d1 = harborUnpack(e1, widths).last;
     return (
-      valid: valid,
-      dest: [for (var i = 0; i < dest.length; i++) valid & next[i]],
+      v0: v0,
+      v1: v1,
+      dest0: [for (var i = 0; i < dest.length; i++) f.last[i]],
+      dest1: [for (var i = 0; i < dest.length; i++) d1[i]],
       pop: pop,
       mid: f[0],
       payload: f[1],
       last: withLast ? f[2] : Const(1),
-      popDest: [for (var i = 0; i < dest.length; i++) f.last[i]],
     );
   }
 

@@ -166,7 +166,7 @@ const _bits = {
     'converge_dram_2': 801,
   },
   HarborFabricPipeline.balanced: {
-    'fabric_primary': 4833,
+    'fabric_primary': 4829,
     'fabric_dma': 911,
     'converge_dram_2': 1357,
   },
