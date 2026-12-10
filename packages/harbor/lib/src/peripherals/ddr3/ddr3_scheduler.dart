@@ -948,25 +948,59 @@ class Ddr3Scheduler extends Module {
       );
       final casOther = ranks > 1 ? casSent & ~casHere : Const(0);
       final casW = okc(mode, 'cas_w$r');
+      // The gap counters read their own copies of the CAS, so no logic
+      // of the counters is also logic of the flags.
+      Logic okg(Logic d, String n) =>
+          Ddr3KeepFlop(clk, reset, d, name: 'keep_okg_$n$r').q;
+      final gSent = okg(casGo, 'cas_v');
+      final gHere = okg(
+        casGo & rankIs(ranks > 1 ? casIdx.getRange(bw) : Const(0), r),
+        'cas_here',
+      );
+      final gOther = ranks > 1 ? gSent & ~gHere : Const(0);
+      final gW = okg(mode, 'cas_w');
       // Gap counters: each loads one count, so a load is never below the
       // value it replaces. A CAS in a direction waits for its counters.
-      final gaps = <(String, Logic, Logic, Logic, bool)>[
-        ('rd_wsame', casHere & casW, kWrSame2, kWrSameLe2, false),
-        ('wr_rd', casSent & ~casW, kRw2, kRwLe2, true),
+      final gaps = <(String, Logic, Logic, Logic, Logic, bool)>[
+        ('rd_wsame', casHere & casW, gHere & gW, kWrSame2, kWrSameLe2, false),
+        ('wr_rd', casSent & ~casW, gSent & ~gW, kRw2, kRwLe2, true),
         if (ranks > 1) ...[
-          ('rd_wother', casOther & casW, kWrOther2, kWrOtherLe2, false),
-          ('rd_rother', casOther & ~casW, kOther2, kOtherLe2, false),
-          ('wr_wother', casOther & casW, kOther2, kOtherLe2, true),
+          (
+            'rd_wother',
+            casOther & casW,
+            gOther & gW,
+            kWrOther2,
+            kWrOtherLe2,
+            false,
+          ),
+          (
+            'rd_rother',
+            casOther & ~casW,
+            gOther & ~gW,
+            kOther2,
+            kOtherLe2,
+            false,
+          ),
+          ('wr_wother', casOther & casW, gOther & gW, kOther2, kOtherLe2, true),
         ],
       ];
       Logic rdOkNext = Const(1);
       Logic wrOkNext = Const(1);
-      for (final (n, load, k2, kLe2, wr) in gaps) {
+      for (final (n, load, gLoad, k2, kLe2, wr) in gaps) {
         final g = ctr('gap_$n$r');
         gapRegs.add(g);
-        rankNext.add(g < mux<Logic>(load, k2, ddr3Dec(g)));
+        final gNext = mux<Logic>(gLoad, k2, ddr3Dec(g));
+        rankNext.add(g < gNext);
+        // A flop of `g <= 1`, so the flags read no counter.
+        final gLe1 = Ddr3KeepFlop(
+          clk,
+          reset,
+          le1(gNext),
+          init: 1,
+          name: 'keep_gap_${n}_le1$r',
+        ).q;
         // The counter is 0 next cycle.
-        final z = mux<Logic>(load, kLe2, le1(g));
+        final z = mux<Logic>(load, kLe2, gLe1);
         if (wr) {
           wrOkNext = wrOkNext & z;
         } else {

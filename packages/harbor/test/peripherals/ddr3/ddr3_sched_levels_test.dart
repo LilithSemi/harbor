@@ -130,6 +130,31 @@ Set<Object> _fanOut(
   return out;
 }
 
+// The logic cells in the combinational fan-in of [s].
+Set<Module> _coneCells(Logic s) {
+  final out = <Module>{};
+  final seen = <Logic>{};
+  final todo = [s];
+  while (todo.isNotEmpty) {
+    final x = todo.removeLast();
+    if (x is Const || !seen.add(x)) continue;
+    if (x is LogicStructure && x.elements.isNotEmpty) {
+      todo.addAll(x.elements);
+      continue;
+    }
+    final src = x.srcConnection;
+    if (src != null) {
+      todo.add(src);
+      continue;
+    }
+    final m = x.parentModule;
+    if (x.isOutput && m != null && m.subModules.isEmpty && !_isFlop(m)) {
+      if (out.add(m)) todo.addAll(m.inputs.values);
+    }
+  }
+  return out;
+}
+
 String _where(Logic s) => [
   for (final m in s.parentModule?.hierarchy() ?? const <Module>[])
     m.uniqueInstanceName,
@@ -238,6 +263,50 @@ void main() {
     ];
     print('${front.length} flops in front of ${oks.length} flags');
     expect(bad, isEmpty, reason: bad.join('\n'));
+  });
+
+  // A KC705 route put the gap counters far from the rank flags, and a
+  // flag path went to the counter logic and back. The flags must read
+  // the counters only through flops, with no logic in common.
+  test('the rank flags and the gap counters share no logic', () {
+    final rx = <Sequential, Map<Logic, Set<Logic>>>{};
+    final gapCells = <Module>{};
+    final gapQ = <Logic>{};
+    for (final c in _cells(ddr)) {
+      if (c is! Sequential || !_inside<Ddr3Scheduler>(c)) continue;
+      final r = rx[c] ??= _receiversOf(c);
+      for (final MapEntry(key: d, value: v) in r.entries) {
+        final gaps = v.where((l) => RegExp(r'^gap_\w+\d$').hasMatch(l.name));
+        if (gaps.isEmpty) continue;
+        gapQ.addAll(gaps.map((g) => g.srcConnection!));
+        gapCells.addAll(_coneCells(d));
+      }
+    }
+    expect(gapQ, isNotEmpty);
+    final oks = [
+      for (final c in _cells(ddr))
+        if (c is Sequential &&
+            c.parent is Ddr3KeepFlop &&
+            _inside<Ddr3Scheduler>(c) &&
+            (c.parent!.name.startsWith('keep_act_ok') ||
+                c.parent!.name.startsWith('keep_cas_ok')))
+          c.parent!,
+    ];
+    expect(oks, isNotEmpty);
+    final bad = <String>[];
+    for (final k in oks) {
+      final d = k.input('d');
+      for (final f in _fanIn(ddr, d)) {
+        if (gapQ.contains(f)) bad.add('${k.name} reads ${_where(f)}');
+      }
+      for (final m in _coneCells(d).intersection(gapCells)) {
+        bad.add(
+          '${k.name} shares ${m.hierarchy().map((h) => h.uniqueInstanceName).join('.')}',
+        );
+      }
+    }
+    print('${gapQ.length} gap counters, ${gapCells.length} gap cells');
+    expect(bad, isEmpty, reason: bad.take(20).join('\n'));
   });
 
   // The base had 14 levels, from the timers through the MR0 bits.
