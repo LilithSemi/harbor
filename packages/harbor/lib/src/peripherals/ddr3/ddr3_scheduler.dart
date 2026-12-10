@@ -101,6 +101,9 @@ enum _Maint { idle, drain, waitRp, cmd, busy }
 
 enum _Upd { idle, ctrlQuiet, ctrlReq, phyQuiet, phyAck }
 
+/// The load of a gap counter from the CAS sent, here and write bits.
+typedef _GapLoad = Logic Function(Logic sent, Logic here, Logic write);
+
 /// Picks commands for the bank machines and drives the DFI command, write
 /// data, read enable and ODT signals. One row command (ACT, PRE, PREA, REF
 /// or ZQCS) goes out on phase 0 and one RD or WR on phase `ratio / 2` of a
@@ -561,25 +564,24 @@ class Ddr3Scheduler extends Module {
 
     // Bank row commands.
     // Rank timer flags, registered from the next counter values. Each bank
-    // reads its own kept copy, so no flag net spans the controller.
-    final actOkD = [for (var r = 0; r < ranks; r++) Logic(name: 'act_ok_d$r')];
+    // has its own kept flag and its own logic in front of it, so no flag
+    // net spans the controller.
+    final actOkD = [for (var i = 0; i < nb; i++) Logic(name: 'act_ok_d$i')];
     // RD and WR allowed for the rank, before the CAS of last cycle. The
     // direction is applied at the pick, so the flags read no mode logic.
-    final rdOkD = [for (var r = 0; r < ranks; r++) Logic(name: 'rd_ok_d$r')];
-    final wrOkD = [for (var r = 0; r < ranks; r++) Logic(name: 'wr_ok_d$r')];
+    final rdOkD = [for (var i = 0; i < nb; i++) Logic(name: 'rd_ok_d$i')];
+    final wrOkD = [for (var i = 0; i < nb; i++) Logic(name: 'wr_ok_d$i')];
     Logic okFlop(Logic d, String n, int i) =>
         Ddr3KeepFlop(clk, reset, d, init: 1, name: 'keep_$n$i').q;
-    final actOk = [
-      for (var i = 0; i < nb; i++) okFlop(actOkD[i ~/ banks], 'act_ok', i),
-    ];
+    final actOk = [for (var i = 0; i < nb; i++) okFlop(actOkD[i], 'act_ok', i)];
     // No direction change in the last cycle.
     final modeSame = Logic(name: 'mode_same');
     final casOk = [
       for (var i = 0; i < nb; i++)
         (mux<Logic>(
                   mode,
-                  okFlop(wrOkD[i ~/ banks], 'wr_ok', i),
-                  okFlop(rdOkD[i ~/ banks], 'rd_ok', i),
+                  okFlop(wrOkD[i], 'wr_ok', i),
+                  okFlop(rdOkD[i], 'rd_ok', i),
                 ) &
                 modeSame)
             .named('cas_ok$i'),
@@ -967,18 +969,19 @@ class Ddr3Scheduler extends Module {
     final modeNext = mux<Logic>(mode, ~toRead, toWrite).named('mode_next');
     // The rank flags and their counters read their own kept copies of the
     // row pick and the CAS of last cycle. A flop that the DFI side also
-    // loads pulls the flag logic across the chip.
+    // loads pulls the flag logic across the chip. Each bank flag also has
+    // its own copies, so the logic in front of a flag has one load. When
+    // the flags of a rank shared one gate, a route put the gate far from
+    // its inputs and far from some of the flags.
     Logic okc(Logic d, String n) =>
         Ddr3KeepFlop(clk, reset, d, name: 'keep_okc_$n').q;
     final rankNext = <Conditional>[];
     final gapRegs = <Logic>[];
     for (var r = 0; r < ranks; r++) {
       final rowRank = ranks > 1 ? rowIdx.getRange(bw) : Const(0);
-      final actHere = okc(rowGo & rowIsAct & rankIs(rowRank, r), 'act$r');
-      final casSent = okc(casGo, 'cas_v$r');
-      final casHere = okc(casGo & rankIs(casRankP, r), 'cas_here$r');
-      final casOther = ranks > 1 ? casSent & ~casHere : Const(0);
-      final casW = okc(mode, 'cas_w$r');
+      final actD = rowGo & rowIsAct & rankIs(rowRank, r);
+      final actHere = okc(actD, 'act$r');
+      final casHereD = casGo & rankIs(casRankP, r);
       // The gap counters read their own copies of the CAS, so no logic
       // of the counters is also logic of the flags.
       Logic okg(Logic d, String n) =>
@@ -989,13 +992,20 @@ class Ddr3Scheduler extends Module {
       final gW = okg(mode, 'cas_w');
       // Gap counters: each loads one count, so a load is never below the
       // value it replaces. A CAS in a direction waits for its counters.
-      final gaps = <(String, Logic, Logic, Logic, Logic, bool)>[
-        ('rd_wsame', casHere & casW, gHere & gW, kWrSame2, kWrSameLe2, false),
-        ('wr_rd', casSent & ~casW, gSent & ~gW, kRw2, kRwLe2, true),
+      final gaps = <(String, _GapLoad, Logic, Logic, Logic, bool)>[
+        (
+          'rd_wsame',
+          (s, h, w) => h & w,
+          gHere & gW,
+          kWrSame2,
+          kWrSameLe2,
+          false,
+        ),
+        ('wr_rd', (s, h, w) => s & ~w, gSent & ~gW, kRw2, kRwLe2, true),
         if (ranks > 1) ...[
           (
             'rd_wother',
-            casOther & casW,
+            (s, h, w) => s & ~h & w,
             gOther & gW,
             kWrOther2,
             kWrOtherLe2,
@@ -1003,17 +1013,23 @@ class Ddr3Scheduler extends Module {
           ),
           (
             'rd_rother',
-            casOther & ~casW,
+            (s, h, w) => s & ~h & ~w,
             gOther & ~gW,
             kOther2,
             kOtherLe2,
             false,
           ),
-          ('wr_wother', casOther & casW, gOther & gW, kOther2, kOtherLe2, true),
+          (
+            'wr_wother',
+            (s, h, w) => s & ~h & w,
+            gOther & gW,
+            kOther2,
+            kOtherLe2,
+            true,
+          ),
         ],
       ];
-      Logic rdOkNext = Const(1);
-      Logic wrOkNext = Const(1);
+      final gapOk = <(_GapLoad, Logic, Logic, bool)>[];
       for (final (n, load, gLoad, k2, kLe2, wr) in gaps) {
         final g = ctr('gap_$n$r');
         gapRegs.add(g);
@@ -1027,13 +1043,7 @@ class Ddr3Scheduler extends Module {
           init: 1,
           name: 'keep_gap_${n}_le1$r',
         ).q;
-        // The counter is 0 next cycle.
-        final z = mux<Logic>(load, kLe2, gLe1);
-        if (wr) {
-          wrOkNext = wrOkNext & z;
-        } else {
-          rdOkNext = rdOkNext & z;
-        }
+        gapOk.add((load, kLe2, gLe1, wr));
       }
       // Flops of `<= 1` for the ACT counters of next cycle, so the ACT
       // flags read no counter.
@@ -1062,11 +1072,27 @@ class Ddr3Scheduler extends Module {
       ]);
       // A counter is 0 next cycle when it is at most 1 now and no command
       // loads it with more.
-      actOkD[r] <=
-          mux<Logic>(actHere, kRrdLe1, rrdLe1) &
-              mux<Logic>(actHere, faw2Le1, faw3Le1);
-      rdOkD[r] <= rdOkNext;
-      wrOkD[r] <= wrOkNext;
+      for (var i = r * banks; i < (r + 1) * banks; i++) {
+        final a = okc(actD, 'act_b$i');
+        actOkD[i] <=
+            mux<Logic>(a, kRrdLe1, rrdLe1) & mux<Logic>(a, faw2Le1, faw3Le1);
+        final s = okc(casGo, 'cas_v_b$i');
+        final h = ranks > 1 ? okc(casHereD, 'cas_here_b$i') : s;
+        final w = okc(mode, 'cas_w_b$i');
+        Logic rdOkNext = Const(1);
+        Logic wrOkNext = Const(1);
+        for (final (load, kLe2, gLe1, wr) in gapOk) {
+          // The counter is 0 next cycle.
+          final z = mux<Logic>(load(s, h, w), kLe2, gLe1);
+          if (wr) {
+            wrOkNext = wrOkNext & z;
+          } else {
+            rdOkNext = rdOkNext & z;
+          }
+        }
+        rdOkD[i] <= rdOkNext;
+        wrOkD[i] <= wrOkNext;
+      }
       rankNext.addAll([
         mPreaQ[r] < mPrea[r],
         mRefQ[r] < mRef[r],
