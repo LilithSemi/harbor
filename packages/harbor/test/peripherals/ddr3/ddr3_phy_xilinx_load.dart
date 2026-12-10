@@ -9,8 +9,9 @@ import 'ddr3_phy_xilinx_bench.dart';
 import 'ddr3_train_window_driver.dart';
 
 /// Loads the delays the pad model asks for through the window, with no
-/// sweeps.
-Future<void> loadCenters(Ddr3CoreRun r) async {
+/// sweeps. A lane whose fly-by is past one tCK takes write latency 1 when
+/// [wrapLat] is set.
+Future<void> loadCenters(Ddr3CoreRun r, {bool wrapLat = false}) async {
   const tap = 78;
   final pads = r.pads! as Ddr3XilinxPadModel;
   final c = r.t.dfi;
@@ -32,9 +33,11 @@ Future<void> loadCenters(Ddr3CoreRun r) async {
       final phy = r.t.xilinx!;
       await dly(rank, l, 0, Ddr3DlySel.readGate, pads.gateFor(rank, l, phy));
       await dly(rank, l, ddr3DlyBitDqs, Ddr3DlySel.readDqs, 31);
-      final dqs = t(pads.flyBy[rank][l]);
+      final tCk = r.t.config.tCkPs;
+      final lat = wrapLat && pads.flyBy[rank][l] >= tCk ? 1 : 0;
+      final dqs = t(pads.flyBy[rank][l] - lat * tCk);
       await dly(rank, l, ddr3DlyBitDqs, Ddr3DlySel.writeDqs, dqs);
-      await dly(rank, l, 0, Ddr3DlySel.writeLat, 0);
+      await dly(rank, l, 0, Ddr3DlySel.writeLat, lat);
       for (var b = 0; b < 8; b++) {
         final tap = pads.readTapFor(rank, l, b, phy);
         await dly(rank, l, b, Ddr3DlySel.readDq, 31 - tap);

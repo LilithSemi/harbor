@@ -134,9 +134,10 @@ class Ddr3PhyXilinxConfig {
   /// acks `readDqBeat` with no change.
   final bool readBeat;
 
-  /// Adds `phy_dbg_idelay_dq`, the IDELAYE2 tap of every DQ, and
+  /// Adds `phy_dbg_idelay_dq`, the IDELAYE2 tap of every DQ,
   /// `phy_dbg_rd_code`, the capture code of every DQ of every rank, rank 0
-  /// low.
+  /// low, and `phy_dbg_wr_last`, the DFI enables, data and masks of the last
+  /// write: enables low, then the data of two cycles, then their masks.
   final bool deskewDump;
 
   const Ddr3PhyXilinxConfig({
@@ -1986,6 +1987,35 @@ class Ddr3PhyXilinx extends Module {
           idlyDqCnt.rconcat();
       addOutput('phy_dbg_rd_code', width: codeQ.length * shW) <=
           codeQ.rconcat();
+      // The last write as the PHY got it: the enables, then the data and
+      // the masks of the first cycle with an enable after an idle cycle and
+      // of the next cycle.
+      final lastEn = Logic(name: 'dbg_wl_en_q', width: d.wrdataEn.width);
+      final lastData = [
+        for (var i = 0; i < 2; i++)
+          Logic(name: 'dbg_wl_data_q$i', width: d.wrdata.width),
+      ];
+      final lastMask = [
+        for (var i = 0; i < 2; i++)
+          Logic(name: 'dbg_wl_mask_q$i', width: d.wrdataMask.width),
+      ];
+      final anyQ = Logic(name: 'dbg_wl_any_q');
+      final second = Logic(name: 'dbg_wl_second_q');
+      Sequential(clk, reset: reset, [
+        anyQ < wrAny,
+        second < wrAny & ~anyQ,
+        If(
+          wrAny & ~anyQ,
+          then: [
+            lastEn < d.wrdataEn,
+            lastData[0] < d.wrdata,
+            lastMask[0] < d.wrdataMask,
+          ],
+        ),
+        If(second, then: [lastData[1] < d.wrdata, lastMask[1] < d.wrdataMask]),
+      ]);
+      final wl = [lastEn, ...lastData, ...lastMask].rconcat();
+      addOutput('phy_dbg_wr_last', width: wl.width) <= wl;
     }
     addOutput('phy_dbg_rd_q', width: rdQ.length * qDq.width) <= rdQ.rconcat();
 
