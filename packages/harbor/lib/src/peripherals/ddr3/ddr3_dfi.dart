@@ -51,6 +51,10 @@ class Ddr3DfiConfig {
   /// training steps each bit on its own only when this is set.
   final bool perBitWrite;
 
+  /// The PHY takes `readDqBeat` requests: a read DQ delay with the capture
+  /// beat of the bit.
+  final bool readBeat;
+
   /// Steps of the read gate delay, 0 when the PHY has no gate delay.
   final int gateTaps;
 
@@ -109,6 +113,7 @@ class Ddr3DfiConfig {
     this.writePhaseTaps = 0,
     this.perBitRead = false,
     this.perBitWrite = false,
+    this.readBeat = false,
     this.gateTaps = 0,
     this.tphyWrlat = 0,
     this.wrdataLead = 0,
@@ -134,6 +139,7 @@ class Ddr3DfiConfig {
     int writePhaseTaps = 0,
     bool perBitRead = false,
     bool perBitWrite = false,
+    bool readBeat = false,
     int gateTaps = 0,
     int? tphyWrlat,
     int? wrdataLead,
@@ -158,6 +164,7 @@ class Ddr3DfiConfig {
     writePhaseTaps: writePhaseTaps,
     perBitRead: perBitRead,
     perBitWrite: perBitWrite,
+    readBeat: readBeat,
     gateTaps: gateTaps,
     tphyWrlat:
         tphyWrlat ??
@@ -205,7 +212,7 @@ class Ddr3DfiConfig {
       '_pr${perBitRead ? 1 : 0}_pw${perBitWrite ? 1 : 0}_g$gateTaps'
       '_tw${tphyWrlat}_wd${wrdataLead}_tr${tphyRdlat}_dl${delayWidth}'
       '_u${tUpdMax}_p${tPhyupdResp}_k${rankGap}_t${rdWrGap}_${wrRdGap}_a$dlyAckMax'
-      '${writePhase ? '_wp$writePhaseTaps' : ''}';
+      '${writePhase ? '_wp$writePhaseTaps' : ''}${readBeat ? '_rb' : ''}';
 
   void validate() {
     if (writePhase && writePhaseTaps < 1) {
@@ -259,7 +266,20 @@ class Ddr3DfiConfig {
 /// `writeLat` is whole tCK of write latency added to a lane, two's
 /// complement, so a negative value writes earlier. A PHY with no write delay
 /// acks it and does nothing.
-enum Ddr3DlySel { writeDqs, writeDq, readDqs, readDq, readGate, writeLat }
+///
+/// `readDqBeat` sets the read DQ delay of a bit from value bits 4:0, as
+/// `readDq` does, and the capture beat of the bit from bits 6:5: 0 follows
+/// the delay, 1 is the beat of delay 0 and 2 is one beat after it. 3 gives
+/// 2. Only a PHY with [Ddr3DfiConfig.readBeat] takes it.
+enum Ddr3DlySel {
+  writeDqs,
+  writeDq,
+  readDqs,
+  readDq,
+  readGate,
+  writeLat,
+  readDqBeat,
+}
 
 /// `dfi_dly_op` values.
 enum Ddr3DlyOp { load, stepUp, stepDown }

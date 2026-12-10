@@ -1072,7 +1072,7 @@ class HarborDdr3 extends BridgeModule
       'phy_dbg_wr_data',
       'phy_dbg_dq_d',
       'phy_dbg_rd_q',
-      if (x.deskewDump) 'phy_dbg_idelay_dq',
+      if (x.deskewDump) ...['phy_dbg_idelay_dq', 'phy_dbg_rd_code'],
     ]) {
       addOutput(n, width: phy.output(n).width) <= phy.output(n);
     }

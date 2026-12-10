@@ -108,6 +108,11 @@ class UnitModel {
     for (var i = 0; i < ranks * lanes; i++) List.filled(9, 0),
   ];
 
+  /// Capture beat of each DQ: 0 follows the count, 1 and 2 are fixed.
+  late final List<List<int>> rdBeat = [
+    for (var i = 0; i < ranks * lanes; i++) List.filled(8, 0),
+  ];
+
   UnitModel(this.p, Ddr3DfiConfig c)
     : ref = XilinxRef(p, c),
       ranks = c.ranks,
@@ -137,6 +142,12 @@ class UnitModel {
         gate[i] = ref.next(gate[i], o, val, _bits(c.gateTaps), gateMax);
       case Ddr3DlySel.readDq:
         if (bit < 8) rdDq[i][bit] = ref.next(rdDq[i][bit], o, val, 5, 31);
+      case Ddr3DlySel.readDqBeat:
+        if (bit < 8 && p.readBeat) {
+          rdDq[i][bit] = ref.next(rdDq[i][bit], o, val & 31, 5, 31);
+          final beat = val >> 5 & 3;
+          rdBeat[i][bit] = beat > 2 ? 2 : beat;
+        }
       case Ddr3DlySel.writeDqs:
         if (hp) wrDqs[i] = ref.next(wrDqs[i], o, val, 6, 63);
       case Ddr3DlySel.writeDq:
@@ -162,7 +173,12 @@ class UnitModel {
     };
     for (var b = 0; b < 8; b++) {
       out['idly_cnt_${pin + b}'] = ref.idlyDqCnt(rdDqs[i], rdDq[i][b]);
-      out['rd_code_${pin + b}'] = ref.ruCode(gate[i], rdDqs[i], rdDq[i][b]);
+      out['rd_code_${pin + b}'] = ref.ruCodeBeat(
+        gate[i],
+        rdDqs[i],
+        rdDq[i][b],
+        rdBeat[i][b],
+      );
     }
     if (hp) {
       for (var b = 0; b < 8; b++) {
@@ -245,7 +261,7 @@ class UnitBench {
       ..gate.fillRange(0, model.gate.length, 0)
       ..wrDqs.fillRange(0, model.wrDqs.length, 0)
       ..lat.fillRange(0, model.lat.length, 0);
-    for (final l in [...model.rdDq, ...model.wrDq]) {
+    for (final l in [...model.rdDq, ...model.wrDq, ...model.rdBeat]) {
       l.fillRange(0, l.length, 0);
     }
     await waitIdle();

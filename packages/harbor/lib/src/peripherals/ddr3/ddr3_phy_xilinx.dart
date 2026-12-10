@@ -130,7 +130,13 @@ class Ddr3PhyXilinxConfig {
   /// newer to keep DQ where an aligned CLKDIV at 22.5 degrees puts it.
   final bool alignedDqClkDiv;
 
-  /// Adds `phy_dbg_idelay_dq`: the IDELAYE2 tap of every DQ.
+  /// Takes `readDqBeat`: a capture beat field for each DQ. Off, the PHY
+  /// acks `readDqBeat` with no change.
+  final bool readBeat;
+
+  /// Adds `phy_dbg_idelay_dq`, the IDELAYE2 tap of every DQ, and
+  /// `phy_dbg_rd_code`, the capture code of every DQ of every rank, rank 0
+  /// low.
   final bool deskewDump;
 
   const Ddr3PhyXilinxConfig({
@@ -152,6 +158,7 @@ class Ddr3PhyXilinxConfig {
     this.dqsBeatSlip = 0,
     this.alignedDqClkDiv = false,
     this.deskewDump = false,
+    this.readBeat = false,
   });
 
   bool get hasOdelay => bank == Ddr3XilinxBank.hp;
@@ -208,6 +215,7 @@ class Ddr3PhyXilinxConfig {
       '${writeDriveWiden ? '_dw' : ''}'
       '${dqsBeatSlip == 0 ? '' : '_qs$dqsBeatSlip'}'
       '${alignedDqClkDiv ? '_ad' : ''}${deskewDump ? '_dd' : ''}'
+      '${readBeat ? '_rb' : ''}'
       '_$iodelayGroup'
       '${idelayLocs.isEmpty ? '' : '_${idelayLocs.join('_')}'}';
 
@@ -407,6 +415,11 @@ endmodule''';
 ///   possible beat, and each bit moves by the whole half tCK its IDELAYE2 adds
 ///   past that DQS sample point: floor((DQ taps - f steps + a quarter tCK) /
 ///   half tCK). A good gate is a run of fine steps.
+/// - `readDqBeat` ([Ddr3PhyXilinxConfig.readBeat]): `readDq` and the
+///   capture beat of the bit. Beat 0 is the
+///   rule above. Beats 1 and 2 hold the code of the bit at the beats of
+///   count 0 and one more, whatever its count, so training can put a bit on
+///   an eye that is past a beat edge of the rule.
 /// - `writeDqs` (HP): taps of DQS. Above the range of one ODELAYE2 the lane
 ///   moves by whole half tCK and the ODELAYE2 takes the rest.
 /// - `writeDq` (HP): taps of DQ bit b and DM (bit 8) on the same scale, so a
@@ -455,7 +468,8 @@ endmodule''';
 /// DQ pins of the lane for `readDqs` and `readGate`, and the 9 DQ and DM pins
 /// and DQS for `writeDqs`. For the rank in effect the IDELAYE2 or ODELAYE2
 /// load comes after the last write, and `dfi_dly_ack` one cycle after the
-/// load. It comes 7 cycles after a `readDq` request, 14 after `readDqs`,
+/// load. It comes 7 cycles after a `readDq` or `readDqBeat` request, 14
+/// after `readDqs`,
 /// 16 after `readGate`, 15 after `writeDqs` and 5 after `writeDq` and
 /// `writeLat`, at most [dlyAckMax] with the wait for the reads. A read delay
 /// request waits for the read pipeline to be idle, and so does its ack. The
@@ -584,6 +598,7 @@ class Ddr3PhyXilinx extends Module {
       hasOdelay: p.hasOdelay,
       perBitRead: true,
       perBitWrite: p.hasOdelay,
+      readBeat: p.readBeat,
       writePhase: p.writePhase,
       writePhaseTaps: p.writePhase ? p.halfTaps : 0,
       gateTaps: gt,
@@ -850,7 +865,11 @@ class Ddr3PhyXilinx extends Module {
     final dlyBit = d.dlyBit;
     final fixedShift = p.fixedWriteShift;
     final hasLat = !fixedShift;
-    final isRdDq = selIs(Ddr3DlySel.readDq);
+    final rb = p.readBeat;
+    final isRdDqB = rb ? selIs(Ddr3DlySel.readDqBeat) : Const(0);
+    final isRdDq = rb
+        ? selIs(Ddr3DlySel.readDq) | isRdDqB
+        : selIs(Ddr3DlySel.readDq);
     final isRdDqs = selIs(Ddr3DlySel.readDqs);
     final isGate = selIs(Ddr3DlySel.readGate);
     final isWrDqs = selIs(Ddr3DlySel.writeDqs);
@@ -900,6 +919,9 @@ class Ddr3PhyXilinx extends Module {
     final lWrDq = hp ? isWrDq & dlyBit.lte(8) : Const(0);
     final lLat = hasLat ? isLat : Const(0);
     final cRdDq = live(lRdDq, 'dly_c_rddq');
+    final cRdBeat = rb
+        ? live(isRdDqB & dlyBit.lt(8), 'dly_c_rdbeat')
+        : Const(0);
     final cRdDqs = live(isRdDqs, 'dly_c_rddqs');
     final cGate = live(isGate, 'dly_c_gate');
     final cWrDqs = live(lWrDqs, 'dly_c_wrdqs');
@@ -986,8 +1008,11 @@ class Ddr3PhyXilinx extends Module {
     final fLat = hasLat ? Logic(name: 'dly_f_lat', width: 3) : null;
     final fRd = Logic(name: 'dly_f_rd', width: 5);
     final fWr = hp ? Logic(name: 'dly_f_wr', width: 6) : null;
+    // Capture beat of the pin: 0 follows the count, 1 and 2 are fixed.
+    final fBeat = Logic(name: 'dly_f_beat', width: 2);
     final laneFields = [fDqs, fGate, ?fWdqs, ?fLat];
-    final bitFields = [fRd, ?fWr];
+    final bitFields = [fRd, ?fWr, if (rb) fBeat];
+    final beatOff = hp ? 11 : 5;
     final laneW = laneFields.fold(0, (a, f) => a + f.width);
     final bitW = bitFields.fold(0, (a, f) => a + f.width);
     final rkw = multi ? rw : 0;
@@ -1063,10 +1088,19 @@ class Ddr3PhyXilinx extends Module {
     final big6 = val.width > 6 ? val.getRange(6, val.width).or() : Const(0);
     final bigG = val.gt(c.gateTaps - 1);
     final big = live(
-      ((lRdDq | isRdDqs) & big5) | ((lWrDqs | lWrDq) & big6) | (isGate & bigG),
+      ((rb ? lRdDq & ~isRdDqB : lRdDq) | isRdDqs) & big5 |
+          ((lWrDqs | lWrDq) & big6) |
+          (isGate & bigG),
       'dly_big',
     );
-    final valW = val.width >= wN ? val.getRange(0, wN) : val.zeroExtend(wN);
+    final valAll = val.width >= wN ? val.getRange(0, wN) : val.zeroExtend(wN);
+    // With readBeat, readDqBeat takes its taps from value bits 4:0.
+    final valW = rb
+        ? mux<Logic>(isRdDqB, val.getRange(0, 5).zeroExtend(wN), valAll)
+        : valAll;
+    final beatV = rb
+        ? mux<Logic>(val[6], Const(2, width: 2), val.getRange(5, 7))
+        : null;
     final nextV = mux<Logic>(
       isLoad,
       mux<Logic>(big, maxV, valW),
@@ -1114,6 +1148,10 @@ class Ddr3PhyXilinx extends Module {
       if (hasLat) If(t1 & cLat, then: [fLat! < nextLat!]),
       If(bitRd, then: [fRd < bitRd0.getRange(0, 5)]),
       If(t1 & cRdDq, then: [fRd < nextV.getRange(0, 5)]),
+      if (rb) ...[
+        If(bitRd, then: [fBeat < bitRd0.getRange(beatOff, beatOff + 2)]),
+        If(t1 & cRdBeat, then: [fBeat < beatV!]),
+      ],
       if (hp) ...[
         If(bitRd, then: [fWr! < bitRd0.getRange(5, 11)]),
         If(t1 & cWrDq, then: [fWr < nextV.getRange(0, 6)]),
@@ -1229,13 +1267,28 @@ class Ddr3PhyXilinx extends Module {
 
     // Stage D: the whole beats the IDELAYE2 moves it past the DQS sample
     // point, floor((count - fine taps + half tCK / 2) / half tCK).
+    // A pin with a fixed beat takes the beats of count 0, plus one for 2.
+    final beatC = Logic(name: 'dly_beat_c', width: 2);
+    final beatD = Logic(name: 'dly_beat_d', width: 2);
     var ex = k(0, shW);
     for (var m = geo.extraMin + 1; m <= geo.extraMax; m++) {
       ex = ex + vQ.gte(m * ht + fineMax).zeroExtend(shW);
     }
+    Logic exPin = ex;
+    if (rb) {
+      var exZero = k(0, shW);
+      for (var m = geo.extraMin + 1; m <= geo.extraMax; m++) {
+        exZero = exZero + kfQ.gte(m * ht + fineMax).zeroExtend(shW);
+      }
+      exPin = mux<Logic>(
+        beatD.eq(0),
+        ex,
+        exZero + beatD[1].zeroExtend(shW),
+      ).named('dly_ex_pin');
+    }
     final code =
         (coarseSelQ +
-                (fault == Ddr3PhyXilinxFault.fixedGate ? k(ex0, shW) : ex))
+                (fault == Ddr3PhyXilinxFault.fixedGate ? k(ex0, shW) : exPin))
             .named('dly_code');
 
     // Gate: the coarse step in a cycle, then the fine step as the rest.
@@ -1289,6 +1342,7 @@ class Ddr3PhyXilinx extends Module {
                 : k(0, 2)),
         gC < gateCoarse(fGate),
         cntQ < t5,
+        if (rb) ...[beatC < fBeat, beatD < beatC],
         kfQ < kfNow,
         vQ < (cntQ.zeroExtend(7) + kfQ),
         coarseSelQ < ddr3AndOr(rlOne, coarseQ),
@@ -1930,6 +1984,8 @@ class Ddr3PhyXilinx extends Module {
             width: idlyDqCnt.length * idlyDqCnt.first.width,
           ) <=
           idlyDqCnt.rconcat();
+      addOutput('phy_dbg_rd_code', width: codeQ.length * shW) <=
+          codeQ.rconcat();
     }
     addOutput('phy_dbg_rd_q', width: rdQ.length * qDq.width) <= rdQ.rconcat();
 

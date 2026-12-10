@@ -65,6 +65,12 @@ class XilinxRef {
     return (coarseOfGate(gate) + ex) & ((1 << shWidth) - 1);
   }
 
+  /// Capture code of a DQ pin with capture beat [beat]: 0 is [ruCode], 1
+  /// and 2 the code at count 0 and one more.
+  int ruCodeBeat(int gate, int readDqs, int readDq, int beat) => beat == 0
+      ? ruCode(gate, readDqs, readDq)
+      : (ruCode(gate, 0, 0) + beat - 1) & ((1 << shWidth) - 1);
+
   /// IDELAYE2 count of a DQ pin, 5 bits.
   int idlyDqCnt(int readDqs, int readDq) =>
       readDq > readDqs ? 0 : readDqs - readDq;
