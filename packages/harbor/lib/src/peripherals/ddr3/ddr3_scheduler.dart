@@ -119,9 +119,10 @@ enum _Upd { idle, ctrlQuiet, ctrlReq, phyQuiet, phyAck }
 ///   a rotating order, so an urgent bank waits at most one turn.
 /// - A bank issues row hits of the current direction before older misses.
 /// - Reads go first. Writes drain when [Ddr3SchedConfig.drainHigh] writes
-///   wait and no read is urgent, when no read waits, or when a write is
-///   urgent. The drain runs until no write waits or a read is urgent. With
-///   urgent requests both ways the direction flips after each CAS.
+///   wait or `wr_flush` is high and no read is urgent, when no read waits,
+///   or when a write is urgent. The drain runs until no write waits or a
+///   read is urgent. With urgent requests both ways the direction flips
+///   after each CAS.
 /// - A rank owing [Ddr3SchedConfig.postponeMax] REF, or owing one with no
 ///   request queued, stops new ACT and CAS, waits for its bursts, sends
 ///   PREA if a bank is open, then every REF it owes. A ZQCS owed goes out
@@ -185,6 +186,7 @@ class Ddr3Scheduler extends Module {
     required Logic rddataValid,
     required Logic ctrlupdAck,
     required Logic phyupdReq,
+    required Logic wrFlush,
     Logic? geoRanks,
     required this.dfi,
     required this.tagWidth,
@@ -272,6 +274,7 @@ class Ddr3Scheduler extends Module {
     rddataValid = addInput('rddata_valid', rddataValid, width: ratio);
     ctrlupdAck = addInput('ctrlupd_ack', ctrlupdAck);
     phyupdReq = addInput('phyupd_req', phyupdReq);
+    wrFlush = addInput('wr_flush', wrFlush);
     Logic? rankEn;
     if (geoRanks != null) {
       final gr = addInput('geo_ranks', geoRanks, width: geoRanks.width);
@@ -714,7 +717,7 @@ class Ddr3Scheduler extends Module {
     final urgRd = reg('urg_rd_q', urgRdD);
     final wcw = (nb * (sched.queueDepth + 1) + 1).bitLength;
     final wcount = Logic(name: 'wcount', width: wcw);
-    // A flop of `wcount` at or above the drain mark.
+    // A flop of `wcount` at or above the drain mark, or of `wr_flush`.
     final wHigh = Logic(name: 'wcount_high');
     final wHighD = Logic(name: 'wcount_high_d');
     // Writes in and out of the banks count one cycle late.
@@ -1145,7 +1148,7 @@ class Ddr3Scheduler extends Module {
             lastG[i] < actGrant[i] | preGrant[i] | casGrant[i],
           wcount < wcNext,
           enqWrQ < enqWr,
-          wHigh < wHighD,
+          wHigh < wHighD | wrFlush,
           // The masks follow the grants one cycle late, which only shifts
           // the rotation.
           rowGoQ < rowGo,

@@ -53,10 +53,10 @@ export 'harbor_ddr3_board.dart';
 /// clock of the DDR3 clock tree, and `reset` must be synchronous to it.
 ///
 /// Writes are not posted: a write response comes when the WR command and
-/// the write data of every burst of the write are on the DFI. Each port answers in acceptance
-/// order per direction. The ports are `bus`, and `bus_r1` and up with
-/// [readChannels] over 1. Those are read only AXI4 ports, and a write to one
-/// ends with an error response.
+/// the write data of every burst of the write are on the DFI. Each port
+/// answers in acceptance order per direction. The ports are `bus`, and
+/// `bus_r1` and up with [readChannels] over 1. Those are read only AXI4
+/// ports, and a write to one ends with an error response.
 ///
 /// The Arty S7 board defaults to the compact in-order scheduler
 /// ([HarborDdr3Scheduler.compact]): one burst at the DRAM at a time, with

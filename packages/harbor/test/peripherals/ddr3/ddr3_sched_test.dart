@@ -266,7 +266,7 @@ void main() {
     expect(lat[1023]!, greaterThan(4 * lat[32]!));
   });
 
-  test('a few writes under a read stream finish within the age cap', () async {
+  test('a few writes under a read stream finish soon', () async {
     final waits = <int, List<int>>{};
     final urgentInRead = <int, bool>{};
     for (final cap in [32, 1023]) {
@@ -316,10 +316,11 @@ void main() {
       'age cap 32, ${waits[1023]!.join(', ')} with age cap 1023',
     );
     expect(urgentInRead[32], isTrue);
-    for (final w in waits[32]!) {
+    // A WRESP that waits drains the writes, so they do not wait for the age
+    // cap.
+    for (final w in [...waits[32]!, ...waits[1023]!]) {
       expect(w, lessThan(32 + 60));
     }
-    expect(waits[1023]!.first, greaterThan(4 * waits[32]!.first));
   });
 
   test('a read under a write stream finishes within the age cap', () async {

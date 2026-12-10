@@ -156,9 +156,11 @@ class Ddr3AddressMap {
 /// pulse.
 ///
 /// WRESP goes out when the last write data of every burst of the write is
-/// on the DFI, so writes are never posted. A bank queue never holds a read
-/// and a write to one address together, so a read the scheduler takes later
-/// sees the write.
+/// on the DFI, so writes are never posted. When a WRESP has waited 16
+/// cycles for its bursts and waist 0 takes no write beats, `wr_flush` asks
+/// the scheduler to drain the writes. A bank queue never holds a read and a
+/// write to one address together, so a read the scheduler takes later sees
+/// the write.
 ///
 /// Each read waist keeps the last burst it read from DRAM, and a read of it
 /// sends no command. A read of a burst whose DRAM read is still out waits
@@ -191,6 +193,7 @@ class Ddr3Front extends Module {
   Logic get wrData => output('wr_data');
   Logic get wrMask => output('wr_mask');
   Logic get addrErr => output('addr_err');
+  Logic get wrFlush => output('wr_flush');
 
   /// The waist number of a [tag], 1 bit wide with one waist.
   static Logic tagWaist(Logic tag, int waists, Ddr3FrontConfig front) =>
@@ -333,6 +336,9 @@ class Ddr3Front extends Module {
         wrMaskOut = r.wrMask!;
         invPush <= r.inv;
         invPushAddr <= r.invAddr;
+        final flush = Logic(name: 'wr_flush_q');
+        Sequential(clk, [flush < mux<Logic>(reset, Const(0), r.flush)]);
+        addOutput('wr_flush') <= flush;
       }
     }
 
@@ -542,6 +548,7 @@ class Ddr3Front extends Module {
     Logic? wrMask,
     Logic inv,
     Logic invAddr,
+    Logic flush,
   })
   _waist(
     int k,
@@ -936,32 +943,20 @@ class Ddr3Front extends Module {
         for (var i = 0; i < sN; i++) ~free[i] | useSlot.eq(Const(i, width: sw)),
       ].rconcat();
       const rN = wrespDepth;
-      final rw2 = _w(rN);
-      final rHead = n('wresp_head', rw2);
-      final rTail = n('wresp_tail', rw2);
       final pend = [for (var e = 0; e < rN; e++) n('wresp_pend$e', sN)];
       final clear = [for (var e = 0; e < rN; e++) n('wresp_clear$e')];
-      Logic bump(Logic x) => mux<Logic>(
-        x.eq(Const(rN - 1, width: rw2)),
-        Const(0, width: rw2),
-        x + 1,
-      );
-      final pushAt = ddr3Decode(rTail, rN);
+      final pushAt = ddr3Decode(wrespFifo.writeIndex, rN);
       wrConds.addAll([
-        If(wrespPush, then: [rTail < bump(rTail)]),
-        If(w.wrespValid & w.wrespReady, then: [rHead < bump(rHead)]),
         for (var e = 0; e < rN; e++) ...[
           pend[e] < mux<Logic>(wrespPush & pushAt[e], taken, pend[e]) & ~gone,
           clear[e] < ~(wrespPush & pushAt[e]) & ~pend[e].or(),
         ],
       ]);
       wrResets.addAll([
-        rHead < 0,
-        rTail < 0,
         for (final x in pend) x < 0,
         for (final x in clear) x < 0,
       ]);
-      wrespDone = ddr3Pick(clear, rHead);
+      wrespDone = ddr3Pick(clear, wrespFifo.readIndex);
       wrConds.addAll([
         If(
           wrStep,
@@ -1349,6 +1344,20 @@ class Ddr3Front extends Module {
       '${p}_addr_err',
     );
     final pushW = (wrStep & wrClose & ~bad).named('${p}_wr_push');
+    // The head WRESP asks for a drain after it waited flushWait cycles, so
+    // writes that come close together still go out in one drain.
+    const flushWait = 16;
+    final waitN = n('wresp_wait', _w(flushWait + 1));
+    final waiting = wrespFifo.popValid & ~wrespDone & ~(busy & isWr);
+    final flush = waitN.eq(flushWait);
+    Sequential(clk, [
+      waitN <
+          mux<Logic>(
+            reset | ~waiting,
+            Const(0, width: waitN.width),
+            mux<Logic>(flush, waitN, waitN + 1),
+          ),
+    ]);
     return (
       out: out,
       err: err,
@@ -1356,6 +1365,7 @@ class Ddr3Front extends Module {
       wrMask: wrMaskOut,
       inv: readOnly ? Const(0) : pushW,
       invAddr: bAddr,
+      flush: flush,
     );
   }
 }

@@ -594,6 +594,7 @@ class Ddr3Controller extends Module {
         rddataValid: rdValid,
         ctrlupdAck: d.ctrlupdAck,
         phyupdReq: d.phyupdReq,
+        wrFlush: front.wrFlush,
         geoRanks: timers.geo(Ddr3GeomField.ranks),
         dfi: c,
         tagWidth: tagW,
