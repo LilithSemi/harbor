@@ -52,9 +52,8 @@ export 'harbor_ddr3_board.dart';
 /// and `reset`, and no crossing is built. Then `clk` must be the controller
 /// clock of the DDR3 clock tree, and `reset` must be synchronous to it.
 ///
-/// Writes are not posted: a write response comes when every burst of the
-/// write is in a bank queue, or with [HarborDdr3Scheduler.compact] when the
-/// last burst and its data are at the DRAM. Each port answers in acceptance
+/// Writes are not posted: a write response comes when the WR command and
+/// the write data of every burst of the write are on the DFI. Each port answers in acceptance
 /// order per direction. The ports are `bus`, and `bus_r1` and up with
 /// [readChannels] over 1. Those are read only AXI4 ports, and a write to one
 /// ends with an error response.

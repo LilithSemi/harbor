@@ -155,9 +155,10 @@ class Ddr3AddressMap {
 /// reach the scheduler. It gives RDATA_ERR or WRESP_ERR and an `addr_err`
 /// pulse.
 ///
-/// WRESP goes out when every burst of the write is in a bank queue. A bank
-/// queue never holds a read and a write to one address together, so a read
-/// the scheduler takes later sees the write.
+/// WRESP goes out when the last write data of every burst of the write is
+/// on the DFI, so writes are never posted. A bank queue never holds a read
+/// and a write to one address together, so a read the scheduler takes later
+/// sees the write.
 ///
 /// Each read waist keeps the last burst it read from DRAM, and a read of it
 /// sends no command. A read of a burst whose DRAM read is still out waits
@@ -285,13 +286,10 @@ class Ddr3Front extends Module {
     final limit = Logic(name: 'size_bursts', width: lw);
     Sequential(clk, [limit < (gSize.zeroExtend(lw) << (20 - lb))]);
 
-    // Entries: write, null, last of a write, burst address, slot.
-    final entryW = 3 + ba + iw;
+    // Entries: write, null, burst address, slot.
+    final entryW = 2 + ba + iw;
     final outs = <HarborRegFifo>[];
     final outPop = [for (var k = 0; k < waists; k++) Logic(name: 'out_pop$k')];
-    final accLast = [
-      for (var k = 0; k < waists; k++) Logic(name: 'acc_last$k'),
-    ];
     final nullFree = Logic(name: 'null_free');
     final nullSlot = Logic(name: 'null_slot', width: iw);
     final inv = <(Logic, Logic)>[];
@@ -311,7 +309,6 @@ class Ddr3Front extends Module {
         reset,
         readOnly: k > 0,
         outPop: outPop[k],
-        accLast: accLast[k],
         nullFree: k == 0 ? nullFree : Const(0),
         nullSlot: nullSlot,
         entryW: entryW,
@@ -388,7 +385,7 @@ class Ddr3Front extends Module {
     final selIdx = preData.getRange(entryW, entryW + pw);
     // Decode with the run time geometry. Each column and row width the build
     // allows is one mux leg.
-    final pAddr = picked.getRange(3, 3 + ba);
+    final pAddr = picked.getRange(2, 2 + ba);
     final bw = m.bankBits;
     final cMax = dfi.colWidth - 3;
     final rMax = dfi.rowWidth;
@@ -481,9 +478,8 @@ class Ddr3Front extends Module {
     final e = stage.popData;
     final hWrite = e[0];
     final hNull = e[1];
-    final hLast = e[2];
-    final hAddr = e.getRange(3, 3 + ba);
-    final hIdx = e.getRange(3 + ba, 3 + ba + iw);
+    final hAddr = e.getRange(2, 2 + ba);
+    final hIdx = e.getRange(2 + ba, 2 + ba + iw);
     var lo = entryW;
     Logic field(int w) {
       final v = e.getRange(lo, lo + w);
@@ -499,10 +495,9 @@ class Ddr3Front extends Module {
     stagePop <= stage.popValid & enqReady;
     stageReady <= stage.pushReady;
     // Events of a burst entering its bank land one cycle later from flops:
-    // WRESP release, the null slot free and the hold invalidation. They
-    // keep their order with each other, so the coherence proof holds with
-    // E_W one cycle after the stage pop.
-    final accQ = [for (var k = 0; k < waists; k++) Logic(name: 'acc_last_q$k')];
+    // the null slot free and the hold invalidation. They keep their order
+    // with each other, so the coherence proof holds with E_W one cycle after
+    // the stage pop.
     final nullFreeQ = Logic(name: 'null_free_q');
     final nullSlotQ = Logic(name: 'null_slot_q', width: iw);
     final invEnqQ = Logic(name: 'inv_enq_q');
@@ -510,11 +505,8 @@ class Ddr3Front extends Module {
     Sequential(clk, [
       If(
         reset,
-        then: [for (final a in accQ) a < 0, nullFreeQ < 0, invEnqQ < 0],
+        then: [nullFreeQ < 0, invEnqQ < 0],
         orElse: [
-          for (var k = 0; k < waists; k++)
-            accQ[k] <
-                stagePop & hWrite & hLast & hWaist.eq(Const(k, width: pw)),
           nullFreeQ <
               stagePop & hWrite & hNull & hWaist.eq(Const(0, width: pw)),
           nullSlotQ < hIdx,
@@ -523,9 +515,6 @@ class Ddr3Front extends Module {
         ],
       ),
     ]);
-    for (var k = 0; k < waists; k++) {
-      accLast[k] <= accQ[k];
-    }
     nullFree <= nullFreeQ;
     nullSlot <= nullSlotQ;
     invEnq <= invEnqQ;
@@ -561,7 +550,6 @@ class Ddr3Front extends Module {
     Logic reset, {
     required bool readOnly,
     required Logic outPop,
-    required Logic accLast,
     required Logic nullFree,
     required Logic nullSlot,
     required int entryW,
@@ -805,16 +793,17 @@ class Ddr3Front extends Module {
     wrResets.add(wrLast < 0);
     Logic wrSlot = Const(0, width: iw);
     final wrespPush = n('wresp_push');
+    const wrespDepth = 4;
     final wrespFifo = HarborRegFifo(
       name: '${p}_wresp',
       clk: clk,
       reset: reset,
-      depth: 4,
+      depth: wrespDepth,
       pushValid: wrespPush,
       pushData: [id, readOnly ? Const(1) : errAcc | bad].rconcat(),
       popReady: w.wrespValid & w.wrespReady,
     );
-    final acc = n('wresp_ok', 4);
+    Logic wrespDone = Const(1);
     if (!readOnly) {
       final sN = front.writeSlots;
       final sw = _w(sN);
@@ -933,6 +922,46 @@ class Ddr3Front extends Module {
         );
         wrResets.add(free[i] < 1);
       }
+      // Each WRESP entry keeps the slots in use when its last beat came in.
+      // The scheduler fetches the data of a slot one cycle before the data
+      // goes on the DFI, and a burst past the size frees its slot. The entry
+      // is done one cycle after its mask is clear, when the last data of
+      // the write is on the DFI. Masks only clear, so the flag stays true.
+      final gone = [
+        for (var i = 0; i < sN; i++)
+          (wrFree & freeIdx2.eq(Const(i, width: sw))) |
+              (nullFree & nullIdx.eq(Const(i, width: sw))),
+      ].rconcat();
+      final taken = [
+        for (var i = 0; i < sN; i++) ~free[i] | useSlot.eq(Const(i, width: sw)),
+      ].rconcat();
+      const rN = wrespDepth;
+      final rw2 = _w(rN);
+      final rHead = n('wresp_head', rw2);
+      final rTail = n('wresp_tail', rw2);
+      final pend = [for (var e = 0; e < rN; e++) n('wresp_pend$e', sN)];
+      final clear = [for (var e = 0; e < rN; e++) n('wresp_clear$e')];
+      Logic bump(Logic x) => mux<Logic>(
+        x.eq(Const(rN - 1, width: rw2)),
+        Const(0, width: rw2),
+        x + 1,
+      );
+      final pushAt = ddr3Decode(rTail, rN);
+      wrConds.addAll([
+        If(wrespPush, then: [rTail < bump(rTail)]),
+        If(w.wrespValid & w.wrespReady, then: [rHead < bump(rHead)]),
+        for (var e = 0; e < rN; e++) ...[
+          pend[e] < mux<Logic>(wrespPush & pushAt[e], taken, pend[e]) & ~gone,
+          clear[e] < ~(wrespPush & pushAt[e]) & ~pend[e].or(),
+        ],
+      ]);
+      wrResets.addAll([
+        rHead < 0,
+        rTail < 0,
+        for (final x in pend) x < 0,
+        for (final x in clear) x < 0,
+      ]);
+      wrespDone = ddr3Pick(clear, rHead);
       wrConds.addAll([
         If(
           wrStep,
@@ -1008,8 +1037,7 @@ class Ddr3Front extends Module {
       wrStep = (wready & w.wdataValid).named('${p}_wr_step');
     }
 
-    // Burst entries to the stage: write, null, last of a write, burst
-    // address, slot.
+    // Burst entries to the stage: write, null, burst address, slot.
     // Every read step pushes an entry, marked null when the burst needs no
     // DRAM read, so the push does not wait on the hold and lead compares.
     outFifoPush <= (readOnly ? Const(0) : wrStep & wrClose) | aV;
@@ -1019,11 +1047,10 @@ class Ddr3Front extends Module {
           [
             Const(0),
             ~toDram,
-            Const(0),
             aAddr.getRange(0, ba),
             aIdx.zeroExtend(iw),
           ].rconcat(),
-          [Const(1), bad, wrLast, bAddr.getRange(0, ba), wrSlot].rconcat(),
+          [Const(1), bad, bAddr.getRange(0, ba), wrSlot].rconcat(),
         );
     final out = HarborRegFifo(
       name: '${p}_out',
@@ -1036,9 +1063,7 @@ class Ddr3Front extends Module {
     );
     outReady <= out.count.lt(2);
     wrespPush <= wrStep & wrLast;
-    final accDec = w.wrespValid & w.wrespReady;
-    w.wrespValid <=
-        (readOnly ? wrespFifo.popValid : wrespFifo.popValid & acc.gt(0));
+    w.wrespValid <= wrespFifo.popValid & wrespDone;
     w.wrespId <= wrespFifo.popData.getRange(0, wc.idWidth);
     w.wrespErr <= wrespFifo.popData[wc.idWidth];
     w.wrespExOkay <= Const(0);
@@ -1222,7 +1247,6 @@ class Ddr3Front extends Module {
           tail < 0,
           cnt < 0,
           bk < 0,
-          acc < 0,
           for (final d in done) d < 0,
           hValid < 0,
           hAddr < 0,
@@ -1264,7 +1288,6 @@ class Ddr3Front extends Module {
             rdFire,
             then: [bk < mux<Logic>(finalBeat, Const(0, width: mw), bk + 1)],
           ),
-          acc < acc + accLast.zeroExtend(4) - accDec.zeroExtend(4),
           If.block([
             Iff(reqFire, [
               busy < 1,
