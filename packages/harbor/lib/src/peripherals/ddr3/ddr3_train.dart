@@ -1446,13 +1446,27 @@ class Ddr3Train extends Module {
     // Write data and read enables from a slot count: y is 4 past the slots
     // from the command slot to the first data slot. A phase p is in the
     // burst when p < y <= p + 4.
+    // The write count runs one cycle ahead in `wr_y_lead`, so
+    // `dfi_wrdata_en` comes from flops. A CWL of 5 or more puts no data
+    // phase in the cycle of the WR, so the lead count loads one cycle of
+    // slots less.
     const yw = 6;
+    final wrYL = Logic(name: 'wr_y_lead', width: yw);
     final wrY = Logic(name: 'wr_y', width: yw);
     final rdY = Logic(name: 'rd_y', width: yw);
     final wrYInit =
         (cwl.zeroExtend(yw) + k0(c.tphyWrlat - c.wrdataLead + 4, yw)).named(
           'wr_y_init',
         );
+    final wrYLInit = (wrYInit - k0(ratio, yw)).named('wr_y_lead_init');
+    final wrStrL = streamOn ? Logic(name: 'wr_stream_lead') : Const(0);
+    final wrStr = streamOn ? Logic(name: 'wr_stream') : Const(0);
+    final wrEnQ = [for (var p = 0; p < ratio; p++) Logic(name: 'wr_en_q$p')];
+    Logic wrInOf(Logic y, Logic str, int p) =>
+        y.gt(p) &
+        (streamOn
+            ? mux<Logic>(str, y.lte(p + 12), y.lte(p + 4))
+            : y.lte(p + 4));
     final rdYInit = (cl.zeroExtend(yw) + k0(4, yw)).named('rd_y_init');
     Logic yNext(Logic y) =>
         mux<Logic>(y.gt(ratio), y - k0(ratio, yw), k0(0, yw));
@@ -1530,15 +1544,10 @@ class Ddr3Train extends Module {
     final renPh = <Logic>[];
     final rcsPh = <Logic>[];
     for (var p = 0; p < ratio; p++) {
-      final wIn =
-          (wrY.gt(p) &
-                  (streamOn
-                      ? mux<Logic>(streamWr, wrY.lte(p + 12), wrY.lte(p + 4))
-                      : wrY.lte(p + 4)))
-              .named('wr_in$p');
+      final wIn = wrEnQ[p];
       // The first and third bursts of a stream carry the inverse.
       final inv = streamOn
-          ? (streamWr & (wrY.gt(p + 8) | wrY.lte(p + 4))).named('wr_inv$p')
+          ? (wrStr & (wrY.gt(p + 8) | wrY.lte(p + 4))).named('wr_inv$p')
           : Const(0);
       final wk = (k0(p + 4, yw) - wrY).getRange(0, 2);
       enPh.add(wIn);
@@ -1820,7 +1829,10 @@ class Ddr3Train extends Module {
           updServed < 0,
           phyIgnSeen < 0,
           refDone < 0,
+          wrYL < 0,
           wrY < 0,
+          for (final q in wrEnQ) q < 0,
+          if (streamOn) ...[wrStrL < 0, wrStr < 0],
           rdY < 0,
           rdOn < 0,
           rdPos < 0,
@@ -1840,7 +1852,10 @@ class Ddr3Train extends Module {
           refDone < 0,
           strobeQ < 0,
           If(~phyupdReq, then: [phyIgnore < 0]),
-          wrY < yNext(wrY),
+          wrYL < yNext(wrYL),
+          wrY < wrYL,
+          for (var p = 0; p < ratio; p++) wrEnQ[p] < wrInOf(wrYL, wrStrL, p),
+          if (streamOn) wrStr < wrStrL,
           rdY < yNext(rdY),
           rdData0 < rddata,
           rdValid0 < mux<Logic>(rdOn, rddataValid, k0(0, ratio)),
@@ -2079,14 +2094,15 @@ class Ddr3Train extends Module {
                   cmdIs(eCmd, Ddr3TrainCmd.patWrite) | maskMode,
                   then: [
                     ...casCmd(eRank, write: true),
-                    wrY < wrYInit,
+                    wrYL < wrYLInit,
                     if (odtWrite) odtQ < rankBit(eRank),
                     cnt < waitWrPre,
                     eSt < es(_E.casWait),
+                    if (streamOn) wrStrL < streamWr,
                     if (streamOn)
                       If(
                         streamWr,
-                        then: [wrY < wrYInit + k0(8, yw), eSt < es(_E.cas2)],
+                        then: [wrYL < wrYLInit + k0(8, yw), eSt < es(_E.cas2)],
                       ),
                   ],
                   orElse: [
