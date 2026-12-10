@@ -660,25 +660,39 @@ class Ddr3Scheduler extends Module {
 
     // Mode. The queue summary comes from flops, one cycle late, so the
     // bank queue trees do not reach the CAS flags in one cycle.
-    final anyRd = reg('any_rd_q', any(bm.map((b) => b.hasRead)));
-    final anyWr = reg('any_wr_q', any(bm.map((b) => b.hasWrite)));
-    final urgWr = reg('urg_wr_q', any(bm.map((b) => b.urgentWrite)));
-    final urgRd = reg(
-      'urg_rd_q',
-      any(bm.map((b) => b.urgent & ~b.urgentWrite)),
-    );
+    final anyRdD = any(bm.map((b) => b.hasRead)).named('any_rd_d');
+    final anyWrD = any(bm.map((b) => b.hasWrite)).named('any_wr_d');
+    final urgWrD = any(bm.map((b) => b.urgentWrite)).named('urg_wr_d');
+    final urgRdD = any(
+      bm.map((b) => b.urgent & ~b.urgentWrite),
+    ).named('urg_rd_d');
+    final anyRd = reg('any_rd_q', anyRdD);
+    final anyWr = reg('any_wr_q', anyWrD);
+    final urgWr = reg('urg_wr_q', urgWrD);
+    final urgRd = reg('urg_rd_q', urgRdD);
     final wcw = (nb * (sched.queueDepth + 1) + 1).bitLength;
     final wcount = Logic(name: 'wcount', width: wcw);
     // A flop of `wcount` at or above the drain mark.
     final wHigh = Logic(name: 'wcount_high');
+    final wHighD = Logic(name: 'wcount_high_d');
     // Writes in and out of the banks count one cycle late.
     final enqWrQ = Logic(name: 'enq_wr_q');
     // With urgent heads both ways, the direction flips once the current one
     // has issued a CAS, so the two take turns.
     final served = Logic(name: 'served');
-    final toWrite =
-        anyWr & ((wHigh & ~urgRd) | ~anyRd | (urgWr & (~urgRd | served)));
-    final toRead = anyRd & (~anyWr | (urgRd & (~urgWr | served)));
+    final servedD = Logic(name: 'served_d');
+    Logic toWriteOf(
+      Logic wr,
+      Logic rd,
+      Logic uw,
+      Logic ur,
+      Logic hi,
+      Logic s,
+    ) => wr & ((hi & ~ur) | ~rd | (uw & (~ur | s)));
+    Logic toReadOf(Logic wr, Logic rd, Logic uw, Logic ur, Logic s) =>
+        rd & (~wr | (ur & (~uw | s)));
+    final toWrite = toWriteOf(anyWr, anyRd, urgWr, urgRd, wHigh, served);
+    final toRead = toReadOf(anyWr, anyRd, urgWr, urgRd, served);
 
     // Registered command for the DFI.
     final rowV = Logic(name: 'row_v');
@@ -905,18 +919,40 @@ class Ddr3Scheduler extends Module {
     final kOther2 = Const(kOtherN > 2 ? kOtherN - 2 : 0, width: kw);
     final kQuiet2 = reg('k_quiet_d2', less2(kQuiet));
     final modeNext = mux<Logic>(mode, ~toRead, toWrite).named('mode_next');
+    // The rank flags and their counters read their own kept copies of the
+    // mode, the row pick and the CAS of last cycle. A flop that the DFI
+    // side also loads pulls the flag logic across the chip.
+    Logic okc(Logic d, String n) =>
+        Ddr3KeepFlop(clk, reset, d, name: 'keep_okc_$n').q;
+    final modeC = okc(modeNext, 'mode');
+    final servedC = okc(servedD, 'served');
+    final anyRdC = okc(anyRdD, 'any_rd');
+    final anyWrC = okc(anyWrD, 'any_wr');
+    final urgWrC = okc(urgWrD, 'urg_wr');
+    final urgRdC = okc(urgRdD, 'urg_rd');
+    final wHighC = okc(wHighD, 'wcount_high');
+    final modeNextC = mux<Logic>(
+      modeC,
+      ~toReadOf(anyWrC, anyRdC, urgWrC, urgRdC, servedC),
+      toWriteOf(anyWrC, anyRdC, urgWrC, urgRdC, wHighC, servedC),
+    ).named('mode_next_c');
     final rankNext = <Conditional>[];
     final gapRegs = <Logic>[];
     for (var r = 0; r < ranks; r++) {
-      final actHere = actPend[r];
-      final casHere = casLast[r];
-      final casOther = ranks > 1 ? tV[r] & ~casLast[r] : Const(0);
-      final casW = tW[r];
+      final rowRank = ranks > 1 ? rowIdx.getRange(bw) : Const(0);
+      final actHere = okc(rowGo & rowIsAct & rankIs(rowRank, r), 'act$r');
+      final casSent = okc(casGo, 'cas_v$r');
+      final casHere = okc(
+        casGo & rankIs(ranks > 1 ? casIdx.getRange(bw) : Const(0), r),
+        'cas_here$r',
+      );
+      final casOther = ranks > 1 ? casSent & ~casHere : Const(0);
+      final casW = okc(mode, 'cas_w$r');
       // Gap counters: each loads one count, so a load is never below the
       // value it replaces. A CAS in a direction waits for its counters.
       final gaps = <(String, Logic, Logic, Logic, bool)>[
         ('rd_wsame', casHere & casW, kWrSame2, kWrSameLe2, false),
-        ('wr_rd', tV[r] & ~casW, kRw2, kRwLe2, true),
+        ('wr_rd', casSent & ~casW, kRw2, kRwLe2, true),
         if (ranks > 1) ...[
           ('rd_wother', casOther & casW, kWrOther2, kWrOtherLe2, false),
           ('rd_rother', casOther & ~casW, kOther2, kOtherLe2, false),
@@ -947,7 +983,7 @@ class Ddr3Scheduler extends Module {
           ],
           orElse: [for (var j = 0; j < 4; j++) faw[r][j] < ddr3Dec(faw[r][j])],
         ),
-        quiet[r] < mux<Logic>(casHere, kQuiet2, ddr3Dec(quiet[r])),
+        quiet[r] < mux<Logic>(casLast[r], kQuiet2, ddr3Dec(quiet[r])),
       ]);
       // A counter is 0 next cycle when it is at most 1 now and no command
       // loads it with more.
@@ -955,7 +991,7 @@ class Ddr3Scheduler extends Module {
           mux<Logic>(actHere, kRrdLe1, le1(rrd[r])) &
               mux<Logic>(actHere, le1(faw[r][2]), le1(faw[r][3]));
       casOkD[r] <=
-          mux<Logic>(modeNext, wrOkNext, rdOkNext) & ~(modeNext ^ mode);
+          mux<Logic>(modeNextC, wrOkNext, rdOkNext) & ~(modeNextC ^ modeC);
       rankNext.addAll([
         mPreaQ[r] < mPrea[r],
         mRefQ[r] < mRef[r],
@@ -971,6 +1007,9 @@ class Ddr3Scheduler extends Module {
 
     final wcNext =
         wcount + enqWrQ.zeroExtend(wcw) - (tV[0] & tW[0]).zeroExtend(wcw);
+    wHighD <= wcNext.gte(Const(sched.drainHigh, width: wcw));
+    servedD <=
+        mux<Logic>(mux<Logic>(mode, toRead, toWrite), Const(0), served | casGo);
 
     Sequential(clk, [
       If(
@@ -1014,12 +1053,7 @@ class Ddr3Scheduler extends Module {
         ],
         orElse: [
           mode < modeNext,
-          served <
-              mux<Logic>(
-                mux<Logic>(mode, toRead, toWrite),
-                Const(0),
-                served | casGo,
-              ),
+          served < servedD,
           If.block([
             Iff(isU(_Upd.phyAck) & uCount.gte(c.tUpdMax - 1) & phyupdReq, [
               phyIgnore < 1,
@@ -1037,7 +1071,7 @@ class Ddr3Scheduler extends Module {
             lastG[i] < actGrant[i] | preGrant[i] | casGrant[i],
           wcount < wcNext,
           enqWrQ < enqWr,
-          wHigh < wcNext.gte(Const(sched.drainHigh, width: wcw)),
+          wHigh < wHighD,
           // The masks follow the grants one cycle late, which only shifts
           // the rotation.
           rowGoQ < rowGo,

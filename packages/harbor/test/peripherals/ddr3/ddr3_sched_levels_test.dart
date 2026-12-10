@@ -17,6 +17,125 @@ bool _inside<T>(Module cell) {
 List<Module> _cells(Module m) =>
     m.subModules.isEmpty ? [m] : [for (final s in m.subModules) ..._cells(s)];
 
+bool _isFlop(Module? m) => m is Sequential || m is FlipFlop;
+
+// The receivers of each driver of [seq], with the conditions above each
+// assign.
+Map<Logic, Set<Logic>> _receiversOf(Sequential seq) {
+  final out = <Logic, Set<Logic>>{};
+  void visit(Conditional c, List<Logic> conds) {
+    switch (c) {
+      case ConditionalAssign():
+        for (final d in [c.driver, ...conds]) {
+          (out[d] ??= {}).add(c.receiver);
+        }
+      case If():
+        final seen = [...conds];
+        for (final i in c.iffs) {
+          seen.add(i.condition);
+          for (final t in i.then) {
+            visit(t, seen.toList());
+          }
+        }
+      case Case():
+        final seen = [...conds, c.expression];
+        for (final i in c.items) {
+          seen.add(i.value);
+          for (final t in i.then) {
+            visit(t, seen.toList());
+          }
+        }
+        for (final t in c.defaultItem ?? const <Conditional>[]) {
+          visit(t, seen);
+        }
+      case ConditionalGroup():
+        for (final t in c.conditionals) {
+          visit(t, conds);
+        }
+      default:
+        throw UnsupportedError('${c.runtimeType}');
+    }
+  }
+
+  for (final c in seq.conditionals) {
+    visit(c, const []);
+  }
+  return out;
+}
+
+// The flop outputs and the inputs of [root] in the combinational fan-in
+// of [s].
+Set<Logic> _fanIn(Module root, Logic s) {
+  final out = <Logic>{};
+  final seen = <Logic>{};
+  final todo = [s];
+  while (todo.isNotEmpty) {
+    final x = todo.removeLast();
+    if (x is Const || !seen.add(x)) continue;
+    if (x is LogicStructure && x.elements.isNotEmpty) {
+      todo.addAll(x.elements);
+      continue;
+    }
+    final src = x.srcConnection;
+    if (src != null) {
+      todo.add(src);
+      continue;
+    }
+    final m = x.parentModule;
+    if (x.isInput && m == root) {
+      out.add(x);
+    } else if (x.isOutput && m != null && m.subModules.isEmpty) {
+      if (_isFlop(m)) {
+        out.add(x);
+      } else {
+        todo.addAll(m.inputs.values);
+      }
+    }
+  }
+  return out;
+}
+
+// The flop outputs whose D the flop output [q] reaches through logic. An
+// output of [root] gives [root].
+Set<Object> _fanOut(
+  Module root,
+  Logic q,
+  Map<Sequential, Map<Logic, Set<Logic>>> rx,
+) {
+  final out = <Object>{};
+  final seen = <Logic>{};
+  final todo = [q];
+  while (todo.isNotEmpty) {
+    final x = todo.removeLast();
+    if (!seen.add(x)) continue;
+    if (x.isOutput && x.parentModule == root) out.add(root);
+    for (final d in x.dstConnections) {
+      final m = d.parentModule;
+      if (d.isInput && m != null && m.subModules.isEmpty) {
+        if (m is Sequential) {
+          final r = (rx[m] ??= _receiversOf(m))[d.srcConnection] ?? const {};
+          for (final v in r) {
+            out.add(v.srcConnection!);
+          }
+        } else if (m is FlipFlop) {
+          out.add(m.q);
+        } else {
+          todo.addAll(m.outputs.values);
+        }
+      } else {
+        todo.add(d);
+      }
+    }
+  }
+  return out;
+}
+
+String _where(Logic s) => [
+  for (final m in s.parentModule?.hierarchy() ?? const <Module>[])
+    m.uniqueInstanceName,
+  s.name,
+].join('.');
+
 void main() {
   // The KC705 has the widest controller: two ranks, sixteen bank machines
   // and two read waists. Ddr3Train has Combinational blocks, which the depth
@@ -61,6 +180,64 @@ void main() {
     }
     print(first);
     expect(first!.levels, greaterThan(0));
+  });
+
+  // KC705 routes put LUTs of the rank flags near the DFI, read from flops
+  // that the DFI side also loads. The flops in front of the flags must
+  // sit in the scheduler and load only the flags and each other.
+  test('the rank flags read flops that only the flags load', () {
+    final oks = [
+      for (final c in _cells(ddr))
+        if (c is Sequential &&
+            c.parent is Ddr3KeepFlop &&
+            _inside<Ddr3Scheduler>(c) &&
+            (c.parent!.name.startsWith('keep_act_ok') ||
+                c.parent!.name.startsWith('keep_cas_ok')))
+          c,
+    ];
+    expect(oks, isNotEmpty);
+    final okQ = {for (final k in oks) ...k.outputs.values};
+    final front = <Logic>{};
+    for (final k in oks) {
+      front.addAll(_fanIn(ddr, k.parent!.input('d')));
+    }
+    for (final f in front) {
+      expect(_isFlop(f.parentModule), isTrue, reason: _where(f));
+      expect(
+        _inside<Ddr3Scheduler>(f.parentModule!),
+        isTrue,
+        reason: _where(f),
+      );
+    }
+    // The flops whose loads stay inside the set, from the flops the front
+    // reaches.
+    final rx = <Sequential, Map<Logic, Set<Logic>>>{};
+    final loads = <Logic, Set<Object>>{};
+    final todo = [...front];
+    while (todo.isNotEmpty) {
+      final f = todo.removeLast();
+      if (loads.containsKey(f) || okQ.contains(f)) continue;
+      final l = loads[f] = _fanOut(ddr, f, rx);
+      todo.addAll(l.whereType<Logic>());
+    }
+    final keep = loads.keys.toSet();
+    for (var changed = true; changed;) {
+      changed = false;
+      for (final f in keep.toList()) {
+        if (loads[f]!.any((l) => !okQ.contains(l) && !keep.contains(l))) {
+          keep.remove(f);
+          changed = true;
+        }
+      }
+    }
+    bool outside(Object l) => !okQ.contains(l) && !keep.contains(l);
+    final bad = [
+      for (final f in front)
+        if (!keep.contains(f))
+          '${_where(f)} -> ${[for (final l in loads[f]!.where(outside).take(8)) l is Logic ? _where(l) : 'output'].join(', ')}',
+    ];
+    print('${front.length} flops in front of ${oks.length} flags');
+    expect(bad, isEmpty, reason: bad.join('\n'));
   });
 
   // The base had 14 levels, from the timers through the MR0 bits.
