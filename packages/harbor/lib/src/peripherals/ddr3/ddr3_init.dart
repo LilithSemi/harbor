@@ -5,6 +5,7 @@ import 'package:rohd/rohd.dart';
 
 import 'ddr3_dfi.dart';
 import 'ddr3_jedec.dart';
+import 'ddr3_phy_xilinx.dart' show Ddr3KeepFlop;
 import 'ddr3_timers.dart';
 
 /// States on the `state` output.
@@ -179,9 +180,18 @@ class Ddr3Init extends Module {
     final waitMod = wait('wait_t_mod', tMod);
     final waitZq = wait('wait_zq', zqWait);
 
-    final clOk = cl.gte(_cls.first) & cl.lte(_cls.last);
-    final cwlOk = cwl.gte(5) & cwl.lte(10);
-    final wrOk = tWr.lte(_wrs.last);
+    // The checks read their own kept copies of the timers. A route put the
+    // check far from its flop, through an adder of CL that the scheduler
+    // also used.
+    Logic own(Logic v, String n) => [
+      for (var b = 0; b < v.width; b++)
+        Ddr3KeepFlop(clk, reset, v[b], name: 'keep_chk_$n$b').q,
+    ].rconcat();
+    final clC = own(cl, 'cl');
+    final cwlC = own(cwl, 'cwl');
+    final clOk = clC.gte(_cls.first) & clC.lte(_cls.last);
+    final cwlOk = cwlC.gte(5) & cwlC.lte(10);
+    final wrOk = own(tWr, 'wr').lte(_wrs.last);
     final code = reg(
       'check_code',
       mux<Logic>(
