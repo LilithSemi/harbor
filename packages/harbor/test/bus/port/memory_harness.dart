@@ -85,6 +85,7 @@ class MemSlaveShell extends BridgeModule {
           : null,
     );
     exposeWaist(this, mem.waist, 'mem', PairRole.provider);
+    if (mem.writeError case final e?) addOutput('write_error') <= e;
   }
 }
 

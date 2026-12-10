@@ -60,6 +60,10 @@ class HarborMemorySlavePort {
   /// The clock domain crossing, or null when there is none.
   final HarborMemoryWaistCdc? cdc;
 
+  /// The sticky `write_error` of a Wishbone port, on the fabric clock, or
+  /// null for other kinds. See [HarborWishboneMemorySlave].
+  final Logic? writeError;
+
   HarborMemorySlavePort._(
     this.waist,
     this.kind,
@@ -68,6 +72,7 @@ class HarborMemorySlavePort {
     this.cdcDepth, [
     HarborMemoryWaist? fabricWaist,
     this.cdc,
+    this.writeError,
   ]) : fabricWaist = fabricWaist ?? waist;
 
   /// Adds the crossing debug outputs to [module]. See [harborAddCdcDebug].
@@ -155,6 +160,7 @@ class HarborMemorySlavePort {
         cdc.depth,
         inner.waist,
         cdc,
+        inner.writeError,
       );
     }
     switch (kind) {
@@ -199,7 +205,7 @@ class HarborMemorySlavePort {
           name: name,
           role: PairRole.consumer,
         );
-        HarborWishboneMemorySlave(
+        final slave = HarborWishboneMemorySlave(
           clk: clk,
           reset: reset,
           wb: ref.internalInterface!,
@@ -207,7 +213,16 @@ class HarborMemorySlavePort {
           burstBeats: wishboneBurstBeats,
           name: '${name}_wishbone',
         );
-        return HarborMemorySlavePort._(waist, kind, ref, reset, 0);
+        return HarborMemorySlavePort._(
+          waist,
+          kind,
+          ref,
+          reset,
+          0,
+          null,
+          null,
+          slave.output('write_error'),
+        );
       case HarborFabricKind.tilelink:
         final ref = module.addInterface(
           TileLinkInterface(harborTileLinkMemoryConfig(config)),

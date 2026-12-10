@@ -90,6 +90,11 @@ const _ctiEnd = 7;
 /// - A write beat ends with ACK as soon as the port takes its data. The last
 ///   beat of a request, and the beat with CTI 111, wait for the write
 ///   response and end with ACK or ERR.
+/// - A master that leaves a write burst early already has ACK for some
+///   beats. The port takes no new cycle until the write response of that
+///   request comes back, so no access gets past a write that is not done.
+///   An error response that no beat can carry sets the sticky
+///   `write_error` output, which stays high until reset.
 class HarborWishboneMemorySlave extends Module {
   /// Beats in the aligned block a burst request covers.
   final int burstBeats;
@@ -217,6 +222,11 @@ class HarborWishboneMemorySlave extends Module {
     final wrFire = m.wrespValid;
     final answer = (busy & write & gotB & hold & cycle).named('w_answer');
     final wDone = (busy & write & gotB & (~hold | answer)).named('w_done');
+    final lostErr = Logic(name: 'write_error_r');
+    Sequential(c, reset: r, [
+      If(wDone & ~answer & bErr, then: [lostErr < Const(1)]),
+    ]);
+    addOutput('write_error') <= lostErr;
 
     // Read beats. Once the master is done the rest are dropped.
     // The entries reset, since DAT_MISO comes straight from them and a
