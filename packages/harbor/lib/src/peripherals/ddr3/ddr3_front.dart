@@ -390,7 +390,15 @@ class Ddr3Front extends Module {
     final picked = preData.getRange(0, entryW);
     final selIdx = preData.getRange(entryW, entryW + pw);
     // Decode with the run time geometry. Each column and row width the build
-    // allows is one mux leg.
+    // allows is one mux leg. The leg selects are flops, as the geometry is
+    // set before the first request.
+    final selRegs = <Conditional>[];
+    Logic selQ(Logic d, String n) {
+      final q = Logic(name: n);
+      selRegs.add(q < d);
+      return q;
+    }
+
     final pAddr = picked.getRange(2, 2 + ba);
     final bw = m.bankBits;
     final cMax = dfi.colWidth - 3;
@@ -404,14 +412,14 @@ class Ddr3Front extends Module {
     final rowLegs = <Logic>[];
     for (var cw = cLo; cw <= dfi.colWidth; cw++) {
       final cb = cw - 3;
-      colSel.add(gCol.eq(Const(cw, width: gCol.width)));
+      colSel.add(selQ(gCol.eq(Const(cw, width: gCol.width)), 'dec_col_sel$cw'));
       colLegs.add(padded.getRange(bw, bw + cb).zeroExtend(cMax));
       rowLegs.add(padded.getRange(bw + cb, bw + cb + rMax));
     }
     final rowSel = <Logic>[];
     final rowMasks = <Logic>[];
     for (var rw = rLo; rw <= rMax; rw++) {
-      rowSel.add(gRow.eq(Const(rw, width: gRow.width)));
+      rowSel.add(selQ(gRow.eq(Const(rw, width: gRow.width)), 'dec_row_sel$rw'));
       rowMasks.add(Const((1 << rw) - 1, width: rMax));
     }
     final dCol = ddr3AndOr(colSel, colLegs).named('dec_col');
@@ -423,11 +431,20 @@ class Ddr3Front extends Module {
       for (var ci = 0; ci < colSel.length; ci++) {
         for (var ri = 0; ri < rowSel.length; ri++) {
           final bit = bw + (cLo + ci - 3) + (rLo + ri);
-          legs.add(colSel[ci] & rowSel[ri] & padded[bit]);
+          final cw = cLo + ci;
+          final rw = rLo + ri;
+          final on = selQ(
+            gCol.eq(Const(cw, width: gCol.width)) &
+                gRow.eq(Const(rw, width: gRow.width)) &
+                gRanks.gt(1),
+            'dec_rank_sel${cw}_$rw',
+          );
+          legs.add(on & padded[bit]);
         }
       }
-      dRank = (legs.reduce((a, b) => a | b) & gRanks.gt(1)).named('dec_rank');
+      dRank = legs.reduce((a, b) => a | b).named('dec_rank');
     }
+    Sequential(clk, selRegs);
     final rkw = dfi.rankWidth;
     // The bank of the entry, one-hot and kept in the entry, for the ready
     // check of the scheduler only. So the ready does not wait for a decode
