@@ -970,9 +970,8 @@ class Ddr3Scheduler extends Module {
     // The rank flags and their counters read their own kept copies of the
     // row pick and the CAS of last cycle. A flop that the DFI side also
     // loads pulls the flag logic across the chip. Each bank flag also has
-    // its own copies, so the logic in front of a flag has one load. When
-    // the flags of a rank shared one gate, a route put the gate far from
-    // its inputs and far from some of the flags.
+    // its own gate and its own copies, so a gate has one load and sits by
+    // its flag.
     Logic okc(Logic d, String n) =>
         Ddr3KeepFlop(clk, reset, d, name: 'keep_okc_$n').q;
     final rankNext = <Conditional>[];

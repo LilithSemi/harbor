@@ -150,7 +150,9 @@ class Ddr3Init extends Module {
     ].reduce((a, b) => a > b ? a : b).bitLength;
 
     // The timers do not change after `start`, so the values made from them
-    // are flops. `start` goes through two flops, so the check sees them.
+    // are flops. The checks read loaded timers through two flops and
+    // `start` also goes through two, so the timers must be final in the
+    // first cycle of `start`.
     Logic reg(String n, Logic v) {
       final q = Logic(name: n, width: v.width);
       Sequential(clk, [q < v]);
@@ -180,13 +182,15 @@ class Ddr3Init extends Module {
     final waitMod = wait('wait_t_mod', tMod);
     final waitZq = wait('wait_zq', zqWait);
 
-    // The checks read their own kept copies of the timers. A route put the
-    // check far from its flop, through an adder of CL that the scheduler
-    // also used.
-    Logic own(Logic v, String n) => [
-      for (var b = 0; b < v.width; b++)
-        Ddr3KeepFlop(clk, reset, v[b], name: 'keep_chk_$n$b').q,
-    ].rconcat();
+    // The checks read their own kept copies of loaded timers, so synthesis
+    // cannot share the compare logic with the scheduler. Fixed timers are
+    // constants and need no copy.
+    Logic own(Logic v, String n) => timers.fixed
+        ? v
+        : [
+            for (var b = 0; b < v.width; b++)
+              Ddr3KeepFlop(clk, reset, v[b], name: 'keep_chk_$n$b').q,
+          ].rconcat();
     final clC = own(cl, 'cl');
     final cwlC = own(cwl, 'cwl');
     final clOk = clC.gte(_cls.first) & clC.lte(_cls.last);

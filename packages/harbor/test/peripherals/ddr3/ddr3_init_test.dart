@@ -226,6 +226,7 @@ Future<(_Mrs, int, int)> _sweep(
   bool hot = false,
   Ddr3Clocks? preset,
   int loadErr = 0,
+  bool inReady = false,
 }) async {
   const p = HarborDdrConfig.ax7203();
   final cfg = Ddr3DfiConfig.fromConfig(p);
@@ -279,6 +280,9 @@ Future<(_Mrs, int, int)> _sweep(
   await clk.nextPosedge;
   await clk.nextPosedge;
   await clk.nextPosedge;
+  while (inReady && init.state.value.toInt() != Ddr3InitState.ready.index) {
+    await clk.nextPosedge;
+  }
   for (final e in loads.entries) {
     index.inject(e.key.index);
     value.inject(e.value);
@@ -504,6 +508,17 @@ void main() {
         expect(seen.mr, isEmpty);
       });
     }
+
+    // Init already waits for start, as after an SPD read. The last load is
+    // in the cycle before start, the last cycle the timers take a load.
+    test('tWR 17 loaded the cycle before start fails with badWr', () async {
+      final (seen, code, state) = await _sweep({
+        Ddr3TimerField.tWr: 17,
+      }, inReady: true);
+      expect(code, Ddr3InitFail.badWr.index);
+      expect(state, Ddr3InitState.failed.index);
+      expect(seen.mr, isEmpty);
+    });
 
     // The timers refuse a value outside JESD79-3 (CL 5 to 14, CWL 5 to 10),
     // so init keeps the preset and runs.
