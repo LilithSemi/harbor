@@ -59,6 +59,7 @@ Future<Directory> _generate({
       sourceHz: sourceHz,
       ddrCkHz: 400000000,
       coreClkHz: 50000000,
+      alignedDqClkDiv: !kc705,
     ),
   );
   final tree = soc.xilinxDdr3Clocks!;
