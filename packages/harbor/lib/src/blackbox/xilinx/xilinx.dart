@@ -1573,35 +1573,46 @@ class XilinxFdse extends BridgeModule {
 ///
 /// The instance name stays in the netlist after flattening, so a placement
 /// constraint can name the flop.
+///
+/// With [invertClock] the flop sets `IS_C_INVERTED` and loads at each fall of
+/// [c]. The inversion is in the slice, so the clock net has no inverter.
 class XilinxFdre extends BridgeModule {
   Logic get q => output('Q');
+
+  final bool invertClock;
 
   XilinxFdre({
     required Logic c,
     required Logic d,
     Logic? ce,
     Logic? r,
+    this.invertClock = false,
     super.reserveName,
     super.name = 'fdre',
   }) : super('FDRE', isSystemVerilogLeaf: true) {
     createParameter('INIT', "1'b0");
+    if (invertClock) createParameter('IS_C_INVERTED', "1'b1");
     addInput('C', c);
     addInput('CE', ce ?? Const(1));
     addInput('D', d);
     addInput('R', r ?? Const(0));
     final q = addOutput('Q');
-    // Sim only: the power-up value, then a reset or a load at each rise.
+    // Sim only: the power-up value, then a reset or a load at each active
+    // edge.
     final qr = Logic(name: '${name}_sim_q');
     Simulator.injectAction(() => qr.put(LogicValue.zero));
-    Sequential(input('C'), [
-      If(
-        input('R'),
-        then: [qr < Const(0)],
-        orElse: [
-          If(input('CE'), then: [qr < input('D')]),
-        ],
-      ),
-    ]);
+    final load = If(
+      input('R'),
+      then: [qr < Const(0)],
+      orElse: [
+        If(input('CE'), then: [qr < input('D')]),
+      ],
+    );
+    if (invertClock) {
+      Sequential.multi([], [load], negedgeTriggers: [input('C')]);
+    } else {
+      Sequential(input('C'), [load]);
+    }
     q <= qr;
     qr.put(LogicValue.zero);
   }

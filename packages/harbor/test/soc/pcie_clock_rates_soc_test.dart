@@ -246,13 +246,13 @@ void main() {
         expect(
           xdc,
           contains(
-            'set_property LOC SLICE_X125Y171 [get_cells $cell.trntd31_ff]',
+            'set_property LOC SLICE_X125Y171 [get_cells $cell.trntd31_nff]',
           ),
         );
         expect(
           xdc,
           contains(
-            'set_property LOC SLICE_X133Y161 [get_cells $cell.trntsrcrdy_ff]',
+            'set_property LOC SLICE_X133Y161 [get_cells $cell.trntsrcrdy_nff]',
           ),
         );
         expect(
@@ -272,6 +272,29 @@ void main() {
         expect(tcl, contains('select -assert-any HarborPcieTrnAxi/t:FDRE'));
         expect(tcl, contains(keep));
         expect(tcl.indexOf(keep), lessThan(tcl.indexOf('synth_xilinx')));
+        for (final w in [10, 68, 69]) {
+          expect(
+            tcl,
+            contains('setattr -set keep 1 HarborPcieFallFlops_W$w/t:FDRE'),
+          );
+        }
+        // A placed flop that drives a hard block input loads on the falling
+        // edge. A placed flop that samples an output loads on the rising edge.
+        final rtl = _rtl(dir);
+        for (final m in locs) {
+          final name = m[3]!.split('.').last;
+          final inverted = name.endsWith('_nff');
+          expect(
+            rtl,
+            contains(
+              inverted
+                  ? "FDRE #(.INIT(1'b0),.IS_C_INVERTED(1'b1)) $name(.C("
+                  : "FDRE #(.INIT(1'b0)) $name(.C(",
+            ),
+            reason: name,
+          );
+        }
+        expect(locs.where((m) => m[3]!.endsWith('_nff')), hasLength(74));
         for (final m in locs) {
           final x = int.parse(m[1]!);
           final y = int.parse(m[2]!);
@@ -299,7 +322,7 @@ void main() {
         xdc,
         contains(
           'set_property LOC SLICE_X35Y221 [get_cells '
-          'EndpointHost.pcie_endpoint.pcie_trn_axi.trntd31_ff]',
+          'EndpointHost.pcie_endpoint.pcie_trn_axi.trntd31_nff]',
         ),
       );
       expect(locLine.allMatches(xdc), hasLength(154));

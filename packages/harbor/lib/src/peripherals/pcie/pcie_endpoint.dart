@@ -1,5 +1,6 @@
 import 'package:rohd/rohd.dart';
 
+import '../../blackbox/xilinx/xilinx.dart';
 import '../../soc/target.dart';
 import '../bram.dart';
 import 'gtp_pcie_phy.dart';
@@ -444,9 +445,20 @@ class HarborPcieEndpoint extends Module
       interruptRdyN: hardBlock.output('CFGINTERRUPTRDYN'),
       minMsiCycles: config.minMsiCycles(phy.userClkHz),
     );
-    interruptN <= interrupt.interruptN;
-    interruptDi <= interrupt.interruptDi;
-    interruptAssertN <= interrupt.interruptAssertN;
+    // A rising-edge stage here adds a cycle to the handshake. Thus these
+    // inputs get only the falling-edge stage.
+    final interruptPins = _HarborPcieFallFlops(
+      clk: phy.userClk2,
+      d: [
+        interrupt.interruptAssertN,
+        interrupt.interruptDi,
+        interrupt.interruptN,
+      ].concat(),
+      name: 'cfg_interrupt_pins',
+    ).q;
+    interruptN <= interruptPins[0];
+    interruptDi <= interruptPins.slice(8, 1);
+    interruptAssertN <= interruptPins[9];
 
     final txRam = _HarborPcieBlockRam(
       clk: phy.userClk1,
@@ -470,8 +482,18 @@ class HarborPcieEndpoint extends Module
       depth: config.packetMemoryEntries,
       name: 'rx_packet_ram',
     );
-    mimTxReadData <= txRam.readData;
-    mimRxReadData <= rxRam.readData;
+    mimTxReadData <=
+        _HarborPcieFallFlops(
+          clk: phy.userClk1,
+          d: txRam.readData,
+          name: 'mim_tx_pins',
+        ).q;
+    mimRxReadData <=
+        _HarborPcieFallFlops(
+          clk: phy.userClk1,
+          d: rxRam.readData,
+          name: 'mim_rx_pins',
+        ).q;
 
     final counters = HarborPcieResetCounters(
       clk: phy.userClk2,
@@ -839,6 +861,35 @@ class HarborPcieEndpoint extends Module
   static int _barMask(int bytes) => (~(bytes - 1)) & 0xfffffff0;
   static String _hex32(int value) =>
       "32'h${value.toRadixString(16).padLeft(8, '0')}";
+}
+
+/// Falling-edge FDRE flops between fabric logic and PCIE_2_1 inputs, see
+/// [HarborPcieTrnAxi].
+class _HarborPcieFallFlops extends Module implements HarborKeepFdre {
+  Logic get q => output('q');
+
+  _HarborPcieFallFlops({
+    required Logic clk,
+    required Logic d,
+    required super.name,
+  }) : super(
+         definitionName: 'HarborPcieFallFlops_W${d.width}',
+         reserveDefinitionName: true,
+       ) {
+    clk = addInput('clk', clk);
+    d = addInput('d', d, width: d.width);
+    addOutput('q', width: d.width) <=
+        [
+          for (var i = 0; i < d.width; i++)
+            XilinxFdre(
+              c: clk,
+              d: d[i],
+              invertClock: true,
+              reserveName: true,
+              name: 'q${i}_nff',
+            ).q,
+        ].rconcat();
+  }
 }
 
 class _HarborPcieBlockRam extends Module {

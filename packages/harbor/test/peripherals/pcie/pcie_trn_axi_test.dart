@@ -20,6 +20,7 @@ class _Bench {
   final rSrc = Logic()..inject(0);
   final rBarHit = Logic(width: 8)..inject(0);
   final tDst = Logic(width: 4)..inject(0);
+  final cfgReq = Logic()..inject(0);
   late final HarborPcieTrnAxi dut = HarborPcieTrnAxi(
     clk: clk,
     reset: reset,
@@ -40,7 +41,7 @@ class _Bench {
     trnRxBarHit: rBarHit,
     trnRxEcrcErr: Const(0),
     trnTxDstReady: tDst,
-    trnTxCfgReq: Const(0),
+    trnTxCfgReq: cfgReq,
   );
 
   Future<void> start() async {
@@ -60,6 +61,24 @@ class _Bench {
     await Simulator.tick();
   }
 }
+
+/// PCIE_2_1 inputs that the adapter drives, with the output bit of each.
+List<(String, Logic)> _blockInputs(HarborPcieTrnAxi dut) => [
+  for (var i = 0; i < 64; i++) ('TRNTD$i', dut.trnTxData[i]),
+  ('TRNTREM0', dut.trnTxRem[0]),
+  ('TRNTSOF', dut.trnTxSof),
+  ('TRNTEOF', dut.trnTxEof),
+  ('TRNTSRCRDY', dut.trnTxSrcReady),
+  ('TRNTSRCDSC', dut.trnTxSrcDsc),
+  ('TRNTERRFWD', dut.trnTxErrFwd),
+  ('TRNTSTR', dut.trnTxStr),
+  ('TRNTECRCGEN', dut.trnTxEcrcGen),
+  ('TRNTCFGGNT', dut.trnTxCfgGrant),
+  ('TRNRDSTRDY', dut.trnRxReady),
+];
+
+XilinxFdre _fdre(HarborPcieTrnAxi dut, String name) =>
+    dut.subModules.whereType<XilinxFdre>().singleWhere((f) => f.name == name);
 
 /// True when [l] comes only from FDRE outputs and constants, through wires
 /// and concatenations.
@@ -141,10 +160,14 @@ void main() {
 
     final flops = b.dut.placedFlops;
     expect(flops, hasLength(154));
-    expect(flops['TRNTD31'], 'trntd31_ff');
+    expect(flops['TRNTD31'], 'trntd31_nff');
     expect(flops['TRNRD0'], 'trnrd0_ff');
     final fdres = b.dut.subModules.whereType<XilinxFdre>().toList();
-    expect(fdres.map((f) => f.name).toSet(), flops.values.toSet());
+    final driven = _blockInputs(b.dut).map((e) => e.$1).toList();
+    expect(fdres.map((f) => f.name).toSet(), {
+      ...flops.values,
+      for (final pin in driven) '${pin.toLowerCase()}_ff',
+    });
     for (final f in fdres) {
       expect(_fromFlopOrPort(f.input('D')), isTrue, reason: f.name);
     }
@@ -153,13 +176,52 @@ void main() {
       expect(
         sv,
         matches(
-          RegExp('FDRE #\\(\\.INIT\\(1\'b0\\)\\) $instance\\(\\.C\\(clk\\),'),
+          RegExp(
+            "FDRE #\\(\\.INIT\\(1'b0\\)(,\\.IS_C_INVERTED\\(1'b1\\))?\\) "
+            '$instance\\(\\.C\\(clk\\),',
+          ),
         ),
         reason: instance,
       );
     }
     expect(sv, contains('.Q(trn_tx_src_ready)'));
     expect(sv, contains('.Q(trn_rx_ready)'));
+  });
+
+  test('a falling-edge FDRE after each pin flop drives each hard block '
+      'input', () async {
+    final b = _Bench();
+    await b.dut.build();
+    final sv = b.dut.dumpSystemVerilog();
+    final inputs = _blockInputs(b.dut);
+    expect(inputs, hasLength(74));
+    for (final (pin, _) in inputs) {
+      final name = pin.toLowerCase();
+      final pinFlop = _fdre(b.dut, '${name}_nff');
+      final loadFlop = _fdre(b.dut, '${name}_ff');
+      expect(b.dut.placedFlops[pin], pinFlop.name);
+      expect(pinFlop.invertClock, isTrue, reason: pin);
+      expect(loadFlop.invertClock, isFalse, reason: pin);
+      expect(pinFlop.input('D').srcConnection, same(loadFlop.q), reason: pin);
+      expect(
+        sv,
+        matches(
+          RegExp(
+            "FDRE #\\(\\.INIT\\(1'b0\\),\\.IS_C_INVERTED\\(1'b1\\)\\) "
+            '${pinFlop.name}\\(\\.C\\(clk\\),\\.CE\\(1\'h1\\),'
+            '\\.D\\(\\w+\\),\\.R\\(1\'h0\\),',
+          ),
+        ),
+        reason: pin,
+      );
+      expect(
+        sv,
+        matches(RegExp("FDRE #\\(\\.INIT\\(1'b0\\)\\) ${loadFlop.name}\\(")),
+        reason: pin,
+      );
+    }
+    expect(sv, contains('trntsrcrdy_nff(.C(clk),.CE(1\'h1),.D('));
+    expect(RegExp('IS_C_INVERTED').allMatches(sv), hasLength(inputs.length));
   });
 
   test('RX beat reaches rx_valid two cycles after it moves', () async {
@@ -332,5 +394,118 @@ void main() {
     expect(rxMoves, greaterThanOrEqualTo(99));
     expect(rxOut, greaterThanOrEqualTo(97));
     expect(txMoves, greaterThanOrEqualTo(97));
+  });
+
+  test('the hard block sees the old pin flop values on each rising edge, '
+      '1, 2 and 16 DW packets and a stall', () async {
+    final b = _Bench();
+    b.rxReady.inject(1);
+    b.tDst.inject(1);
+    await b.start();
+    final inputs = _blockInputs(b.dut);
+    final loadFlops = [
+      for (final (pin, _) in inputs) _fdre(b.dut, '${pin.toLowerCase()}_ff').q,
+    ];
+    LogicValue pins() => [for (final (_, p) in inputs) p.value].rconcat();
+    LogicValue loads() => [for (final q in loadFlops) q.value].rconcat();
+
+    // DWs alternate 0xaaaaaaaa and 0x55555555 in each lane from beat to beat,
+    // so each data pin changes on each beat.
+    const a = 0xaaaaaaaa;
+    const c = 0x55555555;
+    final beats = <(BigInt, int, bool)>[];
+    for (final payload in [1, 2, 16]) {
+      final dws = 3 + payload;
+      for (var k = 0; 2 * k < dws; k++) {
+        final lo = k.isEven ? a : c;
+        final hi = 2 * k + 1 < dws ? (k.isEven ? c : a) : 0;
+        final last = 2 * k + 2 >= dws;
+        beats.add((
+          BigInt.from(hi) << 32 | BigInt.from(lo),
+          2 * k + 1 < dws ? 0xff : 0x0f,
+          last,
+        ));
+      }
+    }
+    expect(beats, hasLength(2 + 3 + 10));
+    // Stall the hard block for 6 cycles after 4 beats of the 16 DW packet.
+    const stallAt = 2 + 3 + 4;
+
+    var sent = 0;
+    var got = 0;
+    var stall = 0;
+    var stalled = false;
+    var open = false;
+    var cycles = 0;
+    var stallCycles = 0;
+    Future<void> step() async {
+      final pushing = sent < beats.length;
+      if (pushing) {
+        final (data, keep, last) = beats[sent];
+        b.txData.inject(data);
+        b.txKeep.inject(keep);
+        b.txLast.inject(last ? 1 : 0);
+      }
+      b.txValid.inject(pushing ? 1 : 0);
+      if (!stalled && got == stallAt) {
+        stalled = true;
+        stall = 6;
+      }
+      b.tDst.inject(stall > 0 ? 0 : 1);
+      await Simulator.tick();
+
+      final before = pins();
+      expect(before, loads(), reason: 'cycle $cycles');
+      final src = b.dut.trnTxSrcReady.value.toBool();
+      if (stall > 0) {
+        if (src) stallCycles++;
+        stall--;
+      } else if (src) {
+        final (data, keep, last) = beats[got];
+        expect(
+          b.dut.trnTxData.value.toBigInt(),
+          (data & BigInt.from(0xffffffff)) << 32 | data >> 32,
+          reason: 'beat $got',
+        );
+        expect(b.dut.trnTxRem.value.toInt(), keep == 0xff ? 1 : 0);
+        expect(b.dut.trnTxSof.value.toBool(), !open, reason: 'beat $got');
+        expect(b.dut.trnTxEof.value.toBool(), last, reason: 'beat $got');
+        open = !last;
+        got++;
+      }
+      final pushed = pushing && b.dut.txReady.value.toBool();
+
+      b.clk.inject(1);
+      await Simulator.tick();
+      // The pins keep the value through the rising edge.
+      expect(pins(), before, reason: 'cycle $cycles');
+      b.clk.inject(0);
+      await Simulator.tick();
+      expect(pins(), loads(), reason: 'cycle $cycles');
+      if (pushed) sent++;
+      cycles++;
+    }
+
+    while (got < beats.length) {
+      await step();
+      expect(cycles, lessThan(200));
+    }
+    expect(stallCycles, 6);
+    for (var i = 0; i < 4; i++) {
+      await step();
+    }
+    expect(b.dut.trnTxSrcReady.value.toBool(), isFalse);
+
+    b.cfgReq.inject(1);
+    while (!b.dut.trnTxCfgGrant.value.toBool()) {
+      await step();
+      expect(cycles, lessThan(220));
+    }
+    b.cfgReq.inject(0);
+    for (var i = 0; i < 4; i++) {
+      await step();
+    }
+    expect(b.dut.trnTxCfgGrant.value.toBool(), isFalse);
+    expect(b.dut.trnRxReady.value.toBool(), isTrue);
   });
 }

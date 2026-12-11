@@ -15,6 +15,49 @@ const _artix = HarborFpgaTarget.artix7(
   useOpenXc7: true,
 );
 
+Logic _root(Logic l) {
+  while (l.srcConnection != null) {
+    l = l.srcConnection!;
+  }
+  return l;
+}
+
+/// Adds to [out] each FDRE, constant or other signal that drives [l], through
+/// wires, ports, concatenations and slices.
+void _drivers(Logic l, Set<Object> out) {
+  final src = l.srcConnection;
+  final m = l.parentModule;
+  if (l.isOutput && m is XilinxFdre) {
+    out.add(m);
+  } else if (src != null) {
+    _drivers(src, out);
+  } else if (l is Const) {
+    out.add('const');
+  } else if (l.isOutput && m is Concat) {
+    for (final i in m.inputs.values) {
+      _drivers(i, out);
+    }
+  } else if (l.isOutput && m is BusSubset) {
+    _drivers(m.original, out);
+  } else {
+    out.add(l);
+  }
+}
+
+HarborXilinxPcie21 _hardBlock(Module m) {
+  for (final s in m.subModules) {
+    if (s is HarborXilinxPcie21) return s;
+  }
+  for (final s in m.subModules) {
+    try {
+      return _hardBlock(s);
+    } on StateError {
+      continue;
+    }
+  }
+  throw StateError('no PCIE_2_1 under ${m.name}');
+}
+
 void main() {
   tearDown(() async => Simulator.reset());
 
@@ -351,4 +394,61 @@ void main() {
       throwsUnsupportedError,
     );
   });
+
+  for (final (label, target) in [('GTX', _kintex), ('GTP', _artix)]) {
+    test('falling-edge FDREs drive the $label hard block user clock '
+        'inputs', () async {
+      final dut = endpoint(target);
+      await dut.build();
+      final hard = _hardBlock(dut);
+      final userClocks = {
+        _root(hard.input('USERCLK')),
+        _root(hard.input('USERCLK2')),
+      };
+      const skipped = {'USERCLK', 'USERCLK2', 'PIPECLK', 'SYSRSTN'};
+      final fallDriven = <String>{};
+      for (final name in xilinxPcie21InputWidths.keys) {
+        if (skipped.contains(name) || name.startsWith('PIPE')) continue;
+        final drivers = <Object>{};
+        _drivers(hard.input(name), drivers);
+        final flops = drivers.whereType<XilinxFdre>().toList();
+        expect(
+          drivers.length,
+          flops.length + (drivers.contains('const') ? 1 : 0),
+          reason: name,
+        );
+        if (flops.isEmpty) continue;
+        fallDriven.add(name);
+        for (final f in flops) {
+          expect(f.invertClock, isTrue, reason: '$name ${f.name}');
+          expect(userClocks, contains(_root(f.input('C'))), reason: name);
+        }
+      }
+      expect(fallDriven, {
+        'TRNTD',
+        'TRNTREM',
+        'TRNTSOF',
+        'TRNTEOF',
+        'TRNTSRCRDY',
+        'TRNTSRCDSC',
+        'TRNTERRFWD',
+        'TRNTSTR',
+        'TRNTECRCGEN',
+        'TRNTCFGGNT',
+        'TRNRDSTRDY',
+        'CFGINTERRUPTN',
+        'CFGINTERRUPTDI',
+        'CFGINTERRUPTASSERTN',
+        'MIMTXRDATA',
+        'MIMRXRDATA',
+      });
+      final sv = dut.dumpSystemVerilog();
+      expect(
+        RegExp(
+          r"FDRE #\(\.INIT\(1'b0\),\.IS_C_INVERTED\(1'b1\)\) ",
+        ).allMatches(sv),
+        hasLength(74 + 10 + 69 + 68),
+      );
+    });
+  }
 }

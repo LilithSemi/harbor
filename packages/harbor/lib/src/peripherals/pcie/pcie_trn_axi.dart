@@ -124,6 +124,35 @@ class HarborPcieTrnAxi extends Module implements HarborKeepFdre {
       for (var i = 0; i < d.width; i++) pinFlop('$pin$i', d[i], ce: ce),
     ].rconcat();
 
+    // The hard block samples its inputs later than a fabric flop on the same
+    // clock buffer changes them, and the open flow does not time that path.
+    // A falling-edge flop after the pin flop gives the pin about half a cycle
+    // of hold margin. The block sees the same value at each rising edge.
+    (Logic, Logic) drivePin(String pin, Logic d, {Logic? ce, Logic? r}) {
+      final name = pin.toLowerCase();
+      final q = XilinxFdre(
+        c: clk,
+        d: d,
+        ce: ce,
+        r: r,
+        reserveName: true,
+        name: '${name}_ff',
+      ).q;
+      placedFlops[pin] = '${name}_nff';
+      final pinQ = XilinxFdre(
+        c: clk,
+        d: q,
+        invertClock: true,
+        reserveName: true,
+        name: '${name}_nff',
+      ).q;
+      return (q, pinQ);
+    }
+
+    Logic drivePins(String pin, Logic d, {Logic? ce}) => [
+      for (var i = 0; i < d.width; i++) drivePin('$pin$i', d[i], ce: ce).$2,
+    ].rconcat();
+
     final linkQ = pinFlop('TRNLNKUP', linkUp);
     final cfgReqQ = pinFlop('TRNTCFGREQ', trnTxCfgReq);
     final clear = (reset | ~linkQ).named('trn_clear');
@@ -141,7 +170,7 @@ class HarborPcieTrnAxi extends Module implements HarborKeepFdre {
     final rxCapBarHit = pinFlops('TRNRBARHIT', trnRxBarHit.slice(6, 0));
     final rxCapEcrcErr = pinFlop('TRNRECRCERR', trnRxEcrcErr);
     final rxDstPre = Logic(name: 'rx_dst_ready_pre');
-    final rxDst = pinFlop('TRNRDSTRDY', rxDstPre, r: clear);
+    final (rxDst, rxDstPin) = drivePin('TRNRDSTRDY', rxDstPre, r: clear);
     final rxDstD = Logic(name: 'rx_dst_ready_d');
     final rxInPacket = Logic(name: 'rx_in_packet');
     final rxMoved = (rxCapSrc & rxDstD).named('rx_moved');
@@ -236,7 +265,7 @@ class HarborPcieTrnAxi extends Module implements HarborKeepFdre {
             (headBarHit.zeroExtend(22) << Const(2, width: 22)) |
             (headErrFwd.zeroExtend(22) << Const(1, width: 22)) |
             headEcrcErr.zeroExtend(22);
-    addOutput('trn_rx_ready') <= rxDst;
+    addOutput('trn_rx_ready') <= rxDstPin;
     addOutput('link_up_q') <= linkQ;
 
     // TX. The FIFO takes a beat while tx_ready_q is high. tx_ready_q looks
@@ -272,11 +301,16 @@ class HarborPcieTrnAxi extends Module implements HarborKeepFdre {
     ].concat().named('tx_head_next');
 
     final pinLoad = Logic(name: 'tx_pin_load');
-    final srcReady = pinFlop('TRNTSRCRDY', headValid, ce: pinLoad, r: clear);
+    final (srcReady, srcReadyPin) = drivePin(
+      'TRNTSRCRDY',
+      headValid,
+      ce: pinLoad,
+      r: clear,
+    );
     pinLoad <= ~srcReady | trnTxDstReady[0];
-    final td = pinFlops('TRNTD', headBeat.slice(63, 0), ce: pinLoad);
+    final td = drivePins('TRNTD', headBeat.slice(63, 0), ce: pinLoad);
     Logic beatPin(String pin, int bit) =>
-        pinFlop(pin, headBeat[bit], ce: pinLoad);
+        drivePin(pin, headBeat[bit], ce: pinLoad).$2;
     final rem = beatPin('TRNTREM0', 64);
     final eof = beatPin('TRNTEOF', 65);
     final sof = beatPin('TRNTSOF', 66);
@@ -299,7 +333,7 @@ class HarborPcieTrnAxi extends Module implements HarborKeepFdre {
     // tx_ready_q stays low in that time.
     final packetOpen = txInPacketNext.named('tx_packet_open');
     final grantPre = Logic(name: 'tx_cfg_grant_pre');
-    final grant = pinFlop('TRNTCFGGNT', grantPre, r: clear);
+    final grant = drivePin('TRNTCFGGNT', grantPre, r: clear).$2;
 
     Sequential(clk, [
       If(
@@ -342,7 +376,7 @@ class HarborPcieTrnAxi extends Module implements HarborKeepFdre {
     addOutput('trn_tx_rem', width: 2) <= rem.zeroExtend(2);
     addOutput('trn_tx_sof') <= sof;
     addOutput('trn_tx_eof') <= eof;
-    addOutput('trn_tx_src_ready') <= srcReady;
+    addOutput('trn_tx_src_ready') <= srcReadyPin;
     addOutput('trn_tx_src_dsc') <= srcDsc;
     addOutput('trn_tx_err_fwd') <= errFwd;
     addOutput('trn_tx_str') <= str;
