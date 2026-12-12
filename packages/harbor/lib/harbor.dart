@@ -38,10 +38,12 @@ export 'src/pipeline/stage.dart';
 // Bus
 export 'src/bus/bus_exports.dart';
 export 'src/bus/fabric.dart';
+export 'src/bus/fabric_depth.dart';
 
 // Cache
 export 'src/cache/cache_config.dart';
 export 'src/cache/cache_hierarchy.dart';
+export 'src/cache/dma_snoop.dart';
 export 'src/cache/l1_cache.dart';
 export 'src/cache/l2_cache.dart';
 
@@ -56,16 +58,20 @@ export 'src/memory/tlb.dart';
 
 // Clock
 export 'src/clock/cdc.dart';
-export 'src/clock/clock_domain.dart';
+export 'src/clock/clock_buffer.dart';
+export 'src/clock/clock_domain.dart' hide ddr3ControllerClockHz;
 export 'src/clock/clock_gate.dart';
 export 'src/clock/wishbone_cdc.dart';
 
 // SoC
 export 'src/soc/acpi.dart';
+export 'src/soc/board_led.dart';
 export 'src/soc/board.dart';
+export 'src/soc/board_zon.dart';
 export 'src/soc/boot_sequencer.dart';
 export 'src/soc/cpu.dart';
 export 'src/soc/device_tree.dart';
+export 'src/soc/scanout_display_soc.dart';
 export 'src/soc/graph.dart';
 export 'src/soc/harbor_soc.dart';
 export 'src/soc/interrupt_routing.dart';
@@ -74,6 +80,8 @@ export 'src/soc/svd.dart';
 export 'src/soc/target.dart';
 
 // Video
+export 'src/video/adv7511_initializer.dart';
+export 'src/video/adv7511_output.dart';
 export 'src/video/alpha_blend.dart';
 export 'src/video/csc.dart';
 export 'src/video/display_output.dart';
@@ -102,6 +110,10 @@ export 'src/pdk/analog_block.dart';
 export 'src/pdk/gf180mcu.dart';
 export 'src/pdk/io_ring.dart';
 export 'src/pdk/klayout.dart';
+export 'src/pdk/chip_top.dart';
+export 'src/pdk/fab_slot.dart';
+export 'src/pdk/pad_library.dart';
+export 'src/pdk/pad_plan.dart';
 export 'src/pdk/pdk_provider.dart';
 export 'src/pdk/sky130.dart';
 export 'src/pdk/standard_cell_library.dart';
@@ -139,6 +151,7 @@ export 'src/blackbox/ecp5/ecp5.dart';
 export 'src/blackbox/xilinx/xilinx.dart';
 export 'src/blackbox/xilinx/iserdese2_sim.dart';
 export 'src/blackbox/xilinx/oserdese2_sim.dart';
+export 'src/blackbox/ram_sim_group.dart';
 
 // Encoding
 export 'src/encoding/bit_struct.dart';
@@ -339,13 +352,19 @@ export 'src/peripherals/aplic.dart';
 export 'src/peripherals/bram.dart';
 export 'src/peripherals/clint.dart';
 export 'src/peripherals/crypto.dart';
-export 'src/peripherals/ddr3_config.dart';
-export 'src/peripherals/ddr3_burst_adapter.dart';
-export 'src/peripherals/ddr3_gearbox.dart';
-export 'src/peripherals/ddr3_memory_port.dart';
-export 'src/peripherals/ddr3_phy_base.dart';
-export 'src/peripherals/ddr3_phy_ecp5.dart';
-export 'src/peripherals/harbor_ddr3.dart';
+export 'src/peripherals/ddr3_command_latency.dart';
+export 'src/peripherals/ddr3/ddr3_config.dart';
+export 'src/peripherals/ddr3/ddr3_jedec.dart';
+export 'src/peripherals/ddr3/ddr3_phy_ecp5.dart'
+    show Ddr3PhyEcp5Config, Ddr3PhyEcp5Fault;
+export 'src/peripherals/ddr3/ddr3_phy_xilinx.dart'
+    show Ddr3PhyXilinxConfig, Ddr3PhyXilinxFault, Ddr3XilinxBank;
+export 'src/peripherals/ddr3/ddr3_sim_device.dart' show Ddr3SimDevice;
+export 'src/peripherals/ddr3/ddr3_train.dart'
+    show Ddr3CalFail, Ddr3CalState, Ddr3TrainConfig;
+export 'src/peripherals/ddr3/ddr3_spd.dart';
+export 'src/peripherals/ddr3_performance_monitor.dart';
+export 'src/peripherals/ddr3/harbor_ddr3.dart';
 export 'src/peripherals/harbor_sdram.dart';
 export 'src/peripherals/sdram_config.dart';
 export 'src/peripherals/sdram_cycles.dart';
@@ -360,6 +379,7 @@ export 'src/peripherals/sdram_wishbone_port.dart';
 export 'src/peripherals/sim_dram.dart';
 export 'src/peripherals/device_register.dart';
 export 'src/peripherals/display.dart';
+export 'src/peripherals/scanout_display.dart';
 export 'src/peripherals/dma.dart';
 export 'src/peripherals/efuse.dart';
 export 'src/peripherals/trng.dart';
@@ -380,6 +400,7 @@ export 'src/peripherals/ethernet/eth_phy_rgmii.dart';
 export 'src/peripherals/ethernet/eth_regs.dart';
 export 'src/peripherals/ethernet/eth_rx_filter.dart';
 export 'src/peripherals/flash.dart';
+export 'src/peripherals/tdp_bram.dart';
 export 'src/peripherals/gpio.dart';
 export 'src/peripherals/hpm.dart';
 export 'src/peripherals/i2c.dart';
@@ -391,6 +412,10 @@ export 'src/peripherals/pcie/gtp_pcie_params.dart';
 export 'src/peripherals/pcie/gtp_drp_reset.dart';
 export 'src/peripherals/pcie/gtp_pcie_phy.dart';
 export 'src/peripherals/pcie/gtp_primitives.dart';
+export 'src/peripherals/pcie/gtx_pcie_params.dart';
+export 'src/peripherals/pcie/gtx_pcie_phy.dart';
+export 'src/peripherals/pcie/gtx_primitives.dart';
+export 'src/peripherals/pcie/pcie_phy.dart';
 export 'src/peripherals/pcie/pcie_pipe.dart';
 export 'src/peripherals/pcie/pcie_stream.dart';
 export 'src/peripherals/pcie/pcie_router.dart';
@@ -416,6 +441,7 @@ export 'src/peripherals/spi.dart';
 export 'src/peripherals/spi_flash.dart';
 export 'src/peripherals/sram.dart';
 export 'src/peripherals/temperature_sensor.dart';
+export 'src/peripherals/unit_id.dart';
 export 'src/peripherals/uart.dart';
 export 'src/peripherals/usb.dart';
 export 'src/peripherals/usb_core.dart';
@@ -426,3 +452,4 @@ export 'src/peripherals/usb_fs_phy.dart';
 export 'src/peripherals/usb_fs_pe.dart';
 export 'src/peripherals/usb_fs_device.dart';
 export 'src/peripherals/watchdog.dart';
+export 'src/peripherals/xilinx_bram_plan.dart';

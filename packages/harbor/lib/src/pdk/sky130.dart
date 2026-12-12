@@ -52,6 +52,8 @@ class Sky130Provider extends PdkProvider {
     siteName: 'unithd',
     tieHighCell: '${_libName}__conb_1',
     tieLowCell: '${_libName}__conb_1',
+    tieHighPin: 'HI',
+    tieLowPin: 'LO',
     clockBufferCells: [
       '${_libName}__clkbuf_1',
       '${_libName}__clkbuf_2',
@@ -65,7 +67,73 @@ class Sky130Provider extends PdkProvider {
       '${_libName}__fill_4',
       '${_libName}__fill_8',
     ],
+    decapCells: ['${_libName}__decap_*'],
+    antennaCell: '${_libName}__diode_2',
+    pinHorizontalLayer: 'met3',
+    pinVerticalLayer: 'met2',
+    wireRcLayer: 'met2',
+    // RT_MIN_LAYER, RT_MAX_LAYER and RT_CLOCK_MIN_LAYER of the LibreLane
+    // config in the PDK.
+    signalRoutingLayers: _isHd ? 'met1-met5' : null,
+    clockRoutingLayers: _isHd ? 'met3-met5' : null,
+    // synth_excluded.cells and pnr_excluded.cells of the LibreLane config in
+    // the PDK.
+    synthDontUseCells: _isHd
+        ? [
+            for (final c in [
+              'clkbuf*',
+              'clkinv*',
+              'clkinvlp*',
+              'clkdlybuf*',
+              'dlygate*',
+              'dlymetal*',
+              'tap*',
+              'decap*',
+              'fill*',
+              'diode*',
+              'lpflow_*',
+              'macro_sparecell',
+              'probe*',
+              's*',
+            ])
+              '${_libName}__$c',
+          ]
+        : const [],
+    pnrDontUseCells: _isHd
+        ? ['${_libName}__lpflow_*', '${_libName}__probe*']
+        : const [],
+    // Only the hd library is checked against the PDK. The other variants
+    // keep the default pins and get no tap cells or PDN.
+    powerPins: _isHd ? const ['VPWR', 'VPB'] : const ['VDD'],
+    groundPins: _isHd ? const ['VGND', 'VNB'] : const ['VSS'],
+    tapCell: _isHd ? '${_libName}__tapvpwrvgnd_1' : null,
+    endcapCell: _isHd ? '${_libName}__decap_3' : null,
+    tapDistanceUm: 13,
+    pdn: _isHd
+        ? const HarborPdnGrid(
+            railLayer: 'met1',
+            railWidthUm: 0.48,
+            stripes: [
+              HarborPdnStripe(
+                layer: 'met4',
+                widthUm: 1.6,
+                pitchUm: 153.6,
+                offsetUm: 16.32,
+                spacingUm: 1.7,
+              ),
+              HarborPdnStripe(
+                layer: 'met5',
+                widthUm: 1.6,
+                pitchUm: 153.18,
+                offsetUm: 16.65,
+                spacingUm: 1.7,
+              ),
+            ],
+          )
+        : null,
   );
+
+  bool get _isHd => variant == Sky130Variant.hd;
 
   @override
   AnalogBlock ioCell({required int index}) => AnalogBlock(
@@ -111,17 +179,50 @@ class Sky130Provider extends PdkProvider {
   @override
   bool get hasSramMacro => true;
 
+  /// The 1rw1r macros in `libs.ref/sky130_sram_macros` of the sky130A PDK.
+  @override
+  List<HarborSramMacroShape> get sramMacroShapes => const [
+    HarborSramMacroShape(words: 1024, width: 8, readPort: true),
+    HarborSramMacroShape(words: 256, width: 32, readPort: true),
+    HarborSramMacroShape(words: 512, width: 32, readPort: true),
+  ];
+
+  /// The supply pins are rings on met3 and met4. met4 is an obstruction over
+  /// the macro, so the met5 straps of the core grid connect to the ring.
+  @override
+  List<String> get sramPowerPins => const ['vccd1'];
+
+  @override
+  List<String> get sramGroundPins => const ['vssd1'];
+
+  @override
+  List<String> get sramPdnLayers => const ['met4', 'met5'];
+
+  /// The PDK has the macro liberty files at TT 1.8 V 25 C only.
+  @override
+  Map<String, String> get sramLibCorners => const {
+    'tt_025C_1v80': 'TT_1p8V_25C',
+  };
+
+  @override
+  String sramLibertyFile(String cell, String corner) => '${cell}_$corner.lib';
+
   @override
   AnalogBlock? sramMacro({
     required int words,
     required int width,
     int numPorts = 1,
   }) {
-    // OpenRAM-generated Sky130 SRAM macros
-    // Common sizes: 256x32, 512x32, 1024x32, 2048x32
-    // Every macro has the read port 1. csb0, web0 and csb1 are active low,
-    // and wmask0 has one active high bit per byte.
-    final macroName = 'sky130_sram_${numPorts}rw1r_${words}_${width}_8';
+    // OpenRAM-generated Sky130 SRAM macros. A shape in [sramMacroShapes]
+    // takes the name of the PDK file. Every macro has the read port 1.
+    // csb0, web0 and csb1 are active low, and wmask0 has one active high bit
+    // per byte.
+    final shipped = sramMacroShapes.any(
+      (s) => s.words == words && s.width == width,
+    );
+    final macroName = shipped
+        ? 'sky130_sram_${words * width ~/ 8192}kbyte_1rw1r_${width}x${words}_8'
+        : 'sky130_sram_${numPorts}rw1r_${words}_${width}_8';
     return AnalogBlock(
       symbolPath: '$pdkRoot/libs.ref/sky130_sram_macros/lef/$macroName.lef',
       pinMapping: {

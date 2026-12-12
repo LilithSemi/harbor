@@ -286,7 +286,7 @@ class HarborSram extends BridgeModule
       Const(0, width: 1),
       wordAddr.getRange(0, addrBits).zeroExtend(blockWordDepth.bitLength - 1),
       Const(0, width: 5),
-    ].swizzle().getRange(0, blockAddrWidth);
+    ].concat().getRange(0, blockAddrWidth);
 
     final bankOutputs = <Logic>[];
     for (var d = 0; d < depthBlocks; d++) {
@@ -308,7 +308,7 @@ class HarborSram extends BridgeModule
             (bitLo ~/ 8 + b) < bytesPerWord
                 ? (stb & we & bankEnable & sel[bitLo ~/ 8 + b])
                 : Const(0),
-        ].swizzle();
+        ].concat();
 
         final bram = XilinxRamb36e1(name: 'bram_${d}_$w');
         addSubModule(bram);
@@ -338,23 +338,23 @@ class HarborSram extends BridgeModule
 
       final bankData = sliceOutputs.length == 1
           ? sliceOutputs.first.zeroExtend(dataWidth)
-          : sliceOutputs.rswizzle().getRange(0, dataWidth);
+          : sliceOutputs.rconcat().getRange(0, dataWidth);
       bankOutputs.add(bankData);
     }
 
-    if (depthBlocks == 1) {
-      datOut <= bankOutputs.first;
-    } else {
-      Logic readMux = bankOutputs.first;
-      for (var d = 1; d < depthBlocks; d++) {
-        readMux = mux(
-          bankSelect!.eq(Const(d, width: depthAddrBits)),
-          bankOutputs[d],
-          readMux,
-        );
-      }
-      datOut <= readMux;
+    // Select the bank one address bit at a time, so the read path depth is
+    // the log of the bank count. An index with no bank selects bank 0.
+    var readLevel = [
+      for (var d = 0; d < (1 << depthAddrBits); d++)
+        d < depthBlocks ? bankOutputs[d] : bankOutputs.first,
+    ];
+    for (var bit = 0; bit < depthAddrBits; bit++) {
+      readLevel = [
+        for (var d = 0; d < readLevel.length; d += 2)
+          mux(bankSelect![bit], readLevel[d + 1], readLevel[d]),
+      ];
     }
+    datOut <= readLevel.single;
 
     _ackOnce(clk, stb, ack);
   }
@@ -420,7 +420,7 @@ class HarborSram extends BridgeModule
         final localAddr = [
           wordAddr.getRange(0, addrBits).zeroExtend(bramAddrWidth - 3),
           Const(0, width: 3),
-        ].swizzle();
+        ].concat();
 
         final bram = Ecp5Dp16kd(
           name: 'bram_${d}_$lane',
@@ -446,7 +446,7 @@ class HarborSram extends BridgeModule
       }
 
       // Concatenate byte lanes for this bank
-      final bankData = bankDataParts.rswizzle().getRange(0, dataWidth);
+      final bankData = bankDataParts.rconcat().getRange(0, dataWidth);
 
       bankOutputs.add(bankData);
     }
@@ -543,14 +543,14 @@ class HarborSram extends BridgeModule
                 ? sel[(bitLo + n * 4) ~/ 8]
                 : Const(0),
         ];
-        spram.input('MASKWREN').srcConnection! <= maskBits.swizzle();
+        spram.input('MASKWREN').srcConnection! <= maskBits.concat();
 
         sliceOutputs.add(spram.output('DATAOUT').getRange(0, sliceWidth));
       }
 
       final bankData = sliceOutputs.length == 1
           ? sliceOutputs.first.zeroExtend(dataWidth)
-          : sliceOutputs.rswizzle().getRange(0, dataWidth);
+          : sliceOutputs.rconcat().getRange(0, dataWidth);
       bankOutputs.add(bankData);
     }
 
@@ -596,7 +596,7 @@ class HarborSram extends BridgeModule
     }
 
     // Instantiate the PDK SRAM macro as a blackbox
-    final sramBlock = _PdkSramMacro(
+    final sramBlock = HarborPdkSramMacro(
       macro: macro,
       addrWidth: wordAddr.width,
       dataWidth: dataWidth,
@@ -618,7 +618,7 @@ class HarborSram extends BridgeModule
           datIn.getRange(b * 8, b * 8 + 8),
           datOut.getRange(b * 8, b * 8 + 8),
         ),
-    ].rswizzle().named('rmw_merged');
+    ].rconcat().named('rmw_merged');
     Sequential(clk, [
       If(
         _reset,
@@ -725,7 +725,7 @@ class HarborSram extends BridgeModule
             old.getRange(b * 8, b * 8 + 8),
           ),
       ];
-      return bytes.rswizzle();
+      return bytes.rconcat();
     }
 
     // For simulation or small memories: Yosys will infer BRAM from this
@@ -824,13 +824,15 @@ class HarborSram extends BridgeModule
 
 /// PDK SRAM macro instantiated as a blackbox leaf, with the pins and their
 /// polarity from the [AnalogBlock] of the PDK.
-class _PdkSramMacro extends BridgeModule {
-  _PdkSramMacro({
+class HarborPdkSramMacro extends BridgeModule {
+  HarborPdkSramMacro({
     required AnalogBlock macro,
     required int addrWidth,
     required int dataWidth,
+    String? name,
   }) : super(
          macro.properties['name'] ?? 'sram_macro',
+         name: name,
          isSystemVerilogLeaf: true,
        ) {
     final map = macro.pinMapping;
@@ -854,7 +856,6 @@ class _PdkSramMacro extends BridgeModule {
     createPort(pin('dataOut'), PortDirection.output, width: dataWidth);
     if (map.containsKey('dataOut1')) {
       createPort(pin('dataOut1'), PortDirection.output, width: dataWidth);
-      output(pin('dataOut1')) <= Const(0, width: dataWidth);
     }
 
     // A behavioral body for simulation only. Synthesis keeps the leaf. Port 0
@@ -872,7 +873,7 @@ class _PdkSramMacro extends BridgeModule {
         ? [
             for (var b = dataWidth - 1; b >= 0; b--)
               macro.level('writeMask', input(pin('writeMask')))[b ~/ maskBits],
-          ].swizzle()
+          ].concat()
         : Const(1, width: dataWidth, fill: true);
     final mem = [
       for (var i = 0; i < words; i++) Logic(name: 'm$i', width: dataWidth),
@@ -899,6 +900,24 @@ class _PdkSramMacro extends BridgeModule {
             ],
           ),
         ],
+      ),
+    ]);
+
+    // Port 1 reads on its own clock. Like the PDK model, the data is X after
+    // a clock edge with no read, so a user must keep the word in a register.
+    if (!map.containsKey('dataOut1')) return;
+    final addr1 = input(pin('addr1'));
+    final dout1 = output(pin('dataOut1'));
+    Sequential(input(pin('clk1')), [
+      If(
+        macro.level('chipSelect1', input(pin('chipSelect1'))),
+        then: [
+          Case(addr1, [
+            for (var i = 0; i < words; i++)
+              CaseItem(Const(i, width: addrWidth), [dout1 < mem[i]]),
+          ]),
+        ],
+        orElse: [dout1 < Const(LogicValue.filled(dataWidth, LogicValue.x))],
       ),
     ]);
   }

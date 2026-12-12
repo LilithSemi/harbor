@@ -253,6 +253,45 @@ void main() {
         await bench.finish();
       });
 
+      test('routes a BAR4 hit to the BAR4 client', () async {
+        expect(HarborPcieStream.userBar4, 1 << 6);
+        final bench = await _Bench.create(
+          width: width,
+          clients: [
+            _allClients[0],
+            _allClients[1],
+            ('regs', HarborPcieStream.userBar4, false),
+          ],
+        );
+        await bench.start();
+        final random = Random(9);
+        final toRegs = <PcieTlp>[
+          PcieTlp.memRead(address: 0x40, lengthDw: 2, tag: 1),
+          PcieTlp.memWrite(address: 0x44, data: _bytes(random, 8), tag: 2),
+        ];
+        final toMem = <PcieTlp>[
+          PcieTlp.memRead(address: 0x1000, lengthDw: 1, tag: 3),
+        ];
+        for (final t in toRegs) {
+          await bench.upDriver.send(t, user: HarborPcieStream.userBar4);
+        }
+        for (final t in toMem) {
+          await bench.upDriver.send(t, user: _bar2);
+        }
+        await bench.clientSinks['regs']!.waitFor(toRegs.length);
+        await bench.clientSinks['mem']!.waitFor(toMem.length);
+        await bench.idle(50);
+        expect(_dwords(bench.clientSinks['regs']!.received), _dwords(toRegs));
+        expect(_dwords(bench.clientSinks['mem']!.received), _dwords(toMem));
+        expect(bench.clientSinks['dma']!.received, isEmpty);
+        expect(
+          bench.clientSinks['regs']!.receivedUsers,
+          everyElement(HarborPcieStream.userBar4),
+        );
+        expect(bench.upSink.received, isEmpty);
+        await bench.finish();
+      });
+
       test('answers an unclaimed read with an Unsupported Request', () async {
         final bench = await _Bench.create(
           width: width,

@@ -239,6 +239,7 @@ HarborSoC _soc(
   HarborFpgaTarget target, {
   bool withDdr = true,
   bool withEth = true,
+  int ddrGearRatio = 1,
 }) {
   final soc = HarborSoC(
     name: 'Ax7203Soc',
@@ -250,13 +251,14 @@ HarborSoC _soc(
         name: 'sys',
         rate: HarborFixedClockRate(100000000),
         sourceFrequency: 200000000,
-        providedByDdr3Tree: true,
+        source: HarborClockSource.ddr3Core,
       ),
     ],
-    xilinxDdr3Tree: const XilinxDdr3TreeSpec(
+    xilinxDdr3Tree: XilinxDdr3TreeSpec(
       sourceHz: 200000000,
       ddrCkHz: 400000000,
       coreClkHz: 100000000,
+      ddrGearRatio: ddrGearRatio,
     ),
   );
   final uart = soc.addPeripheral(HarborUart(baseAddress: 0x10000000));
@@ -299,18 +301,17 @@ HarborSoC _soc(
       HarborDdr3(
         config: const HarborDdrConfig.ax7203(),
         baseAddress: 0x80000000,
-        clockHz: tree.controllerMhz.round() * 1000000,
+        clockHz: (tree.controllerClkMhz * 1e6).round(),
         busAddressWidth: 32,
         busDataWidth: 32,
         target: target,
-        ckPeriodPs: (1000000 / tree.ddrCkMhz).round(),
+        ddrCkMhz: tree.ddrCkMhz,
       ),
     );
     ddr.input('ddr_clk').srcConnection! <= tree.controllerClk;
     ddr.input('ddr_reset').srcConnection! <= soc.clockDomain('sys')!.reset;
     ddr.input('ddr_ck_fast').srcConnection! <= tree.ddrCk;
     ddr.input('ddr_ck90_fast').srcConnection! <= tree.ddrCk90;
-    ddr.input('ddr_ck_dqs_fast').srcConnection! <= tree.ddrCkDqs;
     ddr.input('ddr_idelay_ref').srcConnection! <= tree.idelayRef;
     for (final pad in _ddrPads) {
       soc.exposePin(ddr, pad, externalName: pad);
@@ -362,29 +363,102 @@ void main() {
     expect(t.generateMakefile('Top'), contains('nextpnr-himbaechel'));
   });
 
-  test('Himbächel DDR generation emits clocks without legacy hooks', () async {
-    final dir = Directory.systemTemp.createTempSync('harbor_ax7203_himb_');
+  test(
+    'Himbächel DDR generation has no clocks.py and no legacy hooks',
+    () async {
+      final dir = Directory.systemTemp.createTempSync('harbor_ax7203_himb_');
+      addTearDown(() async {
+        dir.deleteSync(recursive: true);
+        await Simulator.reset();
+      });
+      final target = board.fpgaTarget(useHimbaechel: true);
+      await _soc(target, withEth: false).generateAll(dir);
+
+      expect(
+        File('${dir.path}/support/nextpnr/clocks.py').existsSync(),
+        isFalse,
+      );
+      expect(
+        File('${dir.path}/Makefile').readAsStringSync(),
+        isNot(contains('--pre-pack')),
+      );
+      final xdc = File('${dir.path}/Ax7203Soc.xdc').readAsStringSync();
+      expect(xdc, contains('create_clock -period 10.000 [get_nets core_clk]'));
+      expect(
+        RegExp(r'create_clock .*\[get_nets ddr_clk\]').allMatches(xdc),
+        hasLength(1),
+      );
+      final generatedRtl = Directory('${dir.path}/rtl')
+          .listSync(recursive: true)
+          .whereType<File>()
+          .where((file) => file.path.endsWith('.sv'))
+          .map((file) => file.readAsStringSync())
+          .join('\n');
+      expect(generatedRtl, contains('sysosc_clk'));
+      expect(generatedRtl, contains('core_clk'));
+      expect(generatedRtl, contains('(* keep = 1 *) logic sysosc_clk;'));
+      expect(generatedRtl, contains('(* keep = 1 *) logic core_clk;'));
+      expect(generatedRtl, contains('(* keep = 1 *) logic ddr_clk;'));
+      expect(
+        generatedRtl,
+        matches(RegExp(r'coreclk_bufg\s*\([^;]*\.O\(core_clk\)')),
+      );
+      expect(
+        generatedRtl,
+        matches(RegExp(r'sysosc_bufg\s*\([^;]*\.O\(sysosc_clk\)')),
+      );
+      expect(
+        generatedRtl,
+        matches(RegExp(r'ddr3clk_ctrl_bufg\s*\([^;]*\.O\(ddr_clk\)')),
+      );
+      expect(
+        File('${dir.path}/support/nextpnr/constraints.py').existsSync(),
+        isFalse,
+      );
+      expect(
+        File('${dir.path}/support/nextpnr/show_bels.py').existsSync(),
+        isFalse,
+      );
+      final rtlLines = Directory('${dir.path}/rtl')
+          .listSync(recursive: true)
+          .whereType<File>()
+          .expand((f) => f.readAsLinesSync())
+          .toList();
+      final ckSerdes = rtlLines.singleWhere(
+        (line) => line.contains(' ck_oserdes('),
+      );
+      expect(rtlLines.where((line) => line.contains('ck_oddr')), isEmpty);
+      expect(ckSerdes, contains('.RST('));
+    },
+  );
+
+  test('geared DDR constraints name the CK/8 controller BUFG output', () async {
+    final dir = Directory.systemTemp.createTempSync('harbor_ax7203_gear2_');
     addTearDown(() async {
       dir.deleteSync(recursive: true);
       await Simulator.reset();
     });
     final target = board.fpgaTarget(useHimbaechel: true);
-    await _soc(target, withEth: false).generateAll(dir);
+    await _soc(target, withEth: false, ddrGearRatio: 2).generateAll(dir);
 
-    expect(File('${dir.path}/support/nextpnr/clocks.py').existsSync(), isTrue);
+    final generatedRtl = Directory('${dir.path}/rtl')
+        .listSync(recursive: true)
+        .whereType<File>()
+        .where((file) => file.path.endsWith('.sv'))
+        .map((file) => file.readAsStringSync())
+        .join('\n');
     expect(
-      File('${dir.path}/support/nextpnr/constraints.py').existsSync(),
-      isFalse,
+      generatedRtl,
+      matches(RegExp(r'ddr3clk_ctrlgear_bufg\s*\([^;]*\.O\(ddr_clk\)')),
     );
     expect(
-      File('${dir.path}/support/nextpnr/show_bels.py').existsSync(),
-      isFalse,
+      generatedRtl,
+      matches(RegExp(r'ddr3clk_ctrl_bufg\s*\([^;]*\.O\(ddr_ck4_clk\)')),
     );
-    final ckOddr = File(
-      '${dir.path}/rtl/Ddr3Phy.sv',
-    ).readAsLinesSync().singleWhere((line) => line.contains(' ck_oddr('));
-    expect(ckOddr, contains('.R(sync_rst)'));
-    expect(ckOddr, isNot(contains('.S(')));
+    expect(
+      File('${dir.path}/Ax7203Soc.xdc').readAsStringSync(),
+      contains('create_clock -period 20.000 [get_nets ddr_clk]'),
+    );
   });
 
   test('one leg of the differential clock binds both', () {
@@ -546,9 +620,9 @@ void main() {
           .whereType<File>()
           .map((f) => f.readAsStringSync())
           .join('\n');
-      // The first calibration beat, one byte on each of the four lanes.
-      expect(rtl, contains("256'h91919191777777772929292"));
-      expect(rtl, contains(RegExp(r'\[255:0\]\s+calib_data')));
+      // Two beats of 32 bits in each of the four DFI phases.
+      expect(rtl, contains(RegExp(r'\[255:0\]\s+dfi_wrdata')));
+      expect(rtl, contains(RegExp(r'\[3:0\]\s+ddr3_dqs_p')));
     });
 
     test('the RGMII RX clocks are on clock capable balls', () {
@@ -689,12 +763,8 @@ void main() {
         contains('--part_file \$(XRAY_DB)/\$(FAMILY)/\$(PART)/part.yaml'),
       );
       expect(mk, contains('FAMILY = artix7'));
-      expect(
-        mk,
-        contains(
-          'CHIPDB ?= \$(NEXTPNR_XILINX_CHIPDB)/\$(DEVICE)\$(PACKAGE).bin',
-        ),
-      );
+      expect(mk, contains('nextpnr-himbaechel --device \$(PART)'));
+      expect(mk, isNot(contains('CHIPDB')));
     });
   });
 

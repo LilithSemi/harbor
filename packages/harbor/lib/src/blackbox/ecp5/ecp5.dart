@@ -1,6 +1,9 @@
 import 'package:rohd/rohd.dart';
 import 'package:rohd_bridge/rohd_bridge.dart';
 
+import '../ram_sim_group.dart';
+import '../../clock/clock_buffer.dart';
+
 // sim-only x2 DDR gearbox models (DQ/DQS/command IOLOGIC). Grounded in
 // Lattice FPGA-TN-02035 ("ECP5 and ECP5-5G High-Speed I/O Interface") section
 // 6.2: the ODDRX2/IDDRX2 family gears 1 fabric ([sclk]) cycle to 4 beats on
@@ -17,23 +20,14 @@ import 'package:rohd_bridge/rohd_bridge.dart';
 // needed (IOLOGIC RST is pulsed while ECLK is stopped). The models need SCLK
 // to change after the ECLK rising edge and before the falling one.
 //
-// Latency: TN-02035 gives no cell latencies, so these come from litedram's
-// hardware-validated ECP5DDRPHY, which drives the command ODDRX2F, the write
-// data ODDRX2DQA, and the DQSBUFM READ pulse at fixed SCLK offsets:
-//  - Write: litedram puts the data on ODDRX2DQA 4 SCLK after the command on
-//    ODDRX2F, and the DRAM wants it CWL (5 CK) after the command. That holds
-//    only if ODDRX2F is 1 SCLK slower than ODDRX2DQA.
-//  - Read: litedram raises READ 4 SCLK after the command. TN-02035 Table 6.3
-//    wants READ about 5.5T before the preamble (no round trip), which puts
-//    ODDRX2F at 4 SCLK of latency, so ODDRX2DQA (and DQSB/TSH) at 3.
-//  - IDDRX2DQA at 3 SCLK puts litedram's read data at its read_latency
-//    (cl_sys_latency + 10) with bitslip 0..3.
+// Latency: TN-02035 gives no cell latencies. These models use 2 SCLK for
+// every cell. That is an assumption, not a measured value.
 // Output cells: D is taken on the SCLK rising edge, delayed through SCLK
 // registers, and sent out on ECLK edges, so Q only changes on an ECLK edge.
 // [latency] counts SCLK groups from the fabric cycle that holds D to the
 // group it goes out in (minimum 2).
 Logic _x2Out(Logic eclk, Logic sclk, List<Logic> d, int latency, String name) {
-  Logic word = d.rswizzle();
+  Logic word = d.rconcat();
   for (var i = 0; i < latency - 1; i++) {
     final r = Logic(name: '${name}_sim_hold$i', width: 4);
     Sequential(sclk, [r < word]);
@@ -44,7 +38,7 @@ Logic _x2Out(Logic eclk, Logic sclk, List<Logic> d, int latency, String name) {
   // The word for the whole group is taken at beat 0, since SCLK (and so the
   // last SCLK register) moves just after that ECLK edge.
   final cur = Logic(name: '${name}_sim_cur', width: 4);
-  final phase = [prev, sclk ^ prev].swizzle();
+  final phase = [prev, sclk ^ prev].concat();
   Sequential.multi(
     [eclk],
     [
@@ -69,13 +63,13 @@ Logic _x2Out(Logic eclk, Logic sclk, List<Logic> d, int latency, String name) {
 }
 
 /// SCLK groups of latency for ODDRX2F (command and CK pads).
-const int _oddrx2fLatency = 4;
+const int _oddrx2fLatency = 2;
 
 /// SCLK groups of latency for ODDRX2DQA, ODDRX2DQSB, TSHX2DQA, TSHX2DQSA.
-const int _oddrx2dqaLatency = 3;
+const int _oddrx2dqaLatency = 2;
 
 /// SCLK groups from a DQ sample to its IDDRX2DQA Q output.
-const int _iddrx2dqaLatency = 3;
+const int _iddrx2dqaLatency = 2;
 
 /// ECP5 EHXPLLL: Primary PLL.
 class Ecp5Ehxplll extends BridgeModule {
@@ -101,6 +95,10 @@ class Ecp5Ehxplll extends BridgeModule {
     // [clkos2Div] != null, so every other PLL user stays byte-identical.
     int? clkos2Div,
     int clkos2Cphase = 0,
+    // Optional third secondary output (CLKOS3). Emitted only when [clkos3Div]
+    // is not null.
+    int? clkos3Div,
+    int clkos3Cphase = 0,
     // CLKOP coarse phase. Defaults to CLKOP_DIV/2 (a 50%-duty 0-degree output)
     // which a USED CLKOP (e.g. the sys clock) needs. When CLKOP is only the
     // FEEDBACK clock (FEEDBK_PATH=CLKOP, CLKOP not used as a clock: the DDR
@@ -161,16 +159,30 @@ class Ecp5Ehxplll extends BridgeModule {
       createParameter('CLKOS2_DIV', '$clkos2Div');
       createParameter('CLKOS2_CPHASE', '$clkos2Cphase');
     }
+    if (clkos3Div != null) {
+      createParameter('CLKOS3_ENABLE', '"ENABLED"');
+      createParameter('CLKOS3_DIV', '$clkos3Div');
+      createParameter('CLKOS3_CPHASE', '$clkos3Cphase');
+    }
   }
 }
 
 /// ECP5 DCCA: Dynamic clock control with clock mux.
-class Ecp5Dcca extends BridgeModule {
+class Ecp5Dcca extends BridgeModule implements HarborClockBuffer {
   Ecp5Dcca({super.name = 'dcca'}) : super('DCCA', isSystemVerilogLeaf: true) {
     createPort('CLKI', PortDirection.input);
     createPort('CE', PortDirection.input);
     addOutput('CLKO');
   }
+
+  @override
+  Logic get clockBufferInput => input('CLKI');
+
+  @override
+  Logic? get clockBufferEnable => input('CE');
+
+  @override
+  Logic get clockBufferOutput => output('CLKO');
 }
 
 /// ECP5 BB: Bidirectional I/O buffer (maps to a TRELLIS_IO during
@@ -278,6 +290,8 @@ void _dp16kdPortSim({
   required int csValue,
   required bool asyncReset,
   required String name,
+  required int port,
+  required HarborRamSimGroup? group,
 }) {
   final sAd = Logic(name: '${name}_ad', width: 14);
   final sDi = Logic(name: '${name}_di', width: 18);
@@ -289,6 +303,10 @@ void _dp16kdPortSim({
   final latch = Logic(name: '${name}_latch', width: 18);
   final outQ = Logic(name: '${name}_outreg', width: 18);
   self.latch = latch;
+  final unknown18 = LogicValue.filled(18, LogicValue.x);
+  group?.add((p, time) {
+    if (p == port && self.readTime == time) latch.put(unknown18);
+  });
   Simulator.injectAction(() {
     latch.put(0);
     outQ.put(0);
@@ -383,7 +401,8 @@ void _dp16kdPortSim({
           other.writeTime == now &&
           other.writeWord == word &&
           other.writeBits & mask != 0;
-      latch.put(hit ? LogicValue.filled(18, LogicValue.x) : v);
+      latch.put(hit || (group?.collided(port, now) ?? false) ? unknown18 : v);
+      if (hit) group?.collide(port, now);
     }
 
     if (!sWe.value.toBool()) {
@@ -422,7 +441,8 @@ void _dp16kdPortSim({
     if (other.readTime == now &&
         other.readWord == word &&
         other.readBits & written != 0) {
-      other.latch.put(LogicValue.filled(18, LogicValue.x));
+      other.latch.put(unknown18);
+      group?.collide(1 - port, now);
     }
     switch (writeMode) {
       case 'WRITETHROUGH':
@@ -480,7 +500,9 @@ class Ecp5Dp16kd extends BridgeModule {
     // Port data width (18, 9, 4, 2, or 1). x9 yields one byte lane per BRAM,
     // which is how byte-granular write enables are built (x18 has no byte
     // masks). In sub-18 widths the word address occupies the UPPER AD bits
-    // (x9: AD[13:3], low bits zero).
+    // (x9: AD[13:3], low bits zero). The INITVAL layout of the narrow modes
+    // follows yosys brams_16kd.txt and memory_libmap.cc. Use
+    // [Ecp5Dp16kd.initValsForWidth] to pack it.
     int dataWidthA = 18,
     int dataWidthB = 18,
     // Optional ROM/RAM initial contents: exactly 64 INITVAL_xx values (each a
@@ -497,6 +519,8 @@ class Ecp5Dp16kd extends BridgeModule {
     String csDecodeA = '0b000',
     String csDecodeB = '0b000',
     String resetMode = 'SYNC',
+    // Sim only: the cells that hold the other slices of one read word.
+    HarborRamSimGroup? simGroup,
     super.name = 'bram',
   }) : super('DP16KD', isSystemVerilogLeaf: true) {
     for (final w in [dataWidthA, dataWidthB]) {
@@ -611,9 +635,9 @@ class Ecp5Dp16kd extends BridgeModule {
         oce: input('OCE$p'),
         we: input('WE$p'),
         rst: input('RST$p'),
-        cs: [for (var i = 2; i >= 0; i--) input('CS$p$i')].swizzle(),
-        ad: [for (var i = 13; i >= 0; i--) input('AD$p$i')].swizzle(),
-        di: [for (var i = 17; i >= 0; i--) input('DI$p$i')].swizzle(),
+        cs: [for (var i = 2; i >= 0; i--) input('CS$p$i')].concat(),
+        ad: [for (var i = 13; i >= 0; i--) input('AD$p$i')].concat(),
+        di: [for (var i = 17; i >= 0; i--) input('DI$p$i')].concat(),
         dout: [for (var i = 0; i < 18; i++) output('DO$p$i')],
         width: isA ? dataWidthA : dataWidthB,
         outReg: (isA ? regModeA : regModeB) == 'OUTREG',
@@ -621,6 +645,8 @@ class Ecp5Dp16kd extends BridgeModule {
         csValue: isA ? csValueA : csValueB,
         asyncReset: resetMode == 'ASYNC',
         name: '${name}_sim_$p',
+        port: isA ? 0 : 1,
+        group: simGroup,
       );
     }
   }
@@ -634,10 +660,10 @@ class Ecp5Dp16kd extends BridgeModule {
   }
 
   /// Port A read data as a bus.
-  Logic get doA => [for (var i = 17; i >= 0; i--) output('DOA$i')].swizzle();
+  Logic get doA => [for (var i = 17; i >= 0; i--) output('DOA$i')].concat();
 
   /// Port B read data as a bus.
-  Logic get doB => [for (var i = 17; i >= 0; i--) output('DOB$i')].swizzle();
+  Logic get doB => [for (var i = 17; i >= 0; i--) output('DOB$i')].concat();
 
   /// Packs one DP16KD block's contents into the 64 INITVAL_xx words expected by
   /// [Ecp5Dp16kd]'s `initVals`. [words] is the per-block 18-bit value at each
@@ -661,18 +687,93 @@ class Ecp5Dp16kd extends BridgeModule {
         }(),
     ];
   }
+
+  /// Packs the entries of one block that runs in a narrow port mode of
+  /// [dataWidth] bits (18, 9, 4, 2 or 1). The 18-bit word at physical address
+  /// w holds [dataWidth]-bit entry (w * entriesPerWord + slot) in the bits
+  /// that the sim body reads for that slot. For 18 this equals [initVals].
+  static List<BigInt> initValsForWidth(List<BigInt> entries, int dataWidth) {
+    if (dataWidth == 18) return initVals(entries);
+    final perWord = _entriesPerWord(dataWidth);
+    if (entries.length > perWord * 1024) {
+      throw ArgumentError(
+        '${entries.length} entries do not fit one x$dataWidth block of '
+        '${perWord * 1024}',
+      );
+    }
+    final mask = (BigInt.one << dataWidth) - BigInt.one;
+    final words = List<BigInt>.filled(1024, BigInt.zero);
+    for (var e = 0; e < entries.length; e++) {
+      final w = e ~/ perWord;
+      final slot = e % perWord;
+      final int base;
+      if (dataWidth == 9) {
+        base = slot * 9;
+      } else {
+        final perHalf = perWord ~/ 2;
+        base = (slot ~/ perHalf) * 9 + (slot % perHalf) * dataWidth;
+      }
+      words[w] |= (entries[e] & mask) << base;
+    }
+    return initVals(words);
+  }
+
+  static int _entriesPerWord(int dataWidth) => switch (dataWidth) {
+    9 => 2,
+    4 => 4,
+    2 => 8,
+    1 => 16,
+    _ => throw ArgumentError('DP16KD port width must be 1, 2, 4, 9 or 18'),
+  };
 }
 
 /// ECP5 EBR-backed ROM/patchable-ROM, pre-loaded from [contents] via DP16KD
-/// INITVAL (baked into the bitstream). `ceil(width/18)` DP16KD blocks in x18
-/// mode hold an 18-bit slice of each word. Port B is the registered read
+/// INITVAL (baked into the bitstream). Port B is the registered read
 /// ([rdData] is one cycle behind [rdAddr], readLatency == 1) and port A is an
 /// optional single write port (for runtime patching). It simulates through
 /// the [Ecp5Dp16kd] sim body. A read of the word that is written on the same
 /// edge gives X in [rdData] for that cycle, as on silicon.
+///
+/// [plan] picks the port mode. A block holds 1024 x18, 2048 x9, 4096 x4,
+/// 8192 x2 or 16384 x1 words. The mode with the fewest blocks wins. A tie
+/// goes to the mode with fewer depth pages (less read mux), then to the wider
+/// mode. A ROM with more than one page has one set of blocks for each page.
+/// The write enable is gated by the page of [wrAddr], and the page of
+/// [rdAddr] selects the read data one cycle later.
 class Ecp5InitRom extends Module {
   /// Registered read data, one cycle behind [rdAddr].
   Logic get rdData => output('rd_data');
+
+  /// The port mode, depth page count and block count for a ROM of [depth]
+  /// words of [width] bits.
+  static ({int dataWidth, int pages, int blocks}) plan(int depth, int width) {
+    if (depth < 1 || width < 1) {
+      throw ArgumentError('Ecp5InitRom needs depth and width above 0');
+    }
+    ({int dataWidth, int pages, int blocks})? best;
+    for (final m in const [18, 9, 4, 2, 1]) {
+      final pages = (depth + _pageWords(m) - 1) ~/ _pageWords(m);
+      final blocks = pages * ((width + m - 1) ~/ m);
+      if (best == null ||
+          blocks < best.blocks ||
+          (blocks == best.blocks && pages < best.pages)) {
+        best = (dataWidth: m, pages: pages, blocks: blocks);
+      }
+    }
+    return best!;
+  }
+
+  // The word address sits in AD[13:shift], with shift 4 for x18 down to 0
+  // for x1. Words in one block: 2^(14 - shift).
+  static int _shift(int m) => switch (m) {
+    18 => 4,
+    9 => 3,
+    4 => 2,
+    2 => 1,
+    _ => 0,
+  };
+
+  static int _pageWords(int m) => 1 << (14 - _shift(m));
 
   Ecp5InitRom(
     Logic clk, {
@@ -689,65 +790,113 @@ class Ecp5InitRom extends Module {
     super.definitionName,
     super.reserveDefinitionName = true,
   }) {
+    final (:dataWidth, :pages, :blocks) = plan(contents.length, width);
+    final shift = _shift(dataWidth);
+    final wordBits = 14 - shift;
+    final pageWords = 1 << wordBits;
+    final addrBits = (contents.length - 1).bitLength;
+    void checkAddr(String port, int bits) {
+      if (bits < addrBits) {
+        throw ArgumentError(
+          'Ecp5InitRom $port has $bits bits but ${contents.length} words '
+          'need $addrBits',
+        );
+      }
+    }
+
+    checkAddr('rdAddr', rdAddr.width);
     clk = addInput('clk', clk);
     rdAddr = addInput('rd_addr', rdAddr, width: rdAddr.width);
     final hasWrite = wrEn != null;
     if (hasWrite) {
+      checkAddr('wrAddr', wrAddr!.width);
       wrEn = addInput('wr_en', wrEn);
-      wrAddr = addInput('wr_addr', wrAddr!, width: wrAddr.width);
+      wrAddr = addInput('wr_addr', wrAddr, width: wrAddr.width);
       wrData = addInput('wr_data', wrData!, width: width);
     }
     final rd = addOutput('rd_data', width: width);
 
-    const ebrWidth = 18;
     const ebrAddrBits = 14;
-    final blocks = (width + ebrWidth - 1) ~/ ebrWidth;
-    // x18 addressing: the word index sits in AD[13:4]. AD[1:0] are the byte
-    // enables of a write, so the write port drives them high.
-    Logic toAd(Logic a, int byteEnables) =>
-        [a.zeroExtend(ebrAddrBits - 4), Const(byteEnables, width: 4)].swizzle();
+    // x18: AD[1:0] are the byte enables of a write, so the write port drives
+    // them high. Narrower modes tie the low address bits to zero.
+    Logic word(Logic a) => a.width > wordBits ? a.getRange(0, wordBits) : a;
+    Logic toAd(Logic a, int byteEnables) => shift == 0
+        ? word(a).zeroExtend(wordBits)
+        : [
+            word(a).zeroExtend(wordBits),
+            Const(byteEnables, width: shift),
+          ].concat();
     final rdAd = toAd(rdAddr, 0);
-    final wrAd = hasWrite ? toAd(wrAddr!, 3) : Const(0, width: ebrAddrBits);
+    final wrAd = hasWrite
+        ? toAd(wrAddr!, dataWidth == 18 ? 3 : 0)
+        : Const(0, width: ebrAddrBits);
 
-    final slices = <Logic>[];
-    for (var b = 0; b < blocks; b++) {
-      final lo = b * ebrWidth;
-      final hi = (lo + ebrWidth) > width ? width : lo + ebrWidth;
-      final sliceWidth = hi - lo;
-      final sliceMask = (BigInt.one << sliceWidth) - BigInt.one;
-      final words = [for (final w in contents) (w >> lo) & sliceMask];
-
-      final bram = Ecp5Dp16kd(
-        name: 'rom_w$b',
-        dataWidthA: ebrWidth,
-        dataWidthB: ebrWidth,
-        initVals: Ecp5Dp16kd.initVals(words),
-        // Port A: optional single write port (posedge).
-        clkA: clk,
-        ceA: Const(1),
-        weA: hasWrite ? wrEn! : Const(0),
-        oceA: Const(0),
-        rstA: Const(0),
-        adA: wrAd,
-        diA: hasWrite
-            ? wrData!.getRange(lo, hi).zeroExtend(ebrWidth)
-            : Const(0, width: ebrWidth),
-        // Port B: registered read (posedge -> readLatency == 1).
-        clkB: clk,
-        ceB: Const(1),
-        weB: Const(0),
-        oceB: Const(0),
-        rstB: Const(0),
-        adB: rdAd,
-        diB: Const(0, width: ebrWidth),
+    // The page is every address bit above the word bits, so a write address
+    // above the ROM matches no page and writes nothing.
+    final rdUpper = rdAddr.width > wordBits ? rdAddr.getRange(wordBits) : null;
+    final wrUpper = hasWrite && wrAddr!.width > wordBits
+        ? wrAddr.getRange(wordBits)
+        : null;
+    final rdPage = pages > 1 ? flop(clk, rdUpper!) : null;
+    final pageData = <Logic>[];
+    for (var p = 0; p < pages; p++) {
+      final pageContents = contents.sublist(
+        p * pageWords,
+        (p + 1) * pageWords > contents.length
+            ? contents.length
+            : (p + 1) * pageWords,
       );
-      slices.add(bram.doB.getRange(0, sliceWidth));
+      final pageWrEn = !hasWrite
+          ? Const(0)
+          : wrUpper == null
+          ? wrEn!
+          : wrEn! & wrUpper.eq(Const(p, width: wrUpper.width));
+      final slices = <Logic>[];
+      for (var b = 0; b < blocks ~/ pages; b++) {
+        final lo = b * dataWidth;
+        final hi = (lo + dataWidth) > width ? width : lo + dataWidth;
+        final sliceWidth = hi - lo;
+        final sliceMask = (BigInt.one << sliceWidth) - BigInt.one;
+        final words = [for (final w in pageContents) (w >> lo) & sliceMask];
+
+        final bram = Ecp5Dp16kd(
+          name: pages == 1 ? 'rom_w$b' : 'rom_p${p}_w$b',
+          dataWidthA: dataWidth,
+          dataWidthB: dataWidth,
+          initVals: Ecp5Dp16kd.initValsForWidth(words, dataWidth),
+          // Port A: optional single write port (posedge).
+          clkA: clk,
+          ceA: Const(1),
+          weA: pageWrEn,
+          oceA: Const(0),
+          rstA: Const(0),
+          adA: wrAd,
+          diA: hasWrite
+              ? wrData!.getRange(lo, hi).zeroExtend(dataWidth)
+              : Const(0, width: dataWidth),
+          // Port B: registered read (posedge -> readLatency == 1).
+          clkB: clk,
+          ceB: Const(1),
+          weB: Const(0),
+          oceB: Const(0),
+          rstB: Const(0),
+          adB: rdAd,
+          diB: Const(0, width: dataWidth),
+        );
+        slices.add(bram.doB.getRange(0, sliceWidth));
+      }
+      pageData.add(
+        slices.length == 1
+            ? slices.first.zeroExtend(width)
+            : slices.rconcat().getRange(0, width),
+      );
     }
 
-    rd <=
-        (slices.length == 1
-            ? slices.first.zeroExtend(width)
-            : slices.rswizzle().getRange(0, width));
+    var out = pageData.first;
+    for (var p = 1; p < pages; p++) {
+      out = mux(rdPage!.eq(Const(p, width: rdPage.width)), pageData[p], out);
+    }
+    rd <= out;
   }
 }
 
@@ -1005,11 +1154,9 @@ class Ecp5Delayg extends BridgeModule {
   Ecp5Delayg({
     required Logic a,
     int delValue = 0,
-    // DEL_MODE selects the delay primitive's calibration mode. Default
-    // "USER_DEFINED" (raw tap count) for static/non-DQS delays. The DQ READ
-    // delays feeding an IDDRX2DQA DQS gearbox use "DQS_ALIGNED_X2" so the delay
-    // tracks the DQS-aligned x2 read window (Lattice TN-02035 / litedram DQ
-    // read DELAYF), which centers the captured beat in the DQS eye.
+    // DEL_MODE (TN-02035 Table 8.4): USER_DEFINED uses DEL_VALUE taps.
+    // DQS_ALIGNED_X2 is for DDR memory input, DQS_CMD_CLK for DDR memory
+    // command and clock output.
     String delMode = 'USER_DEFINED',
     super.name = 'delayg',
   }) : super('DELAYG', isSystemVerilogLeaf: true) {
@@ -1167,6 +1314,47 @@ class Ecp5Clkdivf extends BridgeModule {
   }
 }
 
+/// ECP5 ECLKBRIDGECS: edge clock bridge between the banks of one side and
+/// across sides (TN-02035 3.1, 5.12.1). [sel] low passes [clk0].
+class Ecp5Eclkbridgecs extends BridgeModule {
+  Logic get ecsout => output('ECSOUT');
+
+  Ecp5Eclkbridgecs({
+    required Logic clk0,
+    required Logic clk1,
+    required Logic sel,
+    super.name = 'eclkbridgecs',
+  }) : super('ECLKBRIDGECS', isSystemVerilogLeaf: true) {
+    addInput('CLK0', clk0);
+    addInput('CLK1', clk1);
+    addInput('SEL', sel);
+    addOutput('ECSOUT');
+  }
+}
+
+/// ECP5 OSHX2A: x2 address and command output for DDR3 (TN-02035 8.16.1).
+/// [d0] goes out first, then [d1], in one [sclk] cycle. The PHY drives CS#
+/// with it (TN-02035 Table 8.17). No simulation model.
+class Ecp5Oshx2a extends BridgeModule {
+  Logic get q => output('Q');
+
+  Ecp5Oshx2a({
+    required Logic d0,
+    required Logic d1,
+    required Logic sclk,
+    required Logic eclk,
+    required Logic rst,
+    super.name = 'oshx2a',
+  }) : super('OSHX2A', isSystemVerilogLeaf: true) {
+    addInput('D0', d0);
+    addInput('D1', d1);
+    addInput('SCLK', sclk);
+    addInput('ECLK', eclk);
+    addInput('RST', rst);
+    addOutput('Q');
+  }
+}
+
 /// ECP5 DQSBUFM: the DQS strobe buffer + read/write delay + read pointer for
 /// one byte lane. The heart of the DDR read path: it delays the incoming DQS
 /// ([dqsi]) by the DDRDLLA-calibrated 90 degrees to make [dqsr90] (the read
@@ -1181,9 +1369,9 @@ class Ecp5Dqsbufm extends BridgeModule {
   Logic get dqsw270 => output('DQSW270');
   // Per-bit pointers swizzled LSB-first into a 3-bit bus ({RDPNTR2..0}).
   Logic get rdpntr =>
-      [output('RDPNTR2'), output('RDPNTR1'), output('RDPNTR0')].swizzle();
+      [output('RDPNTR2'), output('RDPNTR1'), output('RDPNTR0')].concat();
   Logic get wrpntr =>
-      [output('WRPNTR2'), output('WRPNTR1'), output('WRPNTR0')].swizzle();
+      [output('WRPNTR2'), output('WRPNTR1'), output('WRPNTR0')].concat();
   Logic get datavalid => output('DATAVALID');
   Logic get burstdet => output('BURSTDET');
 
@@ -1215,17 +1403,20 @@ class Ecp5Dqsbufm extends BridgeModule {
     // Default null -> the prior per-bit Const(0) tie-off, so every other
     // instantiation stays byte-identical (back-compat).
     Logic? dyndelay,
+    // DQS_LI_DEL_* and DQS_LO_DEL_* (TN-02035 Table 8.16) as (adjust, value).
+    // Null keeps the factory value, which gives the 90 degree shift.
+    (String, int)? readDelayAdjust,
+    (String, int)? writeDelayAdjust,
     super.name = 'dqsbufm',
   }) : super('DQSBUFM', isSystemVerilogLeaf: true) {
-    // DQS read/write delay calibration. These center DQSR90 in the read eye and
-    // are REQUIRED for the read-delay DLL to consume the DDRDEL 90-degree code.
-    // Without them the tool default leaves DQSR90 uncalibrated and BURSTDET
-    // never fires (DLL locks but no burst is detected). Values are litedram's
-    // ECP5DDRPHY DDR3 settings (DQS_LI_DEL_VAL=1, DQS_LO_DEL_VAL=4, both MINUS).
-    createParameter('DQS_LI_DEL_ADJ', '"MINUS"');
-    createParameter('DQS_LI_DEL_VAL', '1');
-    createParameter('DQS_LO_DEL_ADJ', '"MINUS"');
-    createParameter('DQS_LO_DEL_VAL', '4');
+    if (readDelayAdjust != null) {
+      createParameter('DQS_LI_DEL_ADJ', '"${readDelayAdjust.$1}"');
+      createParameter('DQS_LI_DEL_VAL', '${readDelayAdjust.$2}');
+    }
+    if (writeDelayAdjust != null) {
+      createParameter('DQS_LO_DEL_ADJ', '"${writeDelayAdjust.$1}"');
+      createParameter('DQS_LO_DEL_VAL', '${writeDelayAdjust.$2}');
+    }
     dqsi = addInput('DQSI', dqsi);
     read0 = addInput('READ0', read0);
     read1 = addInput('READ1', read1);
@@ -1286,7 +1477,7 @@ class Ecp5Dqsbufm extends BridgeModule {
       burst.put(0);
     });
     final readIn = read0 | read1;
-    final selIn = [rcs2, rcs1, rcs0].swizzle();
+    final selIn = [rcs2, rcs1, rcs0].concat();
     int? lastEclkRise;
     int? tck;
     eclk.posedge.listen((_) {
@@ -1348,7 +1539,7 @@ class Ecp5Dqsbufm extends BridgeModule {
 /// the DQS eye). This is the x2 write counterpart of [Ecp5Iddrx2dqa] and the
 /// replacement for the x1 [Ecp5Oddrx1f] on DQ/DM pads (an ECP5 DQ pad's input
 /// and output IOLOGIC must share gearing, so a MIDDRX read forces a MODDRX
-/// write). Port names + order match yosys cells_bb.v / litex ECP5DDRPHY.
+/// write). Port names and order match yosys cells_bb.v.
 class Ecp5Oddrx2dqa extends BridgeModule {
   Logic get q => output('Q');
 
@@ -1381,7 +1572,7 @@ class Ecp5Oddrx2dqa extends BridgeModule {
 /// gearing as [Ecp5Oddrx2dqa] but aligned to [dqsw] (DQSBUFM's DQSW, the
 /// 0/90-degree write strobe clock) so the launched DQS is edge-aligned to the
 /// write data window. Driven with the toggling pattern D = 0b1010 (D0=0, D1=1,
-/// D2=0, D3=1) per litex to emit the strobe. Replaces the x1 DQS ODDRX1F.
+/// D2=0, D3=1) to toggle the strobe. Replaces the x1 DQS ODDRX1F.
 class Ecp5Oddrx2dqsb extends BridgeModule {
   Logic get q => output('Q');
 
@@ -1441,8 +1632,7 @@ class Ecp5Tshx2dqa extends BridgeModule {
 
 /// ECP5 TSHX2DQSA: 1:4 gearing tristate (output enable) shift for the DQS
 /// strobe pad. Like [Ecp5Tshx2dqa] but aligned to [dqsw] (matches the DQS
-/// ODDRX2DQSB). [t0]/[t1] are active-low. litex drives them with the
-/// preamble/postamble-extended write-enable window.
+/// ODDRX2DQSB). [t0]/[t1] are active-low (TN-02035 Table 8.23).
 class Ecp5Tshx2dqsa extends BridgeModule {
   Logic get q => output('Q');
 
@@ -1496,7 +1686,7 @@ class Ecp5Iddrx2dqa extends BridgeModule {
     // When the IDDRX2DQA packs with the DQ pad's ODDRX2DQA/TSHX2DQA into a single
     // merged MIDDRX_MODDRX DQ-IOLOGIC bel, nextpnr requires the bel's write
     // pointer (WRPNTR0..2) to be driven from the byte lane's DQSBUFM, exactly as
-    // RDPNTR is. litex ECP5DDRPHY wires both pointers onto this read cell.
+    // RDPNTR is (TN-02035 Figure 6.8 and Table 8.18).
     addInput('WRPNTR0', wrpntr.getRange(0, 1));
     addInput('WRPNTR1', wrpntr.getRange(1, 2));
     addInput('WRPNTR2', wrpntr.getRange(2, 3));
@@ -1515,7 +1705,7 @@ class Ecp5Iddrx2dqa extends BridgeModule {
     // outside it is inverted, so a misplaced READ pulse returns wrong data.
     // Each 4-beat group is handed to SCLK on the SCLK edge, oldest in Q0,
     // then delayed to _iddrx2dqaLatency groups.
-    final valid = [rdpntr2, rdpntr1, rdpntr0].swizzle().eq(0);
+    final valid = [rdpntr2, rdpntr1, rdpntr0].concat().eq(0);
     final sample = mux(valid, d, ~d);
     final sr = [for (var k = 0; k < 4; k++) Logic(name: '${name}_sim_sr$k')];
     Sequential.multi(
@@ -1523,7 +1713,7 @@ class Ecp5Iddrx2dqa extends BridgeModule {
       [sr[0] < sample, for (var k = 1; k < 4; k++) sr[k] < sr[k - 1]],
       negedgeTriggers: [eclk],
     );
-    Logic group = [sr[0], sr[1], sr[2], sr[3]].swizzle();
+    Logic group = [sr[0], sr[1], sr[2], sr[3]].concat();
     for (var i = 0; i < _iddrx2dqaLatency; i++) {
       final r = Logic(name: '${name}_sim_grp$i', width: 4);
       Sequential(sclk, [r < group]);
@@ -1555,14 +1745,11 @@ class Ecp5Iddrx2dqa extends BridgeModule {
 ///     CK phase.
 ///   - [ddrdel]/[lock] from a DDRDLLA on eclk: the 90-degree delay code the
 ///     DQSBUFM read path consumes. UDDCNTLN (active-low), FREEZE, the ECLKSYNCB
-///     STOP and an ECLK-domain reset are now DRIVEN INPUTS so the DDR PHY's init
-///     FSM (litedram ECP5DDRPHYInit) can run the DDRDEL-load handshake: it
-///     freezes the DLL, stops + resets the ECLK domain, then pulses UDDCNTLN low
-///     once (inside a DQSBUFM PAUSE window) to latch the calibrated DDRDEL code
-///     into the DQSBUFMs. The DLL never detected a read burst without this load
-///     even though it locked (the on-silicon DLL=1/BURSTDET=0 signature). All
-///     four inputs default to the previous hard-tied constants when unconnected,
-///     so non-DDR clock-tree users are unaffected.
+///     STOP and an ECLK-domain reset are driven inputs for a PHY init
+///     sequence. UDDCNTLN low updates the DDRDLLA code (FPGA-DS-02012 Table
+///     2.5), inside a DQSBUFM PAUSE window (TN-02035 6.2.4). All four inputs
+///     default to constants when unconnected, so non-DDR clock-tree users are
+///     unaffected.
 ///
 /// [ddrdel]/[lock] are exposed so a later milestone can route them and so the
 /// elaborator does not prune the DDRDLLA.
@@ -1604,29 +1791,16 @@ class Ecp5DdrClockTree extends Module with SystemVerilog {
   Ecp5DdrClockTree(
     Logic clkSource,
     Logic reset, {
-    // Lattice DDR PHY init handshake inputs (litedram ECP5DDRPHYInit). All four
-    // default to today's hard-tied constants when left unconnected, so non-DDR
-    // and pre-init-FSM users of this clock tree are unaffected.
-    //   - [uddcntln]: DDRDLLA UDDCNTLN, ACTIVE-LOW. Idles HIGH. The init FSM
-    //     pulses it LOW once to latch the calibrated DDRDEL code into the
-    //     DQSBUFMs. Default 1 (no update, = the old hard-tie at 1'b0 inverted...
-    //     note the OLD code tied UDDCNTLN to 1'b0 = continuous update. The new
-    //     default is 1 = idle/no-update, the litedram idle state. The FSM, when
-    //     wired, drives the single low pulse).
+    // PHY init inputs. All default to constants when left unconnected, so
+    // non-DDR users of this clock tree are unaffected.
+    //   - [uddcntln]: DDRDLLA UDDCNTLN, active low. Default 1, no update.
     //   - [freeze]: DDRDLLA FREEZE. Default 0 (DLL free-running).
     //   - [eclkStop]: ECLKSYNCB STOP. Default 0 (edge clock runs).
     //   - [eclkReset]: ECLK-domain reset pulsed during the DLL update. Default
     //     0 (no extra reset). The CLKDIVF still takes the module [reset].
-    //   - [alignwd]: CLKDIVF.ALIGNWD word-align control. Each rising edge slips
-    //     the eclk->sclk divide-by-2 word boundary by one eclk cycle. Default 0
-    //     (back-compat hard-tie). The DDR PHY init FSM PULSES it high during the
-    //     ECLK stop/reset window so the divider re-aligns its word phase
-    //     DETERMINISTICALLY on every config instead of powering up on an
-    //     arbitrary CK phase (the silicon-only 2-beat-repeat root cause: cosim
-    //     CLKDIVF always resets to phase 0, so sim never showed it). litedram
-    //     ECP5DDRPHYInit drives the equivalent word-align step (ecp5ddrphy.py
-    //     L93-96). No behavioral effect in the sim model (the divide is modelled
-    //     as a phase-0 generated clock). It is a synth-leaf control.
+    //   - [alignwd]: CLKDIVF ALIGNWD. It slips the output one cycle relative
+    //     to the input clock (FPGA-TN-02200 Table 13.1). Default 0. No effect
+    //     in the sim model.
     Logic? uddcntln,
     Logic? freeze,
     Logic? eclkStop,
@@ -1738,7 +1912,7 @@ class Ecp5DdrClockTree extends Module with SystemVerilog {
     // the clean 0 -> 1 transition the FSM's edge detector needs.
     final lockShift = Logic(name: 'dll_lock_model', width: 3);
     Sequential(sclkO, reset: reset, [
-      lockShift < [lockShift.getRange(0, 2), Const(1)].swizzle(),
+      lockShift < [lockShift.getRange(0, 2), Const(1)].concat(),
     ]);
     lockO <= lockShift[2];
   }
@@ -1763,8 +1937,7 @@ class Ecp5DdrClockTree extends Module with SystemVerilog {
     // Real Lattice edge-clock tree for synthesis (nextpnr-verified leaves):
     //   ECLKSYNCB(src, STOP=eclkStop) -> eclk, CLKDIVF(eclk, DIV "2.0") -> sclk,
     //   DDRDLLA(eclk, UDDCNTLN=uddcntln, FREEZE=freeze) -> ddrdel/lock. The
-    // init FSM (litedram ECP5DDRPHYInit) drives STOP/UDDCNTLN/FREEZE plus the
-    // ECLK-domain reset to load the calibrated DDRDEL code into the DQSBUFMs.
+    // PHY init drives STOP, UDDCNTLN, FREEZE and the ECLK-domain reset.
     // The CLKDIVF reset is OR-ed with the FSM's eclkReset so the divider is
     // re-aligned during the ECLK-domain reset step. Matches the blackbox port
     // names used elsewhere in this file.
@@ -1826,7 +1999,7 @@ $dllaBlock''';
 /// operand. The sim body follows the cell with REG_PIPELINE off.
 class Ecp5Mult18x18d extends BridgeModule {
   /// The 36-bit product.
-  Logic get p => [for (var i = 35; i >= 0; i--) output('P$i')].swizzle();
+  Logic get p => [for (var i = 35; i >= 0; i--) output('P$i')].concat();
 
   Ecp5Mult18x18d({
     required Logic clk,
@@ -1871,8 +2044,8 @@ class Ecp5Mult18x18d extends BridgeModule {
     // sim-only: the emitted SV has only the ports.
     final clk0 = input('CLK0');
     Logic reg(Logic v) => flop(clk0, v, en: input('CE0'), reset: input('RST0'));
-    final ar = reg([for (var i = 17; i >= 0; i--) input('A$i')].swizzle());
-    final br = reg([for (var i = 17; i >= 0; i--) input('B$i')].swizzle());
+    final ar = reg([for (var i = 17; i >= 0; i--) input('A$i')].concat());
+    final br = reg([for (var i = 17; i >= 0; i--) input('B$i')].concat());
     final pr = reg(ext(ar, signedA, 36) * ext(br, signedB, 36));
     for (var i = 0; i < 36; i++) {
       output('P$i') <= pr[i];

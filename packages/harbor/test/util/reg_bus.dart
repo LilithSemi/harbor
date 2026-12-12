@@ -117,7 +117,8 @@ class RegBus {
       sel: sel,
       write: write,
     );
-    return (data: r.data.toInt(), err: r.err);
+    // A word with the top bit set wraps into the signed int.
+    return (data: r.data.toUnsigned(64).toSigned(64).toInt(), err: r.err);
   }
 
   /// Like [access], with data of any width.
@@ -126,14 +127,27 @@ class RegBus {
     BigInt? data,
     int? sel,
     required bool write,
-  }) {
+  }) async {
+    // A caller that returns on a falling edge would otherwise start the next
+    // access before the rising edge, and a read or write goes out twice.
+    if (!clk.value.toBool()) await clk.nextPosedge;
     final d = data ?? BigInt.zero;
     final s = sel ?? _allSel;
-    return switch (kind) {
+    return await switch (kind) {
       HarborFabricKind.wishbone => _wishbone(addr, d, s, write),
-      HarborFabricKind.axi4 => _axi4(addr, d, s, write),
-      HarborFabricKind.tilelink => _tileLink(addr, d, s, write),
+      HarborFabricKind.axi4 => _onEdge(() => _axi4(addr, d, s, write)),
+      HarborFabricKind.tilelink => _onEdge(() => _tileLink(addr, d, s, write)),
     };
+  }
+
+  /// Starts an access just after a rising edge. A VALID that goes up at a
+  /// falling edge would be sampled by the port one edge later than the READY
+  /// check of the access, which then repeats the access.
+  Future<({BigInt data, bool err})> _onEdge(
+    Future<({BigInt data, bool err})> Function() run,
+  ) async {
+    await clk.nextPosedge;
+    return run();
   }
 
   Future<void> _wait(bool Function() done) async {
@@ -218,6 +232,7 @@ class RegBus {
         final rdata = _data('RDATA');
         final err = _out('RRESP').value.toInt() != 0;
         await clk.nextPosedge;
+        _set('ARVALID', 0);
         return (data: rdata, err: err);
       }
       await clk.nextPosedge;
@@ -240,7 +255,7 @@ class RegBus {
     final op = !write ? 4 : (sel == _allSel ? 0 : 1);
     _set('A_OPCODE', op);
     _set('A_PARAM', 0);
-    final narrow = !write && sel != _allSel;
+    final narrow = sel != _allSel && (!write || sel != 0);
     final lanes = narrow ? sel.toRadixString(2).replaceAll('0', '').length : 0;
     _set('A_SIZE', narrow ? (lanes - 1).bitLength : (bytes - 1).bitLength);
     _set('A_SOURCE', 0);

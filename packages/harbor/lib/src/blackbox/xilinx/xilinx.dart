@@ -1,6 +1,10 @@
 import 'package:rohd/rohd.dart';
 import 'package:rohd_bridge/rohd_bridge.dart';
 
+import '../ram_sim_group.dart';
+import '../../clock/clock_buffer.dart';
+import '../../clock/clock_domain.dart' show ddr3ControllerClockHz;
+
 /// Xilinx 7-series MMCME2_ADV: Mixed-mode clock manager.
 class XilinxMmcme2Adv extends BridgeModule {
   XilinxMmcme2Adv({
@@ -21,8 +25,7 @@ class XilinxMmcme2Adv extends BridgeModule {
     int? clkout3Divide,
     double clkout3Phase = 0.0,
     // CLKOUT4: the DDR3 write DQS launch clock. On the Arty HR bank (no ODELAYE2)
-    // the HW-verified UberDDR3 oracle launches the DQS OSERDES on !i_ddr3_clk
-    // (180-degree/inverted CK) while DQ/DM ride ck90, so the DQS edge lands
+    // the DQS OSERDES launches on the inverted CK (180 degrees) while DQ/DM ride ck90, so the DQS edge lands
     // centered in the DQ eye AND the strobe frames the write off CK. This gives a
     // dedicated 180-degree (sweepable) DQS clock without inverting a global net.
     int? clkout4Divide,
@@ -38,6 +41,8 @@ class XilinxMmcme2Adv extends BridgeModule {
     // ZHOLD (and a BUFG in the feedback path, wired by the caller). The default
     // INTERNAL makes nextpnr drop or mis-lock the MMCM so it free-runs the VCO.
     String compensation = 'ZHOLD',
+    // Adds the PSCLK, PSEN and PSINCDEC inputs. The caller connects them.
+    bool phaseShiftPorts = false,
     super.name = 'mmcm',
   }) : super('MMCME2_ADV', isSystemVerilogLeaf: true) {
     createPort('CLKIN1', PortDirection.input);
@@ -46,6 +51,11 @@ class XilinxMmcme2Adv extends BridgeModule {
     createPort('CLKFBIN', PortDirection.input);
     createPort('RST', PortDirection.input);
     createPort('PWRDWN', PortDirection.input);
+    if (phaseShiftPorts) {
+      createPort('PSCLK', PortDirection.input);
+      createPort('PSEN', PortDirection.input);
+      createPort('PSINCDEC', PortDirection.input);
+    }
     addOutput('CLKOUT0');
     addOutput('CLKOUT1');
     addOutput('CLKOUT2');
@@ -87,8 +97,8 @@ class XilinxMmcme2Adv extends BridgeModule {
 
 /// Xilinx 7-series PLLE2_ADV: the openXC7-proven DDR3 clock generator.
 ///
-/// The HW-verified UberDDR3 openXC7 Arty-S7 flow drives its whole DDR3 clock
-/// tree from a PLLE2_ADV with COMPENSATION "INTERNAL" and the feedback wired
+/// The openXC7 flow locks a DDR3 clock tree from a PLLE2_ADV with
+/// COMPENSATION "INTERNAL" and the feedback wired
 /// DIRECTLY (CLKFBIN <= CLKFBOUT, no BUFG). MMCME2_ADV with ZHOLD + a feedback
 /// BUFG builds and LOCKS on openXC7 in isolation, but once the DDR PHY's
 /// ISERDES/OSERDES/IDELAY + BUFIO/BUFR clocking is in the same design the
@@ -97,6 +107,9 @@ class XilinxMmcme2Adv extends BridgeModule {
 /// actually realises correctly alongside the PHY. Integer divides only (no
 /// fractional _F). PLLE2 VCO band is 800-1600 MHz.
 class XilinxPlle2Adv extends BridgeModule {
+  /// The highest CLKOUT rate of the -1 speed grade (DS181, DS182, DS189).
+  static const int outMaxHz = 800000000;
+
   XilinxPlle2Adv({
     required int clkfboutMult,
     required int clkout0Divide,
@@ -170,7 +183,7 @@ class XilinxPlle2Adv extends BridgeModule {
 }
 
 /// The four related clocks a DDR3-667 PHY needs off one MMCM VCO, each on its
-/// own global buffer. Ratios are the UberDDR3 (HW-verified openXC7) scheme:
+/// own global buffer. The ratios are:
 /// a fast DDR CK, a controller clock at CK/4 (the ISERDESE2 CLKDIV), a
 /// ~200 MHz IDELAYCTRL reference, and a 90-degree copy of the DDR CK for the
 /// write path.
@@ -190,6 +203,7 @@ class XilinxDdr3Clocks {
     required this.controllerClkMhz,
     this.coreClk,
     this.coreClkMhz,
+    this.ddrClkDiv90,
   });
 
   /// Fast DDR CK (~333 MHz), the ISERDESE2/OSERDESE2 CLK.
@@ -215,11 +229,16 @@ class XilinxDdr3Clocks {
   /// 90-degree DDR CK for the write launch path (ODDR/OSERDESE2 data centering).
   final Logic ddrCk90;
 
-  /// DDR CK for the write DQS launch (default 180-degree = the UberDDR3 Arty
-  /// HR-bank oracle's !i_ddr3_clk). DQS on this while DQ/DM ride ddrCk90 puts
+  /// DDR CK for the write DQS launch (default 180-degree, the inverted CK).
+  /// DQS on this while DQ/DM ride ddrCk90 puts
   /// the DQS edge in the center of the DQ eye AND edge-frames the write off CK
   /// (JEDEC tDQSS). The phase is a build-sweepable bring-up knob.
   final Logic ddrCkDqs;
+
+  /// The controller clock at 112.5 degrees (CLKOUT5): a CLKDIV whose edges
+  /// are on [ddrCk90] edges, for the DQ and DM OSERDESE2s. Present only
+  /// with `alignedDqClkDiv`.
+  final Logic? ddrClkDiv90;
 
   /// MMCM LOCKED. On openXC7 this may not reach the fabric on silicon. Hold the
   /// core in reset with a fixed timer instead of gating on it.
@@ -233,6 +252,11 @@ class XilinxDdr3Clocks {
 
   final double ddrCkMhz;
   final double controllerMhz;
+
+  /// [ddrCkMhz] as a CK period, rounded down to a full ps. Give this to
+  /// `HarborDdr3.ckPeriodPs`. A period that is too long can give one cycle
+  /// too few on a timing, so the value is never above the real tCK.
+  int get ddrCkPeriodPs => (1e6 / ddrCkMhz).floor();
 
   /// Realised [controllerClk] rate (= [controllerMhz] at gearRatio 1, half it at
   /// gearRatio 2).
@@ -265,6 +289,10 @@ class XilinxDdr3TreeSpec {
   /// the spare CLKOUT5). Forwarded to [buildXilinxDdr3ClockTree].
   final int ddrGearRatio;
 
+  /// Adds [XilinxDdr3Clocks.ddrClkDiv90]. Forwarded to
+  /// [buildXilinxDdr3ClockTree].
+  final bool alignedDqClkDiv;
+
   const XilinxDdr3TreeSpec({
     required this.sourceHz,
     required this.ddrCkHz,
@@ -272,92 +300,132 @@ class XilinxDdr3TreeSpec {
     this.idelayRefHz = 200000000,
     this.dqsPhaseDeg = 180.0,
     this.ddrGearRatio = 1,
+    this.alignedDqClkDiv = false,
   });
+
+  /// The KC705 tree from its 200 MHz oscillator. [ckHz] is 333.33 MHz or 300
+  /// MHz. At 300 MHz the VCO is 1200 MHz and the divides are exact: CK/4, the
+  /// controller clock, is 75 MHz and the IDELAYCTRL reference is 200 MHz.
+  /// Other rates get the closest legal CK above [ckHz]. See
+  /// [solveDdr3ClockTree]. [alignedDqClkDiv] is on, the same as
+  /// `HarborDdr3Board.kc705`.
+  const XilinxDdr3TreeSpec.kc705({
+    required this.coreClkHz,
+    this.ddrCkHz = 333333333,
+    this.alignedDqClkDiv = true,
+  }) : sourceHz = 200000000,
+       idelayRefHz = 200000000,
+       dqsPhaseDeg = 180.0,
+       ddrGearRatio = 1;
 }
 
-/// Solves one 7-series MMCME2 VCO for the four DDR3 clocks: DDR CK (fractional
-/// CLKOUT0), controller = CK/4 (integer CLKOUT1), IDELAYCTRL ref ~200 MHz
-/// (integer CLKOUT2), DDR CK @90 (fractional would need CLKOUT0's copy, but the
-/// integer CLKOUT3 at the same divide as the CK carries the 90-degree phase).
-/// Keeps the VCO in 600-1200 MHz and the PFD (fin/D) in 10-450 MHz, minimising
-/// the summed relative error of the DDR-CK and the IDELAYCTRL-ref targets.
+/// The PLLE2 phase detector range of the -1 speed grade (DS181, DS182, DS189).
+const xilinxPllPfdMinHz = 19000000;
+const xilinxPllPfdMaxHz = 450000000;
+
+/// Solves the PLLE2_ADV of [buildXilinxDdr3ClockTree] for the DDR CK on
+/// CLKOUT0, the controller at CK/4 on CLKOUT1 and the IDELAYCTRL reference on
+/// CLKOUT2. All divides are integers.
 ///
-/// Returns null when no in-band solution exists for the given source.
+/// The limits are the PLLE2 limits of the slowest 7-series speed grade (DS181,
+/// DS182, DS189 for -1): VCO 800-1600 MHz, PFD 19-450 MHz, M 2-64, D 1-56,
+/// O 1-128. The CK is exact, or the closest rate above [ddrCkHz] that is not
+/// more than 1% above. It is never below [ddrCkHz]. The reference must be an
+/// exact divide of the VCO. When [finHz] is equal to [idelayRefHz], a VCO that
+/// is not a multiple of the reference is also accepted, and [refDivide] is
+/// null: the reference then comes from the source.
+///
+/// Among equal CK rates the solver prefers an exact reference divide, then a
+/// VCO of 1200 MHz or less (the band of the hardware-proven settings), then the
+/// highest VCO. Returns null when no legal setting exists.
 ({
-  double mult,
+  int mult,
   int divclk,
-  double ckDivide,
+  int ckDivide,
   int ctrlDivide,
-  int refDivide,
+  int? refDivide,
   double vco,
 })?
-solveDdr3ClockTree(int finHz, int ddrCkHz, int idelayRefHz) {
-  final ctrlHz = ddrCkHz ~/ 4;
-  var bestScore = double.infinity;
+solveDdr3ClockTree(
+  int finHz,
+  int ddrCkHz,
+  int idelayRefHz, {
+  int ddrGearRatio = 1,
+}) {
+  const vcoMinHz = 800000000;
+  const vcoMaxHz = 1600000000;
+  const pfdMinHz = xilinxPllPfdMinHz;
+  const pfdMaxHz = xilinxPllPfdMaxHz;
+  final refFromSource = finHz == idelayRefHz;
   ({
-    double mult,
+    int mult,
     int divclk,
-    double ckDivide,
+    int ckDivide,
     int ctrlDivide,
-    int refDivide,
+    int? refDivide,
     double vco,
   })?
   best;
-  for (var d = 1; d <= 8; d++) {
+  var bestExcess = double.infinity;
+  for (var d = 1; d <= 56; d++) {
     final pfd = finHz / d;
-    if (pfd < 10e6 || pfd > 450e6) continue;
-    for (var m8 = 16; m8 <= 512; m8++) {
-      final m = m8 / 8.0;
-      final vco = finHz * m / d;
-      if (vco < 600e6 || vco > 1200e6) continue;
-      final ckDiv = ((vco / ddrCkHz) * 8).round() / 8.0;
-      if (ckDiv < 1.0 || ckDiv > 128.0) continue;
-      final ctrlDiv = (vco / ctrlHz).round();
-      if (ctrlDiv < 1 || ctrlDiv > 128) continue;
-      final refDiv = (vco / idelayRefHz).round();
-      if (refDiv < 1 || refDiv > 128) continue;
-      final ckErr = (vco / ckDiv - ddrCkHz).abs() / ddrCkHz;
-      final ctrlErr = (vco / ctrlDiv - ctrlHz).abs() / ctrlHz;
-      final refErr = (vco / refDiv - idelayRefHz).abs() / idelayRefHz;
-      // The DDR-CK-@90 output (CLKOUT3) reuses the CK divide ROUNDED to an
-      // integer (MMCM CLKOUT1..6 take only integer divides), so if ckDiv is
-      // fractional the 90-degree clock lands at a DIFFERENT frequency than the CK
-      // (e.g. VCO 600, ckDiv 1.5 -> CK 400 but ck90 = 600/round(1.5)=/2 = 300
-      // MHz), desynchronising the write DQS/DQ launch. So among EQUAL-error
-      // solutions strongly prefer an INTEGER ckDiv (ck90 == CK exactly). This is a
-      // secondary TIE-BREAK, weighted far below a real CK/ctrl/ref frequency
-      // error, so an off-grid source (12 MHz -> a small fractional CK error to
-      // keep the 200 MHz ref in band) still wins over a worse-frequency integer
-      // solution, while the exact 100 MHz -> CK/3 integer VCO=1200 beats the
-      // fractional CK/1.5 VCO=600 that has the same output frequencies.
-      final ckFrac = (ckDiv - ckDiv.round()).abs(); // 0 when integer
-      final intBias = ckFrac * 1e-3;
-      // Among otherwise-equal solutions prefer the HIGHEST VCO (lower MMCM output
-      // jitter, matches the HW-verified UberDDR3 oracle's VCO=1200 for 100 MHz ->
-      // CK 400). Tiny tie-break, below intBias so it never flips an integer CK.
-      final vcoBias = ((1200e6 - vco) / 1200e6) * 1e-6;
-      final score = ckErr + ctrlErr + refErr + intBias + vcoBias;
-      if (score < bestScore) {
-        bestScore = score;
-        best = (
-          mult: m,
-          divclk: d,
-          ckDivide: ckDiv,
-          ctrlDivide: ctrlDiv,
-          refDivide: refDiv,
-          vco: vco,
-        );
+    if (pfd < pfdMinHz || pfd > pfdMaxHz) continue;
+    for (var m = 2; m <= 64; m++) {
+      // The VCO is finHz * m / d. Integer compares keep the band edges exact.
+      final vcoNum = finHz * m;
+      if (vcoNum < vcoMinHz * d || vcoNum > vcoMaxHz * d) continue;
+      final vco = vcoNum / d;
+      // The largest divide that keeps the CK at the request, with 1 Hz for the
+      // integer request of a fractional rate.
+      final o = (vco / (ddrCkHz - 1)).floor();
+      if (o < 1 || 4 * ddrGearRatio * o > 128) continue;
+      final excess = vco / o - ddrCkHz;
+      if (excess > ddrCkHz * 0.01) continue;
+      final refExact = vcoNum % (d * idelayRefHz) == 0;
+      int? refDivide;
+      if (refExact) {
+        refDivide = vcoNum ~/ (d * idelayRefHz);
+        if (refDivide > 128) continue;
+      } else if (!refFromSource) {
+        continue;
+      }
+      final cand = (
+        mult: m,
+        divclk: d,
+        ckDivide: o,
+        ctrlDivide: 4 * o,
+        refDivide: refDivide,
+        vco: vco,
+      );
+      final b = best;
+      final bool better;
+      if (b == null) {
+        better = true;
+      } else if ((excess < 1) != (bestExcess < 1)) {
+        better = excess < 1;
+      } else if (excess >= 1 && (excess - bestExcess).abs() > 1e-3) {
+        better = excess < bestExcess;
+      } else if ((refDivide != null) != (b.refDivide != null)) {
+        better = refDivide != null;
+      } else if ((vco <= 1200e6) != (b.vco <= 1200e6)) {
+        better = vco <= 1200e6;
+      } else {
+        better = vco > b.vco;
+      }
+      if (better) {
+        best = cand;
+        bestExcess = excess;
       }
     }
   }
   return best;
 }
 
-/// Builds the full DDR3-667 clock tree in [parent]: an MMCME2_ADV (BUFG
-/// feedback + COMPENSATION ZHOLD, the only openXC7-lockable form) driven by
-/// [source] at [sourceHz], with its four related outputs each buffered on a
-/// dedicated BUFG. Returns the four clock nets plus LOCKED and the realised
-/// frequencies. Throws if the source cannot reach the targets in-band.
+/// Builds the full DDR3-667 clock tree in [parent]: a PLLE2_ADV driven by
+/// [source] at [sourceHz], with its related outputs each buffered on a
+/// dedicated BUFG. Returns the clock nets plus LOCKED and the realised
+/// frequencies. Throws a [StateError] when [solveDdr3ClockTree] finds no legal
+/// setting.
 ///
 /// This is the clock foundation for the Arty S7-50 real-DDR3 bring-up. The DDR
 /// datapath (ISERDESE2 DATA_WIDTH=8 capture, VAR_LOAD IDELAY, calibration FSM,
@@ -369,8 +437,7 @@ XilinxDdr3Clocks buildXilinxDdr3ClockTree(
   required int sourceHz,
   int ddrCkHz = 333333333,
   int idelayRefHz = 200000000,
-  // DQS launch phase (CLKOUT4). 180.0 = the UberDDR3 Arty HR-bank oracle
-  // (!i_ddr3_clk). Sweepable for write-timing bring-up (135/180/225 walk tDQSS
+  // DQS launch phase (CLKOUT4). 180.0 is the inverted CK. Sweepable for write-timing bring-up (135/180/225 walk tDQSS
   // in sub-CK steps, the phase the whole-tick sweep could never vary).
   double dqsPhaseDeg = 180.0,
   // Optional slow SoC/core clock (CLKOUT5) off the SAME VCO. When set, a
@@ -384,21 +451,50 @@ XilinxDdr3Clocks buildXilinxDdr3ClockTree(
   // divide, same VCO -> phase-locked 2:1) and return it as [controllerClk]. The
   // CK/8 controller needs the fabric gearbox (HarborDdr3 controllerGearRatio 2).
   int ddrGearRatio = 1,
+  // The controller clock at 112.5 degrees on CLKOUT5, the CLKDIV of the DQ
+  // and DM OSERDESE2s. Its edges are on CK90 edges (UG471).
+  bool alignedDqClkDiv = false,
   String name = 'ddr3clk',
 }) {
-  final sol = solveDdr3ClockTree(sourceHz, ddrCkHz, idelayRefHz);
-  if (sol == null) {
+  final geared = ddrGearRatio > 1;
+  if (alignedDqClkDiv && (geared || coreClkHz != null)) {
     throw StateError(
-      'No MMCME2 DDR3 clock-tree solution for source=$sourceHz '
-      'ddrCk=$ddrCkHz idelayRef=$idelayRefHz (VCO 600-1200 MHz unreachable).',
+      'alignedDqClkDiv uses CLKOUT5, but '
+      '${geared ? 'the CK/8 controller clock' : 'coreClkHz'} occupies it.',
     );
   }
-  final geared = ddrGearRatio > 1;
   if (geared && coreClkHz != null) {
     throw StateError(
       'DDR gearRatio $ddrGearRatio uses the spare CLKOUT5 for the CK/8 '
       'controller clock, but coreClkHz occupies it. Drive the core from a '
       'separate PLL (buildXilinxCorePll) so CLKOUT5 is free.',
+    );
+  }
+  final sol = solveDdr3ClockTree(
+    sourceHz,
+    ddrCkHz,
+    idelayRefHz,
+    ddrGearRatio: ddrGearRatio,
+  );
+  if (sol == null) {
+    // A second pass without the reference rule tells which limit failed.
+    final noRef = solveDdr3ClockTree(
+      sourceHz,
+      ddrCkHz,
+      sourceHz,
+      ddrGearRatio: ddrGearRatio,
+    );
+    throw StateError(
+      noRef == null
+          ? 'No legal PLLE2 setting for the DDR3 clock tree: source=$sourceHz '
+                'Hz cannot give a CK of $ddrCkHz Hz to 1% above with VCO '
+                '800-1600 MHz, PFD 19-450 MHz and CK/${4 * ddrGearRatio} on '
+                'an integer divide.'
+          : 'No legal PLLE2 setting for the DDR3 clock tree: a CK of '
+                '$ddrCkHz Hz from source=$sourceHz Hz needs a VCO of '
+                '${noRef.vco / 1e6} MHz, which does not divide to the '
+                '$idelayRefHz Hz IDELAYCTRL reference, and the source is not '
+                'that reference.',
     );
   }
   // CK/8 controller divide off the SAME VCO on CLKOUT5 (integer 2x the CK/4
@@ -417,35 +513,39 @@ XilinxDdr3Clocks buildXilinxDdr3ClockTree(
   final coreDivide = coreClkHz == null
       ? null
       : (sol.vco / coreClkHz).round().clamp(1, 128);
-  // PLLE2_ADV + COMPENSATION INTERNAL + DIRECT feedback: the UberDDR3-proven
-  // openXC7 form. See [XilinxPlle2Adv]. All divides are integers.
+  // PLLE2_ADV + COMPENSATION INTERNAL + DIRECT feedback: the form
+  // that locks on openXC7. See [XilinxPlle2Adv]. All divides are integers.
+  final refDivide = sol.refDivide;
   final pll = parent.addSubModule(
     XilinxPlle2Adv(
-      clkfboutMult: sol.mult.round(),
-      clkout0Divide: sol.ckDivide.round(),
-      divclkDivide: sol.divclk.toInt(),
+      clkfboutMult: sol.mult,
+      clkout0Divide: sol.ckDivide,
+      divclkDivide: sol.divclk,
       clkinPeriod: 1e9 / sourceHz,
       // CLKOUT1 = controller (CK/4), CLKOUT2 = IDELAYCTRL ref, CLKOUT3 = CK@90.
       clkout1Divide: sol.ctrlDivide,
       clkout2Divide: sol.refDivide,
-      clkout3Divide: sol.ckDivide.round(),
+      clkout3Divide: sol.ckDivide,
       // ck90 write-launch phase: 90 deg centers the write eye (hardware-swept,
       // 0/90/180/270 = errs 3/2/16/16, flat across 68-113).
       clkout3Phase: 90.0,
       // CLKOUT4 = DQS launch CK (same divide as CK, phase = dqsPhaseDeg,
-      // default 180 = oracle !i_ddr3_clk).
-      clkout4Divide: sol.ckDivide.round(),
+      // default 180, the inverted CK).
+      clkout4Divide: sol.ckDivide,
       clkout4Phase: dqsPhaseDeg,
       // CLKOUT5 = slow SoC/core clock (optional) OR the CK/8 controller clock
       // when geared (mutually exclusive).
-      clkout5Divide: coreDivide ?? ctrlGearDivide,
+      clkout5Divide: alignedDqClkDiv
+          ? sol.ctrlDivide
+          : coreDivide ?? ctrlGearDivide,
+      clkout5Phase: alignedDqClkDiv ? 112.5 : 0.0,
       name: '${name}_pll',
     ),
   );
   pll.input('CLKIN1').srcConnection! <= source;
   pll.input('CLKIN2').srcConnection! <= Const(0);
   pll.input('CLKINSEL').srcConnection! <= Const(1);
-  // INTERNAL compensation: feedback wired directly, NO BUFG (UberDDR3 form).
+  // INTERNAL compensation: feedback wired directly, NO BUFG.
   pll.input('CLKFBIN').srcConnection! <= pll.output('CLKFBOUT');
   pll.input('RST').srcConnection! <= Const(0);
   pll.input('PWRDWN').srcConnection! <= Const(0);
@@ -462,29 +562,44 @@ XilinxDdr3Clocks buildXilinxDdr3ClockTree(
   // fails to route on nextpnr-xilinx ("Failed to route arc of net CLKOUTx").
   // Every PLL output therefore stays on its own global BUFG.
   // CK/4 SERDES/CLKDIV clock (also the sequencer clock at gearRatio 1).
-  final ctrlNet = bufOut('CLKOUT1', 'ctrl');
+  final ctrlNet = bufOut(
+    'CLKOUT1',
+    'ctrl',
+  ).named(geared ? 'ddr_ck4_clk' : 'ddr_clk');
   // CK/8 controller-logic clock on the spare CLKOUT5, only when geared.
-  final ctrlGearNet = geared ? bufOut('CLKOUT5', 'ctrlgear') : null;
+  final ctrlGearNet = geared
+      ? bufOut('CLKOUT5', 'ctrlgear').named('ddr_clk')
+      : null;
+  final controllerClk = ctrlGearNet ?? ctrlNet;
+  final controllerClkMhz = ctrlGearDivide == null
+      ? sol.vco / sol.ctrlDivide / 1e6
+      : sol.vco / ctrlGearDivide / 1e6;
+  ddr3ControllerClockHz[controllerClk] = controllerClkMhz * 1e6;
   return XilinxDdr3Clocks(
     ddrCk: bufOut('CLKOUT0', 'ck'),
     controller: ctrlNet,
     // gearRatio 1: the sequencer clock IS CK/4 (same net, byte-identical).
-    controllerClk: ctrlGearNet ?? ctrlNet,
-    controllerClkMhz: ctrlGearDivide == null
-        ? sol.vco / sol.ctrlDivide / 1e6
-        : sol.vco / ctrlGearDivide / 1e6,
-    idelayRef: bufOut('CLKOUT2', 'idelayref'),
+    controllerClk: controllerClk,
+    controllerClkMhz: controllerClkMhz,
+    // When the VCO does not divide to the reference, the reference is the
+    // source. The source is then on a global clock net.
+    idelayRef: refDivide == null ? source : bufOut('CLKOUT2', 'idelayref'),
     ddrCk90: bufOut('CLKOUT3', 'ck90'),
     ddrCkDqs: bufOut('CLKOUT4', 'ckdqs'),
     locked: pll.output('LOCKED'),
     ddrCkMhz: sol.vco / sol.ckDivide / 1e6,
     controllerMhz: sol.vco / sol.ctrlDivide / 1e6,
-    idelayRefMhz: sol.vco / sol.refDivide / 1e6,
+    idelayRefMhz: refDivide == null
+        ? sourceHz / 1e6
+        : sol.vco / refDivide / 1e6,
     vcoMhz: sol.vco / 1e6,
     // Core clock on its own global BUFG (CLKOUT5), only when requested (never
     // together with the geared controller clock; asserted above).
     coreClk: coreDivide == null ? null : bufOut('CLKOUT5', 'core'),
     coreClkMhz: coreDivide == null ? null : sol.vco / coreDivide / 1e6,
+    ddrClkDiv90: alignedDqClkDiv
+        ? bufOut('CLKOUT5', 'clkdiv90').named('ddr_clkdiv90')
+        : null,
   );
 }
 
@@ -494,25 +609,40 @@ XilinxDdr3Clocks buildXilinxDdr3ClockTree(
 ///
 /// This exists because folding the core clock onto a spare CLKOUT of the DDR
 /// MMCM makes the core (sys) clock and the DDR controller (ctrl) clock two
-/// outputs of ONE VCO, hence phase-locked at a fixed sub-cycle relationship. The
-/// async 2-FF gray synchronizer in the sys<->ctrl CDC bridge then sits
-/// metastable at that pathological fixed phase and resolves the SAME wrong way,
-/// corrupting the crossed read data intermittently (the creek Weir->Ferrite
-/// boot coin-flip: the first ifetch of Ferrite's entry comes back as an illegal
-/// instruction, mcause=2). Two SEPARATE PLLs each have their own VCO, so their
-/// relative phase drifts within the PLL jitter bounds: the crossing is genuinely
-/// asynchronous and the 2-FF synchronizer works as designed. A dedicated core
-/// PLL also decouples the core frequency from the DDR clock tree (independent
-/// CPU frequency scaling).
+/// outputs of ONE VCO, hence phase-locked at a fixed sub-cycle relationship.
+/// The async 2-FF gray synchronizer in the sys<->ctrl CDC bridge then sits
+/// metastable at that fixed phase and resolves the SAME wrong way, corrupting
+/// the crossed read data intermittently (a boot coin-flip: the first ifetch
+/// of the entry comes back as an illegal instruction, mcause=2). Two SEPARATE
+/// PLLs each have their own VCO, so their relative phase drifts within the
+/// PLL jitter bounds: the crossing is genuinely asynchronous and the 2-FF
+/// synchronizer works as designed. A dedicated core PLL also decouples the
+/// core frequency from the DDR clock tree (independent CPU frequency
+/// scaling).
 ///
 /// [source] must already be BUFG-buffered and shared with the DDR PLL. Returns
-/// the (global-BUFG) core clock, the PLL LOCKED, and the realised MHz.
-({Logic coreClk, Logic locked, double coreMhz}) buildXilinxCorePll(
+/// the (global-BUFG) core clock, the BUFG input, the PLL LOCKED, and the
+/// realised MHz.
+///
+/// Each entry of [related] adds an output at the core clock * `mul` / `div`
+/// on CLKOUT1 to CLKOUT5, on the same VCO, with a BUFG named after `name`.
+/// [related] gives these outputs in the same order. Throws [ArgumentError]
+/// when there are more than 5, or when the VCO does not divide to a rate
+/// exactly with a divide of 1-128.
+({
+  Logic coreClk,
+  Logic bufferInput,
+  Logic locked,
+  double coreMhz,
+  List<({Logic clk, Logic bufferInput, double mhz})> related,
+})
+buildXilinxCorePll(
   BridgeModule parent, {
   required Logic source,
   required int sourceHz,
   required int coreClkHz,
   String name = 'coreclk',
+  List<({String name, int mul, int div})> related = const [],
 }) {
   // Solve VCO = sourceHz * mult in the PLLE2 800..1600 MHz band with an integer
   // CLKOUT0 divide (1..128) landing coreClkHz. Prefer the highest in-band VCO
@@ -538,10 +668,46 @@ XilinxDdr3Clocks buildXilinxDdr3ClockTree(
       '(VCO 800-1600 MHz with an integer CLKOUT0 divide unreachable).',
     );
   }
+  final coreDiv = bestDiv!;
+  if (related.length > 5) {
+    throw ArgumentError(
+      'core PLL group: ${related.length} related outputs '
+      '(${related.map((r) => r.name).join(', ')}), but the core PLLE2 has 5 '
+      'free outputs (CLKOUT1-CLKOUT5)',
+    );
+  }
+  final divides = <int>[];
+  for (final r in related) {
+    final num = coreDiv * r.div;
+    final o = num ~/ r.mul;
+    if (num % r.mul != 0 || o < 1 || o > 128) {
+      throw ArgumentError(
+        'core PLL group: "${r.name}" at the core clock '
+        '${(bestVco / coreDiv).round()} Hz * ${r.mul} / ${r.div} is not an '
+        'exact divide (1-128) of the core PLL VCO ${bestVco.round()} Hz '
+        '(the core clock sets the VCO)',
+      );
+    }
+    final hz = (bestVco / o).round();
+    if (hz > XilinxPlle2Adv.outMaxHz) {
+      throw ArgumentError(
+        'core PLL group: "${r.name}" at the core clock '
+        '${(bestVco / coreDiv).round()} Hz * ${r.mul} / ${r.div} = $hz Hz is '
+        'above the PLLE2 output limit of ${XilinxPlle2Adv.outMaxHz} Hz',
+      );
+    }
+    divides.add(o);
+  }
+  int? at(int i) => i < divides.length ? divides[i] : null;
   final pll = parent.addSubModule(
     XilinxPlle2Adv(
       clkfboutMult: bestMult,
-      clkout0Divide: bestDiv!,
+      clkout0Divide: coreDiv,
+      clkout1Divide: at(0),
+      clkout2Divide: at(1),
+      clkout3Divide: at(2),
+      clkout4Divide: at(3),
+      clkout5Divide: at(4),
       divclkDivide: 1,
       clkinPeriod: 1e9 / sourceHz,
       name: '${name}_pll',
@@ -557,18 +723,106 @@ XilinxDdr3Clocks buildXilinxDdr3ClockTree(
   b.input('I').srcConnection! <= pll.output('CLKOUT0');
   return (
     coreClk: b.output('O'),
+    bufferInput: pll.output('CLKOUT0'),
     locked: pll.output('LOCKED'),
-    coreMhz: bestVco / bestDiv / 1e6,
+    coreMhz: bestVco / coreDiv / 1e6,
+    related: [
+      for (var i = 0; i < related.length; i++)
+        () {
+          final out = pll.output('CLKOUT${i + 1}');
+          final rb = parent.addSubModule(
+            XilinxBufg(name: '${related[i].name}_bufg'),
+          );
+          rb.input('I').srcConnection! <= out;
+          return (
+            clk: rb.output('O'),
+            bufferInput: out,
+            mhz: bestVco / divides[i] / 1e6,
+          );
+        }(),
+    ],
   );
 }
 
 /// Xilinx 7-series BUFG: Global clock buffer.
-class XilinxBufg extends BridgeModule {
+class XilinxBufg extends BridgeModule implements HarborClockBuffer {
   XilinxBufg({super.name = 'bufg'}) : super('BUFG', isSystemVerilogLeaf: true) {
     createPort('I', PortDirection.input);
     addOutput('O');
     // Sim only: the buffer is a wire. Synthesis gets the ports only.
     output('O') <= input('I');
+  }
+
+  @override
+  Logic get clockBufferInput => input('I');
+
+  @override
+  Logic? get clockBufferEnable => null;
+
+  @override
+  Logic get clockBufferOutput => output('O');
+}
+
+/// Xilinx 7-series BUFGCE: a global clock buffer with a clock enable. The
+/// output stops low while CE is low.
+///
+/// The simulation model takes CE only while I is low, as the real part
+/// does. A CE change at a rising edge of I thus starts or stops the output
+/// at the next rising edge, not at that one.
+class XilinxBufgce extends BridgeModule implements HarborClockBuffer {
+  XilinxBufgce({super.name = 'bufgce'})
+    : super('BUFGCE', isSystemVerilogLeaf: true) {
+    createPort('I', PortDirection.input);
+    createPort('CE', PortDirection.input);
+    addOutput('O');
+    // A latch open while I is low. Combinational logic cannot hold a value.
+    final ceHeld = Logic(name: 'ce_held');
+    void sample() {
+      final i = input('I').value;
+      if (i.isValid && !i.toBool()) ceHeld.put(input('CE').value);
+    }
+
+    input('I').changed.listen((_) => sample());
+    input('CE').changed.listen((_) => sample());
+    output('O') <= input('I') & ceHeld;
+  }
+
+  @override
+  Logic get clockBufferInput => input('I');
+
+  @override
+  Logic? get clockBufferEnable => input('CE');
+
+  @override
+  Logic get clockBufferOutput => output('O');
+}
+
+/// Xilinx 7-series BUFGCTRL: a global clock buffer with a two input clock
+/// mux. S0 selects I0 and S1 selects I1. The enables and the ignore inputs
+/// are fixed.
+///
+/// The simulation model is a plain mux on S1. It has no glitch free switch,
+/// so a select change in simulation can show a short pulse that the real
+/// part does not make.
+class XilinxBufgctrl extends BridgeModule {
+  XilinxBufgctrl({
+    required Logic i0,
+    required Logic i1,
+    required Logic s0,
+    required Logic s1,
+    super.name = 'bufgctrl',
+  }) : super('BUFGCTRL', isSystemVerilogLeaf: true) {
+    final a = addInput('I0', i0);
+    final b = addInput('I1', i1);
+    addInput('S0', s0);
+    final sel = addInput('S1', s1);
+    addInput('CE0', Const(1));
+    addInput('CE1', Const(1));
+    addInput('IGNORE0', Const(0));
+    addInput('IGNORE1', Const(0));
+    addOutput('O');
+    // Sim only: S1 picks the clock. Synthesis gets the ports only.
+    output('O') <= mux(sel, b, a);
   }
 }
 
@@ -619,8 +873,7 @@ class XilinxBufio extends BridgeModule {
 /// Drives the CLK_HROW leaf-clock tree of ONE clock region. Unlike a BUFG (which
 /// lands on the global spine), a BUFH output reaches the HCLK_IOI leaf that feeds
 /// the ILOGIC/ISERDESE2 CLK pins directly (HCLK_IOI_CK_BUFHCLK -> IOI_LEAF_GCLK
-/// -> IOI_ILOGIC*_CLK). This is the path the HW-verified UberDDR3 bitstream uses
-/// for its DDR read clock (7 BUFHCE in its routed .fasm). A plain BUFG feeding 16
+/// -> IOI_ILOGIC*_CLK). This is the path a DDR read clock takes. A plain BUFG feeding 16
 /// ILOGIC CLK pins in the DDR bank cannot fan out on the leaf and the router
 /// stalls (overused=32, 2 per ISERDESE2). BUFHCE bels ARE placeable on xc7s50
 /// (unlike BUFR/BUFIO), so this routes on openXC7. CE tied high (always enabled).
@@ -790,43 +1043,338 @@ class XilinxIobufds extends BridgeModule {
   }
 }
 
-/// Xilinx 7-series RAMB36E1: 36Kbit block RAM.
-class XilinxRamb36e1 extends BridgeModule {
-  XilinxRamb36e1({
-    int readWidthA = 36,
-    int writeWidthA = 36,
-    int readWidthB = 36,
-    int writeWidthB = 36,
-    super.name = 'bram',
-  }) : super('RAMB36E1', isSystemVerilogLeaf: true) {
+/// The accesses of one block RAM port at its last edge. The two ports use it
+/// to find a collision on one edge, whichever port runs first.
+class _RambAccess {
+  late final Logic latch;
+  late final String writeMode;
+  int readTime = -1;
+  final readBits = <int>{};
+  int writeTime = -1;
+  final oldBits = <int, int>{};
+}
+
+/// The sim body that RAMB36E1 and RAMB18E1 share. It covers the data bits
+/// of the TDP and SDP modes with REGCE and DO_REG off. The parity outputs
+/// read X. Each port takes its inputs at the rising edge of its clock. A
+/// port that writes shows the old word (READ_FIRST), the new word
+/// (WRITE_FIRST) or holds its output (NO_CHANGE). When one port writes bits
+/// that the other port reads on the same edge, the read gets the old word if
+/// the write port is READ_FIRST. Otherwise the whole read word is X (UG473,
+/// table 1-4). With a sim group, that X also goes to the reads of the other
+/// cells of the group.
+abstract class _XilinxRamb extends BridgeModule {
+  /// Width of one DI or DO pin bus: 32 on RAMB36E1, 16 on RAMB18E1.
+  final int _pinBits;
+
+  /// The data bits of the sim body: 0, 1, or 2 for X.
+  final List<int> _mem;
+
+  _XilinxRamb(
+    super.definitionName, {
+    required int pinBits,
+    required int addrBits,
+    required int weaBits,
+    required int webBits,
+    required String ramMode,
+    required int readWidthA,
+    required int writeWidthA,
+    required int readWidthB,
+    required int writeWidthB,
+    required String? writeModeA,
+    required String? writeModeB,
+    required HarborRamSimGroup? simGroup,
+    required super.name,
+  }) : _pinBits = pinBits,
+       _mem = List<int>.filled(pinBits * 1024, 0),
+       super(isSystemVerilogLeaf: true) {
+    final parity = pinBits ~/ 8;
     // Port A
-    createPort('DIADI', PortDirection.input, width: 32);
-    createPort('DIPADIP', PortDirection.input, width: 4);
-    createPort('ADDRARDADDR', PortDirection.input, width: 16);
+    createPort('DIADI', PortDirection.input, width: pinBits);
+    createPort('DIPADIP', PortDirection.input, width: parity);
+    createPort('ADDRARDADDR', PortDirection.input, width: addrBits);
     createPort('CLKARDCLK', PortDirection.input);
     createPort('ENARDEN', PortDirection.input);
-    createPort('WEA', PortDirection.input, width: 4);
+    createPort('WEA', PortDirection.input, width: weaBits);
     createPort('REGCEAREGCE', PortDirection.input);
     createPort('RSTRAMARSTRAM', PortDirection.input);
-    createPort('DOADO', PortDirection.output, width: 32);
-    createPort('DOPADOP', PortDirection.output, width: 4);
+    createPort('DOADO', PortDirection.output, width: pinBits);
+    createPort('DOPADOP', PortDirection.output, width: parity);
     // Port B
-    createPort('DIBDI', PortDirection.input, width: 32);
-    createPort('DIPBDIP', PortDirection.input, width: 4);
-    createPort('ADDRBWRADDR', PortDirection.input, width: 16);
+    createPort('DIBDI', PortDirection.input, width: pinBits);
+    createPort('DIPBDIP', PortDirection.input, width: parity);
+    createPort('ADDRBWRADDR', PortDirection.input, width: addrBits);
     createPort('CLKBWRCLK', PortDirection.input);
     createPort('ENBWREN', PortDirection.input);
-    createPort('WEBWE', PortDirection.input, width: 8);
+    createPort('WEBWE', PortDirection.input, width: webBits);
     createPort('REGCEB', PortDirection.input);
     createPort('RSTRAMB', PortDirection.input);
-    createPort('DOBDO', PortDirection.output, width: 32);
-    createPort('DOPBDOP', PortDirection.output, width: 4);
+    createPort('DOBDO', PortDirection.output, width: pinBits);
+    createPort('DOPBDOP', PortDirection.output, width: parity);
 
+    createParameter('RAM_MODE', '"$ramMode"');
     createParameter('READ_WIDTH_A', '$readWidthA');
     createParameter('WRITE_WIDTH_A', '$writeWidthA');
     createParameter('READ_WIDTH_B', '$readWidthB');
     createParameter('WRITE_WIDTH_B', '$writeWidthB');
+    if (writeModeA != null) createParameter('WRITE_MODE_A', '"$writeModeA"');
+    if (writeModeB != null) createParameter('WRITE_MODE_B', '"$writeModeB"');
+
+    _sim(
+      sdp: ramMode == 'SDP',
+      addrMask: (1 << (addrBits == 16 ? 15 : addrBits)) - 1,
+      readWidths: [readWidthA, readWidthB],
+      writeWidths: [writeWidthA, writeWidthB],
+      writeModes: [writeModeA ?? 'WRITE_FIRST', writeModeB ?? 'WRITE_FIRST'],
+      group: simGroup,
+    );
   }
+
+  /// The sim contents of word [index] of a port of [width] data bits.
+  LogicValue simRead(int index, int width) => [
+    for (var i = 0; i < width; i++)
+      switch (_mem[index * width + i]) {
+        0 => LogicValue.zero,
+        1 => LogicValue.one,
+        _ => LogicValue.x,
+      },
+  ].rconcat();
+
+  static int _dataBits(int width) => switch (width) {
+    72 => 64,
+    36 => 32,
+    18 => 16,
+    9 => 8,
+    _ => width,
+  };
+
+  void _sim({
+    required bool sdp,
+    required int addrMask,
+    required List<int> readWidths,
+    required List<int> writeWidths,
+    required List<String> writeModes,
+    required HarborRamSimGroup? group,
+  }) {
+    final mem = _mem;
+    final pin = _pinBits;
+    final unknown = LogicValue.filled(2 * pin, LogicValue.x);
+    final access = [_RambAccess(), _RambAccess()];
+    const ports = [
+      (
+        clk: 'CLKARDCLK',
+        en: 'ENARDEN',
+        addr: 'ADDRARDADDR',
+        we: 'WEA',
+        rst: 'RSTRAMARSTRAM',
+      ),
+      (
+        clk: 'CLKBWRCLK',
+        en: 'ENBWREN',
+        addr: 'ADDRBWRADDR',
+        we: 'WEBWE',
+        rst: 'RSTRAMB',
+      ),
+    ];
+    for (var p = 0; p < 2; p++) {
+      final self = access[p];
+      final other = access[1 - p];
+      final names = ports[p];
+      final readBits = _dataBits(readWidths[p]);
+      final writeBits = _dataBits(writeWidths[p]);
+      final latch = Logic(name: 'sim_latch_$p', width: 2 * pin);
+      self
+        ..latch = latch
+        ..writeMode = writeModes[p];
+      final sEn = Logic(name: 'sim_en_$p');
+      final sAddr = Logic(name: 'sim_addr_$p', width: input(names.addr).width);
+      final sWe = Logic(name: 'sim_we_$p', width: input(names.we).width);
+      final sRst = Logic(name: 'sim_rst_$p');
+      final sDi = Logic(name: 'sim_di_$p', width: 2 * pin);
+      Simulator.injectAction(() => latch.put(0));
+      group?.add((port, time) {
+        if (port == p && self.readTime == time) latch.put(unknown);
+      });
+      Sequential(input(names.clk), [
+        sEn < input(names.en),
+        sAddr < input(names.addr),
+        sWe < input(names.we),
+        sRst < input(names.rst),
+        sDi < [input('DIBDI'), input('DIADI')].concat(),
+      ]);
+
+      List<int> bitsOf(int width) {
+        if (width == 0) return const [];
+        final shift = (width - 1).bitLength;
+        final lo = ((sAddr.value.toInt() & addrMask) >> shift) * width;
+        return [for (var i = 0; i < width; i++) lo + i];
+      }
+
+      LogicValue word(List<int> values) => values
+          .map((v) => v == 2 ? LogicValue.x : LogicValue.ofBool(v == 1))
+          .toList()
+          .rconcat()
+          .zeroExtend(2 * pin);
+
+      void doAccess() {
+        final now = Simulator.time;
+        if (!sEn.value.isValid) {
+          latch.put(LogicValue.x);
+          return;
+        }
+        if (!sEn.value.toBool()) return;
+        if (!sAddr.value.isValid || !sWe.value.isValid) {
+          latch.put(LogicValue.x);
+          return;
+        }
+        final rd = bitsOf(readBits);
+        final before = [for (final b in rd) mem[b]];
+
+        // Write the bytes whose enable is high. A port of less than 8 bits
+        // uses enable 0.
+        final wr = bitsOf(writeBits);
+        final we = sWe.value.toInt();
+        final di = sDi.value;
+        final diLo = sdp ? 0 : (p == 0 ? 0 : pin);
+        self.oldBits.clear();
+        for (var i = 0; i < wr.length; i++) {
+          if ((we >> (i ~/ 8)) & 1 == 0) continue;
+          final b = wr[i];
+          self.oldBits[b] = mem[b];
+          final v = di[diLo + i];
+          mem[b] = v.isValid ? (v.toBool() ? 1 : 0) : 2;
+          if (other.writeTime == now && other.oldBits.containsKey(b)) {
+            mem[b] = 2;
+          }
+        }
+        final wrote = self.oldBits.isNotEmpty;
+        if (wrote) self.writeTime = now;
+
+        if (rd.isNotEmpty) {
+          final out = !wrote || self.writeMode == 'READ_FIRST'
+              ? before
+              : self.writeMode == 'WRITE_FIRST'
+              ? [for (final b in rd) mem[b]]
+              : null;
+          if (out != null) {
+            var collided = group?.collided(p, now) ?? false;
+            if (other.writeTime == now) {
+              for (var i = 0; i < rd.length; i++) {
+                final old = other.oldBits[rd[i]];
+                if (old == null) continue;
+                if (other.writeMode == 'READ_FIRST') {
+                  out[i] = old;
+                } else {
+                  collided = true;
+                }
+              }
+            }
+            self
+              ..readTime = now
+              ..readBits.clear()
+              ..readBits.addAll(rd);
+            latch.put(
+              sRst.value == LogicValue.one
+                  ? LogicValue.ofInt(0, 2 * pin)
+                  : collided
+                  ? unknown
+                  : word(out),
+            );
+            if (collided) group?.collide(p, now);
+          }
+        }
+
+        // The other port read on this edge before this write ran.
+        if (wrote &&
+            self.writeMode != 'READ_FIRST' &&
+            other.readTime == now &&
+            other.readBits.any(self.oldBits.containsKey)) {
+          other.latch.put(unknown);
+          group?.collide(1 - p, now);
+        }
+      }
+
+      // ROHD sends posedge at the end of the tick, after the Sequential above.
+      input(names.clk).posedge.listen((_) => doAccess());
+    }
+
+    // SDP reads the double width on port A: DOADO is the low half, DOBDO the
+    // high half (UG473, table 1-15).
+    final a = access[0].latch;
+    final b = access[1].latch;
+    final parity = pin ~/ 8;
+    output('DOADO') <= a.getRange(0, pin);
+    output('DOBDO') <= (sdp ? a.getRange(pin, 2 * pin) : b.getRange(0, pin));
+    output('DOPADOP') <=
+        Const(LogicValue.filled(parity, LogicValue.x), width: parity);
+    output('DOPBDOP') <=
+        Const(LogicValue.filled(parity, LogicValue.x), width: parity);
+  }
+}
+
+/// Xilinx 7-series RAMB36E1: 36Kbit block RAM.
+///
+/// The sim body covers the 32768 data bits. See [_XilinxRamb].
+class XilinxRamb36e1 extends _XilinxRamb {
+  XilinxRamb36e1({
+    String ramMode = 'TDP',
+    int readWidthA = 36,
+    int writeWidthA = 36,
+    int readWidthB = 36,
+    int writeWidthB = 36,
+    String? writeModeA,
+    String? writeModeB,
+    HarborRamSimGroup? simGroup,
+    String name = 'bram',
+  }) : super(
+         'RAMB36E1',
+         pinBits: 32,
+         addrBits: 16,
+         weaBits: 4,
+         webBits: 8,
+         ramMode: ramMode,
+         readWidthA: readWidthA,
+         writeWidthA: writeWidthA,
+         readWidthB: readWidthB,
+         writeWidthB: writeWidthB,
+         writeModeA: writeModeA,
+         writeModeB: writeModeB,
+         simGroup: simGroup,
+         name: name,
+       );
+}
+
+/// Xilinx 7-series RAMB18E1: 18Kbit block RAM. The ports are those of UG473
+/// table 1-10: 16-bit data pins, 14-bit addresses, WEA[1:0] and WEBWE[3:0].
+///
+/// The sim body covers the 16384 data bits. See [_XilinxRamb].
+class XilinxRamb18e1 extends _XilinxRamb {
+  XilinxRamb18e1({
+    String ramMode = 'TDP',
+    int readWidthA = 18,
+    int writeWidthA = 18,
+    int readWidthB = 18,
+    int writeWidthB = 18,
+    String? writeModeA,
+    String? writeModeB,
+    HarborRamSimGroup? simGroup,
+    String name = 'bram',
+  }) : super(
+         'RAMB18E1',
+         pinBits: 16,
+         addrBits: 14,
+         weaBits: 2,
+         webBits: 4,
+         ramMode: ramMode,
+         readWidthA: readWidthA,
+         writeWidthA: writeWidthA,
+         readWidthB: readWidthB,
+         writeWidthB: writeWidthB,
+         writeModeA: writeModeA,
+         writeModeB: writeModeB,
+         simGroup: simGroup,
+         name: name,
+       );
 }
 
 /// Xilinx 7-series BSCANE2: Boundary scan (JTAG) primitive.
@@ -908,6 +1456,65 @@ class XilinxXadc extends BridgeModule {
   }
 }
 
+/// Xilinx 7-series DNA_PORT: access to the 57-bit device DNA (UG470, Device
+/// Identifier and Device DNA).
+///
+/// A rising [clk] edge with [read] high loads the shift register with the DNA
+/// and [dout] shows bit 56. [read] overrides [shift]. A rising [clk] edge with
+/// [shift] high moves the register toward [dout] and shifts [din] into bit 0.
+/// The clock limit is 100 MHz (DS181, FDNACK, 70 MHz for the -2LE grade).
+///
+/// [simDnaValue] sets the DNA of the simulation model and the SIM_DNA_VALUE
+/// parameter of the primitive.
+class XilinxDnaPort extends BridgeModule {
+  /// Width of the device DNA in bits.
+  static const int dnaWidth = 57;
+
+  Logic get dout => output('DOUT');
+
+  XilinxDnaPort({
+    required Logic clk,
+    required Logic din,
+    required Logic read,
+    required Logic shift,
+    BigInt? simDnaValue,
+    super.name = 'dna_port',
+  }) : super('DNA_PORT', isSystemVerilogLeaf: true) {
+    final value = simDnaValue ?? BigInt.zero;
+    if (value.isNegative || value.bitLength > dnaWidth) {
+      throw ArgumentError.value(
+        simDnaValue,
+        'simDnaValue',
+        'must fit in $dnaWidth bits',
+      );
+    }
+    createParameter('SIM_DNA_VALUE', "$dnaWidth'h${value.toRadixString(16)}");
+    addInput('CLK', clk);
+    addInput('DIN', din);
+    addInput('READ', read);
+    addInput('SHIFT', shift);
+    final dout = addOutput('DOUT');
+    // Sim only. The register has no reset, so it is unknown until the first
+    // READ.
+    final sreg = Logic(name: '${name}_sim_sreg', width: dnaWidth);
+    Sequential(input('CLK'), [
+      If(
+        input('READ'),
+        then: [sreg < Const(value, width: dnaWidth)],
+        orElse: [
+          If(
+            input('SHIFT'),
+            then: [
+              sreg < [sreg.getRange(0, dnaWidth - 1), input('DIN')].concat(),
+            ],
+          ),
+        ],
+      ),
+    ]);
+    dout <= sreg[dnaWidth - 1];
+  }
+}
+
 /// Xilinx 7-series DSP48E1: DSP slice.
 class XilinxDsp48e1 extends BridgeModule {
   XilinxDsp48e1({super.name = 'dsp'})
@@ -923,6 +1530,91 @@ class XilinxDsp48e1 extends BridgeModule {
     createPort('ALUMODE', PortDirection.input, width: 4);
     createPort('P', PortDirection.output, width: 48);
     createPort('PCOUT', PortDirection.output, width: 48);
+  }
+}
+
+/// Xilinx 7-series FDSE: fabric flip-flop with a synchronous set. [q]
+/// powers up to [init] and goes to 1 at a clock edge while [s] is high.
+class XilinxFdse extends BridgeModule {
+  Logic get q => output('Q');
+
+  XilinxFdse({
+    required Logic c,
+    required Logic d,
+    required Logic s,
+    Logic? ce,
+    int init = 1,
+    super.name = 'fdse',
+  }) : super('FDSE', isSystemVerilogLeaf: true) {
+    createParameter('INIT', "1'b$init");
+    addInput('C', c);
+    addInput('CE', ce ?? Const(1));
+    addInput('D', d);
+    addInput('S', s);
+    final q = addOutput('Q');
+    // Sim only: the power-up value, then a set or a load at each rise.
+    final qr = Logic(name: '${name}_sim_q');
+    Simulator.injectAction(() => qr.put(LogicValue.ofInt(init, 1)));
+    Sequential(input('C'), [
+      If(
+        input('S'),
+        then: [qr < Const(1)],
+        orElse: [
+          If(input('CE'), then: [qr < input('D')]),
+        ],
+      ),
+    ]);
+    q <= qr;
+  }
+}
+
+/// Xilinx 7-series FDRE: fabric flip-flop with a synchronous reset. [q]
+/// powers up to 0 and goes to 0 at a clock edge while `R` is high.
+///
+/// The instance name stays in the netlist after flattening, so a placement
+/// constraint can name the flop.
+///
+/// With [invertClock] the flop sets `IS_C_INVERTED` and loads at each fall of
+/// [c]. The inversion is in the slice, so the clock net has no inverter.
+class XilinxFdre extends BridgeModule {
+  Logic get q => output('Q');
+
+  final bool invertClock;
+
+  XilinxFdre({
+    required Logic c,
+    required Logic d,
+    Logic? ce,
+    Logic? r,
+    this.invertClock = false,
+    super.reserveName,
+    super.name = 'fdre',
+  }) : super('FDRE', isSystemVerilogLeaf: true) {
+    createParameter('INIT', "1'b0");
+    if (invertClock) createParameter('IS_C_INVERTED', "1'b1");
+    addInput('C', c);
+    addInput('CE', ce ?? Const(1));
+    addInput('D', d);
+    addInput('R', r ?? Const(0));
+    final q = addOutput('Q');
+    // Sim only: the power-up value, then a reset or a load at each active
+    // edge.
+    final qr = Logic(name: '${name}_sim_q');
+    Simulator.injectAction(() => qr.put(LogicValue.zero));
+    final load = If(
+      input('R'),
+      then: [qr < Const(0)],
+      orElse: [
+        If(input('CE'), then: [qr < input('D')]),
+      ],
+    );
+    if (invertClock) {
+      Sequential.multi([], [load], negedgeTriggers: [input('C')]);
+    } else {
+      Sequential(input('C'), [load]);
+    }
+    q <= qr;
+    qr.put(LogicValue.zero);
   }
 }
 
@@ -1012,18 +1704,17 @@ class XilinxIddr extends BridgeModule {
 /// Xilinx 7-series OSERDESE2: output serial-to-parallel serializer with an
 /// IN-SITE tristate serializer.
 ///
-/// This is the HW-verified UberDDR3 write-datapath primitive (the openXC7 Arty
-/// S7 oracle, /tmp/uberddr3_ref/rtl/ddr3_phy.v `OSERDESE2_data`). It replaces
-/// the plain [XilinxOddr] + a SHARED FABRIC tristate on the DDR3 write DQ
-/// pins, which is what stalled the DDR3 route at overused=32 on the OLOGIC
-/// D1 pins: with a plain ODDR + a fabric-LUT tristate, nextpnr's ODDR packer
-/// branch (pack_io_xc7.cc) fails to strip `$PACKER_GND_NET` off the OLOGIC spare
-/// inputs and double-binds `wr_word[N]` + a GND tie onto `IOI_OLOGIC*_D1`. The
-/// OSERDESE2 packer branch DOES strip it, and the in-site tristate keeps data
-/// (OQ) and the tristate (TQ) both inside the OLOGIC so D1 never contends.
+/// It replaces the plain [XilinxOddr] plus a SHARED FABRIC tristate on the
+/// DDR3 write DQ pins, which stalled the DDR3 route at overused=32 on the
+/// OLOGIC D1 pins: with a plain ODDR and a fabric-LUT tristate, nextpnr's
+/// ODDR packer branch (pack_io_xc7.cc) fails to strip `$PACKER_GND_NET` off
+/// the OLOGIC spare inputs and double-binds `wr_word[N]` and a GND tie onto
+/// `IOI_OLOGIC*_D1`. The OSERDESE2 packer branch DOES strip it, and the
+/// in-site tristate keeps data (OQ) and the tristate (TQ) both inside the
+/// OLOGIC so D1 never contends.
 ///
-/// Recipe (matches the oracle EXACTLY for the ODELAY-not-supported branch, the
-/// only one valid on the xc7s50 HR banks, lines 617-684):
+/// Recipe for the ODELAY-not-supported branch, the only one valid on the
+/// xc7s50 HR banks:
 ///   - `DATA_RATE_OQ = "DDR"`, `DATA_RATE_TQ = "BUF"` (the in-site tristate: the
 ///     TQ output is a combinational BUF pass-through of T1, staying in the
 ///     OLOGIC as `ODDR_TDDR.IN_USE` rather than a routed fabric net),
@@ -1036,7 +1727,7 @@ class XilinxIddr extends BridgeModule {
 ///     control (high = high-Z / read), `.CLK` the fast DDR CK, `.CLKDIV` the
 ///     controller (CK/4), `.OCE`/`.TCE` tied high, `.RST` the sync reset.
 ///
-/// The resulting FASM for a DQ site is exactly the oracle's write pin block:
+/// The resulting FASM for a DQ site is the write pin block:
 /// `OSERDES.IN_USE`, `OSERDES.DATA_RATE_OQ.DDR`, `OSERDES.DATA_RATE_TQ.BUF`,
 /// `OSERDES.DATA_WIDTH.DDR.W8`, `ODDR_TDDR.IN_USE`, `OQUSED`, `ZINV_T1`.
 ///
@@ -1063,7 +1754,7 @@ class XilinxOserdese2 extends BridgeModule {
     Logic? rst,
     // When false (DM, DQS-less clock, the command serializer, ...) the tristate
     // serializer is not used: T1 ties low, TCE ties low, TQ is left open
-    // (matching the oracle's DM OSERDESE2 with `.TCE(1'b0)`, `.T1(0)`, `.TQ()`),
+    // (`.TCE(1'b0)`, `.T1(0)`, `.TQ()`),
     // so the FASM omits the ODDR_TDDR feature and the pin is a plain driven
     // output.
     bool hasTristate = true,
@@ -1071,18 +1762,19 @@ class XilinxOserdese2 extends BridgeModule {
     // BL8 gearbox, 8 beats over 4 CK). The command path is SDR/4: a 4:1 SERDES on
     // CLK=ck333, CLKDIV=ctrl83 places cs_n low on exactly ONE of the 4 CK rising
     // edges per controller cycle (SDR samples the CK rising edge only), so the
-    // DRAM decodes the command once, not four times (the UberDDR3 command SERDES,
-    // ddr3_phy.v OSERDESE2_cmd, DATA_WIDTH=4). Defaults keep every existing
+    // DRAM decodes the command once, not four times (DATA_WIDTH=4). Defaults keep every existing
     // caller (DDR/8) byte-identical.
     String dataRateOq = 'DDR',
     int dataWidth = 8,
     String initOq = "1'b0",
     // Invert CLK on-chip (IS_CLK_INVERTED). Used for the write DQS OSERDES to
     // clock it on !CK (the exact 180-deg DQS-vs-CK relationship for tDQSS) off
-    // the SAME CK net as command/DQ, the UberDDR3 oracle's `.CLK(!i_ddr3_clk)`
+    // the SAME CK net as command/DQ
     // instead of a separate CLKOUT4 net whose insertion-delay skew pushes DQS
     // off tDQSS.
     bool clkInverted = false,
+    // 3-state rate. UG471 Table 3-8 lists SDR for DDR data widths above 4.
+    String dataRateTq = 'BUF',
     super.name = 'oserdes',
   }) : super('OSERDESE2', isSystemVerilogLeaf: true) {
     if (d.length != dataWidth) {
@@ -1091,10 +1783,10 @@ class XilinxOserdese2 extends BridgeModule {
       );
     }
     createParameter('DATA_RATE_OQ', '"$dataRateOq"');
-    // Always BUF for the tristate rate (matches the oracle's DM OSERDESE2 too,
-    // which uses DATA_RATE_TQ("BUF") with TCE=0 and TQ open). BUF keeps the
+    // Always BUF for the tristate rate (also for DM, with TCE=0 and TQ open).
+    // BUF keeps the
     // in-site ODDR_TDDR when the tristate is used and is harmless when it is not.
-    createParameter('DATA_RATE_TQ', '"BUF"');
+    createParameter('DATA_RATE_TQ', '"$dataRateTq"');
     createParameter('DATA_WIDTH', '$dataWidth');
     createParameter('TRISTATE_WIDTH', '1');
     createParameter('SERDES_MODE', '"MASTER"');
@@ -1150,6 +1842,20 @@ class XilinxOserdese2 extends BridgeModule {
 /// emits byte-identical SystemVerilog. Every IDELAYE2 needs an
 /// [XilinxIdelayctrl] in the design.
 class XilinxIdelaye2 extends BridgeModule {
+  /// IODELAY_GROUP attribute of this instance, or null for none.
+  final String? iodelayGroup;
+
+  @override
+  String instantiationVerilog(
+    String instanceType,
+    String instanceName,
+    Map<String, String> ports,
+  ) {
+    final v = super.instantiationVerilog(instanceType, instanceName, ports);
+    final g = iodelayGroup;
+    return g == null ? v : '(* IODELAY_GROUP = "$g" *)\n$v';
+  }
+
   Logic get dataout => output('DATAOUT');
   Logic get cntValueOut => output('CNTVALUEOUT');
 
@@ -1166,9 +1872,10 @@ class XilinxIdelaye2 extends BridgeModule {
     // (tied 0) in the other modes.
     Logic? cntValueIn,
     // 'DATA' for a data line, 'CLOCK' for a strobe (DQS). A clock-like signal
-    // needs the CLOCK pattern for the IDELAY to track it correctly (per UberDDR3,
-    // the DQS read IDELAY uses SIGNAL_PATTERN=CLOCK).
+    // needs the CLOCK pattern for the IDELAY to track it correctly (the DQS read
+    // IDELAY uses SIGNAL_PATTERN=CLOCK).
     String signalPattern = 'DATA',
+    this.iodelayGroup,
     super.name = 'idelay',
   }) : super('IDELAYE2', isSystemVerilogLeaf: true) {
     createParameter('IDELAY_TYPE', '"$idelayType"');
@@ -1203,6 +1910,20 @@ class XilinxIdelaye2 extends BridgeModule {
 /// the Arty S7 (HR bank). Shares the DDR3-GROUP IODELAY calibration with
 /// IDELAYCTRL. Kept for multi-FPGA (HP-bank) support.
 class XilinxOdelaye2 extends BridgeModule {
+  /// IODELAY_GROUP attribute of this instance, or null for none.
+  final String? iodelayGroup;
+
+  @override
+  String instantiationVerilog(
+    String instanceType,
+    String instanceName,
+    Map<String, String> ports,
+  ) {
+    final v = super.instantiationVerilog(instanceType, instanceName, ports);
+    final g = iodelayGroup;
+    return g == null ? v : '(* IODELAY_GROUP = "$g" *)\n$v';
+  }
+
   Logic get dataout => output('DATAOUT');
   Logic get cntValueOut => output('CNTVALUEOUT');
 
@@ -1217,6 +1938,7 @@ class XilinxOdelaye2 extends BridgeModule {
     Logic? ld,
     Logic? cntValueIn,
     String signalPattern = 'DATA',
+    this.iodelayGroup,
     super.name = 'odelay',
   }) : super('ODELAYE2', isSystemVerilogLeaf: true) {
     createParameter('ODELAY_TYPE', '"$odelayType"');
@@ -1227,8 +1949,9 @@ class XilinxOdelaye2 extends BridgeModule {
     createParameter('CINVCTRL_SEL', '"FALSE"');
     createParameter('PIPE_SEL', '"FALSE"');
     createParameter('SIGNAL_PATTERN', '"$signalPattern"');
+    // CLKIN stays open: DELAY_SRC is ODATAIN, and nextpnr cannot route a
+    // constant to that pin.
     addInput('ODATAIN', odatain);
-    addInput('CLKIN', Const(0));
     addInput('C', c ?? Const(0));
     addInput('CE', ce ?? Const(0));
     addInput('INC', inc ?? Const(0));
@@ -1249,11 +1972,36 @@ class XilinxOdelaye2 extends BridgeModule {
 /// dedicated MMCM output (the bring-up build wires the system clock here, which
 /// the calibration step on real hardware must correct).
 class XilinxIdelayctrl extends BridgeModule {
+  /// IODELAY_GROUP attribute of this instance, or null for none.
+  final String? iodelayGroup;
+
+  /// LOC attribute of this instance, such as `IDELAYCTRL_X1Y0`, or null for
+  /// none.
+  final String? loc;
+
+  @override
+  String instantiationVerilog(
+    String instanceType,
+    String instanceName,
+    Map<String, String> ports,
+  ) {
+    final v = super.instantiationVerilog(instanceType, instanceName, ports);
+    final g = iodelayGroup;
+    final l = loc;
+    return [
+      if (g != null) '(* IODELAY_GROUP = "$g" *)',
+      if (l != null) '(* LOC = "$l" *)',
+      v,
+    ].join('\n');
+  }
+
   Logic get rdy => output('RDY');
 
   XilinxIdelayctrl({
     required Logic refclk,
     required Logic rst,
+    this.iodelayGroup,
+    this.loc,
     super.name = 'idelayctrl',
   }) : super('IDELAYCTRL', isSystemVerilogLeaf: true) {
     addInput('REFCLK', refclk);
@@ -1338,8 +2086,7 @@ class XilinxIserdese2 extends BridgeModule {
     addInput('CLK', clk);
     addInput('CLKB', clkb);
     // Only bind CLKDIV when a driver is given. Left null (the NETWORKING read
-    // path) the pin is emitted UNCONNECTED, 0 pips, matching the routed
-    // UberDDR3 reference so the design routes on openXC7 (see the ctor doc).
+    // path) the pin is emitted UNCONNECTED, 0 pips, so the design routes on openXC7 (see the ctor doc).
     if (clkdiv != null) {
       addInput('CLKDIV', clkdiv);
     }
@@ -1351,13 +2098,13 @@ class XilinxIserdese2 extends BridgeModule {
     // INTERFACE_TYPE("MEMORY"). In NETWORKING (input-only capture) they must be
     // LEFT UNCONNECTED. The BUFG->ILOGIC/OCLKINV arc does not exist in 7-series
     // silicon (correctly absent from the chipdb), so ANY driver (Const OR a clock
-    // net) makes the ISERDESE2 unrouteable. Matches UberDDR3's proven Arty S7
-    // ISERDESE2 (.OCLK()/.OCLKB() open). So they are intentionally NOT declared.
+    // net) makes the ISERDESE2 unrouteable. Leaving
+    // .OCLK()/.OCLKB() open routes. So they are intentionally NOT declared.
     // Data ins: D is unused (IFD read path uses DDLY; the OFB train path uses
     // OFB) and MUST be left UNCONNECTED, not tied to GND. Tying D to GND makes
     // the router push $PACKER_GND_NET onto ILOGIC DINV_OUT, which is unrouteable
     // at a fabric-pinned (off-pad) ISERDESE2 like the bitslip-reference train
-    // cell. Matches UberDDR3's proven `.D()` open. Declared as an open port.
+    // cell. Left open, `.D()` routes. Declared as an open port.
     createPort('D', PortDirection.input);
     if (ddly != null) {
       addInput('DDLY', ddly);
@@ -1371,7 +2118,7 @@ class XilinxIserdese2 extends BridgeModule {
     // ties GND onto the OLOGIC D1 fabric input, contending with the write
     // OSERDESE2's real D1 net for INT_R.../IMUX34 -> the permanent overused=32
     // (16x OLOGIC_D1 + 16x IMUX34). Declared as an open port (createPort, no
-    // driver) so the emitted SV is `.OFB()` open, matching the UberDDR3 oracle.
+    // driver) so the emitted SV is `.OFB()` open.
     // The bitslip-reference train serdes is the exception: OFB_USED="TRUE" with a
     // real OFB loopback net (the OLOGIC->ILOGIC feedback IS the intended path,
     // no pad), so it binds OFB as a driven input.
@@ -1387,8 +2134,8 @@ class XilinxIserdese2 extends BridgeModule {
     addInput('RST', rst ?? Const(0));
     // Unused control inputs are left OPEN (not GND-tied): a GND tie on these
     // ILOGIC sitewires is unrouteable at a fabric-pinned (off-pad) ISERDESE2
-    // like the bitslip-reference train cell. Matches UberDDR3's proven open
-    // `.DYNCLKSEL()/.DYNCLKDIVSEL()/.SHIFTIN1()/.SHIFTIN2()`.
+    // like the bitslip-reference train cell. Leaving
+    // `.DYNCLKSEL()/.DYNCLKDIVSEL()/.SHIFTIN1()/.SHIFTIN2()` open routes.
     createPort('DYNCLKSEL', PortDirection.input);
     createPort('DYNCLKDIVSEL', PortDirection.input);
     createPort('SHIFTIN1', PortDirection.input);

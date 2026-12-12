@@ -6,6 +6,7 @@ import '../blackbox/ice40/ice40.dart';
 import '../blackbox/ecp5/ecp5.dart';
 import '../blackbox/xilinx/xilinx.dart';
 import '../util/pretty_string.dart';
+import 'cdc.dart' show harborSimPowerUp;
 
 /// Configuration for a clock domain.
 ///
@@ -67,6 +68,25 @@ class HarborDynamicClockRate extends HarborClockRate {
       '(nom ${(nominalFrequency / 1e6).toStringAsFixed(0)} MHz)';
 }
 
+/// The root of a related clock domain and the exact ratio of its rate to the
+/// rate of the root: `rate = root rate * mul / div`, with `mul` and `div`
+/// coprime.
+typedef HarborClockRatio = ({String root, int mul, int div});
+
+/// Where the clock of a [HarborClockConfig] comes from.
+enum HarborClockSource {
+  /// A PLL or MMCM of the clock generator, or the input clock itself.
+  pll,
+
+  /// The separate core PLL beside the Xilinx DDR3 clock tree. The SoC needs an
+  /// `xilinxDdr3Tree`.
+  ddr3Core,
+
+  /// The controller clock of the DDR3 clock tree, which is also the `ddr_clk`
+  /// of the DDR3 controller. The rate of the config must be its real rate.
+  ddr3Controller,
+}
+
 /// Configuration for a clock domain.
 ///
 /// Describes the desired frequency (fixed or dynamic) and relationship
@@ -111,18 +131,17 @@ class HarborClockConfig with HarborPrettyString {
   /// domains, see [HarborClockGenerator.createDomainWithSecondary].
   final ({String name, int frequency, int tolerancePpm})? coClkosSecondary;
 
-  /// Run this domain off the shared Xilinx DDR3-fast clock tree's spare core
-  /// CLKOUT instead of a dedicated PLL/MMCM. On a single-oscillator board (Arty
-  /// S7) a second MMCM on the raw clock pin cannot share the pin's one dedicated
-  /// clock-capable route, so the core clock is folded onto a spare output of the
-  /// DDR MMCM. When set, [HarborSoC] must be built with an `xilinxDdr3Tree` spec.
-  /// The domain is then clocked by that tree's `coreClk`. Ignored otherwise.
-  final bool providedByDdr3Tree;
+  /// Where the clock of this domain comes from. See [HarborClockSource].
+  final HarborClockSource source;
 
   /// Allowed error of the achieved frequency, in parts per million. 0 (the
   /// default) demands an exact PLL solution. A pixel clock may set this.
   /// System and memory clocks keep 0.
   final int tolerancePpm;
+
+  /// The domain this domain is related to and the ratio of the rates, or null.
+  /// See [HarborClockConfig.related].
+  final ({String relatedTo, int mul, int div})? relation;
 
   const HarborClockConfig({
     required this.name,
@@ -131,9 +150,105 @@ class HarborClockConfig with HarborPrettyString {
     this.isPrimary = false,
     this.forcePll = false,
     this.coClkosSecondary,
-    this.providedByDdr3Tree = false,
+    this.source = HarborClockSource.pll,
     this.tolerancePpm = 0,
+    this.relation,
   });
+
+  /// A domain at exactly `rate of relatedTo * mul / div`, on the same PLL as
+  /// [relatedTo]. [relatedTo] can be a related domain too. The SoC resolves
+  /// the chain to its root with [resolveRelated] and builds one PLL for the
+  /// root and all domains related to it.
+  static HarborClockConfig related(
+    String name, {
+    required String relatedTo,
+    required int mul,
+    required int div,
+  }) {
+    if (mul < 1 || div < 1) {
+      throw ArgumentError(
+        'related clock "$name": mul ($mul) and div ($div) must be 1 or more',
+      );
+    }
+    return HarborClockConfig(
+      name: name,
+      rate: const HarborFixedClockRate(0),
+      relation: (relatedTo: relatedTo, mul: mul, div: div),
+    );
+  }
+
+  /// Resolves each related config of [configs] to its group root. Returns
+  /// [configs] in the same order, with each related config at its exact rate
+  /// and with the source rate of its root, and the ratio of each related
+  /// domain to its root.
+  ///
+  /// Throws [ArgumentError] for an unknown parent, a cycle, a root that is
+  /// not a fixed rate, or a rate that is not a whole number of Hz.
+  static ({
+    List<HarborClockConfig> configs,
+    Map<String, HarborClockRatio> ratios,
+  })
+  resolveRelated(List<HarborClockConfig> configs) {
+    final byName = {for (final c in configs) c.name: c};
+    final ratios = <String, HarborClockRatio>{};
+    final out = <HarborClockConfig>[];
+    for (final c in configs) {
+      final rel = c.relation;
+      if (rel == null) {
+        out.add(c);
+        continue;
+      }
+      var mul = 1;
+      var div = 1;
+      var at = c;
+      final seen = <String>{c.name};
+      for (var r = at.relation; r != null; r = at.relation) {
+        final parent = byName[r.relatedTo];
+        if (parent == null) {
+          throw ArgumentError(
+            'related clock "${c.name}": parent "${r.relatedTo}" is not a '
+            'clock domain of this list',
+          );
+        }
+        if (!seen.add(parent.name)) {
+          throw ArgumentError(
+            'related clock "${c.name}": the chain ${seen.join(' -> ')} -> '
+            '${parent.name} is a cycle',
+          );
+        }
+        mul *= r.mul;
+        div *= r.div;
+        final g = mul.gcd(div);
+        mul ~/= g;
+        div ~/= g;
+        at = parent;
+      }
+      final root = at;
+      if (root.isDynamic) {
+        throw ArgumentError(
+          'related clock "${c.name}": root "${root.name}" has a dynamic rate',
+        );
+      }
+      final num = root.frequency * mul;
+      if (num % div != 0) {
+        throw ArgumentError(
+          'related clock "${c.name}": ${root.frequency} Hz * $mul / $div is '
+          'not a whole number of Hz, so the rate is not exact',
+        );
+      }
+      ratios[c.name] = (root: root.name, mul: mul, div: div);
+      out.add(
+        HarborClockConfig(
+          name: c.name,
+          rate: HarborFixedClockRate(num ~/ div),
+          sourceFrequency:
+              root.sourceFrequency ?? (root.isPrimary ? root.frequency : null),
+          relation: rel,
+        ),
+      );
+    }
+    return (configs: out, ratios: ratios);
+  }
 
   /// Convenience factory for fixed-frequency clocks.
   static HarborClockConfig fixed({
@@ -174,10 +289,18 @@ class HarborClockConfig with HarborPrettyString {
   );
 
   /// The nominal/default frequency in Hz.
-  int get frequency => switch (rate) {
-    HarborFixedClockRate(:final frequency) => frequency,
-    HarborDynamicClockRate(:final nominalFrequency) => nominalFrequency,
-  };
+  int get frequency {
+    final hz = switch (rate) {
+      HarborFixedClockRate(:final frequency) => frequency,
+      HarborDynamicClockRate(:final nominalFrequency) => nominalFrequency,
+    };
+    if (hz == 0 && relation != null) {
+      throw StateError(
+        'related clock "$name" has no rate until resolveRelated resolves it',
+      );
+    }
+    return hz;
+  }
 
   /// Whether this clock supports dynamic frequency scaling.
   bool get isDynamic => rate is HarborDynamicClockRate;
@@ -189,8 +312,11 @@ class HarborClockConfig with HarborPrettyString {
   double get frequencyMhz => frequency / 1e6;
 
   @override
-  String toString() =>
-      'HarborClockConfig($name, ${frequencyMhz.toStringAsFixed(1)} MHz)';
+  String toString() => switch ((rate, relation)) {
+    (HarborFixedClockRate(frequency: 0), final r?) =>
+      'HarborClockConfig($name, ${r.relatedTo} * ${r.mul} / ${r.div})',
+    _ => 'HarborClockConfig($name, ${frequencyMhz.toStringAsFixed(1)} MHz)',
+  };
 
   @override
   String toPrettyString([
@@ -205,6 +331,12 @@ class HarborClockConfig with HarborPrettyString {
       buf.writeln('${c}source: $sourceFrequency Hz,');
     }
     if (isPrimary) buf.writeln('${c}primary,');
+    if (source != HarborClockSource.pll) {
+      buf.writeln('${c}clockSource: ${source.name},');
+    }
+    if (relation case final r?) {
+      buf.writeln('${c}relatedTo: ${r.relatedTo} * ${r.mul} / ${r.div},');
+    }
     buf.write('$p)');
     return buf.toString();
   }
@@ -220,6 +352,11 @@ class HarborClockDomain {
 
   /// The clock signal.
   final Logic clk;
+
+  /// The input of the global buffer that makes [clk], or null when the
+  /// target has no such buffer. Use it to drive another buffer of the same
+  /// clock, such as a clock gate.
+  final Logic? bufferInput;
 
   /// The reset signal (active high).
   final Logic reset;
@@ -246,14 +383,20 @@ class HarborClockDomain {
   /// The achieved frequency in Hz when a PLL tolerance was used, else null.
   final double? achievedFrequencyHz;
 
+  /// The named net of the Xilinx MMCM clock and the rate it really runs at,
+  /// or null when the domain was not asked to name it.
+  final ({String net, double hz})? pllClock;
+
   const HarborClockDomain({
     required this.config,
     required this.clk,
     required this.reset,
+    this.bufferInput,
     this.locked,
     this.frequencySelect,
     this.simPort,
     this.achievedFrequencyHz,
+    this.pllClock,
   });
 
   /// The domain name.
@@ -301,14 +444,43 @@ class HarborClockGenerator {
   /// The target device (determines which PLL primitive to use).
   final HarborDeviceTarget? target;
 
+  /// A software reset request, or null for none. Every domain reset asserts
+  /// while it is high, in addition to [inputReset] and the PLL lock. The
+  /// request is not in [hardResetOf].
+  final Logic? softReset;
+
+  /// The global-buffered copy of [inputClk], or null for none. A domain that
+  /// passes the input clock through runs on this net when it is set. The Xilinx
+  /// SoC sets it, since a clock from a pad needs a BUFG there.
+  Logic? bufferedInputClk;
+
+  /// The input of the global buffer that drives [bufferedInputClk]. A domain
+  /// that runs on [bufferedInputClk] takes it as its
+  /// [HarborClockDomain.bufferInput].
+  Logic? bufferedInputSource;
+
   final List<HarborClockDomain> _domains = [];
+  final Map<Logic, Logic> _hardResets = {};
+  final Map<Logic, ({Logic hold, Logic release})> _resetBranchSources = {};
+
+  /// The inputs of a [HarborRegisteredResetBranch] for [domain]: the
+  /// immediate reset source and the stage before the final release flop.
+  ({Logic hold, Logic release})? resetBranchSource(HarborClockDomain domain) =>
+      _resetBranchSources[domain.reset];
 
   HarborClockGenerator({
     required this.parent,
     required this.inputClk,
     required this.inputReset,
     this.target,
+    this.softReset,
   });
+
+  /// The reset of [domain] without the software reset request: its reset
+  /// source and PLL lock, with the same re-timing. It is the reset of
+  /// [domain] when the generator has no [softReset].
+  Logic hardResetOf(HarborClockDomain domain) =>
+      _hardResets[domain.reset] ?? domain.reset;
 
   /// All created clock domains.
   List<HarborClockDomain> get domains => List.unmodifiable(_domains);
@@ -318,17 +490,34 @@ class HarborClockGenerator {
   /// deassertion is re-timed through a two-flop synchronizer clocked in the
   /// domain. This avoids recovery/removal hazards when the source (input
   /// reset, power-on reset, or PLL lock) releases asynchronously to [domClk].
-  /// The pipe resets to zero while [assertSrc] is high and shifts in ones
-  /// after it falls, so reset releases two clean domain edges later. FPGA
+  /// The pipe clears at once while [assertSrc] is high, also with no clock
+  /// edge, and shifts in ones after it falls, so reset releases two clean
+  /// domain edges later. Thus a [HarborRegisteredResetBranch] on the pipe
+  /// sees each pulse that the domain reset sees. FPGA
   /// flops power up to zero (reset asserted), and on ASIC the externally
   /// held reset clears the pipe within two edges regardless of power-up
   /// state.
   Logic _domainReset(Logic domClk, Logic assertSrc, String name) {
+    final soft = softReset;
+    if (soft == null) return _retimed(domClk, assertSrc, name);
+    final full = _retimed(domClk, assertSrc | soft, name);
+    _hardResets[full] = _retimed(domClk, assertSrc, '${name}Hard');
+    return full;
+  }
+
+  Logic _retimed(Logic domClk, Logic assertSrc, String name) {
     final pipe = Logic(name: '${name}RstSync', width: 2);
-    Sequential(domClk, reset: assertSrc, [
-      pipe < [pipe[0], Const(1)].swizzle(),
-    ]);
-    return (assertSrc | ~pipe[1]).named('${name}Reset');
+    Sequential(
+      domClk,
+      [
+        pipe < [pipe[0], Const(1)].concat(),
+      ],
+      reset: assertSrc,
+      asyncReset: true,
+    );
+    final result = (assertSrc | ~pipe[1]).named('${name}Reset');
+    _resetBranchSources[result] = (hold: assertSrc, release: pipe[0]);
+    return result;
   }
 
   /// Creates a clock domain.
@@ -344,11 +533,13 @@ class HarborClockGenerator {
   HarborClockDomain createDomainFromClock(
     HarborClockConfig config,
     Logic providedClk, {
+    Logic? bufferInput,
     Logic? locked,
+    Logic? hardReset,
   }) {
     // Reset hold until the providing PLL is up, BELT-AND-SUSPENDERS: release on
     // (PLL LOCKED) OR (a fixed fallback timer expires), whichever comes first.
-    // The HW-verified UberDDR3 openXC7 flow gates on PLL LOCKED, but whether
+    // The openXC7 flow gates on PLL LOCKED, but whether
     // LOCKED physically reaches the fabric is PLACEMENT-DEPENDENT on openXC7's
     // lenient router (some netlists route it, some silently do not. A pure
     // LOCKED gate then hangs that build in reset forever even though the clock
@@ -359,19 +550,26 @@ class HarborClockGenerator {
     // anyway. The release is re-synchronised onto [providedClk]. No counter reset.
     // The FPGA INIT=0 power-up value initialises it.
     final lockCnt = Logic(name: '${config.name}_provLockCnt', width: 18);
-    Sequential(inputClk, [
+    // A target that is not an FPGA has no defined power-up value, so the
+    // timer takes the hard reset there.
+    final timerReset = target is HarborFpgaTarget ? null : inputReset;
+    Sequential(inputClk, reset: timerReset, [
       If(~lockCnt[17], then: [lockCnt < lockCnt + 1]),
     ]);
     final timerHold = ~lockCnt[17];
     // Assert while NOT-locked AND timer-not-expired => release on LOCKED or timer.
-    final assertSrc = (locked != null ? (~locked & timerHold) : timerHold)
+    final lockHold = locked != null ? (~locked & timerHold) : timerHold;
+    // [hardReset] holds the domain whatever the lock state.
+    final assertSrc = (hardReset != null ? (lockHold | hardReset) : lockHold)
         .named('${config.name}_provResetHold');
-    // [inputReset] (the raw-pin POR counter) is intentionally NOT mixed in: the
-    // timer above already covers power-up, and dropping it lets that POR counter
-    // DCE so the raw pin feeds ONLY the PLL (the UberDDR3 arrangement).
+    // [inputReset] (the raw-pin POR counter) is intentionally NOT mixed in
+    // unless the caller passes [hardReset]: the timer above already covers
+    // power-up, and dropping it lets that POR counter DCE so the raw pin feeds
+    // ONLY the PLL.
     final domain = HarborClockDomain(
       config: config,
       clk: providedClk,
+      bufferInput: bufferInput,
       reset: _domainReset(providedClk, assertSrc, config.name),
       locked: locked,
     );
@@ -379,12 +577,17 @@ class HarborClockGenerator {
     return domain;
   }
 
-  HarborClockDomain createDomain(HarborClockConfig config) {
+  HarborClockDomain createDomain(
+    HarborClockConfig config, {
+    bool namePllClock = false,
+  }) {
+    final passClk = bufferedInputClk ?? inputClk;
     if (config.isPrimary) {
       final domain = HarborClockDomain(
         config: config,
-        clk: inputClk,
-        reset: _domainReset(inputClk, inputReset, config.name),
+        clk: passClk,
+        bufferInput: bufferedInputClk == null ? null : bufferedInputSource,
+        reset: _domainReset(passClk, inputReset, config.name),
       );
       _domains.add(domain);
       return domain;
@@ -405,8 +608,9 @@ class HarborClockGenerator {
     if (config.frequency == sourceFreq && !config.forcePll) {
       final domain = HarborClockDomain(
         config: config,
-        clk: inputClk,
-        reset: _domainReset(inputClk, inputReset, config.name),
+        clk: passClk,
+        bufferInput: bufferedInputClk == null ? null : bufferedInputSource,
+        reset: _domainReset(passClk, inputReset, config.name),
       );
       _domains.add(domain);
       return domain;
@@ -426,7 +630,7 @@ class HarborClockGenerator {
 
     switch (t) {
       case HarborFpgaTarget():
-        return _createFpgaPll(config, sourceFreq, t);
+        return _createFpgaPll(config, sourceFreq, t, namePllClock);
       case HarborAsicTarget():
         return _createAsicPll(config, sourceFreq);
       case HarborSimTarget():
@@ -462,6 +666,7 @@ class HarborClockGenerator {
     HarborClockConfig config,
     int sourceFreq,
     HarborFpgaTarget fpga,
+    bool namePllClock,
   ) {
     switch (fpga.vendor) {
       case HarborFpgaVendor.ice40:
@@ -470,7 +675,7 @@ class HarborClockGenerator {
         return _createEcp5Pll(config, sourceFreq);
       case HarborFpgaVendor.vivado:
       case HarborFpgaVendor.openXc7:
-        return _createXilinxPll(config, sourceFreq);
+        return _createXilinxPll(config, sourceFreq, namePllClock: namePllClock);
     }
   }
 
@@ -876,35 +1081,8 @@ class HarborClockGenerator {
     _ecp5CheckInOut(sourceFreq, secondaryFreq);
 
     if (primaryTolPpm == 0 && secondaryTolPpm == 0) {
-      int? bClkiDiv, bClkfbDiv, bClkopDiv, bClkosDiv;
-      var bestVcoDiff = -1;
-      for (var clkiDiv = 1; clkiDiv <= _ecp5ClkiDivMax; clkiDiv++) {
-        final pfd = sourceFreq / clkiDiv;
-        if (pfd < _ecp5PfdMinHz || pfd > _ecp5PfdMaxHz) continue;
-        // Integer math, so an exact match is never lost to rounding.
-        final fbNum = primaryFreq * clkiDiv;
-        if (fbNum % sourceFreq != 0) continue;
-        final clkfbDiv = fbNum ~/ sourceFreq;
-        if (clkfbDiv < 1 || clkfbDiv > _ecp5ClkfbDivMax) continue;
-
-        for (var clkopDiv = 1; clkopDiv <= _ecp5OutDivMax; clkopDiv++) {
-          final vco = primaryFreq * clkopDiv;
-          if (vco < _ecp5VcoMinHz || vco > _ecp5VcoMaxHz) continue;
-          if (vco % secondaryFreq != 0) continue;
-          final clkosDiv = vco ~/ secondaryFreq;
-          if (clkosDiv < 1 || clkosDiv > _ecp5OutDivMax) continue;
-          final diff = (vco - 600000000).abs();
-          if (bClkiDiv == null || diff < bestVcoDiff) {
-            bestVcoDiff = diff;
-            bClkiDiv = clkiDiv;
-            bClkfbDiv = clkfbDiv;
-            bClkopDiv = clkopDiv;
-            bClkosDiv = clkosDiv;
-          }
-        }
-      }
-
-      if (bClkiDiv == null) {
+      final exact = _ecp5ExactGroup(sourceFreq, [primaryFreq, secondaryFreq]);
+      if (exact == null) {
         final best = ecp5CoSecondaryDividers(
           sourceFreq,
           primaryFreq,
@@ -923,10 +1101,10 @@ class HarborClockGenerator {
         );
       }
       return (
-        clkiDiv: bClkiDiv,
-        clkfbDiv: bClkfbDiv!,
-        clkopDiv: bClkopDiv!,
-        clkosDiv: bClkosDiv!,
+        clkiDiv: exact.clkiDiv,
+        clkfbDiv: exact.clkfbDiv,
+        clkopDiv: exact.divs[0],
+        clkosDiv: exact.divs[1],
         achievedPrimaryHz: primaryFreq.toDouble(),
         achievedSecondaryHz: secondaryFreq.toDouble(),
       );
@@ -1025,6 +1203,198 @@ class HarborClockGenerator {
     );
   }
 
+  // Exact search for a CLKOP at rates[0] (the feedback) and one CLKOS output
+  // for each later rate, off one VCO. Prefers the VCO nearest 600 MHz, and
+  // the first one found on a tie. Returns null when nothing is exact in band.
+  static ({int clkiDiv, int clkfbDiv, List<int> divs})? _ecp5ExactGroup(
+    int sourceFreq,
+    List<int> rates,
+  ) {
+    final primaryFreq = rates.first;
+    int? bClkiDiv, bClkfbDiv;
+    List<int>? bDivs;
+    var bestVcoDiff = -1;
+    for (var clkiDiv = 1; clkiDiv <= _ecp5ClkiDivMax; clkiDiv++) {
+      final pfd = sourceFreq / clkiDiv;
+      if (pfd < _ecp5PfdMinHz || pfd > _ecp5PfdMaxHz) continue;
+      // Integer math, so an exact match is never lost to rounding.
+      final fbNum = primaryFreq * clkiDiv;
+      if (fbNum % sourceFreq != 0) continue;
+      final clkfbDiv = fbNum ~/ sourceFreq;
+      if (clkfbDiv < 1 || clkfbDiv > _ecp5ClkfbDivMax) continue;
+
+      for (var clkopDiv = 1; clkopDiv <= _ecp5OutDivMax; clkopDiv++) {
+        final vco = primaryFreq * clkopDiv;
+        if (vco < _ecp5VcoMinHz || vco > _ecp5VcoMaxHz) continue;
+        final divs = [clkopDiv];
+        for (final r in rates.skip(1)) {
+          if (vco % r != 0) break;
+          final div = vco ~/ r;
+          if (div < 1 || div > _ecp5OutDivMax) break;
+          divs.add(div);
+        }
+        if (divs.length != rates.length) continue;
+        final diff = (vco - 600000000).abs();
+        if (bClkiDiv == null || diff < bestVcoDiff) {
+          bestVcoDiff = diff;
+          bClkiDiv = clkiDiv;
+          bClkfbDiv = clkfbDiv;
+          bDivs = divs;
+        }
+      }
+    }
+    if (bClkiDiv == null) return null;
+    return (clkiDiv: bClkiDiv, clkfbDiv: bClkfbDiv!, divs: bDivs!);
+  }
+
+  static String _rateList(List<int> rates) => rates.join(', ');
+
+  static int _lcm(List<int> values) =>
+      values.reduce((a, b) => a ~/ a.gcd(b) * b);
+
+  /// The number of outputs of one ECP5 EHXPLLL: CLKOP, CLKOS, CLKOS2, CLKOS3.
+  static const int ecp5GroupOutputsMax = 4;
+
+  /// Solves one ECP5 EHXPLLL for a related [group]: CLKOP at `rates[0]` is
+  /// also the feedback, and CLKOS, CLKOS2 and CLKOS3 take the later rates in
+  /// order. Every output is exact. [divs] holds CLKOP_DIV, then the divide of
+  /// each later output.
+  ///
+  /// Throws [ArgumentError] that names [group], the rates and the limit hit:
+  /// the number of outputs, the input or output band, the VCO band, or the
+  /// divider ranges.
+  static ({int clkiDiv, int clkfbDiv, List<int> divs}) ecp5GroupDividers(
+    int sourceFreq,
+    List<int> rates, {
+    String group = 'group',
+  }) {
+    final head =
+        'ECP5 clock group "$group" (${_rateList(rates)} Hz from '
+        '$sourceFreq Hz)';
+    if (rates.length > ecp5GroupOutputsMax) {
+      throw ArgumentError(
+        '$head: ${rates.length} outputs, but one EHXPLLL has '
+        '$ecp5GroupOutputsMax (CLKOP, CLKOS, CLKOS2, CLKOS3)',
+      );
+    }
+    try {
+      for (final r in rates) {
+        _ecp5CheckInOut(sourceFreq, r);
+      }
+    } on ArgumentError catch (e) {
+      throw ArgumentError('$head: ${e.message}');
+    }
+    final sol = _ecp5ExactGroup(sourceFreq, rates);
+    if (sol != null) return sol;
+    final lcm = _lcm(rates);
+    final lowest = (_ecp5VcoMinHz / lcm).ceil() * lcm;
+    if (lowest > _ecp5VcoMaxHz) {
+      throw ArgumentError(
+        '$head: no VCO in 400-800 MHz is a whole multiple of every rate '
+        '(the least common multiple is $lcm Hz), so the rates are not exact '
+        'on one VCO',
+      );
+    }
+    throw ArgumentError(
+      '$head: no CLKI_DIV (1-128) and CLKFB_DIV (1-80) make CLKOP exact with '
+      'the PFD in 3.125-400 MHz and a VCO in 400-800 MHz that each output '
+      'divides exactly with a divide of 1-128',
+    );
+  }
+
+  /// The number of outputs of one PLLE2_ADV: CLKOUT0 to CLKOUT5.
+  static const int xilinxGroupOutputsMax = 6;
+
+  // PLLE2 limits of the -1 speed grade (DS181, DS182, DS189).
+  static const int _plle2VcoMinHz = 800000000;
+  static const int _plle2VcoMaxHz = 1600000000;
+  static const int _plle2InMaxHz = 800000000;
+  static const int _plle2OutMaxHz = XilinxPlle2Adv.outMaxHz;
+  static const int _plle2MultMin = 2;
+  static const int _plle2MultMax = 64;
+  static const int _plle2DivclkMax = 56;
+  static const int _plle2OutDivMax = 128;
+
+  /// Solves one Xilinx 7-series PLLE2_ADV for a related [group]: CLKOUTn
+  /// takes `rates[n]`, and every output is exact. Prefers the highest VCO,
+  /// then the smallest DIVCLK_DIVIDE.
+  ///
+  /// Throws [ArgumentError] that names [group], the rates and the limit hit:
+  /// the number of outputs, the input or output range, the VCO band
+  /// (800-1600 MHz), the PFD band (19-450 MHz) or the divider ranges. The
+  /// output limit is the one of the PLLE2. The BUFG of a slow speed grade has
+  /// a lower limit, and timing checks it.
+  static ({int mult, int divclk, List<int> divides, int vcoHz})
+  xilinxPllGroupSolve(
+    int sourceFreq,
+    List<int> rates, {
+    String group = 'group',
+  }) {
+    final head =
+        'Xilinx clock group "$group" (${_rateList(rates)} Hz from '
+        '$sourceFreq Hz)';
+    if (rates.length > xilinxGroupOutputsMax) {
+      throw ArgumentError(
+        '$head: ${rates.length} outputs, but one PLLE2_ADV has '
+        '$xilinxGroupOutputsMax (CLKOUT0-CLKOUT5)',
+      );
+    }
+    if (sourceFreq < xilinxPllPfdMinHz || sourceFreq > _plle2InMaxHz) {
+      throw ArgumentError(
+        '$head: the input is outside the PLLE2 input range of '
+        '$xilinxPllPfdMinHz-$_plle2InMaxHz Hz',
+      );
+    }
+    for (final r in rates) {
+      if (r > _plle2OutMaxHz) {
+        throw ArgumentError(
+          '$head: $r Hz is above the PLLE2 output limit of $_plle2OutMaxHz Hz',
+        );
+      }
+    }
+    final lcm = _lcm(rates);
+    final vcos = [
+      for (var v = (_plle2VcoMaxHz ~/ lcm) * lcm; v >= _plle2VcoMinHz; v -= lcm)
+        v,
+    ];
+    if (vcos.isEmpty) {
+      throw ArgumentError(
+        '$head: no VCO in 800-1600 MHz is a whole multiple of every rate '
+        '(the least common multiple is $lcm Hz), so the rates are not exact '
+        'on one VCO',
+      );
+    }
+    var dividerHit = false;
+    for (final vco in vcos) {
+      final divides = [for (final r in rates) vco ~/ r];
+      if (divides.any((d) => d > _plle2OutDivMax)) {
+        dividerHit = true;
+        continue;
+      }
+      for (var d = 1; d <= _plle2DivclkMax; d++) {
+        if (sourceFreq < xilinxPllPfdMinHz * d) break;
+        if (sourceFreq > xilinxPllPfdMaxHz * d) continue;
+        if (vco * d % sourceFreq != 0) continue;
+        final m = vco * d ~/ sourceFreq;
+        if (m < _plle2MultMin || m > _plle2MultMax) continue;
+        return (mult: m, divclk: d, divides: divides, vcoHz: vco);
+      }
+    }
+    if (dividerHit) {
+      throw ArgumentError(
+        '$head: no VCO in 800-1600 MHz that is exact for every rate keeps '
+        'each CLKOUT divide in 1-$_plle2OutDivMax and has a DIVCLK_DIVIDE '
+        '(1-$_plle2DivclkMax) and CLKFBOUT_MULT ($_plle2MultMin-'
+        '$_plle2MultMax) with the PFD in 19-450 MHz',
+      );
+    }
+    throw ArgumentError(
+      '$head: no DIVCLK_DIVIDE (1-$_plle2DivclkMax) and CLKFBOUT_MULT '
+      '($_plle2MultMin-$_plle2MultMax) with the PFD in 19-450 MHz reach a '
+      'VCO in 800-1600 MHz that is exact for every rate',
+    );
+  }
+
   /// Solves a Xilinx 7-series MMCME2 for two related outputs off one VCO:
   /// CLKOUT0 = primary (fractional, 0.125 steps), CLKOUT1 = secondary (integer).
   /// Searches CLKFBOUT_MULT_F (2..64, /8) x DIVCLK_DIVIDE (1..8) keeping the VCO
@@ -1086,6 +1456,7 @@ class HarborClockGenerator {
     required int secondaryFrequency,
     String? secondaryName,
     int secondaryTolerancePpm = 0,
+    bool namePllClock = false,
   }) {
     final secName = secondaryName ?? '${config.name}_s';
     final secConfig = HarborClockConfig.fixed(
@@ -1126,10 +1497,15 @@ class HarborClockGenerator {
       if (config.sourceFrequency == null) {
         throw ArgumentError('Clock "${config.name}" requires sourceFrequency');
       }
-      final primaryX = _createXilinxPll(config, config.sourceFrequency!);
+      final primaryX = _createXilinxPll(
+        config,
+        config.sourceFrequency!,
+        namePllClock: namePllClock,
+      );
       final secondaryX = _createXilinxPll(
         secConfig,
         secConfig.sourceFrequency!,
+        namePllClock: namePllClock,
       );
       return (primary: primaryX, secondary: secondaryX);
     }
@@ -1194,7 +1570,221 @@ class HarborClockGenerator {
     return (primary: primary, secondary: secondary);
   }
 
-  HarborClockDomain _createXilinxPll(HarborClockConfig config, int sourceFreq) {
+  /// Creates the domains of one related group on one PLL. [members] starts
+  /// with the root of the group, and each entry has its ratio to the root.
+  /// Returns the domains in the order of [members].
+  ///
+  /// - Xilinx: one PLLE2_ADV, CLKOUTn for member n, each on a BUFG. The reset
+  ///   holds on the same lock timer as a single Xilinx PLL domain.
+  /// - ECP5: one EHXPLLL, CLKOP for the root, then CLKOS, CLKOS2, CLKOS3.
+  /// - iCE40 and ASIC: only a group of one rate, which shares the clock of
+  ///   the root.
+  /// - Simulation: the root as [createDomain] makes it, and a port for each
+  ///   other member. The harness drives the ports of the group from one
+  ///   schedule, see [harborRelatedHalfPeriodsPs]. A root on `clk` moves the
+  ///   half period of `clk` to the one of the group.
+  /// - No target: every member passes the input clock through.
+  ///
+  /// Throws [ArgumentError] when the target cannot make the group.
+  List<HarborClockDomain> createGroup(
+    List<({HarborClockConfig config, int mul, int div})> members, {
+    bool namePllClock = false,
+  }) {
+    final root = members.first.config;
+    final group = root.name;
+    final rates = [for (final m in members) m.config.frequency];
+    final t = target;
+    if (members.length == 1) {
+      return [createDomain(root, namePllClock: namePllClock)];
+    }
+    if (t == null) {
+      return [
+        for (final m in members)
+          _add(
+            HarborClockDomain(
+              config: m.config,
+              clk: inputClk,
+              reset: _domainReset(inputClk, inputReset, m.config.name),
+            ),
+          ),
+      ];
+    }
+    final sourceFreq =
+        root.sourceFrequency ?? (root.isPrimary ? root.frequency : null);
+    if (sourceFreq == null) {
+      throw ArgumentError(
+        'clock group "$group" needs a sourceFrequency on its root',
+      );
+    }
+    final oneRate = rates.every((r) => r == rates.first);
+    switch (t) {
+      case HarborSimTarget():
+        final rootDomain = createDomain(root);
+        return [
+          rootDomain,
+          for (final m in members.skip(1)) _createSimClock(m.config),
+        ];
+      case HarborAsicTarget():
+      case HarborFpgaTarget(vendor: HarborFpgaVendor.ice40):
+        if (!oneRate) {
+          throw ArgumentError(
+            'clock group "$group" (${_rateList(rates)} Hz) has more than one '
+            'rate, and a ${t.name} target makes one rate per group',
+          );
+        }
+        final rootDomain = createDomain(root);
+        final lock = rootDomain.locked;
+        return [
+          rootDomain,
+          for (final m in members.skip(1))
+            _add(
+              HarborClockDomain(
+                config: m.config,
+                clk: rootDomain.clk,
+                bufferInput: rootDomain.bufferInput,
+                reset: t is HarborAsicTarget
+                    ? rootDomain.reset
+                    : _domainReset(
+                        rootDomain.clk,
+                        lock == null ? inputReset : (inputReset | ~lock),
+                        m.config.name,
+                      ),
+                locked: lock,
+              ),
+            ),
+        ];
+      case HarborFpgaTarget(vendor: HarborFpgaVendor.ecp5):
+        return _createEcp5Group(group, members, sourceFreq);
+      case HarborFpgaTarget():
+        return _createXilinxGroup(group, members, sourceFreq, namePllClock);
+    }
+  }
+
+  HarborClockDomain _add(HarborClockDomain domain) {
+    _domains.add(domain);
+    return domain;
+  }
+
+  List<HarborClockDomain> _createEcp5Group(
+    String group,
+    List<({HarborClockConfig config, int mul, int div})> members,
+    int sourceFreq,
+  ) {
+    final sol = ecp5GroupDividers(sourceFreq, [
+      for (final m in members) m.config.frequency,
+    ], group: group);
+    final d = sol.divs;
+    final feedback = Logic(name: '${group}_pll_fb');
+    final pll = Ecp5Ehxplll(
+      clkiDiv: sol.clkiDiv,
+      clkfbDiv: sol.clkfbDiv,
+      clkopDiv: d[0],
+      clk: inputClk,
+      clkfb: feedback,
+      // A centered 0 degree output on each CLKOS, as for a co-secondary.
+      clkosDiv: d.length > 1 ? d[1] : null,
+      clkosCphase: d.length > 1 ? d[1] ~/ 2 : 0,
+      clkos2Div: d.length > 2 ? d[2] : null,
+      clkos2Cphase: d.length > 2 ? d[2] ~/ 2 : 0,
+      clkos3Div: d.length > 3 ? d[3] : null,
+      clkos3Cphase: d.length > 3 ? d[3] ~/ 2 : 0,
+      name: '${group}_pll',
+    );
+    feedback <= pll.output('CLKOP');
+    final lock = pll.output('LOCK');
+    const outs = ['CLKOP', 'CLKOS', 'CLKOS2', 'CLKOS3'];
+    return [
+      for (var i = 0; i < members.length; i++)
+        _add(
+          HarborClockDomain(
+            config: members[i].config,
+            clk: pll.output(outs[i]),
+            reset: _domainReset(
+              pll.output(outs[i]),
+              inputReset | ~lock,
+              members[i].config.name,
+            ),
+            locked: lock,
+          ),
+        ),
+    ];
+  }
+
+  List<HarborClockDomain> _createXilinxGroup(
+    String group,
+    List<({HarborClockConfig config, int mul, int div})> members,
+    int sourceFreq,
+    bool namePllClock,
+  ) {
+    final sol = xilinxPllGroupSolve(sourceFreq, [
+      for (final m in members) m.config.frequency,
+    ], group: group);
+    final d = sol.divides;
+    int? at(int i) => i < d.length ? d[i] : null;
+    // PLLE2_ADV with COMPENSATION INTERNAL and direct feedback, the form of
+    // the core PLL of the DDR3 boards.
+    final pll = parent.addSubModule(
+      XilinxPlle2Adv(
+        clkfboutMult: sol.mult,
+        divclkDivide: sol.divclk,
+        clkinPeriod: 1e9 / sourceFreq,
+        clkout0Divide: d[0],
+        clkout1Divide: at(1),
+        clkout2Divide: at(2),
+        clkout3Divide: at(3),
+        clkout4Divide: at(4),
+        clkout5Divide: at(5),
+        name: '${group}_pll',
+      ),
+    );
+    pll.input('CLKIN1').srcConnection! <= inputClk;
+    pll.input('CLKIN2').srcConnection! <= Const(0);
+    pll.input('CLKINSEL').srcConnection! <= Const(1);
+    pll.input('CLKFBIN').srcConnection! <= pll.output('CLKFBOUT');
+    pll.input('RST').srcConnection! <= Const(0);
+    pll.input('PWRDWN').srcConnection! <= Const(0);
+
+    // LOCKED does not reach the fabric on openXC7, so the reset holds on a
+    // timer on the input clock, as in [_createXilinxPll].
+    final lockCnt = Logic(name: '${group}_pllLockCnt', width: 18);
+    Sequential(inputClk, [
+      If(~lockCnt[17], then: [lockCnt < lockCnt + 1]),
+    ]);
+    final lockHold = (~lockCnt[17]).named('${group}_pllLockHold');
+
+    return [
+      for (var i = 0; i < members.length; i++)
+        () {
+          final config = members[i].config;
+          final out = pll.output('CLKOUT$i');
+          final bufg = parent.addSubModule(
+            XilinxBufg(name: '${config.name}_bufg'),
+          );
+          bufg.input('I').srcConnection! <= out;
+          final domClk = namePllClock
+              ? bufg.output('O').named('${config.name}_clk')
+              : bufg.output('O');
+          return _add(
+            HarborClockDomain(
+              config: config,
+              clk: domClk,
+              bufferInput: out,
+              reset: _domainReset(domClk, inputReset | lockHold, config.name),
+              locked: pll.output('LOCKED'),
+              pllClock: namePllClock
+                  ? (net: '${config.name}_clk', hz: sol.vcoHz / d[i])
+                  : null,
+            ),
+          );
+        }(),
+    ];
+  }
+
+  HarborClockDomain _createXilinxPll(
+    HarborClockConfig config,
+    int sourceFreq, {
+    bool namePllClock = false,
+  }) {
     final periodNs = 1e9 / sourceFreq;
     // MMCM: fout = fin * CLKFBOUT_MULT_F / (DIVCLK_DIVIDE * CLKOUT0_DIVIDE_F).
     // The VCO (fin*M/D) MUST land in 600-1200 MHz or the MMCM never locks. The
@@ -1249,11 +1839,22 @@ class HarborClockGenerator {
     ]);
     final lockHold = (~lockCnt[17]).named('${config.name}_mmcmLockHold');
 
+    // A stable name lets the generated nextpnr clock script find this net.
+    final domClk = namePllClock
+        ? bufg.output('O').named('${config.name}_clk')
+        : bufg.output('O');
     final domain = HarborClockDomain(
       config: config,
-      clk: bufg.output('O'),
-      reset: _domainReset(bufg.output('O'), inputReset | lockHold, config.name),
+      clk: domClk,
+      bufferInput: mmcm.output('CLKOUT0'),
+      reset: _domainReset(domClk, inputReset | lockHold, config.name),
       locked: mmcm.output('LOCKED'),
+      pllClock: namePllClock
+          ? (
+              net: '${config.name}_clk',
+              hz: sourceFreq * mult / (divClk * outDiv),
+            )
+          : null,
     );
     _domains.add(domain);
     return domain;
@@ -1262,10 +1863,13 @@ class HarborClockGenerator {
   HarborClockDomain _createAsicPll(HarborClockConfig config, int sourceFreq) {
     // ASIC: no specific PLL primitive, just pass through
     // The actual PLL would be an analog block from the PDK
+    final soft = softReset;
+    final reset = soft == null ? inputReset : (inputReset | soft);
+    if (soft != null) _hardResets[reset] = inputReset;
     final domain = HarborClockDomain(
       config: config,
       clk: inputClk,
-      reset: inputReset,
+      reset: reset,
     );
     _domains.add(domain);
     return domain;
@@ -1415,6 +2019,10 @@ class Ecp5Ddr3Clocks {
   final double vcoMhz;
 }
 
+/// The real rate in Hz of the controller clock net of a DDR3 clock tree. The
+/// tree builders set it, and the SoC reads it for the device tree.
+final ddr3ControllerClockHz = Expando<double>('ddr3ControllerClockHz');
+
 /// Builds the ECP5 DDR3 clock tree in [parent]: one EHXPLLL (CLKOP = DDR CK,
 /// CLKOS = CK/4 controller clock) driven by [source] at [sourceHz]. Both
 /// outputs share one VCO so their rising edges stay aligned, the contract
@@ -1515,10 +2123,12 @@ Ecp5Ddr3Clocks buildEcp5Ddr3ClockTree(
   feedback <= pll.output('CLKOP');
 
   final ddrCk = pll.output('CLKOP');
+  final controllerClk = pll.output('CLKOS');
+  ddr3ControllerClockHz[controllerClk] = sol.fout / 4;
 
   return Ecp5Ddr3Clocks(
     ddrCk: ddrCk,
-    controllerClk: pll.output('CLKOS'),
+    controllerClk: controllerClk,
     ddrCk90: ddrCk,
     ddrCkDqs: ddrCk,
     idelayRef: ddrCk,
@@ -1527,4 +2137,121 @@ Ecp5Ddr3Clocks buildEcp5Ddr3ClockTree(
     controllerClkMhz: sol.fout / 1.0e6 / 4,
     vcoMhz: sol.vco / 1.0e6,
   );
+}
+
+/// Local copies of the final release flop of a domain reset. Each of the
+/// [copies] outputs comes from its own flop, and synthesis keeps each flop,
+/// so each copy drives its own part of the reset fanout. A copy sets at once
+/// on `reset_assert` and clears on the edge after `release_in` goes high.
+/// All copies share the stage before them, so they release on the same edge.
+/// On the domain reset pipe of [HarborClockGenerator], this is also the edge
+/// where the domain reset releases.
+class HarborRegisteredResetBranch extends BridgeModule
+    implements HarborPreserveRegisters {
+  /// The number of outputs.
+  final int copies;
+
+  HarborRegisteredResetBranch({required super.name, this.copies = 1})
+    : super(
+        copies == 1
+            ? 'HarborRegisteredResetBranch'
+            : 'HarborRegisteredResetBranch_x$copies',
+      ) {
+    if (copies < 1) {
+      throw ArgumentError.value(copies, 'copies', 'must be at least 1');
+    }
+    createPort('clk', PortDirection.input);
+    createPort('reset_assert', PortDirection.input);
+    createPort('release_in', PortDirection.input);
+    final flops = [
+      for (var i = 0; i < copies; i++)
+        Logic(name: i == 0 ? 'reset_q' : 'reset_q_$i'),
+    ];
+    Sequential(
+      input('clk'),
+      [for (final q in flops) q < ~input('release_in')],
+      reset: input('reset_assert'),
+      asyncReset: true,
+      resetValues: {for (final q in flops) q: Const(1)},
+    );
+    // A ROHD flop does not see a reset that is high from time 0.
+    harborSimPowerUp(input('clk'), flops, value: 1);
+    for (var i = 0; i < copies; i++) {
+      addOutput(outputName(i)) <= flops[i];
+    }
+  }
+
+  /// The output port name of copy [i].
+  static String outputName(int i) => i == 0 ? 'reset_out' : 'reset_out_$i';
+
+  /// The outputs, one for each copy.
+  List<Logic> get resetOuts => [
+    for (var i = 0; i < copies; i++) output(outputName(i)),
+  ];
+}
+
+/// The half periods in ps of the clocks of one related group, so that the
+/// ratios between them are exact. [rootHz] is the rate of the root, and
+/// [members] maps the port of each clock to its ratio to the root. The half
+/// period of the root is the one nearest `1e12 / (2 * rootHz)` that makes the
+/// half period of each member a whole number of ps. The harness gives each
+/// clock a rising edge at time 0, so the rising edges line up at each common
+/// multiple of the periods, as on the outputs of one PLL.
+Map<String, int> harborRelatedHalfPeriodsPs(
+  int rootHz,
+  Map<String, ({int mul, int div})> members,
+) {
+  var step = 1;
+  final reduced = <String, ({int mul, int div})>{};
+  for (final e in members.entries) {
+    final g = e.value.mul.gcd(e.value.div);
+    final r = (mul: e.value.mul ~/ g, div: e.value.div ~/ g);
+    reduced[e.key] = r;
+    step = step ~/ step.gcd(r.mul) * r.mul;
+  }
+  final ideal = 1e12 / (2 * rootHz) / step;
+  final rootHalf = (ideal.round() < 1 ? 1 : ideal.round()) * step;
+  return {
+    for (final e in reduced.entries)
+      e.key: rootHalf ~/ e.value.mul * e.value.div,
+  };
+}
+
+/// Clocks for a ROHD simulation of one related group, from one schedule. Each
+/// clock in [halfPeriodsPs] rises when the group starts and toggles every
+/// half period, so the ratios hold exactly and the rising edges line up at
+/// each common multiple of the periods. Use [harborRelatedHalfPeriodsPs] for
+/// the half periods. Make it before [Simulator.run].
+class HarborSimClockGroup {
+  /// The clock of each name of [halfPeriodsPs].
+  final Map<String, Logic> clocks;
+
+  final Map<String, int> _halfPs;
+  late final int _step;
+  late final int _start;
+
+  HarborSimClockGroup(Map<String, int> halfPeriodsPs)
+    : _halfPs = Map.of(halfPeriodsPs),
+      clocks = {for (final n in halfPeriodsPs.keys) n: Logic(name: n)} {
+    if (_halfPs.values.any((h) => h < 1)) {
+      throw ArgumentError('every half period must be 1 ps or more');
+    }
+    _step = _halfPs.values.reduce((a, b) => a.gcd(b));
+    for (final c in clocks.values) {
+      c.put(0);
+    }
+    _start = Simulator.time;
+    Simulator.registerAction(_start, _tick);
+  }
+
+  void _tick() {
+    final now = Simulator.time;
+    for (final e in _halfPs.entries) {
+      if ((now - _start) % e.value == 0) {
+        final c = clocks[e.key]!;
+        c.put(~c.value);
+      }
+    }
+    Simulator.registerAction(now + _step, _tick);
+  }
 }

@@ -595,6 +595,84 @@ void main() {
       await b.sim.stop();
     });
 
+    test(
+      'a write burst left early holds the next access until WRESP',
+      () async {
+        final b = _SlaveBench(_c32, gap: 0, keepCyc: 0, memStall: 0.5, seed: 9);
+        var cycle = 0;
+        final wresp = <int>[];
+        final readAck = <int>[];
+        final lastWriteAck = <int>[];
+        b.sim.onRise(() {
+          cycle++;
+          if (b.sim.pre('mem_WRESP_VALID') == 1 &&
+              b.sim.pre('mem_WRESP_READY') == 1) {
+            wresp.add(cycle);
+          }
+          if (b.sim.pre('bus_CYC') == 1 && b.sim.pre('bus_ACK') == 1) {
+            (b.sim.pre('bus_WE') == 1 ? lastWriteAck : readAck).add(cycle);
+          }
+        });
+        await b.start();
+        const rounds = 6;
+        for (var round = 0; round < rounds; round++) {
+          final base = 0x800 + round * 0x40;
+          b.wb.queue.add(
+            WbTxn(true, WbMode.burst, [
+              for (var i = 0; i < 8; i++)
+                WbBeat(base + i * 4, data: 0x5000 + round * 16 + i, sel: 0xf),
+            ], abortAfter: 2 + round % 4),
+          );
+          // The last beat the master wrote, read back at once.
+          b.wb.queue.add(
+            WbTxn(false, WbMode.classic, [WbBeat(base + (1 + round % 4) * 4)]),
+          );
+        }
+        // A write left early in the error range: its WRESP_ERR has no beat.
+        b.wb.queue.add(
+          WbTxn(true, WbMode.burst, [
+            for (var i = 0; i < 8; i++) WbBeat(0xf000 + i * 4, sel: 0xf),
+          ], abortAfter: 3),
+        );
+        b.wb.queue.add(WbTxn(false, WbMode.classic, [WbBeat(0x800)]));
+        await b.drain();
+        // The model checks each read against the beats that got ACK.
+        b.check();
+        expect(wresp, hasLength(rounds + 1));
+        expect(readAck, hasLength(rounds + 1));
+        final waits = <int>[];
+        for (var k = 0; k <= rounds; k++) {
+          expect(readAck[k], greaterThan(wresp[k]), reason: 'round $k');
+          waits.add(readAck[k] - wresp[k]);
+        }
+        final fromLeave = [
+          for (final a in readAck)
+            a - lastWriteAck.where((w) => w < a).reduce(max),
+        ];
+        print(
+          'read ACK after the WRESP of the left write: $waits cycles, after '
+          'the last write ACK: $fromLeave cycles',
+        );
+        expect(b.sim.pre('write_error'), 1);
+        await b.sim.stop();
+      },
+    );
+
+    test('a write burst that ends with CTI 111 sets no write_error', () async {
+      final b = _SlaveBench(_c32, gap: 0.2, memStall: 0.3, seed: 10);
+      await b.start();
+      b.wb.queue.add(
+        WbTxn(true, WbMode.burst, [
+          for (var i = 0; i < 4; i++) WbBeat(0xf000 + i * 4, sel: 0xf),
+        ]),
+      );
+      b.wb.queue.add(WbTxn(true, WbMode.classic, [WbBeat(0xf100, sel: 0xf)]));
+      await b.drain();
+      expect(b.errors, isEmpty);
+      expect(b.sim.pre('write_error'), 0);
+      await b.sim.stop();
+    });
+
     test('a device answering in the REQ cycle', () async {
       final sim = Sim(MemSlaveCombShell(_c32, kind: HarborFabricKind.wishbone));
       final wb = WbMaster(sim, 'bus', Random(2));

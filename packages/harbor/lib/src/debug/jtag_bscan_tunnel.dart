@@ -110,25 +110,23 @@ class JtagBscanTunnel extends Module {
     final w5 = cnt.eq(Const(5, width: cntW));
     final exitFirst = cnt.eq(lastShift + Const(1, width: cntW));
 
-    final tmsDr = w5.named('tms_dr_walk');
-    final tmsIr = (w4 | w5).named('tms_ir_walk');
-    final tmsVal = mux(
-      inShift,
-      atLastShift, // last shift bit exits Shift -> Exit1
-      mux(
-        cnt.gt(lastShift),
-        exitFirst, // Exit1 -> Update on the first post-shift bit, then RTI
-        mux(sel, tmsDr, tmsIr), // header walk (DR vs IR)
-      ),
-    ).named('inner_tms_val');
+    // Decode the header and exit pulses in parallel. lastShift is 7 or more,
+    // so header bits 4 and 5 are never an exit pulse. With a width of 0 there
+    // is no last shift bit, and the guard on bit 8 keeps that frame correct.
+    final tmsVal =
+        ((cnt.gte(shiftStart) & atLastShift) |
+                exitFirst |
+                w5 |
+                (~sel & w4))
+            .named('inner_tms_val');
 
     Sequential(clk, reset: reset, [
       // Advance the input synchronizers every system clock.
-      jtckSync < [jtckSync[0], jtck].swizzle(),
-      jtdiSync < [jtdiSync[0], jtdi].swizzle(),
-      jshiftSync < [jshiftSync[0], jshift].swizzle(),
-      jce1Sync < [jce1Sync[0], jce1].swizzle(),
-      jrstnSync < [jrstnSync[0], jrstn].swizzle(),
+      jtckSync < [jtckSync[0], jtck].concat(),
+      jtdiSync < [jtdiSync[0], jtdi].concat(),
+      jshiftSync < [jshiftSync[0], jshift].concat(),
+      jce1Sync < [jce1Sync[0], jce1].concat(),
+      jrstnSync < [jrstnSync[0], jrstn].concat(),
 
       jtckPrev < jtckS,
       If(
@@ -148,7 +146,7 @@ class JtagBscanTunnel extends Module {
                     cnt.gte(Const(1, width: cntW)) &
                         cnt.lte(Const(7, width: cntW)),
                     then: [
-                      width < [jtdiS, width.getRange(1, 7)].swizzle(),
+                      width < [jtdiS, width.getRange(1, 7)].concat(),
                     ],
                   ),
                   // Capture inner tdo while shifting (registered -> the +1 skew).
