@@ -2312,7 +2312,7 @@ class HarborAsicTarget extends HarborDeviceTarget {
 
     route();
     if (diode != null) {
-      buf.writeln('for {set _i 0} {\$_i < 3 && [check_antennas]} {incr _i} {');
+      buf.writeln('for {set _i 0} {\$_i < 10 && [check_antennas]} {incr _i} {');
       buf.writeln(
         '    if {![repair_antennas \$_diode -ratio_margin 10 '
         '-allow_congestion]} { break }',

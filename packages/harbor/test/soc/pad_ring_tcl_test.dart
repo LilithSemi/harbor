@@ -205,7 +205,7 @@ if {[info exists ::env(DROUTE_END_ITER)]} {
 } else {
     detailed_route -output_drc top.drc.rpt
 }
-for {set _i 0} {$_i < 3 && [check_antennas]} {incr _i} {
+for {set _i 0} {$_i < 10 && [check_antennas]} {incr _i} {
     if {![repair_antennas $_diode -ratio_margin 10 -allow_congestion]} { break }
 if {[info exists ::env(DROUTE_END_ITER)]} {
     detailed_route -droute_end_iter $::env(DROUTE_END_ITER) -output_drc top.drc.rpt
@@ -401,7 +401,7 @@ if {[info exists ::env(DROUTE_END_ITER)]} {
 } else {
     detailed_route -output_drc top.drc.rpt
 }
-for {set _i 0} {$_i < 3 && [check_antennas]} {incr _i} {
+for {set _i 0} {$_i < 10 && [check_antennas]} {incr _i} {
     if {![repair_antennas $_diode -ratio_margin 10 -allow_congestion]} { break }
 if {[info exists ::env(DROUTE_END_ITER)]} {
     detailed_route -droute_end_iter $::env(DROUTE_END_ITER) -output_drc top.drc.rpt
