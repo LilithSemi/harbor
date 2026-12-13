@@ -150,6 +150,19 @@ Future<void> checkGolden(
   expect(r.bench.violation, isNull, reason: '${r.bench.violation}');
   expect(r.high('cal_failed'), isFalse);
   expect(r.high('cal_done'), isTrue);
+  // The Xilinx PHY has the flag, the other PHYs do not.
+  expect(
+    r.s.dut.tryOutput('phy_wr_dly_overlap') != null,
+    r.t.xilinx != null,
+    reason: 'phy_wr_dly_overlap port',
+  );
+  if (r.t.xilinx != null) {
+    expect(
+      r.high('phy_wr_dly_overlap'),
+      isFalse,
+      reason: 'training sends no write data with a write delay request',
+    );
+  }
   expect(seamValues(r), seam, reason: seamNames.join(' '));
   expect(r.out('cal_attempts'), attempts);
   final lanes = r.t.geo.ranks * r.t.dfi.lanes;

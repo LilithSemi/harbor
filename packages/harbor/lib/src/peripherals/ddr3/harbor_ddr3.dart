@@ -101,8 +101,9 @@ export 'harbor_ddr3_board.dart';
 /// bytes. [HarborSoC.addPeripheral] maps both slaves.
 ///
 /// Status outputs are the ones of [Ddr3Controller], and the PHY ones:
-/// `phy_idelay_rdy`, `phy_rdy_lost`, `phy_init_timeout` and
-/// `phy_rank_fifo_err` on a 7-series board, `phy_init_err`, `phy_dll_lock`,
+/// `phy_idelay_rdy`, `phy_rdy_lost`, `phy_init_timeout`,
+/// `phy_rank_fifo_err`, `phy_dly_overlap` and `phy_wr_dly_overlap` on a
+/// 7-series board, `phy_init_err`, `phy_dll_lock`,
 /// `phy_dll_lost`, `phy_pll_lost`, `phy_upd_timeout`, `phy_rd_fifo_err` and
 /// `phy_rd_underflow` on an ECP5 board. `bus_error` is sticky.
 ///
@@ -300,6 +301,7 @@ class HarborDdr3 extends BridgeModule
   static const List<String> debugPhySignals = [
     'phy_dbg_idelay_dq',
     'phy_dbg_wr_last',
+    'phy_dbg_flags',
   ];
 
   @override
@@ -1186,6 +1188,7 @@ class HarborDdr3 extends BridgeModule
       'phy_init_timeout',
       'phy_rank_fifo_err',
       'phy_dly_overlap',
+      'phy_wr_dly_overlap',
     ]) {
       addOutput(n) <= phy.output(n);
     }

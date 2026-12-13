@@ -108,11 +108,14 @@ class Ddr3PhyXilinxConfig {
   /// Bring-up only: moves the DQ and DQS drive window of a write by -1, 0
   /// or +1 controller cycles against the data, with the data unchanged.
   /// [rdWrGapSlots] or [wrRdGapSlots] grows by a cycle on the side the
-  /// drive moves to.
+  /// drive moves to. With [alignedDqClkDiv], -1 puts logic in front of the
+  /// falling edge drive flop, in a half cycle.
   final int writeDriveSlip;
 
   /// Bring-up only: drives DQ and DQS one cycle before and one cycle after
-  /// the normal window. Both turnaround gaps grow by a cycle.
+  /// the normal window. Both turnaround gaps grow by a cycle. With
+  /// [alignedDqClkDiv] it puts logic in front of the falling edge drive
+  /// flop, in a half cycle.
   final bool writeDriveWiden;
 
   /// Bring-up only: moves the DQS of a write, its D pattern and its drive,
@@ -138,7 +141,7 @@ class Ddr3PhyXilinxConfig {
   /// rank 0 low, `phy_dbg_rd_code`, the capture code of every DQ of every
   /// rank, rank 0 low, and `phy_dbg_wr_last`, the DFI enables, data and masks
   /// of the last write: enables low, then the data of two cycles, then their
-  /// masks.
+  /// masks. Also adds `phy_dbg_flags`, the sticky flags in one word.
   final bool deskewDump;
 
   const Ddr3PhyXilinxConfig({
@@ -337,7 +340,8 @@ class Ddr3XilinxPads {
   });
 }
 
-/// One flop with a synchronous reset to [init], kept by synthesis: the
+/// One flop with a synchronous reset to [init], kept by synthesis. With
+/// `reset` tied to 0 the flop has no reset and [init] has no effect. The
 /// SystemVerilog has a `keep` attribute on it, and it is a
 /// [HarborPreserveRegisters] module, so the FPGA flow sets `keep` on its
 /// flop cell and yosys does not merge it with equal flops.
@@ -448,7 +452,13 @@ endmodule''';
 /// commands, write data and read enables all come one cycle later and
 /// keep their relative timing. The write rank state runs on the seam
 /// before that register, so the output words of a lane take their rank
-/// from a flop.
+/// from a flop. With [Ddr3PhyXilinxConfig.alignedDqClkDiv] and one rank
+/// for all writes, the DQ and DM words are made one cycle early, so the
+/// first two beats of the seam word go through one LUT for DQ, and at
+/// most two for DM, into a flop in the same cycle. With rank changes on
+/// each burst, the write shift of the next rank goes into a flop from that
+/// rank state, so the seam goes through the rank state and one 2:1 mux
+/// into that flop.
 ///
 /// Rank change: the IDELAYE2 load the read delays of a rank 2 cycles after
 /// the input register has a read of it, a cycle before its preamble can
@@ -476,7 +486,13 @@ endmodule''';
 /// `writeLat`, at most [dlyAckMax] with the wait for the reads. A read delay
 /// request waits for the read pipeline to be idle, and so does its ack. The
 /// controller must start no read of the rank between a request and its ack,
-/// as the new taps and the old capture code would meet. The trainer sends
+/// as the new taps and the old capture code would meet. It must also send
+/// no write data between a `writeLat` or `writeDqs` request and its ack:
+/// with [Ddr3PhyXilinxConfig.alignedDqClkDiv] the DQ and DM words take a
+/// new write shift one cycle after DQS and the drive. Write data that came
+/// before the request has left the DQ window before that cycle.
+/// `phy_wr_dly_overlap` is set, and stays, when write data comes while a
+/// `writeLat` or `writeDqs` request waits for its ack. The trainer sends
 /// one request at a time and waits for each ack. After reset the unit clears
 /// the RAM, and `dfi_init_complete` waits for that.
 ///
@@ -485,7 +501,10 @@ endmodule''';
 /// never completes, so the controller ends with its init timeout.
 /// `phy_idelay_rdy` is RDY now, `phy_rdy_lost` is set when RDY fell after
 /// it was high. `phy_dly_overlap` is set, and stays, when a read starts while
-/// a read delay request is pending.
+/// a read delay request is pending. With [Ddr3PhyXilinxConfig.deskewDump]
+/// `phy_dbg_flags` has the sticky flags in one word: bit 0
+/// `phy_init_timeout`, 1 `phy_rdy_lost`, 2 `phy_rank_fifo_err`, 3
+/// `phy_dly_overlap` and 4 `phy_wr_dly_overlap`.
 ///
 /// Read data comes back [readLatencySlots] after `dfi_rddata_en`.
 /// `dfi_rdlvl_resp` is high for a lane when DQS showed its preamble and
@@ -675,8 +694,9 @@ class Ddr3PhyXilinx extends Module {
         inputTags: {PairDirection.fromConsumer},
         outputTags: {PairDirection.fromProvider},
       );
-    // Input register: every seam input comes one cycle late, so no path
-    // goes from the controller to the output flops in one cycle.
+    // Input register: every seam input comes one cycle late. Only the write
+    // rank state, the shift of the next rank and the early DQ and DM words
+    // read the seam before it.
     const idleHigh = {'dfi_cs_n', 'dfi_ras_n', 'dfi_cas_n', 'dfi_we_n'};
     final q = Ddr3Dfi(c);
     final inQ = <Logic, Logic>{};
@@ -812,9 +832,11 @@ class Ddr3PhyXilinx extends Module {
       return q;
     }
 
+    // No reset: a reset would be a long path into the half cycle, and the
+    // drive of the pins is off during reset.
     Logic regN(Logic v, String n) {
       final q = Logic(name: n, width: v.width);
-      Sequential.multi([], negedgeTriggers: [clk], reset: reset, [q < v]);
+      Sequential.multi([], negedgeTriggers: [clk], [q < v]);
       return q;
     }
 
@@ -1449,29 +1471,25 @@ class Ddr3PhyXilinx extends Module {
     // is phase j / 2, half j % 2.
     final wlEn = d.wrlvlEn;
     final wlStb = d.wrlvlStrobe;
-    final enBeats = [for (var j = 0; j < 8; j++) d.wrdataEn[j >> 1]].rconcat();
+    Logic enOf(Ddr3Dfi x) =>
+        [for (var j = 0; j < 8; j++) x.wrdataEn[j >> 1]].rconcat();
+    Logic dqOf(Ddr3Dfi x, int l) => [
+      for (var j = 0; j < 8; j++)
+        x.wrdata.getRange(
+          (j >> 1) * 2 * dw + (j & 1) * dw + l * 8,
+          (j >> 1) * 2 * dw + (j & 1) * dw + l * 8 + 8,
+        ),
+    ].rconcat();
+    Logic dmOf(Ddr3Dfi x, int l) => [
+      for (var j = 0; j < 8; j++)
+        x.wrdataMask[(j >> 1) * 2 * lanes + (j & 1) * lanes + l],
+    ].rconcat();
+    final enBeats = enOf(d);
     final stbBeats = [
       for (var j = 0; j < 8; j++) j == 1 ? wlStb & wlEn : Const(0),
     ].rconcat();
-    final dqBeats = <Logic>[];
-    final dmBeats = <Logic>[];
-    for (var l = 0; l < lanes; l++) {
-      dqBeats.add(
-        [
-          for (var j = 0; j < 8; j++)
-            d.wrdata.getRange(
-              (j >> 1) * 2 * dw + (j & 1) * dw + l * 8,
-              (j >> 1) * 2 * dw + (j & 1) * dw + l * 8 + 8,
-            ),
-        ].rconcat(),
-      );
-      dmBeats.add(
-        [
-          for (var j = 0; j < 8; j++)
-            d.wrdataMask[(j >> 1) * 2 * lanes + (j & 1) * lanes + l],
-        ].rconcat(),
-      );
-    }
+    final dqBeats = [for (var l = 0; l < lanes; l++) dqOf(d, l)];
+    final dmBeats = [for (var l = 0; l < lanes; l++) dmOf(d, l)];
     final en1 = reg(enBeats, 'w_en_1');
     final en2 = reg(en1, 'w_en_2');
     // Leveling drives DQS for whole cycles with no lane shift, so DQS turns
@@ -1619,6 +1637,8 @@ class Ddr3PhyXilinx extends Module {
           multi ? mux<Logic>(r[0], shiftOf[lanes + l], shiftOf[l]) : shiftOf[l];
 
       final sRank = Logic(name: 'w_srank_$l', width: rw);
+      // The D of [sRank]: the rank of the output words in the next cycle.
+      Logic sRankNext = Const(0, width: rw);
       final wActive = Logic(name: 'w_arank_$l', width: rw);
       final pend = Logic(name: 'w_pend_$l');
       final pRank = Logic(name: 'w_prank_$l', width: rw);
@@ -1654,6 +1674,7 @@ class Ddr3PhyXilinx extends Module {
           mux<Logic>(lvlWant, wlRank, pRank),
         );
         final sNow = mux<Logic>(now, nowRank, sRank).named('w_srank_now_$l');
+        sRankNext = sNow;
         Sequential(clk, reset: reset, [
           If.block([
             Iff(want & ~fNeg, [
@@ -1689,7 +1710,8 @@ class Ddr3PhyXilinx extends Module {
       // Output word: beat i is stream beat 8 + i - shift. A mux tree on the
       // shift bits is two LUT6 and a MUXF7 for each output bit.
       final sh = shiftOfRank(sRank).named('w_shift_$l');
-      Logic window(Logic s, int bpb, {int off = 8}) {
+      Logic window(Logic s, int bpb, {int off = 8, Logic? shift}) {
+        final by = shift ?? sh;
         var legs = [
           for (var v = 0; v < 8; v++)
             s.getRange((off - v) * bpb, (off + 8 - v) * bpb),
@@ -1697,29 +1719,137 @@ class Ddr3PhyXilinx extends Module {
         for (var b = 0; b < 3; b++) {
           legs = [
             for (var j = 0; j < legs.length; j += 2)
-              mux<Logic>(sh[b], legs[j + 1], legs[j]),
+              mux<Logic>(by[b], legs[j + 1], legs[j]),
           ];
         }
         return legs.single;
+      }
+
+      // The window of the next cycle, from the stream one cycle early: the
+      // two words in flops and the seam word before the input register.
+      // Only the legs that read the seam word have it after the tree, so
+      // that word goes through one LUT. The shift is that of this cycle,
+      // so a new shift is in the output one cycle after the load, on or
+      // before the ack.
+      Logic earlyWord(
+        Logic x1,
+        Logic x0,
+        Logic rawW,
+        int bpb,
+        int off,
+        Logic s,
+      ) {
+        final w = window(
+          [x1, x0, Const(0, width: 8 * bpb)].rconcat(),
+          bpb,
+          off: off,
+          shift: s,
+        );
+        return [
+          for (var i = 0; i < 8; i++)
+            () {
+              var o = w.getRange(i * bpb, (i + 1) * bpb);
+              for (var v = 7; v >= 0; v--) {
+                final j = off - v + i - 16;
+                if (j < 0) continue;
+                o = mux<Logic>(
+                  s.eq(v),
+                  rawW.getRange(j * bpb, (j + 1) * bpb),
+                  o,
+                );
+              }
+              return o;
+            }(),
+        ].rconcat();
       }
 
       // The aligned CLKDIV stage sends DQ 2 beats later, so DQ reads 2
       // beats newer.
       final dqOff = p.alignedDqClkDiv ? 10 : 8;
       final enW = window(enS, 1, off: dqOff).named('w_en_win_$l');
-      final dqW = window(dqS, 8, off: dqOff);
-      final dmW = window(dmS, 1, off: dqOff);
       // A later DQS reads older beats of its stream.
       final dqsOff = qs == 0 ? 8 : 16 - qs;
       final dqsOeW = window(dqsOeX, 1, off: dqsOff);
       final dqsValW = window(dqsValX, 1, off: dqsOff);
-      // With the aligned CLKDIV, the DQ and DM flops take the word on the
-      // falling edge, 9.75 ns before the CLKDIV stage takes it.
-      final dqReg = p.alignedDqClkDiv ? regN : reg;
-      dqD.add(dqReg(dqW, 'dq_d_$l'));
-      dmD.add(
-        p.forceDmLow ? Const(0, width: dmW.width) : dqReg(dmW & enW, 'dm_d_$l'),
-      );
+      if (!p.alignedDqClkDiv) {
+        dqD.add(reg(window(dqS, 8, off: dqOff), 'dq_d_$l'));
+        dmD.add(
+          p.forceDmLow
+              ? Const(0, width: 8)
+              : reg(window(dmS, 1, off: dqOff) & enW, 'dm_d_$l'),
+        );
+      } else if (multi && hp) {
+        // With the aligned CLKDIV, the DQ and DM flops take the word on the
+        // falling edge, 9.75 ns before the CLKDIV stage takes it. The rank
+        // can change on each burst, so the shift of the next rank goes into
+        // a flop, and the falling edge flops take the window of that shift:
+        // one LUT6 and a MUXF7, and one more LUT for DM. A new shift is in
+        // the output one cycle after the load, on or before the ack.
+        // Each pair of DQ pins and DM has its own kept copy of that flop, so
+        // no copy drives more than 32 LUT in the half cycle.
+        final shN = shiftOfRank(sRankNext).named('w_shift_next_$l');
+        Logic shCopy(String g) => [
+          for (var b = 0; b < 3; b++)
+            Ddr3KeepFlop(
+              clk,
+              reset,
+              shN[b],
+              init: (sh0 >> b) & 1,
+              name: 'w_shift_q_${l}_${g}_$b',
+            ).q,
+        ].rconcat().named('w_shift_q_${l}_$g');
+        final dqWord = List<Logic?>.filled(64, null);
+        for (var g = 0; g < 4; g++) {
+          final pins = [2 * g, 2 * g + 1];
+          final sub = [
+            for (var j = 0; j < 24; j++)
+              for (final b in pins) dqS[j * 8 + b],
+          ].rconcat();
+          final w = window(sub, 2, off: dqOff, shift: shCopy('$g'));
+          for (var i = 0; i < 8; i++) {
+            for (final (n, b) in pins.indexed) {
+              dqWord[i * 8 + b] = w[i * 2 + n];
+            }
+          }
+        }
+        dqD.add(regN([for (final x in dqWord) x!].rconcat(), 'dq_d_$l'));
+        dmD.add(
+          p.forceDmLow
+              ? Const(0, width: 8)
+              : regN(
+                  window(dmS & enS, 1, off: dqOff, shift: shCopy('dm')),
+                  'dm_d_$l',
+                ),
+        );
+      } else {
+        // With the aligned CLKDIV, the DQ and DM flops take the word on the
+        // falling edge, 9.75 ns before the CLKDIV stage takes it. The window
+        // is made one cycle early into a rising edge flop, so each falling
+        // edge flop takes a flop output with no logic in a half cycle.
+        final dqE = reg(
+          earlyWord(dqx1, dqBeats[l], dqOf(raw, l), 8, dqOff, sh),
+          'dq_e_$l',
+        );
+        dqD.add(regN(dqE, 'dq_d_$l'));
+        if (p.forceDmLow) {
+          dmD.add(Const(0, width: 8));
+        } else {
+          // DM is the mask and the enable of each beat. Both windows have
+          // the same shift, so one window of the product is enough.
+          final dmE = reg(
+            earlyWord(
+              dmx1 & en1,
+              dmBeats[l] & enBeats,
+              dmOf(raw, l) & enOf(raw),
+              1,
+              dqOff,
+              sh,
+            ),
+            'dm_e_$l',
+          );
+          dmD.add(regN(dmE, 'dm_d_$l'));
+        }
+      }
       dqsD.add(reg(dqsValW, 'dqs_d_$l'));
       // On HP the ODELAYE2 delays the data but not the tristate, so the
       // drive holds one cycle more for the delayed end of a burst.
@@ -1749,7 +1879,7 @@ class Ddr3PhyXilinx extends Module {
         bool negedge = false,
       }) {
         src.add(reg(t, n, init: 1));
-        final p = reg(src.last, '${n}_p', init: 1);
+        late final p = reg(src.last, '${n}_p', init: 1);
         final Logic d;
         if (config.writeDriveWiden) {
           d = reg(p, '${n}_p2', init: 1) & p & src.last & t;
@@ -1757,13 +1887,20 @@ class Ddr3PhyXilinx extends Module {
           d = src.last & t;
         } else if (config.writeDriveSlip > 0) {
           d = reg(p & src.last, '${n}_late', init: 1);
+        } else if (negedge) {
+          // The same value as p & src.last, from one flop, so the falling
+          // edge flop takes a flop output with no logic.
+          d = reg(src.last & t, '${n}_pd', init: 1);
         } else {
           d = p & src.last;
         }
+        // A falling edge flop has no reset: its D is 1 from the first cycle
+        // of reset, and during reset the reset of the CLKDIV stage after it
+        // sets T1 high.
         io.add(
           Ddr3KeepFlop(
             clk,
-            reset,
+            negedge ? Const(0) : reset,
             d,
             init: 1,
             negedge: negedge,
@@ -1940,6 +2077,15 @@ class Ddr3PhyXilinx extends Module {
       If(first.or() & isRdSel & (run | (idle & d.dlyReq)), then: [overlap < 1]),
     ]);
     addOutput('phy_dly_overlap') <= overlap;
+    // Sticky: write data came between a writeLat or writeDqs request and
+    // its ack.
+    final wrOverlap = Logic(name: 'dly_wr_overlap');
+    final wrPend =
+        (idle & d.dlyReq & (lLat | lWrDqs)) | ((run | ackP) & (cLat | cWrDqs));
+    Sequential(clk, reset: reset, [
+      If(d.wrdataEn.or() & wrPend, then: [wrOverlap < 1]),
+    ]);
+    addOutput('phy_wr_dly_overlap') <= wrOverlap;
     // Debug: sticky per lane, set once a write burst drove DQ or DQS.
     Logic sticky(Logic v, String n) {
       final q = Logic(name: n, width: v.width);
@@ -2030,6 +2176,8 @@ class Ddr3PhyXilinx extends Module {
       ]);
       final wl = [lastEn, ...lastData, ...lastMask].rconcat();
       addOutput('phy_dbg_wr_last', width: wl.width) <= wl;
+      addOutput('phy_dbg_flags', width: 5) <=
+          [timeout, rdyLost, fifoErr, overlap, wrOverlap].rconcat();
     }
     addOutput('phy_dbg_rd_q', width: rdQ.length * qDq.width) <= rdQ.rconcat();
 

@@ -36,6 +36,7 @@ void main() {
         ('cal_desk_beat', 70, 4, 128),
         ('phy_dbg_idelay_dq', 74, 20, 640),
         ('phy_dbg_wr_last', 94, 37, 1156),
+        ('phy_dbg_flags', 131, 1, 5),
       ],
     );
     expect(ddr.debugSelWidth, 8);
@@ -187,6 +188,9 @@ void main() {
         expect(v, source(e.name).value.toBigInt(), reason: e.name);
       }
 
+      // No sticky PHY flag is set after training.
+      expect(read32['phy_dbg_flags'], BigInt.zero);
+
       // The word holds while dbg_sel holds.
       final last = ddr.debugMap.last;
       final w0 = await read(last.firstWord);
@@ -241,7 +245,10 @@ void main() {
         final s = sig(n);
         expect(field(s.width), s.value.toBigInt(), reason: n);
       }
-      expect(at, last.width);
+      expect(
+        at,
+        ddr.debugMap.firstWhere((e) => e.name == 'phy_dbg_wr_last').width,
+      );
       // The memtest writes every byte, so no enabled phase has a mask bit.
       final ratio = ddr.dfiConfig.ratio;
       final en = sig('dbg_wl_en_q').value.toInt();

@@ -87,6 +87,8 @@ void main() {
             'phy_rdy_lost',
             'phy_init_timeout',
             'phy_rank_fifo_err',
+            'phy_dly_overlap',
+            'phy_wr_dly_overlap',
           ]) {
             expect(ddr.output(n).width, 1, reason: n);
           }
@@ -146,6 +148,7 @@ void main() {
         };
         for (final n in [
           'phy_rank_fifo_err',
+          'phy_wr_dly_overlap',
           'phy_rd_fifo_err',
           'spd_bus_err',
           'cal_phyupd_ignored',
