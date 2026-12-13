@@ -711,7 +711,14 @@ class Ddr3Controller extends Module {
     d.address <= m.addressOut;
     Logic data(String n) =>
         tr == null ? s.output(n) : mux<Logic>(run, s.output(n), tr.output(n));
-    d.wrdataEn <= data('wrdata_en');
+    d.wrdataEn <=
+        (tr == null
+            ? s.output('wrdata_en')
+            : mux<Logic>(
+                tr.releasedWr,
+                s.output('wrdata_en'),
+                tr.output('wrdata_en'),
+              ));
     d.wrdata <= data('wrdata');
     d.wrdataMask <= data('wrdata_mask');
     d.rddataEn <= data('rddata_en');

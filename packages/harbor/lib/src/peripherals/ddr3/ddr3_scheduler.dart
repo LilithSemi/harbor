@@ -1373,7 +1373,6 @@ class Ddr3Scheduler extends Module {
     final d2p = pairs(d2, pairBits);
     final m1p = pairs(m1, pairMask);
     final m2p = pairs(m2, pairMask);
-    final enPh = <Logic>[];
     final dataPh = <Logic>[];
     final maskPh = <Logic>[];
     final sw = shift + 1;
@@ -1385,7 +1384,6 @@ class Ddr3Scheduler extends Module {
       final kSpill = (pk + Const(ratio, width: sw) - dpx).getRange(0, 2);
       final inSpill =
           v2 & (Const(p + ratio, width: sw + 1) - dpW.zeroExtend(sw + 1)).lt(4);
-      enPh.add(inStart | inSpill);
       dataPh.add(
         harborBitMux(
           inStart,
@@ -1409,7 +1407,25 @@ class Ddr3Scheduler extends Module {
         ),
       );
     }
-    addOutput('wrdata_en', width: ratio) <= enPh.rconcat();
+    // The enables from flops: the same terms one cycle early, from the D
+    // of `wr_v1`, `wr_v2` and `wr_delay_phase`.
+    final dpN = dW.getRange(0, shift);
+    final dpNx = dpN.zeroExtend(sw);
+    final enQ = Logic(name: 'wr_en_q', width: ratio);
+    final enN = [
+      for (var p = 0; p < ratio; p++)
+        (fetchV &
+                dpNx.lte(Const(p, width: sw)) &
+                (Const(p, width: sw) - dpNx).lt(4)) |
+            (v1 &
+                (Const(p + ratio, width: sw + 1) - dpN.zeroExtend(sw + 1)).lt(
+                  4,
+                )),
+    ].rconcat();
+    Sequential(clk, [
+      If(reset, then: [enQ < 0], orElse: [enQ < enN]),
+    ]);
+    addOutput('wrdata_en', width: ratio) <= enQ;
     addOutput('wrdata', width: pairBits * ratio) <= dataPh.rconcat();
     addOutput('wrdata_mask', width: pairMask * ratio) <= maskPh.rconcat();
 

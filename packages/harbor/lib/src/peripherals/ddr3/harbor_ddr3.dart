@@ -117,13 +117,14 @@ export 'harbor_ddr3_board.dart';
 /// bits), a word index, and the output `dbg_data` (32 bits), a flop. Both
 /// are on the controller clock (`ddr_clk`, or `clk` with [sameClock]).
 /// `dbg_sel` goes through two flops, so it can come from another clock if it
-/// is stable for 4 controller clocks before the read. [HarborSoC] ties a
-/// `dbg_sel` that nothing drives to 0 at build. `dbg_data` shows the
-/// word of `dbg_sel` [debugLatency] controller clocks after `dbg_sel`
-/// changes, and holds it while `dbg_sel` and the source do not change. One
-/// word is from one clock, but the words of one signal are not: a signal
-/// that changes between two word reads gives a torn value. Training changes
-/// the taps and eyes, and each write burst changes `phy_dbg_wr_last`.
+/// is stable for [debugLatency] controller clocks before the read.
+/// [HarborSoC] ties a `dbg_sel` that nothing drives to 0 at build.
+/// `dbg_data` shows the word of `dbg_sel` [debugLatency] controller clocks
+/// after `dbg_sel` changes, and holds it while `dbg_sel` and the source do
+/// not change. One word is from one clock, but the words of one signal are
+/// not: a signal that changes between two word reads gives a torn value.
+/// Training changes the taps and eyes, and each write burst changes
+/// `phy_dbg_wr_last`.
 class HarborDdr3 extends BridgeModule
     with
         HarborDeviceTreeNodeProvider,
@@ -280,8 +281,9 @@ class HarborDdr3 extends BridgeModule
   }
 
   /// Controller clocks from a `dbg_sel` change to its word on `dbg_data`:
-  /// two `dbg_sel` flops, the word flop of each source and `dbg_data`.
-  static const int debugLatency = 4;
+  /// two `dbg_sel` flops, the [Ddr3DebugMux.latency] stages of each source
+  /// and `dbg_data`.
+  static const int debugLatency = 3 + Ddr3DebugMux.latency;
 
   /// The status outputs that go to the diagnostic read port, when the build
   /// has one.

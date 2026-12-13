@@ -10,6 +10,7 @@ import '../../bus/port/register_waist.dart';
 import 'ddr3_bank_machine.dart';
 import 'ddr3_dfi.dart';
 import 'ddr3_jedec.dart';
+import 'ddr3_phy_xilinx.dart' show Ddr3KeepFlop;
 import 'ddr3_refresh.dart';
 import 'ddr3_timers.dart';
 
@@ -758,6 +759,9 @@ class Ddr3Train extends Module {
   Logic get address => output('address');
   Logic get odt => output('odt');
   Logic get released => output('released');
+
+  /// The same value as [released], from its own flop.
+  Logic get releasedWr => output('released_wr');
 
   static int get stateWidth => _bits(Ddr3CalState.values.length);
   static int get failWidth => _bits(Ddr3CalFail.values.length);
@@ -4045,6 +4049,16 @@ class Ddr3Train extends Module {
     addOutput('dly_value', width: dlw) <= eVal;
     addOutput('phyupd_ack') <= updAckQ;
     addOutput('released') <= relQ;
+    // A kept copy of `released_q` for the write enable select of the
+    // controller, so that path does not share the fanout of the bus select.
+    // `released_q` only sets in relRef, and only reset clears it.
+    addOutput('released_wr') <=
+        Ddr3KeepFlop(
+          clk,
+          reset,
+          relQ | (eSt.eq(es(_E.relRef)) & zero & ~owed),
+          name: 'released_wr_q',
+        ).q;
     addOutput('cal_done') <= calDone;
     addOutput('cal_failed') <= calFailed;
     addOutput('cal_state', width: sw) <= calState;

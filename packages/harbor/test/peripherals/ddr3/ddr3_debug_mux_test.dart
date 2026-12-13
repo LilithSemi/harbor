@@ -71,25 +71,31 @@ Future<void> _check(List<int> widths, {int start = 0, int seed = 1}) async {
   reset.put(0);
 
   // Every sel value, then random sel each clock. The word of a sel shows
-  // one rising edge later, and not before it.
+  // latency rising edges later, and not before it.
+  const lat = Ddr3DebugMux.latency;
   final all = 1 << sw;
   final seq = [
     for (var s = 0; s < all; s++) s,
     for (var i = 0; i < 200; i++) rnd.nextInt(all),
   ];
-  var prev = 0;
+  final want = [for (var i = 0; i < lat; i++) 0];
+  final sels = [for (var i = 0; i < lat; i++) -1];
   for (final s in seq) {
     sel.put(s);
-    expect(word(), prev, reason: 'sel $s before the edge');
+    expect(word(), want[want.length - lat], reason: 'sel $s before the edge');
     await clk.nextNegedge;
-    prev = expected(s);
-    expect(word(), prev, reason: 'sel $s of $next words');
+    want.add(expected(s));
+    sels.add(s);
+    final i = want.length - lat;
+    expect(word(), want[i], reason: 'sel ${sels[i]} of $next words');
   }
 
   // The last word of the last entry holds while sel holds.
   final last = next - 1;
   sel.put(last);
-  await clk.nextNegedge;
+  for (var i = 0; i < lat; i++) {
+    await clk.nextNegedge;
+  }
   for (var i = 0; i < 8; i++) {
     expect(word(), expected(last), reason: 'hold');
     await clk.nextNegedge;
@@ -107,9 +113,9 @@ void main() {
     '64 words, partial last': ([32 * 40, 32 * 23 + 5], 0),
     '65 words, 1-bit first': ([1, 32 * 63 + 1], 0),
     '128 words': ([32 * 100, 32 * 28], 0),
-    '131 words, KC705 map': ([448, 1792, 128, 640, 1156], 0),
+    '132 words, KC705 map': ([448, 1792, 128, 640, 1156, 5], 0),
     'KC705 controller group': ([448, 1792, 128], 0),
-    'KC705 PHY group from word 74': ([640, 1156], 74),
+    'KC705 PHY group from word 74': ([640, 1156, 5], 74),
     'from word 60 to word 63': ([32 * 3 + 9], 60),
     'from word 100 to word 127': ([32 * 28], 100),
   };
