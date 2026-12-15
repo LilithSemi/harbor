@@ -21,11 +21,13 @@ import '../soc/svd.dart';
 /// Connects to the Debug Transport Module (DTM) via the DMI interface
 /// and to each hart via halt/resume request/acknowledge signals.
 ///
+/// This is a stub that OpenOCD cannot examine.
+///
 /// Register map (DMI address space):
-/// - 0x04: dmstatus     0x10: dmcontrol    0x11: hartinfo
-/// - 0x12: haltsum1     0x16: abstracts    0x17: command
-/// - 0x18: abstractauto 0x20-0x2F: progbuf  0x38: sbcs
-/// - 0x39: sbaddress0   0x3C: sbdata0
+/// - 0x10: dmcontrol    0x11: dmstatus     0x16: abstractcs
+/// - 0x17: command      0x38: sbcs         0x39: sbaddress0
+/// - 0x3C: sbdata0
+/// Reads of any other address return 0.
 class HarborDebugModule extends BridgeModule
     with
         HarborDeviceTreeNodeProvider,
@@ -482,18 +484,22 @@ class HarborDebugModule extends BridgeModule
               Case(input('dmi_op'), [
                 // Read
                 CaseItem(Const(1, width: 2), [
-                  Case(input('dmi_addr'), [
-                    CaseItem(Const(0x04, width: 7), [
-                      output('dmi_data_out') < dmstatus,
-                    ]),
-                    CaseItem(Const(0x10, width: 7), [
-                      output('dmi_data_out') < dmcontrol,
-                    ]),
-                    CaseItem(Const(0x16, width: 7), [
-                      output('dmi_data_out') < abstractcs,
-                    ]),
-                    ...sbReadCases,
-                  ]),
+                  Case(
+                    input('dmi_addr'),
+                    [
+                      CaseItem(Const(0x11, width: 7), [
+                        output('dmi_data_out') < dmstatus,
+                      ]),
+                      CaseItem(Const(0x10, width: 7), [
+                        output('dmi_data_out') < dmcontrol,
+                      ]),
+                      CaseItem(Const(0x16, width: 7), [
+                        output('dmi_data_out') < abstractcs,
+                      ]),
+                      ...sbReadCases,
+                    ],
+                    defaultItem: [output('dmi_data_out') < Const(0, width: 32)],
+                  ),
                 ]),
                 // Write
                 CaseItem(Const(2, width: 2), [
