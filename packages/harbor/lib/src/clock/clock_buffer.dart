@@ -77,6 +77,10 @@ class HarborTargetClockBuffer extends Module
           vendor: HarborFpgaVendor.vivado,
         ) => enable ? 'BUFGCE' : 'BUFG',
         HarborFpgaTarget(vendor: HarborFpgaVendor.ecp5) => 'DCCA',
+        HarborFpgaTarget(vendor: HarborFpgaVendor.cyclone4) =>
+          throw UnsupportedError(
+            'Clock buffers are not supported on Cyclone IV yet.',
+          ),
         HarborFpgaTarget(:final vendor) => throw ArgumentError.value(
           vendor,
           'target',

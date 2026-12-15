@@ -226,6 +226,10 @@ class HarborSram extends BridgeModule
       case HarborFpgaVendor.vivado:
       case HarborFpgaVendor.openXc7:
         _buildXilinxBram(clk, wordAddr, datIn, datOut, stb, we, ack, sel);
+      case HarborFpgaVendor.cyclone4:
+        throw UnsupportedError(
+          'HarborSram has no block RAM mapping for Cyclone IV yet.',
+        );
     }
   }
 

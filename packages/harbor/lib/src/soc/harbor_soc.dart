@@ -3364,10 +3364,12 @@ class HarborSoC extends BridgeModule {
             ...outputs.keys,
             ...inOuts.keys,
           };
-          // nextpnr-xilinx rejects a design with an unconstrained IO, and
-          // Vivado stops at bitstream time. Fail here and name the ports.
+          // nextpnr-xilinx and nextpnr cyclone4 reject a design with an
+          // unconstrained IO, and Vivado stops at bitstream time. Fail here
+          // and name the ports.
           if (t.vendor == HarborFpgaVendor.openXc7 ||
-              t.vendor == HarborFpgaVendor.vivado) {
+              t.vendor == HarborFpgaVendor.vivado ||
+              t.vendor == HarborFpgaVendor.cyclone4) {
             final missing = t.missingPins({
               for (final p in [...inputs.values, ...outputs.values])
                 p.name: p.width,

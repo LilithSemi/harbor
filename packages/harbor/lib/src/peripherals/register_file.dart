@@ -179,6 +179,8 @@ class HarborRegisterFile extends BridgeModule {
         return 0;
       case HarborFpgaVendor.ecp5:
         return 1;
+      case HarborFpgaVendor.cyclone4:
+        return null;
       case HarborFpgaVendor.vivado:
       case HarborFpgaVendor.openXc7:
         return (numWritePorts == 1 && numBanks == 1) ? 1 : null;
@@ -226,6 +228,8 @@ class HarborRegisterFile extends BridgeModule {
         return 'ice40';
       case HarborFpgaVendor.ecp5:
         return 'ecp5';
+      case HarborFpgaVendor.cyclone4:
+        return 'flop';
       case HarborFpgaVendor.vivado:
       case HarborFpgaVendor.openXc7:
         if (numWritePorts != 1 || numBanks != 1) return 'flop';

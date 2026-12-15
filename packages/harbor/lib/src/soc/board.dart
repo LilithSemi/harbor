@@ -119,7 +119,13 @@ class HarborBoard {
     this.clockCapableSites = const {},
     this.ledChannels = const [],
     this.bitstreamPatches = const [],
-  }) : speedGrade = speedGrade ?? (vendor == HarborFpgaVendor.ecp5 ? '6' : '1');
+  }) : speedGrade =
+           speedGrade ??
+           (vendor == HarborFpgaVendor.ecp5
+               ? '6'
+               : vendor == HarborFpgaVendor.cyclone4
+               ? '8'
+               : '1');
 
   /// Whether [pin] is on a ball that reaches a global clock net with no clock
   /// buffer, per [clockCapableSites].
@@ -209,6 +215,7 @@ class HarborBoard {
   String get _vendorPrefix => switch (vendor) {
     HarborFpgaVendor.ice40 => 'ice40',
     HarborFpgaVendor.ecp5 => 'ecp5',
+    HarborFpgaVendor.cyclone4 => 'cyclone4',
     HarborFpgaVendor.vivado || HarborFpgaVendor.openXc7 => _xilinxFamilyName,
   };
 
@@ -242,9 +249,18 @@ class HarborBoard {
   ///
   /// The host releases these lines at rest, so a pull-up must hold them high.
   /// An explicit PULLMODE or PULLTYPE attribute, including NONE, stays as is.
-  /// An iCE40 target throws unless the pin states NONE.
+  /// An iCE40 target throws unless the pin states NONE. A Cyclone IV target
+  /// always throws.
   String _withSdPull(String signal, String value) {
     if (!RegExp(r'(^|_)sd_(cmd|dat\d)$').hasMatch(signal)) return value;
+    if (vendor == HarborFpgaVendor.cyclone4) {
+      throw ArgumentError.value(
+        value,
+        signal,
+        'nextpnr cyclone4 has no pull attribute, so the SD pull-up would be '
+        'dropped. Use an external pull-up and leave the signal out of pins.',
+      );
+    }
     final attrs = value.trim().split(RegExp(r'\s+'));
     if (vendor == HarborFpgaVendor.ice40) {
       // The PCF writer keeps only the site, so a pull-up would be lost.
@@ -301,7 +317,9 @@ class HarborBoard {
     if (useHimbaechel && vendor != HarborFpgaVendor.openXc7) {
       throw ArgumentError('Himbächel is only available for openXC7 boards.');
     }
-    if (placer == HarborPlacer.static_ && !useHimbaechel) {
+    if (placer == HarborPlacer.static_ &&
+        !useHimbaechel &&
+        vendor != HarborFpgaVendor.cyclone4) {
       throw ArgumentError.value(
         placer,
         'placer',

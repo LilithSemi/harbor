@@ -676,6 +676,10 @@ class HarborClockGenerator {
       case HarborFpgaVendor.vivado:
       case HarborFpgaVendor.openXc7:
         return _createXilinxPll(config, sourceFreq, namePllClock: namePllClock);
+      case HarborFpgaVendor.cyclone4:
+        throw UnsupportedError(
+          'PLL clock domains are not supported on Cyclone IV yet.',
+        );
     }
   }
 
@@ -1655,6 +1659,10 @@ class HarborClockGenerator {
         ];
       case HarborFpgaTarget(vendor: HarborFpgaVendor.ecp5):
         return _createEcp5Group(group, members, sourceFreq);
+      case HarborFpgaTarget(vendor: HarborFpgaVendor.cyclone4):
+        throw UnsupportedError(
+          'PLL clock groups are not supported on Cyclone IV yet.',
+        );
       case HarborFpgaTarget():
         return _createXilinxGroup(group, members, sourceFreq, namePllClock);
     }

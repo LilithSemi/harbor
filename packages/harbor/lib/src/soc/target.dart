@@ -204,7 +204,8 @@ class HarborFpgaTarget extends HarborDeviceTarget {
 
   /// Uses nextpnr's Himbächel Xilinx backend for the openXC7 flow. It is true
   /// by default on an openXC7 target. False selects the legacy nextpnr-xilinx
-  /// flow.
+  /// flow. This flag is for Xilinx only, so the Cyclone IV flow uses
+  /// Himbächel when it is false.
   final bool useHimbaechel;
 
   final HarborPlacer? _placer;
@@ -213,7 +214,10 @@ class HarborFpgaTarget extends HarborDeviceTarget {
   /// with Himbächel and heap with nextpnr-xilinx, which has no static placer.
   /// The `PLACER` Make variable overrides it.
   HarborPlacer get placer =>
-      _placer ?? (useHimbaechel ? HarborPlacer.static_ : HarborPlacer.heap);
+      _placer ??
+      (useHimbaechel || vendor == HarborFpgaVendor.cyclone4
+          ? HarborPlacer.static_
+          : HarborPlacer.heap);
 
   /// Device part number (e.g., `'up5k'`, `'lfe5u-45f'`, `'xc7s50'`).
   final String device;
@@ -274,12 +278,17 @@ class HarborFpgaTarget extends HarborDeviceTarget {
   /// Xilinx: `'1'`, `'2'`, `'2L'`, `'3'`. It completes the part name that the
   /// openXC7 flow gives to prjxray, for example `xc7a200tfbg484-2`.
   /// ECP5: `'6'`, `'7'` or `'8'`, passed to nextpnr-ecp5 as `--speed`.
+  /// Cyclone IV E: `'8'`, the commercial grade in the device string
+  /// `EP4CE40F23C8`. nextpnr loads the C8 timing only.
   /// iCE40 has no grade. See [checkSpeedGrade].
   final String speedGrade;
 
   /// The speed grade that a vendor uses when a target gives none.
-  static String defaultSpeedGrade(HarborFpgaVendor vendor) =>
-      vendor == HarborFpgaVendor.ecp5 ? '6' : '1';
+  static String defaultSpeedGrade(HarborFpgaVendor vendor) => switch (vendor) {
+    HarborFpgaVendor.ecp5 => '6',
+    HarborFpgaVendor.cyclone4 => '8',
+    _ => '1',
+  };
 
   /// Throws an [ArgumentError] if [grade] is not valid for [vendor].
   static void checkSpeedGrade(HarborFpgaVendor vendor, String grade) {
@@ -288,6 +297,7 @@ class HarborFpgaTarget extends HarborDeviceTarget {
       HarborFpgaVendor.ice40 => grade == '1',
       HarborFpgaVendor.vivado ||
       HarborFpgaVendor.openXc7 => RegExp(r'^[1-3][A-Z]*$').hasMatch(grade),
+      HarborFpgaVendor.cyclone4 => grade == '8',
     };
     if (!ok) {
       throw ArgumentError.value(
@@ -317,6 +327,7 @@ class HarborFpgaTarget extends HarborDeviceTarget {
   bool get smallPart =>
       vendor == HarborFpgaVendor.ecp5 ||
       vendor == HarborFpgaVendor.ice40 ||
+      vendor == HarborFpgaVendor.cyclone4 ||
       _xilinxFamily == _XilinxFamily.spartan7;
 
   /// Runs the full `synth_ecp5`, including its `autoname` pass. Other
@@ -339,6 +350,7 @@ class HarborFpgaTarget extends HarborDeviceTarget {
     HarborFpgaVendor.ecp5 => true,
     HarborFpgaVendor.vivado => true,
     HarborFpgaVendor.openXc7 => true,
+    HarborFpgaVendor.cyclone4 => false,
   };
 
   /// The dual-clock block RAM primitive of this FPGA family.
@@ -350,6 +362,18 @@ class HarborFpgaTarget extends HarborDeviceTarget {
     HarborFpgaVendor.ecp5 => HarborBlockRam.dp16kd,
     HarborFpgaVendor.vivado => HarborBlockRam.ramb,
     HarborFpgaVendor.openXc7 => HarborBlockRam.ramb,
+    HarborFpgaVendor.cyclone4 => throw UnsupportedError(
+      'Cyclone IV has no HarborBlockRam primitive yet.',
+    ),
+  };
+
+  /// The IO standard of a pin that gives none, as it is in the constraint file.
+  ///
+  /// Cyclone IV names a standard in double quotes. The LPF and PCF writers
+  /// have their own default.
+  String get defaultIoStandard => switch (vendor) {
+    HarborFpgaVendor.cyclone4 => '"2.5 V"',
+    _ => 'LVCMOS33',
   };
 
   /// Whether this FPGA has a built-in temperature sensor primitive.
@@ -360,6 +384,7 @@ class HarborFpgaTarget extends HarborDeviceTarget {
     HarborFpgaVendor.ecp5 => true,
     HarborFpgaVendor.vivado => true,
     HarborFpgaVendor.openXc7 => true,
+    HarborFpgaVendor.cyclone4 => false,
   };
 
   /// File extension for the constraint file (e.g., `'pcf'`, `'lpf'`, `'xdc'`).
@@ -368,6 +393,7 @@ class HarborFpgaTarget extends HarborDeviceTarget {
     HarborFpgaVendor.ecp5 => 'lpf',
     HarborFpgaVendor.vivado => 'xdc',
     HarborFpgaVendor.openXc7 => 'xdc',
+    HarborFpgaVendor.cyclone4 => 'xdc',
   };
 
   const HarborFpgaTarget({
@@ -389,7 +415,13 @@ class HarborFpgaTarget extends HarborDeviceTarget {
     this.bitstreamPatches = const [],
   }) : _placer = placer,
        useHimbaechel = useHimbaechel ?? vendor == HarborFpgaVendor.openXc7,
-       speedGrade = speedGrade ?? (vendor == HarborFpgaVendor.ecp5 ? '6' : '1'),
+       speedGrade =
+           speedGrade ??
+           (vendor == HarborFpgaVendor.ecp5
+               ? '6'
+               : vendor == HarborFpgaVendor.cyclone4
+               ? '8'
+               : '1'),
        assert(xilinxLut6Cost == null || xilinxLut6Cost > 0),
        assert(!(useHimbaechel ?? false) || vendor == HarborFpgaVendor.openXc7),
        _xilinxFamily = null;
@@ -522,12 +554,53 @@ class HarborFpgaTarget extends HarborDeviceTarget {
        ecp5Autoname = false,
        xilinxLut6Cost = null;
 
+  /// Intel Cyclone IV E target using Yosys, nextpnr-himbaechel and strata.
+  ///
+  /// [device] is the family part without package and grade (`ep4ce40`). The
+  /// nextpnr device string is [cyclone4Part].
+  const HarborFpgaTarget.cyclone4e({
+    this.device = 'ep4ce40',
+    this.package = 'f23',
+    this.frequency = 0,
+    this.pinMap = const {},
+    this.extraConstraints = const {},
+    this.clockPortName = 'clk',
+    this.speedGrade = '8',
+    this.progCommand,
+    HarborPlacer? placer,
+  }) : _placer = placer,
+       bitstreamPatches = const [],
+       name = 'cyclone4-$device',
+       vendor = HarborFpgaVendor.cyclone4,
+       clockNPortName = null,
+       useHimbaechel = false,
+       _xilinxFamily = null,
+       ecp5Autoname = false,
+       xilinxLut6Cost = null;
+
+  /// The nextpnr device string of a Cyclone IV E target, for example
+  /// `EP4CE40F23C8`.
+  String get cyclone4Part {
+    if (vendor != HarborFpgaVendor.cyclone4) {
+      throw StateError('$name is not a Cyclone IV target.');
+    }
+    if (device.toLowerCase() != 'ep4ce40' || package.toLowerCase() != 'f23') {
+      throw ArgumentError(
+        'nextpnr cyclone4 supports EP4CE40F23C8 only, not '
+        '${device.toUpperCase()}${package.toUpperCase()}C$speedGrade.',
+      );
+    }
+    checkSpeedGrade(vendor, speedGrade);
+    return 'EP4CE40F23C8';
+  }
+
   /// Yosys synthesis target string for this FPGA family.
   String get _yosysSynthTarget => switch (vendor) {
     HarborFpgaVendor.ice40 => 'ice40',
     HarborFpgaVendor.ecp5 => 'ecp5',
     HarborFpgaVendor.vivado => 'xilinx',
     HarborFpgaVendor.openXc7 => 'xilinx',
+    HarborFpgaVendor.cyclone4 => 'cyclone4',
   };
 
   /// Bitstream output extension.
@@ -536,6 +609,7 @@ class HarborFpgaTarget extends HarborDeviceTarget {
     HarborFpgaVendor.ecp5 => 'bit',
     HarborFpgaVendor.vivado => 'bit',
     HarborFpgaVendor.openXc7 => 'bit',
+    HarborFpgaVendor.cyclone4 => 'rbf',
   };
 
   /// prjxray architecture family string for the openXC7 flow.
@@ -564,6 +638,7 @@ class HarborFpgaTarget extends HarborDeviceTarget {
     switch (vendor) {
       case HarborFpgaVendor.ice40:
       case HarborFpgaVendor.ecp5:
+      case HarborFpgaVendor.cyclone4:
         return '';
       case HarborFpgaVendor.vivado:
       case HarborFpgaVendor.openXc7:
@@ -655,6 +730,9 @@ class HarborFpgaTarget extends HarborDeviceTarget {
           buf.writeln('blackbox =A:whitebox');
           buf.writeln('write_json $topCell.json');
         }
+      case HarborFpgaVendor.cyclone4:
+        // The Makefile runs the synthesis script after this file.
+        buf.writeln('setattr -mod -set top 1 $topCell');
       case HarborFpgaVendor.vivado:
       case HarborFpgaVendor.openXc7:
         // NOTE: -nowidelut (wide muxes as LUT trees, not MUXF7/8 carry chains)
@@ -692,7 +770,7 @@ class HarborFpgaTarget extends HarborDeviceTarget {
         buf.writeln('write_json $topCell.json');
     }
 
-    buf.writeln('stat');
+    if (vendor != HarborFpgaVendor.cyclone4) buf.writeln('stat');
     return buf.toString();
   }
 
@@ -726,6 +804,12 @@ class HarborFpgaTarget extends HarborDeviceTarget {
             '--lpf $topCell.lpf '
             '--textcfg $topCell.config'
             '${frequency > 0 ? " --freq ${(frequency / 1e6).toStringAsFixed(0)}" : ""}';
+      case HarborFpgaVendor.cyclone4:
+        checkSpeedGrade(vendor, speedGrade);
+        return '\$(NEXTPNR) --device \$(PART) --json $topCell.json '
+            '-o xdc=$topCell.xdc -o fasm=$topCell.fasm '
+            '--write ${topCell}_routed.json --placer \$(PLACER) '
+            '--router \$(ROUTER) --report ${topCell}_report.json';
       case HarborFpgaVendor.vivado:
       case HarborFpgaVendor.openXc7:
         return null; // Vivado/openXC7 use their own PnR
@@ -741,6 +825,9 @@ class HarborFpgaTarget extends HarborDeviceTarget {
         return 'icepack $topCell.asc $topCell.bin';
       case HarborFpgaVendor.ecp5:
         return 'ecppack --input $topCell.config --bit $topCell.bit';
+      case HarborFpgaVendor.cyclone4:
+        return '\$(STRATA) pack cyclone4 \$(CYCLONE4_DB) $topCell.fasm '
+            '-o $topCell.rbf';
       case HarborFpgaVendor.vivado:
       case HarborFpgaVendor.openXc7:
         return null;
@@ -751,20 +838,24 @@ class HarborFpgaTarget extends HarborDeviceTarget {
   ///
   /// Every 7-series part (Spartan-7, Artix-7, Kintex-7) shares the same
   /// 6-bit instruction register, per UG470 (7 Series FPGAs Configuration
-  /// User Guide) chapter 6, JTAG Boundary-Scan.
+  /// User Guide) chapter 6, JTAG Boundary-Scan. Cyclone IV has a 10-bit
+  /// instruction register.
   int get jtagIrLength => switch (vendor) {
     HarborFpgaVendor.vivado || HarborFpgaVendor.openXc7 => 6, // Xilinx 7-series
     HarborFpgaVendor.ecp5 => 8,
     HarborFpgaVendor.ice40 => 8,
+    HarborFpgaVendor.cyclone4 => 10,
   };
 
   /// The config-JTAG user-register instruction a debug BSCAN tunnel rides.
   /// Xilinx 7-series USER4 = 0x23 (riscv-openocd's bscan tunnel hardcodes USER4
-  /// for tunneled DMI scans, so the DM must sit on it); ECP5 ER1 = 0x32.
+  /// for tunneled DMI scans, so the DM must sit on it). ECP5 ER1 = 0x32.
+  /// Cyclone IV USER1 = 0x0e (USER0 is 0x0c).
   int get jtagUserInstruction => switch (vendor) {
     HarborFpgaVendor.vivado || HarborFpgaVendor.openXc7 => 0x23,
     HarborFpgaVendor.ecp5 => 0x32,
     HarborFpgaVendor.ice40 => 0x00,
+    HarborFpgaVendor.cyclone4 => 0x0e,
   };
 
   /// Known boundary-scan IDCODE for this device, or null to accept any.
@@ -775,6 +866,7 @@ class HarborFpgaTarget extends HarborDeviceTarget {
     'lfe5u-25f' => 0x41111043,
     'lfe5u-45f' => 0x41112043,
     'lfe5u-85f' => 0x41113043,
+    'ep4ce40' => 0x020F40DD,
     _ => null,
   };
 
@@ -815,6 +907,10 @@ class HarborFpgaTarget extends HarborDeviceTarget {
         buf.writeln('adapter driver dirtyjtag');
       case HarborFpgaVendor.ice40:
         buf.writeln('adapter driver ftdi');
+      case HarborFpgaVendor.cyclone4:
+        throw UnsupportedError(
+          'The Cyclone IV target has no OpenOCD debug tunnel yet.',
+        );
     }
     buf.writeln('transport select jtag');
     buf.writeln('adapter speed $adapterSpeedKHz');
@@ -1082,6 +1178,18 @@ def require_net(net):
       buf.writeln('PNRFLAGS ?=');
       buf.writeln();
     }
+    if (vendor == HarborFpgaVendor.cyclone4) {
+      buf.writeln(
+        '# Directory of synth_cyclone4.ys, which is '
+        '<prefix>/share/nextpnr/himbaechel/cyclone4.',
+      );
+      buf.writeln('CYCLONE4_SHARE ?=');
+      buf.writeln('# Directory of the strata database.');
+      buf.writeln('CYCLONE4_DB ?=');
+      buf.writeln('NEXTPNR ?= nextpnr-himbaechel');
+      buf.writeln('STRATA ?= strata');
+      buf.writeln();
+    }
 
     // Synthesis
     buf.writeln('.PHONY: all synth pnr pack clean');
@@ -1089,14 +1197,58 @@ def require_net(net):
     buf.writeln('all: \$(TOP).$bitstreamExtension');
     buf.writeln();
     buf.writeln('synth: \$(TOP).json');
-    buf.writeln('\$(TOP).json: \$(SV_FILES)');
-    buf.writeln('\tyosys -s synth.tcl');
+    if (vendor == HarborFpgaVendor.cyclone4) {
+      buf.writeln('\$(TOP).json: \$(SV_FILES) synth.tcl');
+      buf.writeln(
+        "\t@test -n \"\$(CYCLONE4_SHARE)\" || "
+        "{ echo 'Set CYCLONE4_SHARE to the directory of synth_cyclone4.ys' "
+        ">&2; exit 1; }",
+      );
+      buf.writeln(
+        "\tyosys -s synth.tcl -p 'script \$(CYCLONE4_SHARE)/synth_cyclone4.ys; "
+        "write_json \$(TOP).json'",
+      );
+    } else {
+      buf.writeln('\$(TOP).json: \$(SV_FILES)');
+      buf.writeln('\tyosys -s synth.tcl');
+    }
     buf.writeln();
 
     // PnR + pack
     final pnrCmd = generateNextpnrCommand(topCell);
     final packCmd = generatePackCommand(topCell);
-    if (pnrCmd != null && packCmd != null) {
+    if (vendor == HarborFpgaVendor.cyclone4 &&
+        pnrCmd != null &&
+        packCmd != null) {
+      buf.writeln('PART ?= $cyclone4Part');
+      buf.writeln('PLACER ?= ${placer.nextpnrName}');
+      buf.writeln('ROUTER ?= router2');
+      buf.writeln('SEED ?= 1');
+      buf.writeln('THREADS ?= \$(shell nproc)');
+      buf.writeln();
+      buf.writeln('.DELETE_ON_ERROR:');
+      buf.writeln();
+      buf.writeln('pnr: \$(TOP).fasm');
+      buf.writeln('\$(TOP).fasm: \$(TOP).json \$(TOP).$constraintExtension');
+      buf.writeln(
+        '\t$pnrCmd --threads \$(THREADS) --seed \$(SEED) '
+        '-l \$(TOP)_pnr.log \$(PNRFLAGS)',
+      );
+      buf.writeln(
+        "\t! grep -E 'matched nothing, so the .*constraint was NOT applied|"
+        "ignoring XDC' \$(TOP)_pnr.log || { echo 'A clock "
+        "constraint or XDC line was dropped, see \$(TOP)_pnr.log' >&2; "
+        "exit 1; }",
+      );
+      buf.writeln();
+      buf.writeln('pack: \$(TOP).$bitstreamExtension');
+      buf.writeln('\$(TOP).$bitstreamExtension: \$(TOP).fasm');
+      buf.writeln(
+        "\t@test -n \"\$(CYCLONE4_DB)\" || "
+        "{ echo 'Set CYCLONE4_DB to the strata database' >&2; exit 1; }",
+      );
+      buf.writeln('\t$packCmd');
+    } else if (pnrCmd != null && packCmd != null) {
       final intermediate = vendor == HarborFpgaVendor.ice40
           ? '\$(TOP).asc'
           : '\$(TOP).config';
@@ -1316,6 +1468,9 @@ def require_net(net):
       '\$(TOP).fasm \$(TOP).frames \$(TOP)_routed.json '
       '\$(TOP).bin \$(TOP).bit',
     );
+    if (vendor == HarborFpgaVendor.cyclone4) {
+      buf.writeln('\trm -f \$(TOP).rbf \$(TOP)_report.json');
+    }
     return buf.toString();
   }
 
@@ -1353,6 +1508,7 @@ def require_net(net):
       HarborFpgaVendor.ecp5 => _generateLpf(knownPorts),
       HarborFpgaVendor.vivado ||
       HarborFpgaVendor.openXc7 => _generateXdc(knownPorts),
+      HarborFpgaVendor.cyclone4 => _generateXdc(knownPorts),
     };
     if (deviceLines.isEmpty) return out;
     final block = StringBuffer('# BEGIN device constraints\n');
@@ -1416,14 +1572,26 @@ def require_net(net):
   /// Xilinx-only marker for a transceiver/refclk package pin: it emits the
   /// PACKAGE_PIN property but deliberately no IOSTANDARD property (MGT pads
   /// have no SelectIO standard).
-  static String _site(String value) => value.trim().split(RegExp(r'\s+')).first;
+  static String _site(String value) => _pinTokens(value).firstOrNull ?? '';
+
+  /// Splits a pin map value on whitespace. A token in double quotes keeps its
+  /// spaces and its quotes (`"1.8 V"`).
+  static List<String> _pinTokens(String value) {
+    if ('"'.allMatches(value).length.isOdd) {
+      throw ArgumentError.value(value, 'pin', 'has an unclosed double quote');
+    }
+    return [
+      for (final m in RegExp(r'"[^"]*"|\S+').allMatches(value.trim()))
+        m.group(0)!,
+    ];
+  }
 
   /// The IO attributes of a pin map value (everything after the site).
   ///
   /// Only the IO standard is a bare word. Every other attribute is KEY=VAL,
   /// so a stray word such as `PULLUP TRUE` throws and is not dropped.
   static List<String> _ioAttrs(String value) {
-    final attrs = value.trim().split(RegExp(r'\s+')).skip(1).toList();
+    final attrs = _pinTokens(value).skip(1).toList();
     if (attrs.where((a) => !a.contains('=')).length > 1) {
       throw ArgumentError.value(
         value,
@@ -1542,6 +1710,28 @@ def require_net(net):
       if (!_emitPin(entry.key, knownPorts)) continue;
       final attrs = _ioAttrs(entry.value);
       final ioStandard = attrs.where((a) => !a.contains('=')).firstOrNull;
+      if (vendor == HarborFpgaVendor.cyclone4) {
+        // The nextpnr cyclone4 XDC reader takes PACKAGE_PIN and IOSTANDARD
+        // only and drops every other property.
+        final extra = attrs.where((a) => a.contains('=')).firstOrNull;
+        if (extra != null) {
+          throw ArgumentError.value(
+            entry.value,
+            entry.key,
+            'pin ${entry.key} has attribute $extra, which nextpnr cyclone4 '
+            'does not support',
+          );
+        }
+        buf.writeln(
+          'set_property PACKAGE_PIN ${_site(entry.value)} '
+          '[get_ports ${entry.key}]',
+        );
+        buf.writeln(
+          'set_property IOSTANDARD ${ioStandard ?? defaultIoStandard} '
+          '[get_ports ${entry.key}]',
+        );
+        continue;
+      }
       // A KEY=VAL attribute (e.g. IN_TERM=UNTUNED_SPLIT_50) joins the dict.
       final extras = [
         for (final a in attrs.where((a) => a.contains('=')))
@@ -1552,7 +1742,7 @@ def require_net(net):
       // brace token), unlike Vivado which accepts either form.
       final properties = StringBuffer('PACKAGE_PIN ${_site(entry.value)}');
       if (ioStandard != 'MGT') {
-        properties.write(' IOSTANDARD ${ioStandard ?? 'LVCMOS33'}');
+        properties.write(' IOSTANDARD ${ioStandard ?? defaultIoStandard}');
       }
       properties.write(extras);
       buf.writeln('set_property -dict {$properties} [get_ports ${entry.key}]');
@@ -3365,6 +3555,9 @@ enum HarborFpgaVendor {
 
   /// Xilinx openXC7 (open-source)
   openXc7,
+
+  /// Intel Cyclone IV E: Yosys + nextpnr-himbaechel + strata
+  cyclone4,
 }
 
 /// Verilator simulation target.

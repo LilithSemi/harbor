@@ -101,6 +101,8 @@ class HarborTemperatureSensor extends BridgeModule
       HarborFpgaTarget(vendor: HarborFpgaVendor.ice40) => throw ArgumentError(
         'iCE40 has no on-die temperature sensor',
       ),
+      HarborFpgaTarget(vendor: HarborFpgaVendor.cyclone4) =>
+        throw ArgumentError('Cyclone IV has no on-die temperature sensor'),
       // Verilator has no die and no vendor sensor primitive. Expose the raw
       // input ports so the harness can drive whatever reading a test wants.
       HarborSimTarget() => HarborTemperatureSource.external_,

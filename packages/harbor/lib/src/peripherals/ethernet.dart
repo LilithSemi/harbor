@@ -821,6 +821,9 @@ class HarborEthernetMac extends BridgeModule
           if (c.toLpf() case final l?) l,
       ],
       HarborFpgaVendor.ice40 => const [],
+      HarborFpgaVendor.cyclone4 => throw UnsupportedError(
+        'HarborEthernet has no Cyclone IV pin constraints yet.',
+      ),
     };
   }
 

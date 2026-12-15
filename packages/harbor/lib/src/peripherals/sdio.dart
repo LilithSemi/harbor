@@ -3251,6 +3251,10 @@ class HarborSdioController extends BridgeModule
     return switch (t.vendor) {
       HarborFpgaVendor.vivado || HarborFpgaVendor.openXc7 => _SdIoReg.xilinx,
       HarborFpgaVendor.ecp5 => _SdIoReg.ecp5,
+      HarborFpgaVendor.cyclone4 => throw UnsupportedError(
+        'HarborSdioController has no IO register for Cyclone IV pads yet. '
+        'Leave ownPads off.',
+      ),
       HarborFpgaVendor.ice40 => throw UnsupportedError(
         'HarborSdioController has no IO register for iCE40 pads. Use an '
         'ECP5 or a Xilinx 7-series part, or leave ownPads off.',
@@ -3290,6 +3294,10 @@ class HarborSdioController extends BridgeModule
         delayed = Ecp5Delayg(a: raw, delValue: 40, name: 'sd_delay_$tag').z;
       case HarborFpgaVendor.ice40:
         delayed = raw;
+      case HarborFpgaVendor.cyclone4:
+        throw UnsupportedError(
+          'HarborSdioController has no UHS IO primitives for Cyclone IV yet.',
+        );
     }
     if (!ddr) return delayed;
     switch (fpga.vendor) {
@@ -3305,6 +3313,10 @@ class HarborSdioController extends BridgeModule
         ).q0;
       case HarborFpgaVendor.ice40:
         return delayed;
+      case HarborFpgaVendor.cyclone4:
+        throw UnsupportedError(
+          'HarborSdioController has no UHS IO primitives for Cyclone IV yet.',
+        );
     }
   }
 

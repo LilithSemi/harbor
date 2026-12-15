@@ -548,6 +548,11 @@ class HarborEthPhyRgmii extends Module {
       'HarborEthPhyRgmii needs DDR I/O registers. iCE40 has none in this '
       'catalog. Use MII or RMII, or an ECP5 or Xilinx 7-series part.',
     ),
+    HarborFpgaTarget(vendor: HarborFpgaVendor.cyclone4) =>
+      throw UnsupportedError(
+        'HarborEthPhyRgmii has no DDR I/O registers for Cyclone IV yet. '
+        'Use MII or RMII.',
+      ),
     HarborAsicTarget() => throw UnsupportedError(
       'HarborEthPhyRgmii has no DDR I/O registers for an ASIC target. They '
       'come from the foundry IO library.',

@@ -1453,12 +1453,13 @@ void main() {
   });
 
   group('HarborFpgaVendor', () {
-    test('has 4 values', () {
-      expect(HarborFpgaVendor.values, hasLength(4));
+    test('has 5 values', () {
+      expect(HarborFpgaVendor.values, hasLength(5));
       expect(HarborFpgaVendor.values, contains(HarborFpgaVendor.ice40));
       expect(HarborFpgaVendor.values, contains(HarborFpgaVendor.ecp5));
       expect(HarborFpgaVendor.values, contains(HarborFpgaVendor.vivado));
       expect(HarborFpgaVendor.values, contains(HarborFpgaVendor.openXc7));
+      expect(HarborFpgaVendor.values, contains(HarborFpgaVendor.cyclone4));
     });
   });
 
