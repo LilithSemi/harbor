@@ -95,13 +95,8 @@ void main() {
       expect(s.achievedHz[0], closeTo(50057142.857, 0.001));
     });
 
-    test('the reset hold covers 2 ms of the output clock', () {
-      expect(HarborClockGenerator.cyclone4LockCountBits(38400000), 17);
-      expect(HarborClockGenerator.cyclone4LockCountBits(153600000), 19);
-      for (final hz in [38400000.0, 153600000.0, 50057142.857]) {
-        final bits = HarborClockGenerator.cyclone4LockCountBits(hz);
-        expect((1 << bits) / hz, greaterThanOrEqualTo(0.002));
-      }
+    test('the reset holds 1024 output clocks after the lock', () {
+      expect(HarborClockGenerator.cyclone4LockHoldCycles, 1024);
     });
 
     test('50, 75 and 100 MHz need a tolerance from 38.4 MHz', () {
@@ -265,6 +260,33 @@ void main() {
       await h.build();
       expect(h.domains.single.locked, isNotNull);
       expect(h.dumpSystemVerilog(), contains('.locked('));
+    });
+
+    test('the reset waits on the synchronized lock and a hold count', () async {
+      final h = _Harness([_clock('sys', 76800000)]);
+      await h.build();
+      final sv = h.dumpSystemVerilog();
+      expect(sv, contains('_pllLockSync'));
+      expect(sv, contains('_pllLockCnt'));
+      expect(RegExp(r'_pllLockOk').hasMatch(sv), isTrue);
+      expect(
+        sv,
+        matches(
+          RegExp(
+            r'always_ff @\(posedge outclk\) begin\s+sys_pllLockSync <= '
+            r'\(\{\s*\(sys_pllLockSync\[0\]\),[^\n]*\n\s*locked',
+          ),
+        ),
+      );
+      expect(sv, contains('assign sys_pllLockHold = ~sys_pllLockOk;'));
+      expect(
+        sv,
+        contains('assign _reset_or_sys_pllLockHold = reset | sys_pllLockHold;'),
+      );
+      expect(
+        sv,
+        contains('posedge outclk or posedge _reset_or_sys_pllLockHold'),
+      );
     });
 
     test('the achieved rate reaches the domain', () async {

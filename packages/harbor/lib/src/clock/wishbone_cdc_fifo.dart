@@ -108,7 +108,7 @@ class HarborWishboneCdcFifoBridge extends BridgeModule {
            selWidth: selWidth ?? (dataWidth ~/ 8),
            depth: depth,
            respDepth: respDepth,
-           blockRam: blockRam && target?.dualClockBlockRam != null,
+           blockRam: blockRam && target?.blockRam != null,
            posted: postedWrites,
            useErr: useErr,
            registerMaster: registerMaster,

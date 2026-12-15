@@ -1840,13 +1840,9 @@ class HarborClockGenerator {
   ];
   // dart format on
 
-  /// The width of the reset hold counter on a Cyclone IV output clock of
-  /// [hz]. The counter runs for at least 2 ms, and the PLL locks in 1 ms at
-  /// most.
-  static int cyclone4LockCountBits(double hz) {
-    final cycles = (hz * 0.002).ceil();
-    return cycles <= 1 ? 1 : (cycles - 1).bitLength;
-  }
+  /// The number of output clocks that the reset of a Cyclone IV E domain
+  /// stays asserted after the PLL lock rises.
+  static const int cyclone4LockHoldCycles = 1 << 10;
 
   /// Solves one Cyclone IV E PLL for a related [group]: `clk[n]` takes
   /// `rates[n]` within `tolerancesPpm[n]` (0 means exact, and the list can be
@@ -2007,8 +2003,8 @@ class HarborClockGenerator {
   }
 
   /// One cycloneive_pll for a related [group]: `clk[n]` for member n, each on
-  /// a `cycloneive_clkctrl`. LOCKED is wired, but nextpnr ties it high, so the
-  /// reset holds on a timer of at least 2 ms on the first output clock.
+  /// a `cycloneive_clkctrl`. The reset holds until `locked` is high, and for
+  /// [cyclone4LockHoldCycles] clocks after that on the first output clock.
   List<HarborClockDomain> _createCyclone4Group(
     String group,
     List<({HarborClockConfig config, int mul, int div})> members,
@@ -2074,12 +2070,25 @@ class HarborClockGenerator {
       );
     }
 
-    final lockBits = cyclone4LockCountBits(sol.achievedHz.first);
+    final lockBits = cyclone4LockHoldCycles.bitLength - 1;
+    final lockSync = Logic(name: '${group}_pllLockSync', width: 2);
+    Sequential(clocks.first, [
+      lockSync < [lockSync[0], pll.output('locked')].concat(),
+    ]);
     final lockCnt = Logic(name: '${group}_pllLockCnt', width: lockBits + 1);
     Sequential(clocks.first, [
-      If(~lockCnt[lockBits], then: [lockCnt < lockCnt + 1]),
+      If(
+        ~lockSync[1],
+        then: [lockCnt < 0],
+        orElse: [
+          If(~lockCnt[lockBits], then: [lockCnt < lockCnt + 1]),
+        ],
+      ),
     ]);
-    final lockHold = (~lockCnt[lockBits]).named('${group}_pllLockHold');
+    // The flop powers up low, so the reset is held at power-up.
+    final lockOk = Logic(name: '${group}_pllLockOk');
+    Sequential(clocks.first, [lockOk < (lockSync[1] & lockCnt[lockBits])]);
+    final lockHold = (~lockOk).named('${group}_pllLockHold');
 
     return [
       for (var i = 0; i < members.length; i++)

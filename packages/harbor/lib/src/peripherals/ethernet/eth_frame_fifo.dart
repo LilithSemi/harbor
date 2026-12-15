@@ -241,7 +241,7 @@ class HarborEthTxFrameFifo extends Module {
   final HarborDeviceTarget? target;
 
   /// Whether the storage is block RAM.
-  bool get usesBlockRam => target?.dualClockBlockRam != null;
+  bool get usesBlockRam => target?.blockRam != null;
 
   Logic get wReady => output('w_ready');
   Logic get inValid => output('in_valid');
@@ -281,7 +281,7 @@ class HarborEthTxFrameFifo extends Module {
   }) : super(
          definitionName:
              'HarborEthTxFrameFifo_$bytes'
-             '${target?.dualClockBlockRam == null ? '' : '_${target!.dualClockBlockRam!.name}'}',
+             '${target?.blockRam == null ? '' : '_${target!.blockRam!.name}'}',
        ) {
     _checkBytes(bytes);
     sysClk = addInput('sys_clk', sysClk);
@@ -440,7 +440,7 @@ class HarborEthTxFrameFifo extends Module {
       rdEn: fetch,
       rdAddr: fPtr.getRange(0, aw),
       depth: words,
-      bram: target?.dualClockBlockRam,
+      bram: target?.blockRam,
     );
     final ramLast = ram[34];
 
@@ -529,7 +529,7 @@ class HarborEthRxFrameFifo extends Module {
   final HarborDeviceTarget? target;
 
   /// Whether the storage is block RAM.
-  bool get usesBlockRam => target?.dualClockBlockRam != null;
+  bool get usesBlockRam => target?.blockRam != null;
 
   Logic get rValid => output('r_valid');
   Logic get rData => output('r_data');
@@ -560,7 +560,7 @@ class HarborEthRxFrameFifo extends Module {
   }) : super(
          definitionName:
              'HarborEthRxFrameFifo_$bytes'
-             '${target?.dualClockBlockRam == null ? '' : '_${target!.dualClockBlockRam!.name}'}',
+             '${target?.blockRam == null ? '' : '_${target!.blockRam!.name}'}',
        ) {
     _checkBytes(bytes);
     rxClk = addInput('rx_clk', rxClk);
@@ -745,7 +745,7 @@ class HarborEthRxFrameFifo extends Module {
       rdEn: fetch,
       rdAddr: rPtr.getRange(0, aw),
       depth: words,
-      bram: target?.dualClockBlockRam,
+      bram: target?.blockRam,
     );
     final ramLast = ram[34];
 

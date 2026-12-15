@@ -158,9 +158,8 @@ class HarborEthernetMac extends BridgeModule
              'p${config.rgmiiPhyRxDelay ? 1 : 0}',
              if (!idelayCtrl) 'nc',
            ],
-           if (config.phy != HarborEthPhy.rgmii &&
-               target.dualClockBlockRam != null)
-             target.dualClockBlockRam!.name,
+           if (config.phy != HarborEthPhy.rgmii && target.blockRam != null)
+             target.blockRam!.name,
            if (mdioPad) 'pad',
          ]),
          name: name ?? 'ethernet',

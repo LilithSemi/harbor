@@ -849,7 +849,7 @@ class HarborDualClockDisplay extends Module {
         rdValid: rdValid,
         rdData: rdData,
         burstWords: burstWords,
-        blockRam: target.dualClockBlockRam,
+        blockRam: target.blockRam,
         formats: this.formats,
         hActive: timing.hActive,
         vActive: timing.vActive,
@@ -889,7 +889,7 @@ class HarborDualClockDisplay extends Module {
         rdData: rdData,
         maxWords: wordsPerLine,
         burstWords: burstWords,
-        blockRam: target.dualClockBlockRam,
+        blockRam: target.blockRam,
       );
     } else {
       Logic pick(List<Logic> values) {
@@ -929,7 +929,7 @@ class HarborDualClockDisplay extends Module {
         rdValid: rdValid,
         rdData: rdData,
         burstWords: burstWords,
-        blockRam: target.dualClockBlockRam,
+        blockRam: target.blockRam,
         formats: this.formats,
         hActive: timing.hActive,
         vActive: timing.vActive,
@@ -1771,7 +1771,7 @@ class HarborDualClockDisplay extends Module {
         [
           'f${formats.map(harborPixelFormatBitOrder.indexOf).join('x')}',
           _timingName(t),
-          'ram${target.dualClockBlockRam?.name ?? "flop"}',
+          'ram${target.blockRam?.name ?? "flop"}',
           ...mem,
         ],
       );
@@ -1785,7 +1785,7 @@ class HarborDualClockDisplay extends Module {
             's$stride',
             'w${lineBytes ~/ 4}',
             _timingName(timing),
-            'ram${target.dualClockBlockRam?.name ?? "flop"}',
+            'ram${target.blockRam?.name ?? "flop"}',
             ...mem,
           ],
         ) +
