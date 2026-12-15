@@ -125,18 +125,19 @@ void main() {
     );
   });
 
-  test('a JTAG debug master is refused at generate time', () async {
+  test('a JTAG debug master generates the OpenOCD config', () async {
     final soc = _soc([_root(76800000)]);
     soc.addMaster(_JtagCpu());
-    await expectLater(
-      _generate(soc),
-      throwsA(
-        isA<UnsupportedError>().having(
-          (e) => e.message,
-          'message',
-          contains('cycloneive_jtag'),
-        ),
-      ),
-    );
+    final dir = Directory.systemTemp.createTempSync('harbor_cyclone4_jtag_');
+    try {
+      await soc.generateAll(dir);
+      final cfg = File('${dir.path}/openocd.cfg').readAsStringSync();
+      expect(cfg, contains('adapter driver usb_blaster'));
+      expect(cfg, contains('riscv set_bscan_tunnel_ir 0x00e'));
+      expect(cfg, contains('riscv use_bscan_tunnel 5 0'));
+      expect(File('${dir.path}/rtl/${soc.name}.sv').existsSync(), isTrue);
+    } finally {
+      dir.deleteSync(recursive: true);
+    }
   });
 }

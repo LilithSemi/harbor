@@ -39,4 +39,47 @@ void main() {
     expect(cfg, contains('set _USER 0x32'));
     expect(cfg, contains('-expected-id 0x41111043'));
   });
+
+  test('Cyclone IV target emits a USB-Blaster config tunneled on USER1', () {
+    const t = HarborFpgaTarget.cyclone4e();
+    final cfg = t.generateOpenocdConfig(
+      innerIrWidth: 5,
+      adapterSerial: '91d28408',
+    );
+    expect(
+      cfg,
+      contains(
+        'adapter driver usb_blaster\n'
+        'usb_blaster lowlevel_driver ftdi\n'
+        'transport select jtag\n',
+      ),
+    );
+    expect(cfg, isNot(contains('adapter speed')));
+    expect(cfg, isNot(contains('adapter serial')));
+    expect(cfg, isNot(contains('vid_pid')));
+    expect(cfg, contains('set _CHIPNAME ep4ce40'));
+    expect(
+      cfg,
+      contains(r'jtag newtap $_CHIPNAME tap -irlen 10 -expected-id 0x020f40dd'),
+    );
+    expect(cfg, contains('set _USER 0x0e'));
+    expect(
+      cfg,
+      contains(
+        'riscv set_bscan_tunnel_ir 0x00e\n'
+        'riscv use_bscan_tunnel 5 0\n',
+      ),
+    );
+    expect(
+      cfg.indexOf('target create'),
+      lessThan(cfg.indexOf('set_bscan_tunnel_ir')),
+    );
+  });
+
+  test('the other targets keep their config without a tunnel IR or serial', () {
+    const t = HarborFpgaTarget.ecp5(device: 'lfe5u-25f', package: 'CSFBGA285');
+    final cfg = t.generateOpenocdConfig(innerIrWidth: 5);
+    expect(cfg, isNot(contains('set_bscan_tunnel_ir')));
+    expect(cfg, isNot(contains('adapter serial')));
+  });
 }

@@ -886,17 +886,25 @@ class HarborFpgaTarget extends HarborDeviceTarget {
     _ => null,
   };
 
-  /// Generates an OpenOCD config to reach a RISC-V debug module that is tunneled
-  /// through this FPGA's config JTAG (Xilinx BSCANE2 on USER1, ECP5 JTAGG ER1)
-  /// with a SiFive nested-tap BSCAN tunnel. The adapter and outer TAP come from
+  /// Generates an OpenOCD config to reach a RISC-V debug module that is
+  /// tunneled through this FPGA's config JTAG (Xilinx BSCANE2, ECP5 JTAGG ER1,
+  /// Cyclone IV cycloneive_jtag USER1) with a SiFive nested-tap BSCAN tunnel.
+  /// The adapter and outer TAP come from
   /// this target; [innerIrWidth] and [dmIdcode] describe the inner DM (River's
   /// DM is irWidth 5, idcode 0x10000001). The FTDI adapter defaults to the
   /// Digilent Arty FT2232H layout on Xilinx; override for another board.
+  /// Cyclone IV uses an Altera USB-Blaster and needs an OpenOCD with
+  /// `riscv set_bscan_tunnel_ir`. [adapterSerial] picks one adapter by its
+  /// USB serial number. The USB-Blaster driver opens by vendor and product ID
+  /// and ignores the serial number, so Cyclone IV gets no serial line. It also
+  /// ignores `adapter speed`, so the Cyclone IV config has no speed line unless
+  /// [adapterSpeedKHz] is set.
   String generateOpenocdConfig({
     required int innerIrWidth,
     int? dmIdcode,
-    int adapterSpeedKHz = 1000,
+    int? adapterSpeedKHz,
     String targetName = 'cpu',
+    String? adapterSerial,
   }) {
     String hex(int v, int width) =>
         '0x${v.toRadixString(16).padLeft(width, '0')}';
@@ -924,13 +932,18 @@ class HarborFpgaTarget extends HarborDeviceTarget {
       case HarborFpgaVendor.ice40:
         buf.writeln('adapter driver ftdi');
       case HarborFpgaVendor.cyclone4:
-        throw UnsupportedError(
-          'The OpenOCD debug tunnel is not supported on Cyclone IV yet, because '
-          'nextpnr has no cycloneive_jtag support.',
-        );
+        buf.writeln('adapter driver usb_blaster');
+        buf.writeln('usb_blaster lowlevel_driver ftdi');
+    }
+    if (adapterSerial != null && vendor != HarborFpgaVendor.cyclone4) {
+      buf.writeln('adapter serial $adapterSerial');
     }
     buf.writeln('transport select jtag');
-    buf.writeln('adapter speed $adapterSpeedKHz');
+    // The usb_blaster driver has no speed handler, so Cyclone IV gets no
+    // speed line unless the caller asks for one.
+    final speed =
+        adapterSpeedKHz ?? (vendor == HarborFpgaVendor.cyclone4 ? null : 1000);
+    if (speed != null) buf.writeln('adapter speed $speed');
     buf.writeln();
 
     // Outer FPGA TAP.
@@ -964,6 +977,9 @@ class HarborFpgaTarget extends HarborDeviceTarget {
     buf.writeln(
       '# SiFive nested-tap BSCAN tunnel, inner DM IR width $innerIrWidth.',
     );
+    if (vendor == HarborFpgaVendor.cyclone4) {
+      buf.writeln('riscv set_bscan_tunnel_ir ${hex(jtagUserInstruction, 3)}');
+    }
     buf.writeln('riscv use_bscan_tunnel $innerIrWidth 0');
     buf.writeln('riscv set_mem_access sysbus progbuf abstract');
     buf.writeln();

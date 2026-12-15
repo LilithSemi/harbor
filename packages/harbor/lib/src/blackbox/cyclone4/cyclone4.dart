@@ -74,3 +74,30 @@ class Cyclone4Clkctrl extends BridgeModule {
     input('devpor').srcConnection! <= Const(1);
   }
 }
+
+/// Cyclone IV E `cycloneive_jtag`: the user side of the config JTAG TAP.
+///
+/// `tms`, `tck`, `tdi`, `tdo` and `tdoutap` are the dedicated JTAG pins.
+/// nextpnr drops them when it packs the atom, so they stay unconnected here.
+/// The `*user` outputs follow the user register: `usr1user` is high while the
+/// TAP holds the USER1 instruction, and `tdouser` is the TDO of user logic.
+class Cyclone4Jtag extends BridgeModule {
+  Cyclone4Jtag({super.name = 'jtag'})
+    : super('cycloneive_jtag', isSystemVerilogLeaf: true) {
+    createPort('tms', PortDirection.input);
+    createPort('tck', PortDirection.input);
+    createPort('tdi', PortDirection.input);
+    createPort('tdoutap', PortDirection.input);
+    createPort('tdouser', PortDirection.input);
+    addOutput('tdo');
+    addOutput('tmsutap');
+    addOutput('tckutap');
+    addOutput('tdiutap');
+    addOutput('shiftuser');
+    addOutput('clkdruser');
+    addOutput('updateuser');
+    addOutput('runidleuser');
+    addOutput('usr1user');
+    createParameter('lpm_type', '"cycloneive_jtag"');
+  }
+}

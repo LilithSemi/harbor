@@ -379,6 +379,13 @@ class HarborSoC extends BridgeModule {
 
   late final Logic _hardResetSync;
 
+  Logic? _powerOnReset;
+
+  /// The power-on reset on [boardClk], high from power-up until the count
+  /// ends. Neither the reset pin nor a run-time reset moves it. It is null
+  /// when the SoC takes a `reset` port in place of a power-on reset.
+  Logic? get powerOnReset => _powerOnReset;
+
   /// The reset pin or the power-on reset on [boardClk], without the reset
   /// request and the soft reset. It asserts at once and releases after two
   /// board clocks.
@@ -778,6 +785,7 @@ class HarborSoC extends BridgeModule {
         If(~porCount[7], then: [porCount < porCount + 1]),
       ]);
       final por = (~porCount[7]).named('porReset');
+      _powerOnReset = por;
       resetSignal = externalReset
           ? (por | ~input('reset_n')).named('sysReset')
           : por;
@@ -3100,15 +3108,6 @@ class HarborSoC extends BridgeModule {
   ///   - FPGA: constraint file (`.pcf`/`.lpf`/`.xdc`)
   ///   - ASIC: SDC timing constraints
   Future<void> generateAll(Directory directory) async {
-    final fpga = target;
-    if (fpga is HarborFpgaTarget &&
-        fpga.vendor == HarborFpgaVendor.cyclone4 &&
-        masters.whereType<HarborJtagDebug>().isNotEmpty) {
-      throw UnsupportedError(
-        'A JTAG debug module is not supported on Cyclone IV yet, because '
-        'nextpnr has no cycloneive_jtag support.',
-      );
-    }
     directory.createSync(recursive: true);
     final path = directory.path;
 

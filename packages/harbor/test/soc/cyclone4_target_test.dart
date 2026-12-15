@@ -244,19 +244,9 @@ void main() {
     expect(target.hasTemperatureSensor, isFalse);
   });
 
-  test('the JTAG facts are present and the tunnel refuses', () {
+  test('the JTAG facts are present', () {
     expect(target.jtagIrLength, 10);
     expect(target.jtagUserInstruction, 0x00e);
     expect(target.jtagIdcode, 0x020F40DD);
-    expect(
-      () => target.generateOpenocdConfig(innerIrWidth: 5),
-      throwsA(
-        isA<UnsupportedError>().having(
-          (e) => e.message,
-          'message',
-          contains('cycloneive_jtag'),
-        ),
-      ),
-    );
   });
 }
