@@ -113,7 +113,10 @@ void main() {
 
     group('SD CMD and DAT pins carry a pull-up in the constraint file', () {
       final lines = <String, List<String>>{};
-      for (final preset in HarborBoard.byName.keys) {
+      // A Cyclone IV pad has no pull attribute, so the board refuses it.
+      for (final preset in HarborBoard.byName.keys.where(
+        (p) => HarborBoard.byName[p]!.vendor != HarborFpgaVendor.cyclone4,
+      )) {
         test(preset, () {
           final board = HarborBoard.get(preset);
           final ecp5 = board.vendor == HarborFpgaVendor.ecp5;
