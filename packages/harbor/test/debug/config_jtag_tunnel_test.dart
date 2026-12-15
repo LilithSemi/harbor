@@ -32,6 +32,26 @@ class _Harness extends BridgeModule {
   }
 }
 
+class _SharedHarness extends BridgeModule {
+  _SharedHarness(Logic Function(Logic port) por) : super('SharedJtagHarness') {
+    createPort('clk', PortDirection.input);
+    createPort('reset', PortDirection.input);
+    createPort('por', PortDirection.input);
+    final tunnel = JtagBscanTunnel(sampledInner: true, sharedFrontEnd: true);
+    tunnel.input('clk').srcConnection! <= input('clk');
+    tunnel.input('reset').srcConnection! <= input('reset');
+    tunnel.input('inner_tdo').srcConnection! <= Const(0);
+    connectCycloneJtag(
+      const HarborFpgaTarget.cyclone4e(),
+      clk: input('clk'),
+      tunnelClockHz: 64000000,
+      powerOnReset: por(input('por')),
+      tunnel: tunnel,
+    );
+    addOutput('inner_tck_en') <= tunnel.output('inner_tck_en');
+  }
+}
+
 Future<String> _sv(HarborFpgaTarget target) async {
   final h = _Harness(target);
   await h.build();
@@ -112,7 +132,6 @@ void main() {
           JtagBscanTunnel(sampledInner: true),
           const HarborFpgaTarget.cyclone4e(),
           tunnelClockHz: hz,
-          powerOnReset: Logic(),
         ),
         throwsA(
           isA<ArgumentError>().having(
@@ -136,6 +155,20 @@ void main() {
         ),
         throwsArgumentError,
       );
+    }
+  });
+
+  test('the shared front end reset is a port and not a constant', () async {
+    final h = _SharedHarness((p) => p);
+    await h.build();
+    final sv = h.dumpSystemVerilog();
+    expect(sv, contains('.por(por)'));
+    expect(sv, isNot(matches(RegExp(r"\.por\(\d+'h"))));
+  });
+
+  test('the shared front end refuses a constant reset', () {
+    for (final v in [0, 1]) {
+      expect(() => _SharedHarness((_) => Const(v)), throwsArgumentError);
     }
   });
 

@@ -68,13 +68,21 @@ void main() {
 
           Simulator.setMaxSimTime(100000);
           src('reset').inject(1);
-          if (sampled) src('por').inject(1);
+          if (sampled) {
+            src('por').inject(1);
+          } else {
+            src('jrstn').inject(0);
+          }
           unawaited(Simulator.run());
           for (var i = 0; i < 4; i++) {
             await clk.nextPosedge;
           }
           src('reset').inject(0);
-          if (sampled) src('por').inject(0);
+          if (sampled) {
+            src('por').inject(0);
+          } else {
+            src('jrstn').inject(1);
+          }
           await clk.nextPosedge;
           Future<void> tck(int tms) async {
             if (sampled) {

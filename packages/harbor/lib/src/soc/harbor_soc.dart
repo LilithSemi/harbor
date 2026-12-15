@@ -31,6 +31,7 @@ import '../peripherals/clint.dart';
 import '../peripherals/flash.dart';
 import '../peripherals/ddr3/harbor_ddr3.dart';
 import '../peripherals/harbor_sdram.dart';
+import '../peripherals/jtag_uart.dart';
 import 'board_led.dart';
 import '../peripherals/maskrom.dart';
 import '../peripherals/reset_controller.dart';
@@ -1633,6 +1634,14 @@ class HarborSoC extends BridgeModule {
   Future<void> build() async {
     _tieDdr3DebugSel();
     await super.build();
+    _checkJtagUarts(this, this);
+  }
+
+  void _checkJtagUarts(Module m, Module top) {
+    if (m is HarborJtagUart) m.checkFrontEnd(top: top);
+    for (final child in m.subModules) {
+      _checkJtagUarts(child, top);
+    }
   }
 
   /// Ties `dbg_sel` of each [HarborDdr3] to 0 when nothing drives it, so
