@@ -228,6 +228,21 @@ void main() {
       expect(fifo.usesBlockRam, isFalse);
     });
 
+    test('Cyclone IV has no dual clock block RAM and builds flops', () {
+      const cyclone = HarborFpgaTarget.cyclone4e();
+      expect(cyclone.blockRamDualClock, isFalse);
+      expect(cyclone.dualClockBlockRam, isNull);
+      expect(ecp5.blockRamDualClock, isTrue);
+      final fifo = HarborCdcFifo(
+        dataWidth: 32,
+        depth: 128,
+        target: cyclone,
+        blockRam: true,
+      );
+      expect(fifo.usesBlockRam, isFalse);
+      expect(fifo.definitionName, equals('HarborCdcFifo_32w128d'));
+    });
+
     test('every FPGA vendor names a block RAM primitive', () {
       expect(
         const HarborFpgaTarget.ecp5(

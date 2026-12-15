@@ -6,6 +6,7 @@ import '../blackbox/ice40/ice40.dart';
 import '../blackbox/ram_sim_group.dart';
 import '../blackbox/xilinx/xilinx.dart';
 import '../soc/target.dart';
+import 'bram.dart';
 import 'xilinx_bram_plan.dart';
 
 /// What a read of an entry gives when a write to the same entry occurs on
@@ -180,7 +181,6 @@ class HarborRegisterFile extends BridgeModule {
       case HarborFpgaVendor.ecp5:
         return 1;
       case HarborFpgaVendor.cyclone4:
-        return null;
       case HarborFpgaVendor.vivado:
       case HarborFpgaVendor.openXc7:
         return (numWritePorts == 1 && numBanks == 1) ? 1 : null;
@@ -229,7 +229,7 @@ class HarborRegisterFile extends BridgeModule {
       case HarborFpgaVendor.ecp5:
         return 'ecp5';
       case HarborFpgaVendor.cyclone4:
-        return 'flop';
+        return numWritePorts == 1 && numBanks == 1 ? 'm9k' : 'flop';
       case HarborFpgaVendor.vivado:
       case HarborFpgaVendor.openXc7:
         if (numWritePorts != 1 || numBanks != 1) return 'flop';
@@ -373,6 +373,11 @@ class HarborRegisterFile extends BridgeModule {
     // A multi-write / banked Xilinx config falls through to the flop backend,
     // matching the prior behaviour (a Xilinx RAMB multi-write backend is the
     // same Phase 2 follow-up as the Lattice ones).
+    final isM9k =
+        target is HarborFpgaTarget &&
+        target.vendor == HarborFpgaVendor.cyclone4 &&
+        numWritePorts == 1 &&
+        numBanks == 1;
     final isXilinxBram =
         target is HarborFpgaTarget &&
         (target.vendor == HarborFpgaVendor.vivado ||
@@ -419,6 +424,9 @@ class HarborRegisterFile extends BridgeModule {
       } else {
         _buildEcp5Ebr(clk, rdAddrs, rdDatas, wrEns[0], wrAddrs[0], wrDatas[0]);
       }
+      wrReadys[0] <= ~reset;
+    } else if (isM9k) {
+      _buildM9k(clk, rdAddrs, rdDatas, wrEns[0], wrAddrs[0], wrDatas[0]);
       wrReadys[0] <= ~reset;
     } else if (isXilinxBram) {
       final plan = xilinxBramPlan(
@@ -804,6 +812,60 @@ class HarborRegisterFile extends BridgeModule {
       } else {
         rdDatas[r] <= raw;
       }
+    }
+  }
+
+  /// Cyclone IV M9K storage by inference. Each read port takes its own set of
+  /// M9K blocks, so a 32x32 file with 2 read ports takes 8 M9K. One memory per
+  /// read port, and with [byteWrite] one memory per byte lane, so that each
+  /// lane has its own write enable. The read is registered and gives the old
+  /// word on a same-edge write, so write-first adds the bypass. Single write
+  /// port, single bank.
+  void _buildM9k(
+    Logic clk,
+    List<Logic> rdAddrs,
+    List<Logic> rdDatas,
+    Logic wrEn,
+    Logic wrAddr,
+    Logic wrData,
+  ) {
+    final laneWidth = byteWrite ? 8 : dataWidth;
+    final lanes = dataWidth ~/ laneWidth;
+    for (var r = 0; r < rdAddrs.length; r++) {
+      final words = [
+        for (var l = 0; l < lanes; l++)
+          HarborDualClockBram(
+            wrClk: clk,
+            wrEn: _laneWrite(wrEn, l),
+            wrAddr: wrAddr,
+            wrData: wrData.getRange(l * laneWidth, (l + 1) * laneWidth),
+            rdClk: clk,
+            rdReset: Const(0),
+            rdEn: Const(1),
+            rdAddr: rdAddrs[r],
+            width: laneWidth,
+            depth: numEntries,
+            primitive: HarborBlockRam.m9k,
+            name: 'rf_m9k_r${r}_l$l',
+          ).rdData,
+      ];
+      final stored = lanes == 1 ? words.first : words.rconcat();
+      final raw = readDuringWrite == HarborReadDuringWrite.writeFirst
+          ? _rdwBypass(clk, r, wrEn, wrAddr, wrData, rdAddrs[r], stored)
+          : stored;
+      rdDatas[r] <=
+          (reservedZero
+              ? mux(
+                  _registerN(
+                    clk,
+                    rdAddrs[r].eq(Const(0, width: addrWidth)),
+                    readLatency,
+                    'rfM9kX0_$r',
+                  ),
+                  Const(0, width: dataWidth),
+                  raw,
+                )
+              : raw);
     }
   }
 

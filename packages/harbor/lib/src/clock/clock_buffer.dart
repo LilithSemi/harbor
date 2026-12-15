@@ -23,11 +23,12 @@ abstract interface class HarborClockBuffer {
 /// A global clock buffer for a build target, with an optional clock enable.
 ///
 /// Xilinx targets get a BUFGCE, or a BUFG when there is no enable. ECP5 gets
-/// a DCCA. Another FPGA target, such as iCE40, throws, because a fabric
-/// gate is not a global buffer. A simulation or ASIC target, and a null
-/// target, get a latch gate: the enable passes while the clock is low, and
-/// the output is the clock AND the held enable. A wire takes the place of
-/// the gate when there is no enable.
+/// a DCCA. Cyclone IV gets a `cycloneive_clkctrl`, and refuses an enable
+/// because nextpnr ignores the enable pin of that cell. Another FPGA target,
+/// such as iCE40, throws, because a fabric gate is not a global buffer. A
+/// simulation or ASIC target, and a null target, get a latch gate: the enable
+/// passes while the clock is low, and the output is the clock AND the held
+/// enable. A wire takes the place of the gate when there is no enable.
 ///
 /// The simulation model is the latch gate on all targets. A change of the
 /// enable thus starts or stops the output at a rising edge of the clock, and
@@ -35,8 +36,8 @@ abstract interface class HarborClockBuffer {
 class HarborTargetClockBuffer extends Module
     with SystemVerilog
     implements HarborClockBuffer {
-  /// The cell this buffer emits: `BUFG`, `BUFGCE`, `DCCA`, `LATCH` or
-  /// `WIRE`.
+  /// The cell this buffer emits: `BUFG`, `BUFGCE`, `DCCA`, `CLKCTRL`, `LATCH`
+  /// or `WIRE`.
   final String primitive;
 
   HarborTargetClockBuffer(
@@ -78,9 +79,13 @@ class HarborTargetClockBuffer extends Module
         ) => enable ? 'BUFGCE' : 'BUFG',
         HarborFpgaTarget(vendor: HarborFpgaVendor.ecp5) => 'DCCA',
         HarborFpgaTarget(vendor: HarborFpgaVendor.cyclone4) =>
-          throw UnsupportedError(
-            'Clock buffers are not supported on Cyclone IV yet.',
-          ),
+          enable
+              ? throw UnsupportedError(
+                  'A clock buffer with an enable is not supported on Cyclone '
+                  'IV, because nextpnr ignores the enable pin of '
+                  'cycloneive_clkctrl.',
+                )
+              : 'CLKCTRL',
         HarborFpgaTarget(:final vendor) => throw ArgumentError.value(
           vendor,
           'target',
@@ -108,6 +113,11 @@ class HarborTargetClockBuffer extends Module
         '(* keep = 1 *) DCCA buffer (.CLKI(clk), '
             '.CE(${clockBufferEnable == null ? "1'b1" : 'enable'}), '
             '.CLKO(clk_out));',
+      'CLKCTRL' =>
+        '(* keep = 1 *) cycloneive_clkctrl #(.clock_type("global clock"), '
+            '.ena_register_mode("none")) buffer (.inclk({3\'b0, clk}), '
+            ".clkselect(2'b0), .ena(1'b1), .devclrn(1'b1), .devpor(1'b1), "
+            '.outclk(clk_out));',
       'LATCH' =>
         '''
 logic enable_held;

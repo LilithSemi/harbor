@@ -14,6 +14,7 @@ import '../soc/acpi.dart';
 import '../soc/device_tree.dart';
 import '../soc/svd.dart';
 import '../soc/target.dart';
+import 'bram.dart';
 import 'memory_waist_beats.dart';
 
 /// On-chip SRAM memory module.
@@ -227,10 +228,55 @@ class HarborSram extends BridgeModule
       case HarborFpgaVendor.openXc7:
         _buildXilinxBram(clk, wordAddr, datIn, datOut, stb, we, ack, sel);
       case HarborFpgaVendor.cyclone4:
-        throw UnsupportedError(
-          'HarborSram has no block RAM mapping for Cyclone IV yet.',
-        );
+        _buildM9k(target, clk, wordAddr, datIn, datOut, stb, we, ack, sel);
     }
+  }
+
+  void _buildM9k(
+    HarborFpgaTarget target,
+    Logic clk,
+    Logic wordAddr,
+    Logic datIn,
+    Logic datOut,
+    Logic stb,
+    Logic we,
+    Logic ack,
+    Logic sel,
+  ) {
+    // One inferred memory per byte lane, so each lane has its own write
+    // enable. The read is registered, which lines up with the ack of the
+    // cycle after stb.
+    const m9kWords = 1024;
+    final m9kBlocksMax = target.cyclone4M9kBlocks;
+    final lanes = dataWidth ~/ 8;
+    final numWords = size ~/ lanes;
+    final blocks = lanes * ((numWords + m9kWords - 1) ~/ m9kWords);
+    if (blocks > m9kBlocksMax) {
+      throw ArgumentError(
+        'HarborSram of $size bytes needs $blocks M9K blocks, past the '
+        '$m9kBlocksMax of an ${target.device.toUpperCase()}. Put a memory '
+        'this big off chip or make it smaller.',
+      );
+    }
+    final reads = [
+      for (var l = 0; l < lanes; l++)
+        HarborDualClockBram(
+          wrClk: clk,
+          wrEn: stb & we & sel[l],
+          wrAddr: wordAddr,
+          wrData: datIn.getRange(l * 8, l * 8 + 8),
+          rdClk: clk,
+          rdReset: Const(0),
+          rdEn: Const(1),
+          rdAddr: wordAddr,
+          width: 8,
+          depth: numWords,
+          primitive: HarborBlockRam.m9k,
+          name: 'm9k_lane$l',
+        ).rdData,
+    ];
+    datOut <= reads.rconcat();
+    _ackOnce(clk, stb, ack);
   }
 
   void _buildXilinxBram(

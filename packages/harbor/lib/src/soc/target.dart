@@ -59,6 +59,16 @@ sealed class HarborDeviceTarget {
   /// Every target answers, so a new family only has to add its own case.
   HarborBlockRam? get blockRam => null;
 
+  /// Whether one block RAM can take a write clock and a read clock that
+  /// differ. False on a target that has no block RAM.
+  bool get blockRamDualClock => blockRam != null;
+
+  /// The block RAM primitive for a memory with two clocks, or null when the
+  /// target has no such primitive. A block that crosses clock domains in one
+  /// memory (a CDC FIFO, a frame FIFO or a line buffer) asks here, and builds
+  /// the array from flops on a null answer.
+  HarborBlockRam? get dualClockBlockRam => blockRamDualClock ? blockRam : null;
+
   /// The default outstanding limit of a memory port on a fabric of [kind].
   /// Wishbone is 1. AXI4 and TileLink are 2 on a small part (Spartan-7, ECP5,
   /// iCE40) and 8 on every other target. An explicit `outstanding:` wins.
@@ -93,6 +103,11 @@ enum HarborBlockRam {
   /// Xilinx 7-series block RAM: `RAMB18E1`/`RAMB36E1`, one clock for each of
   /// the two ports.
   ramb,
+
+  /// Cyclone IV E M9K: 9 kbit, 1024 words of 9 bits, one read and one write
+  /// port on a shared clock. Harbor emits the inference template, because
+  /// nextpnr takes the memory from synthesis.
+  m9k,
 }
 
 /// Implemented by a bus master that exposes a debug module over the FPGA
@@ -362,10 +377,13 @@ class HarborFpgaTarget extends HarborDeviceTarget {
     HarborFpgaVendor.ecp5 => HarborBlockRam.dp16kd,
     HarborFpgaVendor.vivado => HarborBlockRam.ramb,
     HarborFpgaVendor.openXc7 => HarborBlockRam.ramb,
-    HarborFpgaVendor.cyclone4 => throw UnsupportedError(
-      'Cyclone IV has no HarborBlockRam primitive yet.',
-    ),
+    HarborFpgaVendor.cyclone4 => HarborBlockRam.m9k,
   };
+
+  /// Cyclone IV E has one clock for each M9K port pair, so a memory with two
+  /// clocks cannot use it.
+  @override
+  bool get blockRamDualClock => vendor != HarborFpgaVendor.cyclone4;
 
   /// The IO standard of a pin that gives none, as it is in the constraint file.
   ///
@@ -592,6 +610,19 @@ class HarborFpgaTarget extends HarborDeviceTarget {
     }
     checkSpeedGrade(vendor, speedGrade);
     return 'EP4CE40F23C8';
+  }
+
+  /// The number of M9K blocks of a Cyclone IV E [device].
+  int get cyclone4M9kBlocks {
+    if (vendor != HarborFpgaVendor.cyclone4) {
+      throw StateError('$name is not a Cyclone IV target.');
+    }
+    return switch (device.toLowerCase()) {
+      'ep4ce40' => 126,
+      _ => throw ArgumentError(
+        'No M9K count for Cyclone IV device ${device.toUpperCase()}.',
+      ),
+    };
   }
 
   /// Yosys synthesis target string for this FPGA family.
@@ -909,7 +940,8 @@ class HarborFpgaTarget extends HarborDeviceTarget {
         buf.writeln('adapter driver ftdi');
       case HarborFpgaVendor.cyclone4:
         throw UnsupportedError(
-          'The Cyclone IV target has no OpenOCD debug tunnel yet.',
+          'The OpenOCD debug tunnel is not supported on Cyclone IV yet, because '
+          'nextpnr has no cycloneive_jtag support.',
         );
     }
     buf.writeln('transport select jtag');

@@ -3100,6 +3100,15 @@ class HarborSoC extends BridgeModule {
   ///   - FPGA: constraint file (`.pcf`/`.lpf`/`.xdc`)
   ///   - ASIC: SDC timing constraints
   Future<void> generateAll(Directory directory) async {
+    final fpga = target;
+    if (fpga is HarborFpgaTarget &&
+        fpga.vendor == HarborFpgaVendor.cyclone4 &&
+        masters.whereType<HarborJtagDebug>().isNotEmpty) {
+      throw UnsupportedError(
+        'A JTAG debug module is not supported on Cyclone IV yet, because '
+        'nextpnr has no cycloneive_jtag support.',
+      );
+    }
     directory.createSync(recursive: true);
     final path = directory.path;
 

@@ -8,6 +8,7 @@ const _targets = {
   'ECP5': HarborFpgaTarget.ecp5(device: 'lfe5u-25f', package: 'CABGA256'),
   'iCE40': HarborFpgaTarget.ice40(device: 'up5k', package: 'sg48'),
   'Xilinx': HarborFpgaTarget.artix7(device: 'xc7a35t', package: 'csg324'),
+  'Cyclone IV': HarborFpgaTarget.cyclone4e(),
 };
 
 /// Storage of the tag store [name] of [cache]: 'lutram', 'bram' or 'flops'.
@@ -21,7 +22,8 @@ String _tagKind(Module cache, String name) {
             m is Ecp5Dp16kd ||
             m is Ice40SbRam40_4kNR ||
             m is XilinxRamb36e1 ||
-            m is XilinxRamb18e1,
+            m is XilinxRamb18e1 ||
+            m is HarborDualClockBram,
       );
   return blocks.isEmpty ? 'flops' : 'bram';
 }
@@ -34,7 +36,7 @@ void main() {
     // 256 * (reqAddrBits - 12) bits.
     for (final reqAddrBits in [28, 29]) {
       // Only the iCE40 keeps a small store in flops. 256 lines are too many
-      // for LUT RAM.
+      // for LUT RAM or for the flops of a Cyclone IV.
       final kind = name == 'iCE40' && reqAddrBits == 28 ? 'flops' : 'bram';
       test('$name ${256 * (reqAddrBits - 12)}-bit I-cache tag store '
           'uses $kind', () async {
@@ -53,7 +55,7 @@ void main() {
       // 4 KiB has 64 lines, 16 KiB has 256.
       final kind = size == 16384
           ? 'bram'
-          : name == 'iCE40'
+          : name == 'iCE40' || name == 'Cyclone IV'
           ? 'flops'
           : 'lutram';
       test('$name $size-byte RV32 D-cache tag store uses $kind', () async {

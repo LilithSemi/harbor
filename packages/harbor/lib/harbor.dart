@@ -148,6 +148,7 @@ export 'src/riscv/extensions/rv_zifencei.dart';
 // Blackbox (FPGA primitives)
 export 'src/blackbox/ice40/ice40.dart';
 export 'src/blackbox/ecp5/ecp5.dart';
+export 'src/blackbox/cyclone4/cyclone4.dart';
 export 'src/blackbox/xilinx/xilinx.dart';
 export 'src/blackbox/xilinx/iserdese2_sim.dart';
 export 'src/blackbox/xilinx/oserdese2_sim.dart';

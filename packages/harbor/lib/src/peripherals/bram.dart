@@ -341,5 +341,6 @@ endmodule''';
     HarborBlockRam.dp16kd => 'a Lattice ECP5 DP16KD',
     HarborBlockRam.sbRam40_4k => 'a Lattice iCE40 SB_RAM40_4K',
     HarborBlockRam.ramb => 'a Xilinx RAMB',
+    HarborBlockRam.m9k => 'a Cyclone IV M9K',
   };
 }

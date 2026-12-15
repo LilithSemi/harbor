@@ -3,6 +3,7 @@ import 'package:rohd_bridge/rohd_bridge.dart';
 
 import '../soc/target.dart';
 import '../blackbox/ice40/ice40.dart';
+import '../blackbox/cyclone4/cyclone4.dart';
 import '../blackbox/ecp5/ecp5.dart';
 import '../blackbox/xilinx/xilinx.dart';
 import '../util/pretty_string.dart';
@@ -677,9 +678,12 @@ class HarborClockGenerator {
       case HarborFpgaVendor.openXc7:
         return _createXilinxPll(config, sourceFreq, namePllClock: namePllClock);
       case HarborFpgaVendor.cyclone4:
-        throw UnsupportedError(
-          'PLL clock domains are not supported on Cyclone IV yet.',
-        );
+        return _createCyclone4Group(
+          config.name,
+          [(config: config, mul: 1, div: 1)],
+          sourceFreq,
+          namePllClock,
+        ).single;
     }
   }
 
@@ -1514,10 +1518,24 @@ class HarborClockGenerator {
       return (primary: primaryX, secondary: secondaryX);
     }
 
+    if (t is HarborFpgaTarget && t.vendor == HarborFpgaVendor.cyclone4) {
+      final sourceFreq = config.sourceFrequency;
+      if (sourceFreq == null) {
+        throw ArgumentError('Clock "${config.name}" requires sourceFrequency');
+      }
+      final both = _createCyclone4Group(
+        config.name,
+        [(config: config, mul: 1, div: 1), (config: secConfig, mul: 1, div: 1)],
+        sourceFreq,
+        namePllClock,
+      );
+      return (primary: both[0], secondary: both[1]);
+    }
+
     if (t is! HarborFpgaTarget || t.vendor != HarborFpgaVendor.ecp5) {
       throw UnsupportedError(
-        'createDomainWithSecondary is implemented for ECP5 and Xilinx '
-        '(got ${t.runtimeType}).',
+        'createDomainWithSecondary is implemented for ECP5, Xilinx and '
+        'Cyclone IV (got ${t.runtimeType}).',
       );
     }
 
@@ -1660,9 +1678,7 @@ class HarborClockGenerator {
       case HarborFpgaTarget(vendor: HarborFpgaVendor.ecp5):
         return _createEcp5Group(group, members, sourceFreq);
       case HarborFpgaTarget(vendor: HarborFpgaVendor.cyclone4):
-        throw UnsupportedError(
-          'PLL clock groups are not supported on Cyclone IV yet.',
-        );
+        return _createCyclone4Group(group, members, sourceFreq, namePllClock);
       case HarborFpgaTarget():
         return _createXilinxGroup(group, members, sourceFreq, namePllClock);
     }
@@ -1785,6 +1801,308 @@ class HarborClockGenerator {
             ),
           );
         }(),
+    ];
+  }
+
+  int _cyclone4PllCount = 0;
+
+  /// The number of outputs of one Cyclone IV E PLL: `clk[0]` to `clk[4]`.
+  static const int cyclone4GroupOutputsMax = Cyclone4Pll.outputsMax;
+
+  // EP4CE40 C8 PLL limits: VCO 600-1300 MHz and PFD 5-325 MHz (Cyclone IV
+  // Device Datasheet). The counters hold 1 to 512.
+  static const int _cyc4VcoMinHz = 600000000;
+  static const int _cyc4VcoMaxHz = 1300000000;
+  static const int _cyc4PfdMinHz = 5000000;
+  static const int _cyc4PfdMaxHz = 325000000;
+  static const int _cyc4CounterMax = 512;
+
+  // The (M, N, K) settings of pack_pll in nextpnr-cyclone (working tree of
+  // 2026-12-15, not yet committed). The packer uses only these settings, so a
+  // ratio outside the list fails there.
+  // dart format off
+  static const List<(int, int, int)> _cyc4Settings = [
+    (9, 1, 2), (10, 1, 2), (11, 1, 2), (12, 1, 2), (13, 1, 2), (14, 1, 2),
+    (15, 1, 2), (16, 1, 2), (17, 1, 1), (17, 2, 2), (18, 1, 1), (19, 1, 1),
+    (19, 2, 2), (20, 1, 1), (21, 1, 1), (21, 2, 2), (22, 1, 1), (23, 1, 1),
+    (23, 2, 2), (24, 1, 1), (25, 2, 2), (26, 1, 1), (27, 2, 2), (28, 1, 1),
+    (30, 1, 1), (32, 3, 2), (33, 1, 1), (34, 3, 2), (35, 3, 2), (38, 3, 2),
+    (39, 4, 2), (40, 3, 2), (44, 3, 2), (45, 2, 1), (46, 3, 2), (48, 5, 2),
+    (52, 3, 1), (59, 4, 2), (65, 4, 2), (66, 5, 2), (69, 5, 2), (72, 5, 2),
+    (72, 7, 2), (73, 7, 2), (76, 5, 2), (76, 7, 2), (79, 6, 2), (80, 3, 1),
+    (80, 7, 2), (85, 3, 1), (89, 5, 1), (91, 5, 1), (92, 3, 1), (92, 7, 2),
+    (95, 3, 1), (98, 5, 1), (100, 7, 2), (103, 6, 1), (104, 5, 1),
+    (107, 7, 2), (108, 5, 1), (111, 4, 1), (115, 7, 2), (117, 4, 1),
+    (117, 7, 2), (121, 5, 1), (132, 5, 1), (133, 4, 1), (133, 5, 1),
+    (144, 7, 1), (145, 7, 1), (151, 5, 1), (155, 6, 1), (158, 7, 1),
+    (166, 5, 1), (169, 5, 1), (171, 7, 1), (174, 7, 1), (181, 7, 1),
+    (205, 7, 1), (227, 7, 1), (230, 7, 1),
+  ];
+  // dart format on
+
+  /// The width of the reset hold counter on a Cyclone IV output clock of
+  /// [hz]. The counter runs for at least 2 ms, and the PLL locks in 1 ms at
+  /// most.
+  static int cyclone4LockCountBits(double hz) {
+    final cycles = (hz * 0.002).ceil();
+    return cycles <= 1 ? 1 : (cycles - 1).bitLength;
+  }
+
+  /// Solves one Cyclone IV E PLL for a related [group]: `clk[n]` takes
+  /// `rates[n]` within `tolerancesPpm[n]` (0 means exact, and the list can be
+  /// null for all exact). Every output divides the counter input
+  /// `fin * m / n` by a whole counter value of 1 to 512. The setting with the
+  /// smallest worst error wins, and the first setting wins a tie.
+  ///
+  /// An entry of [relations] that is not null ties that output to `clk[0]`
+  /// with the exact ratio `mul / div`. The solver then holds `clk[0]` within
+  /// its tolerance and gives the related output the exact ratio of the
+  /// achieved `clk[0]`, so its own tolerance does not apply.
+  ///
+  /// When [referenceShared] is true, other logic uses the reference clock
+  /// too. nextpnr then leaves counter C1 unused, so the group has at most
+  /// four outputs.
+  ///
+  /// Each output comes back as the ratio `mul / div` of its achieved rate
+  /// to [sourceFreq]. Throws [ArgumentError] that names [group], the rates
+  /// and the limit hit.
+  static ({
+    int m,
+    int n,
+    int k,
+    List<({int mul, int div})> ratios,
+    List<int> counters,
+    List<double> achievedHz,
+  })
+  cyclone4PllSolve(
+    int sourceFreq,
+    List<int> rates, {
+    List<int>? tolerancesPpm,
+    List<({int mul, int div})?>? relations,
+    bool referenceShared = false,
+    String group = 'group',
+  }) {
+    final head =
+        'Cyclone IV clock group "$group" (${_rateList(rates)} Hz from '
+        '$sourceFreq Hz)';
+    final outputsMax = referenceShared
+        ? cyclone4GroupOutputsMax - 1
+        : cyclone4GroupOutputsMax;
+    if (rates.isEmpty || rates.length > outputsMax) {
+      final why = referenceShared
+          ? ', because the reference clock also clocks logic and nextpnr '
+                'then leaves counter C1 unused'
+          : ' (clk[0]-clk[4])';
+      throw ArgumentError(
+        '$head: ${rates.length} outputs, but one cycloneive_pll has '
+        '$outputsMax here$why',
+      );
+    }
+    final tols = tolerancesPpm ?? List.filled(rates.length, 0);
+    var bestErr = double.infinity;
+    var bestSeen = double.infinity;
+    var pfdOk = false;
+    var vcoOk = false;
+    ({
+      int m,
+      int n,
+      int k,
+      List<({int mul, int div})> ratios,
+      List<int> counters,
+      List<double> achievedHz,
+    })?
+    best;
+    for (final (m, n, k) in _cyc4Settings) {
+      if (sourceFreq < _cyc4PfdMinHz * n || sourceFreq > _cyc4PfdMaxHz * n) {
+        continue;
+      }
+      pfdOk = true;
+      if (sourceFreq * m * k < _cyc4VcoMinHz * n ||
+          sourceFreq * m * k > _cyc4VcoMaxHz * n) {
+        continue;
+      }
+      vcoOk = true;
+      // Each output takes the whole counter value on one side of the ideal
+      // one. A related output takes the counter that keeps its exact ratio to
+      // clk[0], so clk[0] has two candidates and the others follow it.
+      final low0 = (sourceFreq * m) ~/ (n * rates[0]);
+      for (final c0 in [low0, low0 + 1]) {
+        final counters = <int>[];
+        var worst = 0.0;
+        var fits = c0 >= 1 && c0 <= _cyc4CounterMax;
+        var inTolerance = true;
+        for (var i = 0; fits && i < rates.length; i++) {
+          final rel = i == 0 ? null : relations?[i];
+          if (rel != null) {
+            final num = c0 * rel.div;
+            if (num % rel.mul != 0 || num ~/ rel.mul > _cyc4CounterMax) {
+              fits = false;
+            } else {
+              counters.add(num ~/ rel.mul);
+            }
+            continue;
+          }
+          final low = (sourceFreq * m) ~/ (n * rates[i]);
+          var cBest = 0;
+          var eBest = double.infinity;
+          for (final c in i == 0 ? [c0] : [low, low + 1]) {
+            if (c < 1 || c > _cyc4CounterMax) continue;
+            final e =
+                (sourceFreq * m - rates[i] * n * c).abs() *
+                1e6 /
+                (rates[i] * n * c);
+            if (e < eBest) {
+              eBest = e;
+              cBest = c;
+            }
+          }
+          if (cBest == 0) {
+            fits = false;
+            break;
+          }
+          counters.add(cBest);
+          if (eBest > worst) worst = eBest;
+          if (eBest > tols[i]) inTolerance = false;
+        }
+        if (!fits) continue;
+        if (worst < bestSeen) bestSeen = worst;
+        if (!inTolerance || worst >= bestErr) continue;
+        bestErr = worst;
+        final ratios = <({int mul, int div})>[];
+        for (final c in counters) {
+          final g = m.gcd(n * c);
+          ratios.add((mul: m ~/ g, div: n * c ~/ g));
+        }
+        best = (
+          m: m,
+          n: n,
+          k: k,
+          ratios: ratios,
+          counters: counters,
+          achievedHz: [for (final c in counters) sourceFreq * m / (n * c)],
+        );
+      }
+    }
+    if (best != null) return best;
+    if (!pfdOk) {
+      throw ArgumentError(
+        '$head: no PLL input divide reaches a PFD in 5-325 MHz from '
+        '$sourceFreq Hz',
+      );
+    }
+    if (!vcoOk) {
+      throw ArgumentError(
+        '$head: no PLL multiply and divide put the VCO in 600-1300 MHz '
+        'from $sourceFreq Hz',
+      );
+    }
+    final seen = bestSeen.isFinite
+        ? ', the best found was ${bestSeen.toStringAsFixed(1)} ppm worst '
+              'error'
+        : ', and no setting gives every output a counter of 1-512';
+    throw ArgumentError(
+      '$head: no multiply, divide and counters give every output within its '
+      'tolerance (${_rateList(tols)} ppm)$seen',
+    );
+  }
+
+  /// One cycloneive_pll for a related [group]: `clk[n]` for member n, each on
+  /// a `cycloneive_clkctrl`. LOCKED is wired, but nextpnr ties it high, so the
+  /// reset holds on a timer of at least 2 ms on the first output clock.
+  List<HarborClockDomain> _createCyclone4Group(
+    String group,
+    List<({HarborClockConfig config, int mul, int div})> members,
+    int sourceFreq,
+    bool namePllClock,
+  ) {
+    // The one PLL of the part is PLL3, and its reference pin is A11. Harbor
+    // does not know the pin of the input clock here, so it refuses a second
+    // PLL only.
+    if (_cyclone4PllCount > 0) {
+      throw ArgumentError(
+        'Cyclone IV clock group "$group" needs a second cycloneive_pll. '
+        'EP4CE40 has one PLL in nextpnr (PLL3, fed from pin A11), so put '
+        'every clock of the design in one group.',
+      );
+    }
+    final sol = cyclone4PllSolve(
+      sourceFreq,
+      [for (final m in members) m.config.frequency],
+      tolerancesPpm: [for (final m in members) m.config.tolerancePpm],
+      relations: [
+        for (final m in members)
+          m.config.relation == null ? null : (mul: m.mul, div: m.div),
+      ],
+      // HarborSoC always clocks its reset logic from the reference.
+      referenceShared: true,
+      group: group,
+    );
+    _cyclone4PllCount++;
+    final pll = parent.addSubModule(
+      Cyclone4Pll(
+        inputPeriodPs: (1e12 / sourceFreq).round(),
+        outputs: sol.ratios,
+        name: '${group}_pll',
+      ),
+    );
+    pll.input('inclk').srcConnection! <= [Const(0), inputClk].concat();
+    pll.input('fbin').srcConnection! <= Const(0);
+    pll.input('clkswitch').srcConnection! <= Const(0);
+    pll.input('areset').srcConnection! <= Const(0);
+    pll.input('pfdena').srcConnection! <= Const(1);
+    pll.input('scanclk').srcConnection! <= Const(0);
+    pll.input('scandata').srcConnection! <= Const(0);
+    pll.input('scanclkena').srcConnection! <= Const(0);
+    pll.input('configupdate').srcConnection! <= Const(0);
+    pll.input('phasecounterselect').srcConnection! <= Const(0, width: 3);
+    pll.input('phaseupdown').srcConnection! <= Const(0);
+    pll.input('phasestep').srcConnection! <= Const(0);
+
+    final clocks = <Logic>[];
+    final buffered = <Logic>[];
+    for (var i = 0; i < members.length; i++) {
+      final out = pll.output('clk')[i];
+      final buf = parent.addSubModule(
+        Cyclone4Clkctrl(name: '${members[i].config.name}_clkctrl'),
+      );
+      buf.connectClock(out);
+      buffered.add(out);
+      clocks.add(
+        namePllClock
+            ? buf.output('outclk').named('${members[i].config.name}_clk')
+            : buf.output('outclk'),
+      );
+    }
+
+    final lockBits = cyclone4LockCountBits(sol.achievedHz.first);
+    final lockCnt = Logic(name: '${group}_pllLockCnt', width: lockBits + 1);
+    Sequential(clocks.first, [
+      If(~lockCnt[lockBits], then: [lockCnt < lockCnt + 1]),
+    ]);
+    final lockHold = (~lockCnt[lockBits]).named('${group}_pllLockHold');
+
+    return [
+      for (var i = 0; i < members.length; i++)
+        _add(
+          HarborClockDomain(
+            config: members[i].config,
+            clk: clocks[i],
+            bufferInput: buffered[i],
+            reset: _domainReset(
+              clocks[i],
+              inputReset | lockHold,
+              members[i].config.name,
+            ),
+            locked: pll.output('locked'),
+            achievedFrequencyHz:
+                sol.achievedHz[i] == members[i].config.frequency
+                ? null
+                : sol.achievedHz[i],
+            pllClock: namePllClock
+                ? (net: '${members[i].config.name}_clk', hz: sol.achievedHz[i])
+                : null,
+          ),
+        ),
     ];
   }
 

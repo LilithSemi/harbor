@@ -315,7 +315,7 @@ class HarborCdcFifo extends BridgeModule {
   /// The gray pointers stay in flops (small).
   ///
   /// On an FPGA target the storage becomes a [HarborDualClockBram], which the
-  /// synthesis tool maps onto the cell that `target.blockRam` names (`DP16KD`
+  /// synthesis tool maps onto the cell that `target.dualClockBlockRam` names (`DP16KD`
   /// on ECP5). On a [HarborAsicTarget] the storage becomes PDK SRAM macros with
   /// a read port on its own clock (see [sramMacro]). The ASIC target refuses a
   /// PDK with no such macro. When [target] is null, or an FPGA or simulation
@@ -358,7 +358,7 @@ class HarborCdcFifo extends BridgeModule {
     // Derive the module definition name from the parameters so that two
     // differently-sized FIFOs (e.g. a Wishbone-CDC bridge's request and
     // response paths) do not collide on one reserved definitionName in ROHD.
-  }) : _bram = blockRam ? target?.blockRam : null,
+  }) : _bram = blockRam ? target?.dualClockBlockRam : null,
        sramMacro = blockRam && target is HarborAsicTarget
            ? _pickSramMacro(target.provider, depth, dataWidth)
            : null,
@@ -367,7 +367,7 @@ class HarborCdcFifo extends BridgeModule {
        // two cannot dedupe onto one definition.
        super(
          'HarborCdcFifo_${dataWidth}w${depth}d'
-         '${blockRam && target?.blockRam != null ? '_bram' : ''}'
+         '${blockRam && target?.dualClockBlockRam != null ? '_bram' : ''}'
          '${blockRam && target is HarborAsicTarget ? '_sram' : ''}',
        ) {
     assert(

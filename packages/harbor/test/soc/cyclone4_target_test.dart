@@ -238,19 +238,25 @@ void main() {
     );
   });
 
-  test('unsupported primitives name Cyclone IV', () {
+  test('the block RAM is the M9K and the part has no efuse or sensor', () {
+    expect(target.blockRam, HarborBlockRam.m9k);
+    expect(target.hasEfuse, isFalse);
+    expect(target.hasTemperatureSensor, isFalse);
+  });
+
+  test('the JTAG facts are present and the tunnel refuses', () {
+    expect(target.jtagIrLength, 10);
+    expect(target.jtagUserInstruction, 0x00e);
+    expect(target.jtagIdcode, 0x020F40DD);
     expect(
-      () => target.blockRam,
+      () => target.generateOpenocdConfig(innerIrWidth: 5),
       throwsA(
         isA<UnsupportedError>().having(
           (e) => e.message,
           'message',
-          contains('Cyclone IV'),
+          contains('cycloneive_jtag'),
         ),
       ),
     );
-    expect(target.hasEfuse, isFalse);
-    expect(target.hasTemperatureSensor, isFalse);
-    expect(target.jtagIrLength, 10);
   });
 }

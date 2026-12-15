@@ -38,6 +38,13 @@ void main() {
       ('Vivado', _fpga(HarborFpgaVendor.vivado), false, 'BUFG buffer'),
       ('ECP5', _fpga(HarborFpgaVendor.ecp5), true, '.CE(enable)'),
       ('ECP5', _fpga(HarborFpgaVendor.ecp5), false, ".CE(1'b1)"),
+      (
+        'Cyclone IV',
+        _fpga(HarborFpgaVendor.cyclone4),
+        false,
+        'cycloneive_clkctrl #(.clock_type("global clock"), '
+            '.ena_register_mode("none")) buffer',
+      ),
       ('sim', const HarborSimTarget(), true, 'enable_held <= enable;'),
       ('sim', const HarborSimTarget(), false, 'assign clk_out = clk;'),
     ];
@@ -67,6 +74,7 @@ void main() {
     expect(primitive(_fpga(HarborFpgaVendor.openXc7), true), 'BUFGCE');
     expect(primitive(_fpga(HarborFpgaVendor.openXc7), false), 'BUFG');
     expect(primitive(_fpga(HarborFpgaVendor.ecp5), false), 'DCCA');
+    expect(primitive(_fpga(HarborFpgaVendor.cyclone4), false), 'CLKCTRL');
     expect(primitive(const HarborSimTarget(), true), 'LATCH');
     expect(primitive(const HarborSimTarget(), false), 'WIRE');
   });
@@ -89,6 +97,34 @@ void main() {
       );
     });
   }
+
+  test('a Cyclone IV buffer ties the unused pins', () async {
+    final sv = await _sv(_fpga(HarborFpgaVendor.cyclone4), enable: false);
+    expect(
+      sv,
+      contains(
+        ".inclk({3'b0, clk}), .clkselect(2'b0), .ena(1'b1), "
+        ".devclrn(1'b1), .devpor(1'b1), .outclk(clk_out)",
+      ),
+    );
+  });
+
+  test('a Cyclone IV buffer refuses an enable', () {
+    expect(
+      () => HarborTargetClockBuffer(
+        Logic(),
+        target: _fpga(HarborFpgaVendor.cyclone4),
+        enable: Logic(),
+      ),
+      throwsA(
+        isA<UnsupportedError>().having(
+          (e) => e.message,
+          'message',
+          contains('ignores the enable pin of cycloneive_clkctrl'),
+        ),
+      ),
+    );
+  });
 
   test('an ASIC target gets the latch gate', () {
     final buffer = HarborTargetClockBuffer(

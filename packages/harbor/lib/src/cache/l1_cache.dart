@@ -49,6 +49,8 @@ void _l1CheckInSim(Logic clk, Logic reset, Logic bad, String what) {
 ///   xc7s50 it frees one RAMB36 and costs about 6 to 21 MHz, the most with
 ///   snoop at 4 KiB and 64-byte lines.
 /// - iCE40: flops up to [harborL1TagFlopBits] bits, block RAM above.
+/// - Cyclone IV: flops up to [harborL1TagLutRamLines] lines, M9K above. The
+///   part has no LUT RAM.
 /// - No target: flops.
 ///
 /// A read of the line that is written in the same cycle gives the new tag.
@@ -85,6 +87,7 @@ class _L1TagStore {
     final lutRam =
         fpga != null &&
         fpga.vendor != HarborFpgaVendor.ice40 &&
+        fpga.vendor != HarborFpgaVendor.cyclone4 &&
         lines <= harborL1TagLutRamLines;
     if (lutRam) {
       final ram = _L1ValidRam(
@@ -106,8 +109,10 @@ class _L1TagStore {
     }
     final ramTarget =
         fpga != null &&
-            (fpga.vendor != HarborFpgaVendor.ice40 ||
-                lines * width > harborL1TagFlopBits)
+            (fpga.vendor == HarborFpgaVendor.cyclone4
+                ? lines > harborL1TagLutRamLines
+                : fpga.vendor != HarborFpgaVendor.ice40 ||
+                      lines * width > harborL1TagFlopBits)
         ? target
         : null;
     final latency = HarborRegisterFile.blockRamReadLatency(ramTarget) ?? 1;
