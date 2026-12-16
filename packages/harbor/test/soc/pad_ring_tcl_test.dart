@@ -823,6 +823,18 @@ void main() {
     expect(sdc, isNot(contains('{clk}')));
   });
 
+  test('the sdc of a pad ring names the pad port of an async reset', () {
+    final sdc = HarborAsicTarget(
+      provider: _gf180,
+      topCell: 'top',
+      frequency: 50000000,
+      padPlan: _plan(),
+    ).generateSdc(asyncResetInputs: const ['reset']);
+    expect(sdc.split('\n').where((l) => l.startsWith('set_false_path')), [
+      'set_false_path -from [get_ports {reset_PAD}]',
+    ]);
+  });
+
   test('the sdc of a pad ring names the pad port of each clock', () {
     final sdc =
         HarborAsicTarget(

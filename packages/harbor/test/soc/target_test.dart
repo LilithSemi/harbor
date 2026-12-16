@@ -861,6 +861,75 @@ void main() {
       ]);
     });
 
+    test('generateSdc puts a false path on an async reset input only', () {
+      final target = HarborAsicTarget(
+        provider: pdk,
+        topCell: 'MySoC',
+        frequency: 50000000,
+      );
+      expect(
+        target.generateSdc(asyncResetInputs: const ['reset']),
+        '# Auto-generated SDC for SkyWater SKY130-130nm\n'
+        'create_clock -name clk -period 20.000 [get_ports {clk}]\n'
+        'set_input_delay 0 -clock clk [all_inputs -no_clocks]\n'
+        'set_false_path -from [get_ports {reset}]\n'
+        'set_output_delay 0 -clock clk [all_outputs]\n',
+      );
+    });
+
+    group('asic async reset inputs', () {
+      HarborSoC soc({List<HarborClockConfig> clocks = const []}) => HarborSoC(
+        name: 'ResetSoc',
+        compatible: 'test,reset',
+        clocks: clocks,
+        target: HarborAsicTarget(
+          provider: pdk,
+          topCell: 'ResetSoc',
+          frequency: 48000000,
+        ),
+      );
+
+      test('a reset that goes only through synchronizers', () {
+        final s = soc();
+        s.addClockDomainFromNet(
+          HarborClockConfig.fixed(name: 'sys', frequency: 48000000),
+          s.input('clk'),
+        );
+        s.addClockDomainFromNet(
+          HarborClockConfig.fixed(name: 'sd', frequency: 50000000),
+          s.addInput('sd_clk', Logic()),
+        );
+        expect(s.asicAsyncResetInputs, ['reset']);
+      });
+
+      test('a primary domain resets through a synchronizer', () {
+        final s = soc(
+          clocks: [
+            HarborClockConfig.fixed(
+              name: 'sys',
+              frequency: 48000000,
+              isPrimary: true,
+            ),
+          ],
+        );
+        expect(s.asicAsyncResetInputs, ['reset']);
+      });
+
+      test('a reset that is the reset of the logic stays timed', () {
+        expect(soc().asicAsyncResetInputs, isEmpty);
+        final pll = soc(
+          clocks: [
+            HarborClockConfig.fixed(
+              name: 'sys',
+              frequency: 24000000,
+              sourceFrequency: 48000000,
+            ),
+          ],
+        );
+        expect(pll.asicAsyncResetInputs, isEmpty);
+      });
+    });
+
     test('generateYosysTcl contains synth', () {
       final target = HarborAsicTarget(provider: pdk, topCell: 'MySoC');
       final tcl = target.generateYosysTcl();

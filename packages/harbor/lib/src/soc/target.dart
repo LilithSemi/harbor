@@ -2005,9 +2005,14 @@ class HarborAsicTarget extends HarborDeviceTarget {
   /// Each of [clockInputs] gets its own clock, named after its port. All the
   /// clocks are in asynchronous groups, because the domains of a Harbor SoC
   /// cross only through the Harbor CDC blocks. The input and output delays
-  /// stay on `clk`, and a clock port gets no input delay. Throws when an input
-  /// has no frequency.
-  String generateSdc({List<HarborClockInput> clockInputs = const []}) {
+  /// stay on `clk`, and a clock port gets no input delay. Each port of
+  /// [asyncResetInputs] gets a false path: it asserts the resets at once,
+  /// and synchronizer flops release them. Throws when an input has no
+  /// frequency.
+  String generateSdc({
+    List<HarborClockInput> clockInputs = const [],
+    List<String> asyncResetInputs = const [],
+  }) {
     final buf = StringBuffer();
     buf.writeln('# Auto-generated SDC for $name');
     final clocks = <String>[];
@@ -2033,6 +2038,10 @@ class HarborAsicTarget extends HarborDeviceTarget {
       clock(c.port, c.frequency, padPlan == null ? c.port : '${c.port}_PAD');
     }
     buf.writeln('set_input_delay 0 -clock clk [all_inputs -no_clocks]');
+    for (final r in asyncResetInputs) {
+      final port = padPlan == null ? r : '${r}_PAD';
+      buf.writeln('set_false_path -from [get_ports {$port}]');
+    }
     buf.writeln('set_output_delay 0 -clock clk [all_outputs]');
     if (clocks.length > 1) {
       buf.writeln(

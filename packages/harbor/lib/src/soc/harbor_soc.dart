@@ -1058,6 +1058,18 @@ class HarborSoC extends BridgeModule {
     return byPort.values.toList();
   }
 
+  /// The reset ports that go into the logic only through the domain reset
+  /// synchronizers and the reset pin synchronizer. Such a port asserts the
+  /// resets at once and the flops release them, so the ASIC SDC does not
+  /// time it. Logic that a user connects to the port directly is not in
+  /// this list.
+  List<String> get asicAsyncResetInputs => [
+    if (inputs.containsKey('reset') &&
+        _clockDomains.isNotEmpty &&
+        !_clockGen.inputResetDirect)
+      'reset',
+  ];
+
   /// Adds a clock domain from [config] after the constructor, for a helper
   /// that needs its own domains. A [HarborClockConfig.coClkosSecondary]
   /// adds the secondary domain too. Returns the domain of [config]. Call it
@@ -3609,9 +3621,12 @@ class HarborSoC extends BridgeModule {
               ),
             );
           }
-          File(
-            '$path/$name.sdc',
-          ).writeAsStringSync(t.generateSdc(clockInputs: asicClockInputs));
+          File('$path/$name.sdc').writeAsStringSync(
+            t.generateSdc(
+              clockInputs: asicClockInputs,
+              asyncResetInputs: asicAsyncResetInputs,
+            ),
+          );
           File('$path/synth.tcl').writeAsStringSync(
             t.generateYosysTcl(hasBlackboxes: blackboxStubs.isNotEmpty),
           );

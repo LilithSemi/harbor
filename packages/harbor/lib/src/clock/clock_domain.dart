@@ -463,6 +463,12 @@ class HarborClockGenerator {
   final List<HarborClockDomain> _domains = [];
   final Map<Logic, Logic> _hardResets = {};
   final Map<Logic, ({Logic hold, Logic release})> _resetBranchSources = {};
+  var _inputResetDirect = false;
+
+  /// Whether logic takes [inputReset] other than through a domain reset
+  /// synchronizer. When false, [inputReset] asserts each reset at once and
+  /// releases it through two flops on the clock of that reset.
+  bool get inputResetDirect => _inputResetDirect;
 
   /// The inputs of a [HarborRegisteredResetBranch] for [domain]: the
   /// immediate reset source and the stage before the final release flop.
@@ -552,8 +558,10 @@ class HarborClockGenerator {
     // The FPGA INIT=0 power-up value initialises it.
     final lockCnt = Logic(name: '${config.name}_provLockCnt', width: 18);
     // A target that is not an FPGA has no defined power-up value, so the
-    // timer takes the hard reset there.
-    final timerReset = target is HarborFpgaTarget ? null : inputReset;
+    // timer takes the hard reset there, with a synchronized release.
+    final timerReset = target is HarborFpgaTarget
+        ? null
+        : _retimed(inputClk, inputReset, '${config.name}Timer');
     Sequential(inputClk, reset: timerReset, [
       If(~lockCnt[17], then: [lockCnt < lockCnt + 1]),
     ]);
@@ -2201,6 +2209,7 @@ class HarborClockGenerator {
     final soft = softReset;
     final reset = soft == null ? inputReset : (inputReset | soft);
     if (soft != null) _hardResets[reset] = inputReset;
+    _inputResetDirect = true;
     final domain = HarborClockDomain(
       config: config,
       clk: inputClk,
