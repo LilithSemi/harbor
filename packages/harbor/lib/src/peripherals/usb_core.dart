@@ -284,6 +284,16 @@ class HarborUsbCore extends BridgeModule {
     final wValue = [setupBytes[3], setupBytes[2]].concat().named('w_value');
     final wLength = [setupBytes[7], setupBytes[6]].concat().named('w_length');
 
+    // A request decode that reads only SETUP bytes 0 to 5 goes through a
+    // register, so the IN data path starts at a flop. Bytes 6 and 7 take
+    // at least 4 more cycles to arrive, so the register is current before
+    // the dispatch reads it.
+    Logic decodeQ(Logic d) {
+      final q = Logic(name: '${d.name}_q', width: d.width);
+      Sequential(clk, [q < d]);
+      return q;
+    }
+
     // IN data stage bookkeeping, shared by the ROM path and the function
     // path. OUT reuses the same byte counter (never active at once).
     final bytesSent = Logic(name: 'bytes_sent', width: 16);
@@ -396,8 +406,13 @@ class HarborUsbCore extends BridgeModule {
     // ==================================================================
     // The descriptor ROM.
     // ==================================================================
-    final rom = UsbDescriptorRom(descriptors: descriptors, name: 'desc_rom');
+    final rom = UsbDescriptorRom(
+      descriptors: descriptors,
+      registerKey: true,
+      name: 'desc_rom',
+    );
     addSubModule(rom);
+    rom.input('clk').srcConnection! <= clk;
     final romOffset = Logic(name: 'rom_offset', width: 8);
     rom.input('desc_type').srcConnection! <= wValue.slice(15, 8);
     rom.input('desc_index').srcConnection! <= wValue.slice(7, 0);
@@ -413,10 +428,9 @@ class HarborUsbCore extends BridgeModule {
     // ==================================================================
     // Request classification.
     // ==================================================================
-    final isStandard = bmRequestType
-        .slice(6, 5)
-        .eq(Const(0, width: 2))
-        .named('is_standard');
+    final isStandard = decodeQ(
+      bmRequestType.slice(6, 5).eq(Const(0, width: 2)).named('is_standard'),
+    );
     final reqDirIn = bmRequestType.slice(7, 7).named('req_dir_in');
     final wLengthIsZero = wLength
         .eq(Const(0, width: 16))
@@ -426,22 +440,26 @@ class HarborUsbCore extends BridgeModule {
     // payloads rather than descriptor ROM contents. GET_DESCRIPTOR is the
     // only standard request the ROM answers. Any other, unimplemented
     // standard IN request must stall rather than read the ROM by luck.
-    final isGetStatus =
-        (bRequest.eq(Const(0, width: 8)) &
-                bmRequestType.eq(Const(0x80, width: 8)))
-            .named('is_get_status');
-    final isGetDescriptor =
-        (bRequest.eq(Const(6, width: 8)) &
-                bmRequestType.eq(Const(0x80, width: 8)))
-            .named('is_get_descriptor');
-    final isGetConfig =
-        (bRequest.eq(Const(8, width: 8)) &
-                bmRequestType.eq(Const(0x80, width: 8)))
-            .named('is_get_config');
-    final isGetInterface =
-        (bRequest.eq(Const(10, width: 8)) &
-                bmRequestType.eq(Const(0x81, width: 8)))
-            .named('is_get_interface');
+    final isGetStatus = decodeQ(
+      (bRequest.eq(Const(0, width: 8)) &
+              bmRequestType.eq(Const(0x80, width: 8)))
+          .named('is_get_status'),
+    );
+    final isGetDescriptor = decodeQ(
+      (bRequest.eq(Const(6, width: 8)) &
+              bmRequestType.eq(Const(0x80, width: 8)))
+          .named('is_get_descriptor'),
+    );
+    final isGetConfig = decodeQ(
+      (bRequest.eq(Const(8, width: 8)) &
+              bmRequestType.eq(Const(0x80, width: 8)))
+          .named('is_get_config'),
+    );
+    final isGetInterface = decodeQ(
+      (bRequest.eq(Const(10, width: 8)) &
+              bmRequestType.eq(Const(0x81, width: 8)))
+          .named('is_get_interface'),
+    );
 
     // ==================================================================
     // Standard endpoint-recipient requests: GET_STATUS, SET_FEATURE and
@@ -451,37 +469,42 @@ class HarborUsbCore extends BridgeModule {
     final reqEpNum = wIndex.slice(3, 0).named('req_ep_num');
     final reqEpDirIn = wIndex.slice(7, 7).named('req_ep_dir_in');
 
-    final isGetStatusEp =
-        (bRequest.eq(Const(0, width: 8)) &
-                bmRequestType.eq(Const(0x82, width: 8)))
-            .named('is_get_status_ep');
-    final isSetFeatureEp =
-        (bRequest.eq(Const(3, width: 8)) &
-                bmRequestType.eq(Const(0x02, width: 8)))
-            .named('is_set_feature_ep');
-    final isClearFeatureEp =
-        (bRequest.eq(Const(1, width: 8)) &
-                bmRequestType.eq(Const(0x02, width: 8)))
-            .named('is_clear_feature_ep');
-    final isEndpointHaltFeature = wValue
-        .eq(Const(0, width: 16))
-        .named('is_endpoint_halt_feature');
+    final isGetStatusEp = decodeQ(
+      (bRequest.eq(Const(0, width: 8)) &
+              bmRequestType.eq(Const(0x82, width: 8)))
+          .named('is_get_status_ep'),
+    );
+    final isSetFeatureEp = decodeQ(
+      (bRequest.eq(Const(3, width: 8)) &
+              bmRequestType.eq(Const(0x02, width: 8)))
+          .named('is_set_feature_ep'),
+    );
+    final isClearFeatureEp = decodeQ(
+      (bRequest.eq(Const(1, width: 8)) &
+              bmRequestType.eq(Const(0x02, width: 8)))
+          .named('is_clear_feature_ep'),
+    );
+    final isEndpointHaltFeature = decodeQ(
+      wValue.eq(Const(0, width: 16)).named('is_endpoint_halt_feature'),
+    );
 
     // Bit i matches extra endpoint i+1 of the matching direction, so the
     // endpoint address (number and direction together) picks exactly one.
     final outEpMatchBits = List.generate(
       numOutEps,
-      (i) =>
-          (reqEpDirIn.eq(Const(0, width: 1)) &
-                  reqEpNum.eq(Const(i + 1, width: 4)))
-              .named('out_ep_match_${i + 1}'),
+      (i) => decodeQ(
+        (reqEpDirIn.eq(Const(0, width: 1)) &
+                reqEpNum.eq(Const(i + 1, width: 4)))
+            .named('out_ep_match_${i + 1}'),
+      ),
     );
     final inEpMatchBits = List.generate(
       numInEps,
-      (i) =>
-          (reqEpDirIn.eq(Const(1, width: 1)) &
-                  reqEpNum.eq(Const(i + 1, width: 4)))
-              .named('in_ep_match_${i + 1}'),
+      (i) => decodeQ(
+        (reqEpDirIn.eq(Const(1, width: 1)) &
+                reqEpNum.eq(Const(i + 1, width: 4)))
+            .named('in_ep_match_${i + 1}'),
+      ),
     );
 
     final setConfigStatusDone =
@@ -571,9 +594,9 @@ class HarborUsbCore extends BridgeModule {
     final getStatusEpInMatch = orAcross(
       inEpMatchBits,
     ).named('get_status_ep_in_match');
-    final isEp0Addressed = reqEpNum
-        .eq(Const(0, width: 4))
-        .named('is_ep0_addressed');
+    final isEp0Addressed = decodeQ(
+      reqEpNum.eq(Const(0, width: 4)).named('is_ep0_addressed'),
+    );
     final getStatusEpMatched =
         (isEp0Addressed | getStatusEpOutMatch | getStatusEpInMatch).named(
           'get_status_ep_matched',
@@ -760,22 +783,24 @@ class HarborUsbCore extends BridgeModule {
     // SET_INTERFACE, USB 2.0 9.4.10: the (interface, alternate setting)
     // pair must be one the CONFIGURATION descriptor actually declares, or
     // the request STALLs instead of latching a setting nothing serves.
-    final isSetInterface =
-        (bmRequestType.eq(Const(0x01, width: 8)) &
-                bRequest.eq(Const(11, width: 8)))
-            .named('is_set_interface');
+    final isSetInterface = decodeQ(
+      (bmRequestType.eq(Const(0x01, width: 8)) &
+              bRequest.eq(Const(11, width: 8)))
+          .named('is_set_interface'),
+    );
     final validInterfaceAlts = _usbInterfaceAltPairs(descriptors);
-    final isValidInterfaceAlt =
-        (validInterfaceAlts.isEmpty
-                ? Const(0, width: 1)
-                : validInterfaceAlts
-                      .map(
-                        (pair) =>
-                            wIndex.eq(Const(pair[0], width: 16)) &
-                            wValue.eq(Const(pair[1], width: 16)),
-                      )
-                      .reduce((a, b) => a | b))
-            .named('is_valid_interface_alt');
+    final isValidInterfaceAlt = decodeQ(
+      (validInterfaceAlts.isEmpty
+              ? Const(0, width: 1)
+              : validInterfaceAlts
+                    .map(
+                      (pair) =>
+                          wIndex.eq(Const(pair[0], width: 16)) &
+                          wValue.eq(Const(pair[1], width: 16)),
+                    )
+                    .reduce((a, b) => a | b))
+          .named('is_valid_interface_alt'),
+    );
     final setInterfaceWantStall = (isSetInterface & ~isValidInterfaceAlt).named(
       'set_interface_want_stall',
     );
