@@ -604,20 +604,23 @@ class HarborCdcFifo extends BridgeModule {
           wrPtr < wrPtrNext,
           wrPtrGray < wrGrayNext,
           wrFull < wrFullNext,
-          If(
-            wrPush,
-            then: [
-              // Write data into the addressed memory entry. The block RAM has
-              // its own write port, clocked by the same `wr_clk` and enabled by
-              // the same `wrPush`, so it takes no statement here.
-              if (!usesBlockRam)
-                for (var i = 0; i < depth; i++)
-                  If(wrAddr.eq(i), then: [mem[i] < input('wr_data')]),
-            ],
-          ),
         ],
       ),
     ]);
+    // The storage has no reset, the same as the block RAM write port. A word
+    // written during the reset is at an address that the pointers count only
+    // after a push writes that address again.
+    if (!usesBlockRam) {
+      Sequential(wrClk, [
+        If(
+          wrPush,
+          then: [
+            for (var i = 0; i < depth; i++)
+              If(wrAddr.eq(i), then: [mem[i] < input('wr_data')]),
+          ],
+        ),
+      ]);
+    }
 
     // Read domain logic
     final rdClk = input('rd_clk');

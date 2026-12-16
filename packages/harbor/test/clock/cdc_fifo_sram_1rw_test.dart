@@ -123,7 +123,7 @@ void main() {
     });
   });
 
-  group('output matches 637b15e2', () {
+  group('pinned output of the other storage kinds', () {
     final asic = Sky130Provider(pdkRoot: '/pdk/sky130A');
     const ecp5 = HarborFpgaTarget.ecp5(
       device: 'lfe5u-25f',
@@ -131,7 +131,7 @@ void main() {
     );
     final cases = <String, (String, HarborCdcFifo Function())>{
       'sky130 8x2048': (
-        'c5e4418e7cad92d4',
+        '4b62b25d0765516c',
         () => HarborCdcFifo(
           dataWidth: 8,
           depth: 2048,
@@ -140,7 +140,7 @@ void main() {
         ),
       ),
       'sky130 8x2048 with sramClock': (
-        'c5e4418e7cad92d4',
+        '4b62b25d0765516c',
         () => HarborCdcFifo(
           dataWidth: 8,
           depth: 2048,
@@ -150,7 +150,7 @@ void main() {
         ),
       ),
       'sky130 40x32': (
-        'ad874156694af84b',
+        '1b4b3a047d9ba2cb',
         () => HarborCdcFifo(
           dataWidth: 40,
           depth: 32,
@@ -159,7 +159,7 @@ void main() {
         ),
       ),
       'ecp5 block RAM 32x128': (
-        '53c12ad7614fab06',
+        'd1b22e396343f2ce',
         () => HarborCdcFifo(
           dataWidth: 32,
           depth: 128,
@@ -168,19 +168,19 @@ void main() {
         ),
       ),
       'ecp5 flops 32x8': (
-        '84440f3dfaf524d4',
+        'a8ed5fdb4a852ad9',
         () => HarborCdcFifo(dataWidth: 32, depth: 8, target: ecp5),
       ),
       'gf180 flops 8x16': (
-        'fb10d6db283828b4',
+        '0a6920f9fd27d3d1',
         () => HarborCdcFifo(dataWidth: 8, depth: 16, target: gf180),
       ),
       'no target 32x8': (
-        '84440f3dfaf524d4',
+        'a8ed5fdb4a852ad9',
         () => HarborCdcFifo(dataWidth: 32, depth: 8),
       ),
       'no target with blockRam 8x16': (
-        'fb10d6db283828b4',
+        '0a6920f9fd27d3d1',
         () => HarborCdcFifo(dataWidth: 8, depth: 16, blockRam: true),
       ),
     };
