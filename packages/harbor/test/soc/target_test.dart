@@ -791,7 +791,7 @@ void main() {
         target.generateSdc(),
         '# Auto-generated SDC for SkyWater SKY130-130nm\n'
         'create_clock -name clk -period 20.000 [get_ports {clk}]\n'
-        'set_input_delay 0 -clock clk [all_inputs]\n'
+        'set_input_delay 0 -clock clk [all_inputs -no_clocks]\n'
         'set_output_delay 0 -clock clk [all_outputs]\n',
       );
     });
@@ -812,7 +812,7 @@ void main() {
         '# Auto-generated SDC for SkyWater SKY130-130nm\n'
         'create_clock -name clk -period 20.833 [get_ports {clk}]\n'
         'create_clock -name sd_clk -period 20.000 [get_ports {sd_clk}]\n'
-        'set_input_delay 0 -clock clk [all_inputs]\n'
+        'set_input_delay 0 -clock clk [all_inputs -no_clocks]\n'
         'set_output_delay 0 -clock clk [all_outputs]\n'
         'set_clock_groups -asynchronous -group {clk} -group {sd_clk}\n',
       );

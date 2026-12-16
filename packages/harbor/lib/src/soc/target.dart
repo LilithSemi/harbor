@@ -1999,14 +1999,14 @@ class HarborAsicTarget extends HarborDeviceTarget {
 
   /// Generates an SDC timing constraints file.
   ///
-  /// Used by the FPGA/standalone flows. `asix.mkTapeout` ignores this and
-  /// generates its own `constraints.sdc` from `clockPeriodNs`, pointing the
-  /// PnR script's `SDC_FILE` env var at it.
+  /// `asix.mkTapeout` uses this file as `constraints.sdc` when the IP ships
+  /// it, and writes a one clock SDC only when the IP has none.
   ///
   /// Each of [clockInputs] gets its own clock, named after its port. All the
   /// clocks are in asynchronous groups, because the domains of a Harbor SoC
   /// cross only through the Harbor CDC blocks. The input and output delays
-  /// stay on `clk`. Throws when an input has no frequency.
+  /// stay on `clk`, and a clock port gets no input delay. Throws when an input
+  /// has no frequency.
   String generateSdc({List<HarborClockInput> clockInputs = const []}) {
     final buf = StringBuffer();
     buf.writeln('# Auto-generated SDC for $name');
@@ -2032,7 +2032,7 @@ class HarborAsicTarget extends HarborDeviceTarget {
       }
       clock(c.port, c.frequency, padPlan == null ? c.port : '${c.port}_PAD');
     }
-    buf.writeln('set_input_delay 0 -clock clk [all_inputs]');
+    buf.writeln('set_input_delay 0 -clock clk [all_inputs -no_clocks]');
     buf.writeln('set_output_delay 0 -clock clk [all_outputs]');
     if (clocks.length > 1) {
       buf.writeln(
