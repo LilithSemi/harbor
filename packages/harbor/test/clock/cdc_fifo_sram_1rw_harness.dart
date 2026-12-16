@@ -418,5 +418,9 @@ Future<int> settleRdClocks(
 }
 
 /// The push count that the read side uses for `rd_empty`.
-int pushesSeen(CdcDut d) =>
-    d.fifo.signals.firstWhere((s) => s.name == 'rd_push_seen').value.toInt();
+int pushesSeen(CdcDut d) {
+  int v(String name) =>
+      d.fifo.signals.firstWhere((s) => s.name == name).value.toInt();
+  final left = d.fifo.signals.firstWhere((s) => s.name == 'rd_push_left');
+  return (v('rd_push_left') + v('rd_pop_count')) % (1 << left.width);
+}

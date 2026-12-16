@@ -551,14 +551,21 @@ class HarborCdcSram1rw {
     final pushSync = [
       for (var i = 0; i < 3; i++) Logic(name: 'wr_push_sync$i', width: cw),
     ];
-    final pushSeen = Logic(name: 'rd_push_seen', width: cw);
+    // The words that the read side counts and has not popped. It is the
+    // decoded push count less the pop count, after the pops of this clock.
+    final pushLeft = Logic(name: 'rd_push_left', width: cw);
     final popCount = Logic(name: 'rd_pop_count', width: cw);
     final Logic visible;
     final Logic headNext;
     final popW = ext(pop);
+    final vw = (crossDepth * k + k).bitLength;
+    Logic? vis;
     if (macroOnWrite) {
       visible = contig(back.rCount, rdLane, 'rd_visible');
-      headNext = (visible - popW).gte(1);
+      if (vw >= cw - 1) throw StateError('the visible count is too wide');
+      // The visible count is narrow, so the compares use its live bits only.
+      vis = visible.getRange(0, vw).named('rd_visible_live');
+      headNext = mux(pop, vis.gte(2), vis.gte(1));
     } else {
       var fetched = c(0);
       for (var i = 0; i < 3; i++) {
@@ -584,11 +591,23 @@ class HarborCdcSram1rw {
     // `rd_empty` falls when the read side sees every word it counts. With
     // the macros on the write clock it also falls on [_leadWr] words, while
     // the macros hold the rest.
-    final missing = (pushSeen - popCount - visible).named('rd_missing');
-    final seesAll = (missing[cw - 1] | missing.eq(0)).named('rd_sees_all');
-    final after = (visible - popW).named('rd_visible_after');
+    final Logic seesAll;
+    if (vis == null) {
+      final missing = (pushLeft - visible).named('rd_missing');
+      seesAll = (missing[cw - 1] | missing.eq(0)).named('rd_sees_all');
+    } else {
+      seesAll =
+          (pushLeft[cw - 1] |
+                  (pushLeft.getRange(vw, cw - 1).eq(0) &
+                      pushLeft.getRange(0, vw).lte(vis)))
+              .named('rd_sees_all');
+    }
     final fall =
-        (headNext & (macroOnWrite ? seesAll | after.gte(_leadWr) : seesAll))
+        (headNext &
+                (vis == null
+                    ? seesAll
+                    : seesAll |
+                          mux(pop, vis.gte(_leadWr + 1), vis.gte(_leadWr))))
             .named('rd_fall');
     Sequential(rdClk, [
       If(
@@ -596,7 +615,7 @@ class HarborCdcSram1rw {
         then: [
           if (rdLane != null) rdLane < 0,
           for (final f in pushSync) f < 0,
-          pushSeen < 0,
+          pushLeft < 0,
           popCount < 0,
         ],
         orElse: [
@@ -604,7 +623,7 @@ class HarborCdcSram1rw {
           pushSync[0] < pushGray,
           pushSync[1] < pushSync[0],
           pushSync[2] < pushSync[1],
-          pushSeen < _bin(pushSync.last),
+          pushLeft < _bin(pushSync.last) - popCount - popW,
           If(pop, then: [popCount < popCount + 1]),
         ],
       ),
