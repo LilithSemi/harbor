@@ -593,15 +593,17 @@ class HarborCdcSram1rw {
       back.re[j] <= (k == 1 ? pop : pop & rdLane!.eq(j));
     }
     final pushSync = [
-      for (var i = 0; i < 3; i++) Logic(name: 'wr_push_sync$i', width: cw),
+      for (var i = 0; i < 2; i++) Logic(name: 'wr_push_sync$i', width: cw),
     ];
+    // The third read flop holds the push count in binary, decoded from the
+    // synchronizer. So the decode is not on the path into `rd_push_left`.
+    final pushSeen = Logic(name: 'rd_push_seen', width: cw);
     // The words that the read side counts and has not popped. It is the
     // decoded push count less the pop count, after the pops of this clock.
     final pushLeft = Logic(name: 'rd_push_left', width: cw);
     final popCount = Logic(name: 'rd_pop_count', width: cw);
     final Logic visible;
     final Logic headNext;
-    final popW = ext(pop);
     final vw = (crossDepth * k + k).bitLength;
     Logic? vis;
     if (macroOnWrite) {
@@ -665,6 +667,7 @@ class HarborCdcSram1rw {
         then: [
           if (rdLane != null) rdLane < 0,
           for (final f in pushSync) f < 0,
+          pushSeen < 0,
           pushLeft < 0,
           popCount < 0,
         ],
@@ -672,8 +675,9 @@ class HarborCdcSram1rw {
           if (rdLane != null) If(pop, then: [rdLane < rdLane + 1]),
           pushSync[0] < pushGray,
           pushSync[1] < pushSync[0],
-          pushSync[2] < pushSync[1],
-          pushLeft < _bin(pushSync.last) - popCount - popW,
+          pushSeen < _bin(pushSync[1]),
+          // A pop takes one more, so the pop is only the mux select.
+          pushLeft < mux(pop, pushSeen + ~popCount, pushSeen - popCount),
           If(pop, then: [popCount < popCount + 1]),
         ],
       ),
