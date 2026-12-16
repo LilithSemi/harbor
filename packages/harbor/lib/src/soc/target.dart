@@ -2928,11 +2928,19 @@ class HarborAsicTarget extends HarborDeviceTarget {
       '\$::env(MACRO_HALO) : ${_um(provider.sramHaloUm)}}]',
     );
     buf.writeln('set sram_channel ${_um(provider.sramChannelUm)}');
+    _writeSramRowBloat(buf);
     buf.writeln('set sram_masters {${srams.join(' ')}}');
     for (final line in _coreSramPlaceTcl) {
       buf.writeln(line);
     }
     buf.writeln();
+  }
+
+  /// Writes `sram_row_bloat`, half the followpin width. pdngen grows each
+  /// row by this value in y before it compares the row with a macro halo.
+  void _writeSramRowBloat(StringBuffer buf) {
+    final rail = provider.standardCellLibrary.pdn?.railWidthUm ?? 0;
+    buf.writeln('set sram_row_bloat ${_um(rail / 2)}');
   }
 
   /// Tcl that finds the SRAM macros and places them in rows in the core.
@@ -2993,6 +3001,7 @@ class HarborAsicTarget extends HarborDeviceTarget {
       '\$::env(MACRO_HALO) : ${_um(provider.sramHaloUm)}}]',
     );
     buf.writeln('set sram_lift ${_um(ring.sramLiftUm)}');
+    _writeSramRowBloat(buf);
     buf.writeln('set macro_channel ${_um(provider.sramChannelUm)}');
     final pins = [
       for (final p in macroPins)
@@ -3106,11 +3115,15 @@ class HarborAsicTarget extends HarborDeviceTarget {
   /// 100 rows.
   static const _sramHaloTcl = [
     r'set halo_dbu [expr {round($halo * $dbu)}]',
+    '# The row cut uses the hard halo and not its halo options. The y halo '
+        'adds sram_row_bloat, so',
+    '# no row that the PDN check grows goes into a halo.',
+    r'set halo_y_dbu [expr {round(($halo + $sram_row_bloat) * $dbu)}]',
     'set sram_xs {}',
     'set sram_ys {}',
     r'foreach name $srams {',
     r'  set inst [$block findInst $name]',
-    r'  $inst setHalo $halo_dbu $halo_dbu $halo_dbu $halo_dbu 0',
+    r'  $inst setHalo $halo_dbu $halo_y_dbu $halo_dbu $halo_y_dbu 0',
     r'  set box [$inst getBBox]',
     r'  lappend sram_xs [$box xMin] [$box xMax]',
     r'  lappend sram_ys [$box yMin] [$box yMax]',

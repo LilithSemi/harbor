@@ -99,7 +99,11 @@ void main() {
       // South first, then north, never automatic placement.
       r'  if { [sram_pack $name south] ne "placed" && '
           r'[sram_pack $name north] ne "placed" } {',
-      r'  $inst setHalo $halo_dbu $halo_dbu $halo_dbu $halo_dbu 0',
+      // The PDN check grows the rows by half the 0.6 um followpin in y.
+      // The row cut reads only the hard halo, so that halo adds it.
+      'set sram_row_bloat 0.3',
+      r'set halo_y_dbu [expr {round(($halo + $sram_row_bloat) * $dbu)}]',
+      r'  $inst setHalo $halo_dbu $halo_y_dbu $halo_dbu $halo_y_dbu 0',
       r'cut_rows -halo_width_x $halo -halo_width_y $halo',
       r'set sram_disp [list ',
       r'detailed_placement -max_displacement $sram_disp',
@@ -336,6 +340,17 @@ void main() {
     expect(tcl, contains('add_pdn_connect -grid sram -layers {Metal3 Metal4}'));
     expect(tcl, contains('  foreach pin {VDD VSS} {'));
     expect(tcl, contains('# The core nets have no terminals.'));
+    expect(tcl, contains('set sram_row_bloat 0.3\n'));
+    expect(
+      tcl,
+      contains(
+        r'  $inst setHalo $halo_dbu $halo_y_dbu $halo_dbu $halo_y_dbu 0',
+      ),
+    );
+    expect(
+      tcl.indexOf('set sram_row_bloat'),
+      lessThan(tcl.indexOf('set halo_y_dbu')),
+    );
   });
 
   test('flows without an sram do not change', () {

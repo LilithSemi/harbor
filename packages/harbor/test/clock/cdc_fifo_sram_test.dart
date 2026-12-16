@@ -337,7 +337,7 @@ void main() {
     );
     for (final line in [
       r'set halo_dbu [expr {round($halo * $dbu)}]',
-      r'  $inst setHalo $halo_dbu $halo_dbu $halo_dbu $halo_dbu 0',
+      r'  $inst setHalo $halo_dbu $halo_y_dbu $halo_dbu $halo_y_dbu 0',
       r'  lappend sram_xs [$box xMin] [$box xMax]',
       r'set sram_span [expr {int(ceil(max('
           r'[tcl::mathfunc::max {*}$sram_xs] - [tcl::mathfunc::min {*}$sram_xs], '
@@ -435,6 +435,7 @@ void main() {
           'sky130_sram_1kbyte_1rw1r_8x1024_8}',
       r'  place_macro -macro_name $name -location [list $x $y] -orientation R0',
       r'    puts stderr "The SRAM $name does not fit in the core"',
+      'set sram_row_bloat 0.24',
       r'cut_rows -halo_width_x $halo -halo_width_y $halo',
       r'add_global_connection -net VDD -pin_pattern {^vccd1$} -power',
       r'add_global_connection -net VSS -pin_pattern {^vssd1$} -ground',
