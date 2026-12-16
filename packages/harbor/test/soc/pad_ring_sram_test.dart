@@ -104,7 +104,11 @@ void main() {
       'set sram_row_bloat 0.3',
       r'set halo_y_dbu [expr {round(($halo + $sram_row_bloat) * $dbu)}]',
       r'  $inst setHalo $halo_dbu $halo_y_dbu $halo_dbu $halo_y_dbu 0',
-      r'cut_rows -halo_width_x $halo -halo_width_y $halo',
+      // A row piece keeps one Metal4 pitch and width, so a stripe of each
+      // net goes over it.
+      'set sram_row_min_width 41.6',
+      r'cut_rows -halo_width_x $halo -halo_width_y $halo '
+          r'-row_min_width $sram_row_min_width',
       r'set sram_disp [list ',
       r'detailed_placement -max_displacement $sram_disp',
       r'define_pdn_grid -name sram -macro -instances $srams '

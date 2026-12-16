@@ -346,7 +346,7 @@ add_global_connection -net VSS -pin_pattern {^VSS$} -ground
 add_global_connection -net VSS -pin_pattern {^VPW$} -ground
 global_connect
 
-cut_rows -halo_width_x $::env(MACRO_HALO) -halo_width_y $::env(MACRO_HALO)
+cut_rows -halo_width_x $::env(MACRO_HALO) -halo_width_y $::env(MACRO_HALO) -row_min_width 41.6
 tapcell -distance 20 \
     -tapcell_master gf180mcu_fd_sc_mcu7t5v0__filltie \
     -endcap_master gf180mcu_fd_sc_mcu7t5v0__endcap

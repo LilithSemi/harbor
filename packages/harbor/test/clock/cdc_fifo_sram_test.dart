@@ -436,7 +436,9 @@ void main() {
       r'  place_macro -macro_name $name -location [list $x $y] -orientation R0',
       r'    puts stderr "The SRAM $name does not fit in the core"',
       'set sram_row_bloat 0.24',
-      r'cut_rows -halo_width_x $halo -halo_width_y $halo',
+      'set sram_row_min_width 155.2',
+      r'cut_rows -halo_width_x $halo -halo_width_y $halo '
+          r'-row_min_width $sram_row_min_width',
       r'add_global_connection -net VDD -pin_pattern {^vccd1$} -power',
       r'add_global_connection -net VSS -pin_pattern {^vssd1$} -ground',
       r'define_pdn_grid -name sram -macro -instances $srams '

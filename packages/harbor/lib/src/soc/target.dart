@@ -2379,7 +2379,8 @@ class HarborAsicTarget extends HarborDeviceTarget {
       if (macroCells.isNotEmpty) {
         buf.writeln(
           'cut_rows -halo_width_x \$::env(MACRO_HALO) '
-          '-halo_width_y \$::env(MACRO_HALO)',
+          '-halo_width_y \$::env(MACRO_HALO) '
+          '-row_min_width ${_um(_rowMinWidthUm(lib))}',
         );
       }
       final endcap = lib.endcapCell;
@@ -2938,9 +2939,23 @@ class HarborAsicTarget extends HarborDeviceTarget {
 
   /// Writes `sram_row_bloat`, half the followpin width. pdngen grows each
   /// row by this value in y before it compares the row with a macro halo.
+  /// Also writes `sram_row_min_width`, the [_rowMinWidthUm] of the cut.
   void _writeSramRowBloat(StringBuffer buf) {
-    final rail = provider.standardCellLibrary.pdn?.railWidthUm ?? 0;
-    buf.writeln('set sram_row_bloat ${_um(rail / 2)}');
+    final lib = provider.standardCellLibrary;
+    buf.writeln('set sram_row_bloat ${_um((lib.pdn?.railWidthUm ?? 0) / 2)}');
+    buf.writeln('set sram_row_min_width ${_um(_rowMinWidthUm(lib))}');
+  }
+
+  /// The minimum width of a row piece that the row cut keeps.
+  ///
+  /// A piece narrower than one pitch and one width of the first stripe layer
+  /// can have no stripe of a net over it. pdngen then adds a repair stripe
+  /// for that piece, and the repair stripe can float.
+  static double _rowMinWidthUm(StandardCellLibrary lib) {
+    final stripes = lib.pdn?.stripes ?? const <HarborPdnStripe>[];
+    if (stripes.isEmpty) return 0;
+    final first = stripes.first;
+    return ((first.pitchUm + first.widthUm) * 1000).round() / 1000;
   }
 
   /// Tcl that finds the SRAM macros and places them in rows in the core.
@@ -3128,7 +3143,8 @@ class HarborAsicTarget extends HarborDeviceTarget {
     r'  lappend sram_xs [$box xMin] [$box xMax]',
     r'  lappend sram_ys [$box yMin] [$box yMax]',
     '}',
-    r'cut_rows -halo_width_x $halo -halo_width_y $halo',
+    r'cut_rows -halo_width_x $halo -halo_width_y $halo '
+        r'-row_min_width $sram_row_min_width',
     r'set sram_span [expr {int(ceil(max('
         r'[tcl::mathfunc::max {*}$sram_xs] - [tcl::mathfunc::min {*}$sram_xs], '
         r'[tcl::mathfunc::max {*}$sram_ys] - [tcl::mathfunc::min {*}$sram_ys]) '
