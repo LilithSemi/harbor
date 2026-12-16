@@ -71,6 +71,11 @@ class HarborWishboneCdcFifoBridge extends BridgeModule {
   /// Back the request FIFO storage with block RAM where [target] supports it.
   final bool blockRam;
 
+  /// The clock of single port SRAM macros in the request FIFO, see
+  /// [HarborCdcFifo.sramClock]. The write side of the request FIFO is
+  /// `s_clk` and the read side is `m_clk`.
+  final HarborCdcSramClock? sramClock;
+
   /// ACK a write as soon as the request FIFO captures it, and drop its
   /// response. Lets the slave side stream writes instead of paying a crossing
   /// round trip per word.
@@ -95,6 +100,7 @@ class HarborWishboneCdcFifoBridge extends BridgeModule {
     this.respDepth = 2,
     this.target,
     this.blockRam = false,
+    this.sramClock,
     this.postedWrites = false,
     this.useErr = false,
     this.registerMaster = false,
@@ -113,6 +119,10 @@ class HarborWishboneCdcFifoBridge extends BridgeModule {
            useErr: useErr,
            registerMaster: registerMaster,
            resetCopy: masterResetCopy != null,
+           sram:
+               HarborCdcFifo.singlePortSram(blockRam: blockRam, target: target)
+               ? sramClock
+               : null,
          ),
        ) {
     final sw = this.selWidth;
@@ -187,6 +197,7 @@ class HarborWishboneCdcFifoBridge extends BridgeModule {
       depth: depth,
       target: target,
       blockRam: blockRam,
+      sramClock: sramClock,
       name: 'req_fifo',
     );
     // The response FIFO is small, so it always uses flops. With useErr the
@@ -513,6 +524,7 @@ class HarborWishboneCdcFifoBridge extends BridgeModule {
     required bool useErr,
     required bool registerMaster,
     bool resetCopy = false,
+    HarborCdcSramClock? sram,
   }) {
     _checkDepth(depth, 'depth');
     _checkDepth(respDepth, 'respDepth');
@@ -533,6 +545,6 @@ class HarborWishboneCdcFifoBridge extends BridgeModule {
     return '${base}_${addressWidth}a${dataWidth}d${selWidth}s'
         '${depth}q${respDepth}r${blockRam ? '_bram' : ''}'
         '${useErr ? '_err' : ''}${registerMaster ? '_mreg' : ''}'
-        '${resetCopy ? '_rc' : ''}';
+        '${resetCopy ? '_rc' : ''}${sram == null ? '' : '_1rw_${sram.name}'}';
   }
 }

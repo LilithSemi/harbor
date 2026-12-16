@@ -928,6 +928,20 @@ class HarborPdkSramMacro extends BridgeModule {
     final mem = [
       for (var i = 0; i < words; i++) Logic(name: 'm$i', width: dataWidth),
     ];
+    // One merge of the addressed word, so a change of the inputs does not
+    // evaluate a merge for each word.
+    final cur = Logic(name: 'cur', width: dataWidth);
+    Combinational([
+      Case(
+        addr,
+        [
+          for (var i = 0; i < words; i++)
+            CaseItem(Const(i, width: addrWidth), [cur < mem[i]]),
+        ],
+        defaultItem: [cur < Const(0, width: dataWidth)],
+      ),
+    ]);
+    final merged = (cur & ~mask) | (din & mask);
     Sequential(clk, [
       If(
         cs,
@@ -937,9 +951,7 @@ class HarborPdkSramMacro extends BridgeModule {
             then: [
               Case(addr, [
                 for (var i = 0; i < words; i++)
-                  CaseItem(Const(i, width: addrWidth), [
-                    mem[i] < ((mem[i] & ~mask) | (din & mask)),
-                  ]),
+                  CaseItem(Const(i, width: addrWidth), [mem[i] < merged]),
               ]),
             ],
             orElse: [

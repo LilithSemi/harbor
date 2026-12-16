@@ -7,6 +7,7 @@ import '../pdk/pdk_provider.dart';
 import '../peripherals/bram.dart';
 import '../peripherals/sram.dart';
 import '../soc/target.dart';
+import 'cdc_sram_1rw.dart';
 
 /// Clock domain crossing synchronizer.
 ///
@@ -288,6 +289,15 @@ class HarborCdcHandshake extends BridgeModule {
   }
 }
 
+/// The clock that the single port SRAM macros of a [HarborCdcFifo] run on.
+enum HarborCdcSramClock {
+  /// The macros run on `wr_clk`.
+  write,
+
+  /// The macros run on `rd_clk`.
+  read,
+}
+
 /// Asynchronous FIFO for clock domain crossing.
 ///
 /// Uses gray-code pointers to safely pass data between two
@@ -316,9 +326,10 @@ class HarborCdcFifo extends BridgeModule {
   ///
   /// On an FPGA target the storage becomes a [HarborDualClockBram], which the
   /// synthesis tool maps onto the cell that `target.blockRam` names (`DP16KD`
-  /// on ECP5). On a [HarborAsicTarget] the storage becomes PDK SRAM macros with
-  /// a read port on its own clock (see [sramMacro]). The ASIC target refuses a
-  /// PDK with no such macro. When [target] is null, or an FPGA or simulation
+  /// on ECP5). On a [HarborAsicTarget] the storage becomes PDK SRAM macros
+  /// (see [sramMacro]). The FIFO uses macros with a read port on its own clock
+  /// when the PDK has them. Otherwise it uses single port macros on the clock
+  /// that [sramClock] names. When [target] is null, or an FPGA or simulation
   /// target has no block RAM, the flop array is used instead and this flag
   /// does nothing. [usesBlockRam] reports which storage the built FIFO has.
   ///
@@ -336,14 +347,98 @@ class HarborCdcFifo extends BridgeModule {
   /// is null), where the FIFO falls back to the flop array.
   bool get usesBlockRam => _bram != null || sramMacro != null;
 
+  /// The clock of the single port SRAM macros. A [HarborAsicTarget] with
+  /// [blockRam] needs it when its PDK has no SRAM macro with a read port,
+  /// because a single port macro has one clock pin. The FIFO ignores it on
+  /// all other storage.
+  ///
+  /// With single port macros, the read side counts the pushes through a
+  /// synchronizer. When `rd_empty` is low, each counted word comes out on the
+  /// next `rd_clk`, so a reader that sets `rd_en` without a look at
+  /// `rd_empty` gets no gap. See [blindPopSettleWrCycles] for the time until
+  /// a word is surely counted.
+  ///
+  /// The macros do one read or one write in a clock, and reads go first.
+  /// While the reader takes words out of the macros, the flop lanes before
+  /// the macros hold the new words, and `wr_full` goes high when they are
+  /// full. This continues until the macros are empty, also when the macros
+  /// have space.
+  ///
+  /// With the macros on `wr_clk`, words that wait in the macros come out with
+  /// no gap only for `f_rd <= 1.3 * f_wr` when [sramPack] is 2 or 4, and for
+  /// `f_rd <= 0.9 * f_wr` when [sramPack] is 1. A faster read clock is
+  /// allowed, but then the promise above holds only for the counted words
+  /// that are already in the flop lanes. With the macros on `rd_clk`, there
+  /// is no such limit.
+  ///
+  /// With the macros on `wr_clk`, a pushed word moves from the flop buffer
+  /// into the lanes on the next `wr_clk` edge. When words wait in the
+  /// macros, `wr_clk` must keep running until the counted words reach the
+  /// lane flops. A stopped `wr_clk` can make `rd_empty` go high while a
+  /// counted word is still in the macros.
+  ///
+  /// `wr_almost_full` compares [almostFullMargin] with the words that the
+  /// write side has not seen popped, out of [depth]. The macros and the
+  /// flop buffers together hold more than [depth] words, so `wr_full` can
+  /// stay low when [depth] words are not popped.
+  ///
+  /// Each side resets the full FIFO, and keeps its users out until the other
+  /// side has cleared too. A side that resets while the other clock is
+  /// stopped stays blocked until that clock runs.
+  final HarborCdcSramClock? sramClock;
+
+  /// The write clock part of the settle time of a pushed word. A word
+  /// pushed on a `wr_clk` edge is in the count that the read side uses for
+  /// `rd_empty` after [blindPopSettleWrCycles] write clocks plus
+  /// [blindPopSettleRdCycles] read clocks, at all clock ratios. `wr_clk`
+  /// must run in that time. With the macros on `wr_clk` and words in the
+  /// macros, `wr_clk` must also keep running until the counted words reach
+  /// the lane flops, see [sramClock]. When `rd_empty` is low after that
+  /// time, the reader can pop that word and each word before it on each
+  /// `rd_clk` with no look at `rd_empty`. See [sramClock] for the read clock
+  /// limit with the macros on `wr_clk`.
+  ///
+  /// A user block count that tells the reader when to pop does this:
+  /// 1. On the write clock, it adds one to the count
+  ///    [blindPopSettleWrCycles] write clocks after the last push of a
+  ///    block.
+  /// 2. It crosses the count as gray code through two read flops. The gray
+  ///    value must come from a flop on the write clock.
+  /// 3. It adds [blindPopSettleRdCycles] more read flops after these two.
+  ///
+  /// The two synchronizer flops are not part of [blindPopSettleRdCycles].
+  /// They come on top of it.
+  ///
+  /// The values are the largest of each part over all storage, PDK and
+  /// macro clocks. On the flop and read port paths, the write pointer
+  /// changes on the push edge and gets to `rd_empty` after 4 read clocks: a
+  /// first sample, a late metastable sample, the second synchronizer flop
+  /// and the `rd_empty` flop. On the single port path, the count changes
+  /// one write clock after the push and is in the count after 4 read clocks:
+  /// a first sample, a late metastable sample and two more flops. `rd_empty`
+  /// shows it one read clock later, and the two synchronizer flops of the
+  /// user count cover that clock.
+  static const blindPopSettleWrCycles = 1;
+
+  /// The read clock part of the settle time, see [blindPopSettleWrCycles].
+  static const blindPopSettleRdCycles = 4;
+
   /// The PDK SRAM macro shape of the storage, or null when the storage is not
   /// SRAM macros. [sramMacroCount] macros of this shape tile the storage.
-  final HarborSramMacroShape? sramMacro;
+  HarborSramMacroShape? get sramMacro => _sram?.$1;
+
+  /// Entries in one SRAM macro word. It is 1 unless the macros are single
+  /// port macros.
+  int get sramPack => _sram?.$2 ?? 1;
 
   /// The number of SRAM macros in the storage, or 0.
   int get sramMacroCount => sramMacro == null
       ? 0
-      : _tiles(depth, sramMacro!.words) * _tiles(dataWidth, sramMacro!.width);
+      : _tiles(depth ~/ sramPack, sramMacro!.words) *
+            _tiles(dataWidth * sramPack, sramMacro!.width);
+
+  /// The SRAM macro shape and the entries in one macro word.
+  final (HarborSramMacroShape, int)? _sram;
 
   /// The block RAM storage, or null when the FIFO uses the flop array.
   final HarborBlockRam? _bram;
@@ -354,13 +449,14 @@ class HarborCdcFifo extends BridgeModule {
     this.almostFullMargin = 1,
     this.target,
     this.blockRam = false,
+    this.sramClock,
     super.name = 'cdc_fifo',
     // Derive the module definition name from the parameters so that two
     // differently-sized FIFOs (e.g. a Wishbone-CDC bridge's request and
     // response paths) do not collide on one reserved definitionName in ROHD.
   }) : _bram = blockRam ? target?.blockRam : null,
-       sramMacro = blockRam && target is HarborAsicTarget
-           ? _pickSramMacro(target.provider, depth, dataWidth)
+       _sram = blockRam && target is HarborAsicTarget
+           ? _pickSramMacro(target.provider, depth, dataWidth, sramClock)
            : null,
        // Two FIFOs of one size but a different storage have a different
        // structure, so the block RAM one takes its own definition name and the
@@ -368,7 +464,8 @@ class HarborCdcFifo extends BridgeModule {
        super(
          'HarborCdcFifo_${dataWidth}w${depth}d'
          '${blockRam && target?.blockRam != null ? '_bram' : ''}'
-         '${blockRam && target is HarborAsicTarget ? '_sram' : ''}',
+         '${blockRam && target is HarborAsicTarget ? '_sram' : ''}'
+         '${singlePortSram(blockRam: blockRam, target: target) ? _singlePortName(target! as HarborAsicTarget, sramClock!, almostFullMargin) : ''}',
        ) {
     assert(
       depth >= 2 && (depth & (depth - 1)) == 0,
@@ -398,6 +495,17 @@ class HarborCdcFifo extends BridgeModule {
     addOutput('rd_data', width: dataWidth);
     createPort('rd_en', PortDirection.input);
     addOutput('rd_empty');
+
+    if (singlePortSram(blockRam: blockRam, target: target)) {
+      HarborCdcSram1rw.build(
+        this,
+        pdk: (target! as HarborAsicTarget).provider,
+        shape: sramMacro!,
+        pack: sramPack,
+        macroOnWrite: sramClock == HarborCdcSramClock.write,
+      );
+      return;
+    }
 
     // Pointer width includes extra bit for full/empty detection
     final ptrWidth = _log2(depth) + 1;
@@ -656,31 +764,86 @@ class HarborCdcFifo extends BridgeModule {
 
   static int _tiles(int size, int tile) => (size + tile - 1) ~/ tile;
 
-  /// The read port macro shape that tiles `depth x width` with the fewest
-  /// macros, then the fewest unused bits.
-  static HarborSramMacroShape _pickSramMacro(
+  /// Whether a FIFO with [blockRam] on [target] has single port SRAM macros
+  /// for storage, and thus uses [sramClock].
+  static bool singlePortSram({
+    required bool blockRam,
+    HarborDeviceTarget? target,
+  }) =>
+      blockRam &&
+      target is HarborAsicTarget &&
+      !target.provider.sramMacroShapes.any((s) => s.readPort) &&
+      target.provider.hasSramMacro &&
+      target.provider.sramMacroShapes.isNotEmpty;
+
+  /// The lane depths change with the margin, so the name has it and the PDK.
+  static String _singlePortName(
+    HarborAsicTarget target,
+    HarborCdcSramClock clock,
+    int margin,
+  ) =>
+      '_1rw_${clock.name}_m${margin}_'
+      '${target.provider.sramLibName ?? target.provider.sramMacroCells.first}';
+
+  /// The macro shape that tiles `depth x width` with the fewest macros, then
+  /// the fewest unused bits, and the entries in one macro word.
+  ///
+  /// Read port macros keep one entry in a word. Single port macros keep the
+  /// most entries in a word (1, 2 or 4) that do not make more macros.
+  static (HarborSramMacroShape, int) _pickSramMacro(
     PdkProvider pdk,
     int depth,
     int width,
+    HarborCdcSramClock? clock,
   ) {
-    final shapes = pdk.sramMacroShapes.where((s) => s.readPort);
-    if (!pdk.hasSramMacro || shapes.isEmpty) {
+    final all = pdk.hasSramMacro
+        ? pdk.sramMacroShapes
+        : const <HarborSramMacroShape>[];
+    if (all.isEmpty) {
       throw ArgumentError(
         'HarborCdcFifo of depth $depth and width $width with blockRam needs '
-        'an SRAM macro with a read port on its own clock, and the '
-        '${pdk.name} PDK has none. Its SRAM macros: '
-        '${pdk.sramMacroShapes.isEmpty ? 'none' : pdk.sramMacroShapes.join(', ')}.',
+        'an SRAM macro, and the ${pdk.name} PDK has none.',
       );
     }
-    int count(HarborSramMacroShape s) =>
-        _tiles(depth, s.words) * _tiles(width, s.width);
-    int waste(HarborSramMacroShape s) =>
-        count(s) * s.words * s.width - depth * width;
-    return shapes.reduce((a, b) {
-      final byCount = count(a).compareTo(count(b));
-      if (byCount != 0) return byCount < 0 ? a : b;
-      return waste(a) <= waste(b) ? a : b;
-    });
+    final readPort = all.where((s) => s.readPort).toList();
+    if (readPort.isEmpty && clock == null) {
+      throw ArgumentError(
+        'HarborCdcFifo of depth $depth and width $width with blockRam on the '
+        '${pdk.name} PDK needs sramClock. Its SRAM macros '
+        '(${all.join(', ')}) have no read port on its own clock, and a 1rw '
+        'macro has one clock pin, so sramClock must name the clock that the '
+        'macros run on. A Harbor module that has this FIFO inside passes the '
+        'value from its own sramClock option.',
+      );
+    }
+    (HarborSramMacroShape, int, int) best(
+      Iterable<HarborSramMacroShape> shapes,
+      int words,
+      int bits,
+    ) {
+      int count(HarborSramMacroShape s) =>
+          _tiles(words, s.words) * _tiles(bits, s.width);
+      int waste(HarborSramMacroShape s) =>
+          count(s) * s.words * s.width - words * bits;
+      final s = shapes.reduce((a, b) {
+        final byCount = count(a).compareTo(count(b));
+        if (byCount != 0) return byCount < 0 ? a : b;
+        return waste(a) <= waste(b) ? a : b;
+      });
+      return (s, count(s), waste(s));
+    }
+
+    if (readPort.isNotEmpty) {
+      return (best(readPort, depth, width).$1, 1);
+    }
+    final base = best(all, depth, width);
+    var pick = (base.$1, 1);
+    for (final k in const [2, 4]) {
+      if (depth ~/ k < 2) break;
+      final packed = best(all, depth ~/ k, width * k);
+      if (packed.$2 <= base.$2) pick = (packed.$1, k);
+    }
+    return pick;
   }
 
   /// Builds the storage from [sramMacro] tiles and returns the head word.
