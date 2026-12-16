@@ -99,6 +99,7 @@ class _Lanes {
         final rb = Logic(name: '${n}_rp_seen', width: pw);
         final ws0 = Logic(name: '${n}_wg_sync0', width: pw);
         final ws1 = Logic(name: '${n}_wg_sync', width: pw);
+        final wb = Logic(name: '${n}_wp_seen', width: pw);
         Sequential(wClk, [
           If(
             wClear,
@@ -116,13 +117,20 @@ class _Lanes {
         Sequential(rClk, [
           If(
             rClear,
-            then: [rp < 0, rg < 0, ws0 < 0, ws1 < 0],
-            orElse: [rp < rpNext, rg < _gray(rpNext), ws0 < wg, ws1 < ws0],
+            then: [rp < 0, rg < 0, ws0 < 0, ws1 < 0, wb < 0],
+            orElse: [
+              rp < rpNext,
+              rg < _gray(rpNext),
+              ws0 < wg,
+              ws1 < ws0,
+              wb < _bin(ws1),
+            ],
           ),
         ]);
-        // The write side sees a pop one clock late, so its lane fills early.
+        // Each side sees the pointer of the other side one clock late. So a
+        // lane fills early on the write side and gives words late.
         wCount.add((wp - rb).named('${n}_wcount'));
-        rCount.add((_bin(ws1) - rp).named('${n}_rcount'));
+        rCount.add((wb - rp).named('${n}_rcount'));
       } else {
         Sequential(wClk, [
           If(
@@ -471,7 +479,7 @@ class HarborCdcSram1rw {
     ]);
 
     // The write side counts its pushes. The count crosses one write clock
-    // after the push and goes through three read flops, one more than the
+    // after the push and goes through four read flops, one more than the
     // lane pointers. So the read side never counts a word before it can see
     // it when the word goes around the macros.
     final pushCount = Logic(name: 'wr_push_count', width: cw);
@@ -497,6 +505,7 @@ class HarborCdcSram1rw {
     final pushSync = [
       for (var i = 0; i < 3; i++) Logic(name: 'wr_push_sync$i', width: cw),
     ];
+    final pushSeen = Logic(name: 'rd_push_seen', width: cw);
     final popCount = Logic(name: 'rd_pop_count', width: cw);
     final Logic visible;
     final Logic headNext;
@@ -529,9 +538,7 @@ class HarborCdcSram1rw {
     // `rd_empty` falls when the read side sees every word it counts. With
     // the macros on the write clock it also falls on [_leadWr] words, while
     // the macros hold the rest.
-    final missing = (_bin(pushSync.last) - popCount - visible).named(
-      'rd_missing',
-    );
+    final missing = (pushSeen - popCount - visible).named('rd_missing');
     final seesAll = (missing[cw - 1] | missing.eq(0)).named('rd_sees_all');
     final after = (visible - popW).named('rd_visible_after');
     final fall =
@@ -543,6 +550,7 @@ class HarborCdcSram1rw {
         then: [
           if (rdLane != null) rdLane < 0,
           for (final f in pushSync) f < 0,
+          pushSeen < 0,
           popCount < 0,
         ],
         orElse: [
@@ -550,6 +558,7 @@ class HarborCdcSram1rw {
           pushSync[0] < pushGray,
           pushSync[1] < pushSync[0],
           pushSync[2] < pushSync[1],
+          pushSeen < _bin(pushSync.last),
           If(pop, then: [popCount < popCount + 1]),
         ],
       ),

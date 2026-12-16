@@ -102,4 +102,47 @@ void main() {
       }, timeout: const Timeout(Duration(minutes: 20)));
     }
   }
+
+  // The push count changes one write clock after the push. The read side
+  // must have it in its count after the read clocks of the settle time.
+  test(
+    'the read clocks of the settle time are the need of the count',
+    () async {
+      final lines = <String>[];
+      var most = 0;
+      for (final clock in HarborCdcSramClock.values) {
+        final (w, d) = clock == HarborCdcSramClock.write
+            ? (8, 2048)
+            : (32, 128);
+        for (final rd in [mhz50, 4000, 1603]) {
+          final dut = await buildDut(
+            dataWidth: w,
+            depth: d,
+            clock: clock,
+            rdPeriod: rd,
+          );
+          await startSim(4000000000);
+          await resetDut(dut);
+          final n = await settleRdClocks(
+            dut,
+            wrCycles: HarborCdcFifo.blindPopSettleWrCycles,
+            seen: (pushes) => pushesSeen(dut) == pushes,
+          );
+          lines.add(
+            '${clock.name} rd period $rd: the count has the push $n rd clocks '
+            'after the settle write clocks',
+          );
+          most = max(most, n);
+          await Simulator.endSimulation();
+          await Simulator.reset();
+        }
+      }
+      print(lines.join('\n'));
+      expect(
+        most,
+        HarborCdcFifo.blindPopSettleRdCycles,
+        reason: lines.join('\n'),
+      );
+    },
+  );
 }

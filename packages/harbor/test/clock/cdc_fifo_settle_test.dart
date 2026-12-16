@@ -61,4 +61,40 @@ void main() {
       }, timeout: const Timeout(Duration(minutes: 20)));
     }
   }
+
+  // The write pointer changes on the push edge. `rd_empty` must fall in the
+  // read clocks of the settle time.
+  test('the read clocks of the settle time cover the need', () async {
+    final lines = <String>[];
+    for (final (name, target, d) in [
+      ('sky130 read port', sky130, 2048),
+      ('flops', null, 256),
+    ]) {
+      for (final rd in [mhz50, 4000, 1603]) {
+        final dut = await buildDut(
+          dataWidth: 8,
+          depth: d,
+          clock: null,
+          rdPeriod: rd,
+          target: target,
+        );
+        await startSim(4000000000);
+        await resetDut(dut);
+        final n = await settleRdClocks(
+          dut,
+          wrCycles: 0,
+          seen: (_) => !dut.empty,
+        );
+        lines.add('$name rd period $rd: rd_empty fell $n rd clocks after push');
+        expect(
+          n,
+          lessThanOrEqualTo(HarborCdcFifo.blindPopSettleRdCycles),
+          reason: lines.join('\n'),
+        );
+        await Simulator.endSimulation();
+        await Simulator.reset();
+      }
+    }
+    print(lines.join('\n'));
+  });
 }

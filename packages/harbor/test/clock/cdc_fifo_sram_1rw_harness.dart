@@ -384,3 +384,39 @@ Future<List<String>> mimicBlocks(
   await Future.wait(bg);
   return [...errors, ...s.errors];
 }
+
+/// Pushes one word into the empty FIFO [trials] times at a sweep of clock
+/// phases. Each time, it waits [wrCycles] write clocks after the push, and
+/// then counts the read clocks until [seen] is true. Returns the largest
+/// count plus one, because a synchronizer flop can take a value one clock
+/// late in silicon.
+Future<int> settleRdClocks(
+  CdcDut d, {
+  required int wrCycles,
+  required bool Function(int pushes) seen,
+  int trials = 64,
+}) async {
+  final s = CdcStream(d);
+  var most = 0;
+  for (var t = 0; t < trials; t++) {
+    await cycles(d.wrClk, t % 7);
+    await s.write(1);
+    // The write returns after the falling edge that follows the push.
+    await cycles(d.wrClk, wrCycles);
+    var n = 0;
+    do {
+      await d.rdClk.nextPosedge;
+      n++;
+      await d.rdClk.nextNegedge;
+    } while (!seen(s.words.length) && n < 400);
+    most = max(most, n + 1);
+    await s.read(1);
+    await cycles(d.rdClk, 4);
+  }
+  s.check();
+  return most;
+}
+
+/// The push count that the read side uses for `rd_empty`.
+int pushesSeen(CdcDut d) =>
+    d.fifo.signals.firstWhere((s) => s.name == 'rd_push_seen').value.toInt();

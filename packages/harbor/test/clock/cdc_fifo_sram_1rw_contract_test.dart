@@ -214,7 +214,7 @@ void main() {
 
   group('read clock limit with the macros on the write clock', () {
     for (final (name, w, d, rd, n, writing) in [
-      ('pack 4 at 1.3 f_wr with writes', 8, 2048, 1603, 128, true),
+      ('pack 4 at 1.25 f_wr with writes', 8, 2048, 1667, 128, true),
       ('pack 2 at 1.3 f_wr with writes', 16, 1024, 1603, 128, true),
       ('pack 1 at 0.9 f_wr with writes', 32, 128, 2316, 100, true),
     ]) {

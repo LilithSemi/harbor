@@ -365,11 +365,11 @@ class HarborCdcFifo extends BridgeModule {
   /// have space.
   ///
   /// With the macros on `wr_clk`, words that wait in the macros come out with
-  /// no gap only for `f_rd <= 1.3 * f_wr` when [sramPack] is 2 or 4, and for
-  /// `f_rd <= 0.9 * f_wr` when [sramPack] is 1. A faster read clock is
-  /// allowed, but then the promise above holds only for the counted words
-  /// that are already in the flop lanes. With the macros on `rd_clk`, there
-  /// is no such limit.
+  /// no gap only for `f_rd <= 1.3 * f_wr` when [sramPack] is 2, for
+  /// `f_rd <= 1.25 * f_wr` when it is 4, and for `f_rd <= 0.9 * f_wr` when it
+  /// is 1. A faster read clock is allowed, but then the promise above holds
+  /// only for the counted words that are already in the flop lanes. With the
+  /// macros on `rd_clk`, there is no such limit.
   ///
   /// With the macros on `wr_clk`, a pushed word moves from the flop buffer
   /// into the lanes on the next `wr_clk` edge. When words wait in the
@@ -414,14 +414,14 @@ class HarborCdcFifo extends BridgeModule {
   /// changes on the push edge and gets to `rd_empty` after 4 read clocks: a
   /// first sample, a late metastable sample, the second synchronizer flop
   /// and the `rd_empty` flop. On the single port path, the count changes
-  /// one write clock after the push and is in the count after 4 read clocks:
-  /// a first sample, a late metastable sample and two more flops. `rd_empty`
+  /// one write clock after the push and is in the count after 5 read clocks:
+  /// a first sample, a late metastable sample and three more flops. `rd_empty`
   /// shows it one read clock later, and the two synchronizer flops of the
   /// user count cover that clock.
   static const blindPopSettleWrCycles = 1;
 
   /// The read clock part of the settle time, see [blindPopSettleWrCycles].
-  static const blindPopSettleRdCycles = 4;
+  static const blindPopSettleRdCycles = 5;
 
   /// The PDK SRAM macro shape of the storage, or null when the storage is not
   /// SRAM macros. [sramMacroCount] macros of this shape tile the storage.
