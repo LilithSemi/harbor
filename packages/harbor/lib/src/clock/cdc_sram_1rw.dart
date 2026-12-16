@@ -96,17 +96,19 @@ class _Lanes {
         final rg = Logic(name: '${n}_rg', width: pw);
         final rs0 = Logic(name: '${n}_rg_sync0', width: pw);
         final rs1 = Logic(name: '${n}_rg_sync', width: pw);
+        final rb = Logic(name: '${n}_rp_seen', width: pw);
         final ws0 = Logic(name: '${n}_wg_sync0', width: pw);
         final ws1 = Logic(name: '${n}_wg_sync', width: pw);
         Sequential(wClk, [
           If(
             wClear,
-            then: [wp < 0, wg < 0, rs0 < 0, rs1 < 0],
+            then: [wp < 0, wg < 0, rs0 < 0, rs1 < 0, rb < 0],
             orElse: [
               wp < wpNext,
               wg < _gray(wpNext),
               rs0 < rg,
               rs1 < rs0,
+              rb < _bin(rs1),
               store,
             ],
           ),
@@ -118,7 +120,8 @@ class _Lanes {
             orElse: [rp < rpNext, rg < _gray(rpNext), ws0 < wg, ws1 < ws0],
           ),
         ]);
-        wCount.add((wp - _bin(rs1)).named('${n}_wcount'));
+        // The write side sees a pop one clock late, so its lane fills early.
+        wCount.add((wp - rb).named('${n}_wcount'));
         rCount.add((_bin(ws1) - rp).named('${n}_rcount'));
       } else {
         Sequential(wClk, [
@@ -576,8 +579,27 @@ class HarborCdcSram1rw {
         orElse: [popSync[0] < popGray, popSync[1] < popSync[0]],
       ),
     ]);
-    final held = (pushCount - _bin(popSync.last)).named('wr_occupancy');
-    fifo.output('wr_almost_full') <= wrFull | held.gt(depth - margin);
+    // The decoded pop count and the compare result are flops. A push can land
+    // in the clock where the flag is old, so the threshold is one lower than
+    // the margin. The flag can only rise early. A margin of depth means not
+    // empty, which is a short compare and stays without a flop.
+    final threshold = depth - margin - 1;
+    final popSeen = Logic(name: 'wr_pop_seen', width: cw);
+    final almostFull = Logic(name: 'wr_almost_full_reg');
+    Sequential(wrClk, [
+      If(
+        wrSide.clear,
+        then: [popSeen < 0, almostFull < 0],
+        orElse: [
+          popSeen < _bin(popSync.last),
+          if (threshold >= 0)
+            almostFull <
+                (pushCount - popSeen).named('wr_occupancy').gt(threshold),
+        ],
+      ),
+    ]);
+    final soon = threshold < 0 ? pushCount.neq(popSeen) : almostFull;
+    fifo.output('wr_almost_full') <= wrFull | soon;
     fifo.output('rd_empty') <= rdEmpty;
     fifo.output('rd_data') <= _pick(back.head, rdLane);
     return HarborCdcSram1rw._(k, crossDepth, localDepth);
