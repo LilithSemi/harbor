@@ -51,6 +51,10 @@ class _Lanes {
   /// Entries for each lane as the write side sees them. Never too few.
   final List<Logic> wCount = [];
 
+  /// [wCount] with the read pointer that the write side sees on the next
+  /// clock. Only for [cross] lanes.
+  final List<Logic> wCountSoon = [];
+
   /// Entries for each lane as the read side sees them. Never too many.
   final List<Logic> rCount = [];
   final List<Logic> head = [];
@@ -130,6 +134,7 @@ class _Lanes {
         // Each side sees the pointer of the other side one clock late. So a
         // lane fills early on the write side and gives words late.
         wCount.add((wp - rb).named('${n}_wcount'));
+        wCountSoon.add((wp - _bin(rs1)).named('${n}_wcount_soon'));
         rCount.add((wb - rp).named('${n}_rcount'));
       } else {
         Sequential(wClk, [
@@ -388,13 +393,33 @@ class HarborCdcSram1rw {
 
     var avail = contig(into.rCount, sMac, 'sram_in_avail');
     if (!macroOnWrite) avail = mux(m.block, c(0), avail).named('sram_in_open');
-    final room = [
+    final held = [
       for (var j = 0; j < k; j++)
-        (ext(outOf.wCount[j]) +
+        (ext((macroOnWrite ? outOf.wCountSoon : outOf.wCount)[j]) +
                 ext(land[0] & landMask[0][j]) +
                 ext(land[1] & landMask[1][j]) +
                 ext(land[2] & landMask[2][j]))
-            .lt(outOf.depth)
+            .named('sram_held$j'),
+    ];
+    // With the macros on the write clock, the room of a lane comes from
+    // flops. A clock adds one entry to a lane at most, from a bypass or a
+    // fetch, so a flag for each case is set one clock before from the
+    // read pointer that the lane sees in the next clock. The room is the same
+    // as a sum in the same clock.
+    final bypassQ = [
+      for (var j = 0; j < k; j++) Logic(name: 'sram_bypass_q$j'),
+    ];
+    final roomIdle = [
+      for (var j = 0; j < k; j++) Logic(name: 'sram_room_idle$j'),
+    ];
+    final roomStep = [
+      for (var j = 0; j < k; j++) Logic(name: 'sram_room_step$j'),
+    ];
+    final room = [
+      for (var j = 0; j < k; j++)
+        (macroOnWrite
+                ? mux(bypassQ[j] | landMask[0][j], roomStep[j], roomIdle[j])
+                : held[j].lt(outOf.depth))
             .named('sram_room$j'),
     ];
     final roomN = mux(
@@ -477,6 +502,27 @@ class HarborCdcSram1rw {
         ],
       ),
     ]);
+    if (macroOnWrite) {
+      Sequential(mClk, [
+        If(
+          m.clear,
+          then: [
+            for (var j = 0; j < k; j++) ...[
+              bypassQ[j] < 0,
+              roomIdle[j] < 0,
+              roomStep[j] < 0,
+            ],
+          ],
+          orElse: [
+            for (var j = 0; j < k; j++) ...[
+              bypassQ[j] < bypassMask[j],
+              roomIdle[j] < held[j].lt(outOf.depth),
+              roomStep[j] < held[j].lt(outOf.depth - 1),
+            ],
+          ],
+        ),
+      ]);
+    }
 
     // The write side counts its pushes. The count crosses one write clock
     // after the push and goes through four read flops, one more than the
