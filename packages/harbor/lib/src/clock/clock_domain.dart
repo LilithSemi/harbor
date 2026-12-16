@@ -504,15 +504,35 @@ class HarborClockGenerator {
   /// flops power up to zero (reset asserted), and on ASIC the externally
   /// held reset clears the pipe within two edges regardless of power-up
   /// state.
-  Logic _domainReset(Logic domClk, Logic assertSrc, String name) {
+  ///
+  /// [direct] is the part of [assertSrc] that also goes into the output gate.
+  /// The default is all of [assertSrc]. The other part asserts the reset only
+  /// through the asynchronous clear of the pipe, so a timed path from it does
+  /// not go into the reset users.
+  Logic _domainReset(
+    Logic domClk,
+    Logic assertSrc,
+    String name, {
+    Logic? direct,
+  }) {
     final soft = softReset;
-    if (soft == null) return _retimed(domClk, assertSrc, name);
-    final full = _retimed(domClk, assertSrc | soft, name);
-    _hardResets[full] = _retimed(domClk, assertSrc, '${name}Hard');
+    if (soft == null) return _retimed(domClk, assertSrc, name, direct: direct);
+    final full = _retimed(
+      domClk,
+      assertSrc | soft,
+      name,
+      direct: direct == null ? null : direct | soft,
+    );
+    _hardResets[full] = _retimed(
+      domClk,
+      assertSrc,
+      '${name}Hard',
+      direct: direct,
+    );
     return full;
   }
 
-  Logic _retimed(Logic domClk, Logic assertSrc, String name) {
+  Logic _retimed(Logic domClk, Logic assertSrc, String name, {Logic? direct}) {
     final pipe = Logic(name: '${name}RstSync', width: 2);
     Sequential(
       domClk,
@@ -522,7 +542,7 @@ class HarborClockGenerator {
       reset: assertSrc,
       asyncReset: true,
     );
-    final result = (assertSrc | ~pipe[1]).named('${name}Reset');
+    final result = ((direct ?? assertSrc) | ~pipe[1]).named('${name}Reset');
     _resetBranchSources[result] = (hold: assertSrc, release: pipe[0]);
     return result;
   }
@@ -575,11 +595,18 @@ class HarborClockGenerator {
     // unless the caller passes [hardReset]: the timer above already covers
     // power-up, and dropping it lets that POR counter DCE so the raw pin feeds
     // ONLY the PLL.
+    // With [hardReset], the lock hold asserts the reset only through the pipe
+    // clear. Thus no timed path goes from the timer into the reset users.
     final domain = HarborClockDomain(
       config: config,
       clk: providedClk,
       bufferInput: bufferInput,
-      reset: _domainReset(providedClk, assertSrc, config.name),
+      reset: _domainReset(
+        providedClk,
+        assertSrc,
+        config.name,
+        direct: hardReset,
+      ),
       locked: locked,
     );
     _domains.add(domain);
@@ -1801,7 +1828,12 @@ class HarborClockGenerator {
               config: config,
               clk: domClk,
               bufferInput: out,
-              reset: _domainReset(domClk, inputReset | lockHold, config.name),
+              reset: _domainReset(
+                domClk,
+                inputReset | lockHold,
+                config.name,
+                direct: inputReset,
+              ),
               locked: pll.output('LOCKED'),
               pllClock: namePllClock
                   ? (net: '${config.name}_clk', hz: sol.vcoHz / d[i])
@@ -2109,6 +2141,7 @@ class HarborClockGenerator {
               clocks[i],
               inputReset | lockHold,
               members[i].config.name,
+              direct: inputReset,
             ),
             locked: pll.output('locked'),
             achievedFrequencyHz:
@@ -2190,7 +2223,12 @@ class HarborClockGenerator {
       config: config,
       clk: domClk,
       bufferInput: mmcm.output('CLKOUT0'),
-      reset: _domainReset(domClk, inputReset | lockHold, config.name),
+      reset: _domainReset(
+        domClk,
+        inputReset | lockHold,
+        config.name,
+        direct: inputReset,
+      ),
       locked: mmcm.output('LOCKED'),
       pllClock: namePllClock
           ? (
