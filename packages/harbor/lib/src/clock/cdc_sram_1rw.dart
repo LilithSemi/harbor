@@ -358,8 +358,25 @@ class HarborCdcSram1rw {
     final inFlight = (land[0] | land[1] | land[2]).named('sram_in_flight');
     final sOut = k == 1 ? null : outPtr.getRange(0, lk);
     final sMac = k == 1 ? null : macPtr.getRange(0, lk);
-    final macCount = ext(macPtr - outPtr).named('sram_count');
-    final macEmpty = macCount.eq(0).named('sram_empty');
+    final words = depth ~/ k;
+    final wordBits = _log2(words);
+    // The macro side moves k entries at most in a clock, so its counts are
+    // narrow. Its decisions compare the pointers and do not subtract them.
+    final nw = lk + 1;
+    Logic cn(int v) => Const(v, width: nw);
+    final macHi = macPtr.getRange(lk, pw);
+    final outHi = outPtr.getRange(lk, pw);
+    final macEmpty = macPtr.eq(outPtr).named('sram_empty');
+    final sameWord = macHi.eq(outHi).named('sram_same_word');
+    // The macros hold all words when the word pointers are one lap apart.
+    final macFull =
+        ((wordBits == 0
+                    ? Const(1)
+                    : macHi
+                          .getRange(0, wordBits)
+                          .eq(outHi.getRange(0, wordBits))) &
+                (macHi[wordBits] ^ outHi[wordBits]))
+            .named('sram_full');
 
     Logic contig(List<Logic> counts, Logic? start, String name) {
       if (k == 1) return ext(counts.first).named(name);
@@ -375,10 +392,10 @@ class HarborCdcSram1rw {
     }
 
     Logic leading(List<Logic> ok, Logic? start, String name) {
-      var count = c(k);
+      var count = cn(k);
       for (var i = k - 1; i >= 0; i--) {
         final rot = _pick([for (var s = 0; s < k; s++) ok[(s + i) % k]], start);
-        count = mux(rot, count, c(i));
+        count = mux(rot, count, cn(i));
       }
       return count.named(name);
     }
@@ -387,12 +404,17 @@ class HarborCdcSram1rw {
       if (k == 1) return count.gt(0).named(name);
       return [
         for (var j = k - 1; j >= 0; j--)
-          ext((Const(j, width: lk) - start!).zeroExtend(lk)).lt(count),
+          (Const(j, width: lk) - start!).zeroExtend(nw).lt(count),
       ].concat().named(name);
     }
 
-    var avail = contig(into.rCount, sMac, 'sram_in_avail');
-    if (!macroOnWrite) avail = mux(m.block, c(0), avail).named('sram_in_open');
+    final availOk = [
+      for (var j = 0; j < k; j++)
+        (macroOnWrite
+                ? into.rCount[j].neq(0)
+                : into.rCount[j].neq(0) & ~m.block)
+            .named('sram_in_ok$j'),
+    ];
     final held = [
       for (var j = 0; j < k; j++)
         (ext((macroOnWrite ? outOf.wCountSoon : outOf.wCount)[j]) +
@@ -422,27 +444,43 @@ class HarborCdcSram1rw {
                 : held[j].lt(outOf.depth))
             .named('sram_room$j'),
     ];
-    final roomN = mux(
-      macroOnWrite ? m.block : Const(0),
-      c(0),
-      leading(room, sOut, 'sram_room_lead'),
-    ).named('sram_room_n');
+    final roomOk = [
+      for (var j = 0; j < k; j++)
+        (macroOnWrite ? room[j] & ~m.block : room[j]).named('sram_room_ok$j'),
+    ];
+    final roomN = leading(roomOk, sOut, 'sram_room_n');
+    // A bypass needs empty macros, so then the two pointers have the same
+    // lane.
+    final bypassOk = (macEmpty & ~inFlight).named('sram_bypass_ok');
+    final bothOk = [for (var j = 0; j < k; j++) availOk[j] & roomOk[j]];
     final bypassN = mux(
-      macEmpty & ~inFlight,
-      _min(_min(avail, c(k)), roomN),
-      c(0),
+      bypassOk,
+      leading(bothOk, sMac, 'sram_bypass_lead'),
+      cn(0),
     ).named('sram_bypass_n');
-    final need = (k == 1 ? c(1) : c(k) - ext(sMac!)).named('sram_need');
+    final need = (k == 1 ? cn(1) : cn(k) - sMac!.zeroExtend(nw)).named(
+      'sram_need',
+    );
+    // The lanes from the macro pointer to the end of its word all have an
+    // entry.
+    final tail = List<Logic>.of(availOk);
+    for (var j = k - 2; j >= 0; j--) {
+      tail[j] = availOk[j] & tail[j + 1];
+    }
     final wantFlush =
-        (avail.gte(need) &
-                (macCount + need).lte(depth) &
-                bypassN.eq(0) &
-                (~macEmpty | roomN.eq(0)))
+        (_pick(tail, sMac) &
+                ~macFull &
+                ~(bypassOk & _pick(bothOk, sMac)) &
+                (~macEmpty | ~_pick(roomOk, sOut)))
             .named('sram_want_flush');
-    final nFetch = _min(
-      k == 1 ? c(1) : c(k) - ext(sOut!),
-      macCount,
-    ).named('sram_fetch_n');
+    // A fetch takes the entries from the out pointer to the end of its word,
+    // or to the macro pointer when the two are in the same word.
+    final nFetch =
+        (k == 1
+                ? ~sameWord
+                : mux(sameWord, sMac!.zeroExtend(nw), cn(k)) -
+                      sOut!.zeroExtend(nw))
+            .named('sram_fetch_n');
     final wantFetch = (~macEmpty & roomN.gte(nFetch)).named('sram_want_fetch');
     // Reads go first, so that a drain gives one macro word on each clock
     // while the flop lanes before the macros hold the new words.
@@ -452,8 +490,6 @@ class HarborCdcSram1rw {
     final flushMask = lanesFrom(sMac, need, 'sram_flush_mask');
     final fetchMask = lanesFrom(sOut, nFetch, 'sram_fetch_mask');
 
-    final words = depth ~/ k;
-    final wordBits = _log2(words);
     final wordAddr = mux(
       doFetch,
       outPtr.getRange(lk, lk + wordBits),
@@ -480,7 +516,15 @@ class HarborCdcSram1rw {
       outOf.wd[j] <= mux(landing, q[j], into.head[j]);
     }
 
-    Logic step(Logic ptr, Logic by) => ptr + by.getRange(0, pw);
+    // The word part takes the carry of the narrow lane add, so the increment
+    // does not wait for the advance.
+    Logic step(Logic ptr, Logic by) {
+      if (lk == 0) return mux(by, ptr + 1, ptr);
+      final low = ptr.getRange(0, lk).zeroExtend(nw) + by;
+      final hi = ptr.getRange(lk, pw);
+      return [mux(low[lk], hi + 1, hi), low.getRange(0, lk)].concat();
+    }
+
     Sequential(mClk, [
       If(
         m.clear,
@@ -573,6 +617,12 @@ class HarborCdcSram1rw {
           fetched += ext(landMask[i][j]);
         }
       }
+      final macCount = ext(macPtr - outPtr).named('sram_count');
+      final avail = mux(
+        m.block,
+        c(0),
+        contig(into.rCount, sMac, 'sram_in_avail'),
+      ).named('sram_in_open');
       visible =
           (contig(back.rCount, rdLane, 'rd_prefetched') +
                   fetched +
