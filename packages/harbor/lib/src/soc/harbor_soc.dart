@@ -1634,10 +1634,8 @@ class HarborSoC extends BridgeModule {
     // does, so fill it in rather than let the property go silently missing.
     if (peripheral is HarborInputClockConsumer) {
       final consumer = peripheral as HarborInputClockConsumer;
-      if (consumer.inputClockHz == 0) {
-        final hz = inputClockHzFor(clockDomainName);
-        if (hz > 0) consumer.provideInputClockHz(hz);
-      }
+      final hz = inputClockHzFor(clockDomainName);
+      if (hz > 0) consumer.provideInputClockHz(hz);
     }
     return peripheral;
   }

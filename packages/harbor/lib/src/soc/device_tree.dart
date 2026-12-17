@@ -932,6 +932,7 @@ mixin HarborInputClockConsumer {
   int get inputClockHz;
 
   /// Called by the SoC with the rate of the clock domain this peripheral was
-  /// wired to. Implementations must ignore it once a rate is known.
+  /// wired to. Implementations must not change a rate that is already known.
+  /// They can throw when the two rates differ.
   void provideInputClockHz(int hz);
 }

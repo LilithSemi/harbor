@@ -131,9 +131,25 @@ class HarborTemperatureSensor extends BridgeModule
         HarborDeviceTreeNodeProvider,
         HarborAcpiDeviceProvider,
         HarborSvdPeripheralProvider,
-        HarborNarrowSlaveOk {
+        HarborNarrowSlaveOk,
+        HarborInputClockConsumer {
+  /// XADC continuous sequence of the calibration channel and the temperature
+  /// channel (41h SEQ 0010, 48h). A conversion on channel 8 updates the
+  /// calibration coefficients (UG480 page 40). The temperature result is the
+  /// average of 256 samples (40h AVG, 4Ah). Calibration on, alarms other
+  /// than OT off (41h), the same alarm set as default mode.
+  static const int xadcInit40 = 0x3000;
+  static const int xadcInit41 = 0x2ffe;
+  static const int xadcInit48 = 0x0101;
+  static const int xadcInit4a = 0x0100;
+
   /// Base address in the SoC memory map.
   final int baseAddress;
+
+  /// Input clock in Hz, also the XADC DCLK. 0 when not known. The XADC clock
+  /// divider comes from it, see [XilinxXadc.clockDivider]. An XADC sensor
+  /// must know the rate before the build.
+  int clockFrequency;
 
   /// Temperature source backend (auto-detected from target if not given).
   final HarborTemperatureSource source;
@@ -162,6 +178,7 @@ class HarborTemperatureSensor extends BridgeModule
     required HarborDeviceTarget target,
     HarborFabricKind fabricKind = HarborFabricKind.wishbone,
     bool crossFabricClock = false,
+    int clockFrequency = 0,
     String? name,
   }) {
     final source = switch (target) {
@@ -194,6 +211,7 @@ class HarborTemperatureSensor extends BridgeModule
       pdk: pdk,
       fabricKind: fabricKind,
       crossFabricClock: crossFabricClock,
+      clockFrequency: clockFrequency,
       name: name,
     );
   }
@@ -204,6 +222,7 @@ class HarborTemperatureSensor extends BridgeModule
     this.pdk,
     HarborFabricKind fabricKind = HarborFabricKind.wishbone,
     bool crossFabricClock = false,
+    this.clockFrequency = 0,
     String? name,
   }) : super(
          harborStableDefinitionName('HarborTemperatureSensor', [
@@ -245,12 +264,21 @@ class HarborTemperatureSensor extends BridgeModule
 
     switch (source) {
       case HarborTemperatureSource.xilinxXadc:
-        xadc = XilinxXadc(name: 'xadc_temp');
+        xadc = XilinxXadc(
+          init40: xadcInit40,
+          init41: xadcInit41,
+          init42: clockFrequency == 0
+              ? 0
+              : XilinxXadc.clockDivider(clockFrequency) << 8,
+          init48: xadcInit48,
+          init4a: xadcInit4a,
+          name: 'xadc_temp',
+        );
         xadc!.input('DCLK').srcConnection! <= clk;
         xadc!.input('RESET').srcConnection! <= reset;
         // UG480 DRP read: a one-cycle DEN per access, the next DEN only
-        // after DRDY. Each end of conversion reads the temperature status
-        // register at DRP address 0x00.
+        // after DRDY. EOS on channel 0 comes when a new temperature average
+        // is in the status register at DRP address 0x00.
         final den = Logic(name: 'xadc_den');
         final drpBusy = Logic(name: 'xadc_drp_busy');
         final drdy = xadc!.output('DRDY');
@@ -259,7 +287,11 @@ class HarborTemperatureSensor extends BridgeModule
             reset,
             then: [den < 0, drpBusy < 0],
             orElse: [
-              den < xadc!.output('EOC') & ~den & ~drpBusy,
+              den <
+                  xadc!.output('EOS') &
+                      xadc!.output('CHANNEL').eq(0) &
+                      ~den &
+                      ~drpBusy,
               drpBusy < (drpBusy | den) & ~drdy,
             ],
           ),
@@ -466,6 +498,36 @@ class HarborTemperatureSensor extends BridgeModule
         ],
       ),
     ]);
+  }
+
+  @override
+  int get inputClockHz => clockFrequency;
+
+  @override
+  void provideInputClockHz(int hz) {
+    if (clockFrequency != 0) {
+      if (hz != clockFrequency) {
+        throw ArgumentError.value(
+          hz,
+          'hz',
+          'the clock domain rate differs from clockFrequency $clockFrequency',
+        );
+      }
+      return;
+    }
+    clockFrequency = hz;
+    xadc?.setInit42(XilinxXadc.clockDivider(hz) << 8);
+  }
+
+  @override
+  Future<void> build() async {
+    if (xadc != null && clockFrequency == 0) {
+      throw StateError(
+        '$name: the XADC clock divider needs the input clock rate. Give '
+        'clockFrequency or add the sensor to a SoC clock domain with a rate.',
+      );
+    }
+    await super.build();
   }
 
   @override

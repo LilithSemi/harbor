@@ -19,21 +19,100 @@ int _s32(int v) => v.toSigned(32);
 /// UG480: T = code * 503.975 / 4096 - 273.15, rounded half up in mC.
 int _xadcMilli(int code) => (code * 503975 + 2048) ~/ 4096 - 273150;
 
+Future<String> _sv(HarborTemperatureSensor temp) async {
+  temp.input('clk').srcConnection! <= Logic(name: 'clk');
+  temp.input('reset').srcConnection! <= Logic(name: 'reset');
+  await temp.build();
+  return SynthBuilder(temp, SystemVerilogSynthesizer()).synthesisResults
+      .expand((r) => r.toSynthFileContents())
+      .map((f) => f.contents)
+      .join('\n');
+}
+
 void main() {
   tearDown(() async => Simulator.reset());
+
+  group('XADC configuration parameters', () {
+    // UG480 Tables 3-4 to 3-6 and 4-1: 40h AVG 256, CAVG 0. 41h SEQ 0010
+    // (continuous sequence), CAL3..0 on, ALM6..0 off, OT on. 42h CD7..CD0 in
+    // bits 15:8. 48h calibration and temperature. 4Ah average temperature.
+    Future<Map<String, String>> params(HarborTemperatureSensor temp) async {
+      final sv = await _sv(temp);
+      return {
+        for (final m in RegExp(
+          r"\.(INIT_4[0-9A-F])\((16'h[0-9a-f]{4})\)",
+        ).allMatches(sv))
+          m.group(1)!: m.group(2)!,
+      };
+    }
+
+    HarborTemperatureSensor xadcSensor([int hz = 0]) => HarborTemperatureSensor(
+      baseAddress: 0x13000,
+      source: HarborTemperatureSource.xilinxXadc,
+      clockFrequency: hz,
+    );
+
+    for (final (hz, init42) in [
+      (8000000, "16'h0200"),
+      (25000000, "16'h0200"),
+      (52000000, "16'h0200"),
+      (100000000, "16'h0400"),
+      (125000000, "16'h0500"),
+      (250000000, "16'h0a00"),
+    ]) {
+      test('DCLK $hz Hz', () async {
+        expect(
+          await params(xadcSensor(hz)),
+          equals({
+            'INIT_40': "16'h3000",
+            'INIT_41': "16'h2ffe",
+            'INIT_42': init42,
+            'INIT_48': "16'h0101",
+            'INIT_4A': "16'h0100",
+          }),
+        );
+      });
+    }
+
+    test('the SoC clock rate sets the divider before the build', () async {
+      final temp = xadcSensor()..provideInputClockHz(100000000);
+      expect(temp.inputClockHz, equals(100000000));
+      expect((await params(temp))['INIT_42'], equals("16'h0400"));
+    });
+
+    test('the same rate from the SoC is accepted', () async {
+      final temp = xadcSensor(100000000)..provideInputClockHz(100000000);
+      expect((await params(temp))['INIT_42'], equals("16'h0400"));
+    });
+
+    test('a SoC rate that differs from clockFrequency is an error', () {
+      expect(
+        () => xadcSensor(100000000).provideInputClockHz(125000000),
+        throwsArgumentError,
+      );
+    });
+
+    test('a build with no clock rate is an error', () async {
+      final temp = xadcSensor();
+      temp.input('clk').srcConnection! <= Logic(name: 'clk');
+      temp.input('reset').srcConnection! <= Logic(name: 'reset');
+      await expectLater(temp.build(), throwsStateError);
+    });
+
+    test('a DCLK out of the DS181 range is an error', () {
+      for (final hz in [7999999, 250000001]) {
+        expect(() => xadcSensor(hz), throwsArgumentError);
+        expect(() => xadcSensor().provideInputClockHz(hz), throwsArgumentError);
+      }
+    });
+  });
 
   test('ECP5 DTR instance uses the yosys DTR cell ports', () async {
     final temp = HarborTemperatureSensor(
       baseAddress: 0x13000,
       source: HarborTemperatureSource.ecp5Dtr,
     );
-    temp.input('clk').srcConnection! <= Logic(name: 'clk');
-    temp.input('reset').srcConnection! <= Logic(name: 'reset');
-    await temp.build();
-    final sv = SynthBuilder(temp, SystemVerilogSynthesizer()).synthesisResults
-        .expand((r) => r.toSynthFileContents())
-        .map((f) => f.contents)
-        .join('\n');
+    final sv = await _sv(temp);
     // cells_bb_ecp5.v: DTR(STARTPULSE, DTROUT7, ..., DTROUT0).
     final inst = RegExp(r'DTR\s+dtr_temp\s*\(([^;]*)\);').firstMatch(sv);
     expect(inst, isNotNull, reason: sv);
@@ -52,7 +131,11 @@ void main() {
     late RegBus bus;
 
     Future<void> setUpDut(HarborTemperatureSource source) async {
-      temp = HarborTemperatureSensor(baseAddress: 0x13000, source: source);
+      temp = HarborTemperatureSensor(
+        baseAddress: 0x13000,
+        source: source,
+        clockFrequency: 100000000,
+      );
       clk = SimpleClockGenerator(10).clk;
       reset = Logic(name: 'reset');
       raw = Logic(name: 'raw', width: 12);
@@ -122,72 +205,102 @@ void main() {
       });
     }
 
-    test('XADC: DRP reads on EOC give UG480 millidegrees', () async {
-      await setUpDut(HarborTemperatureSource.xilinxXadc);
-      final x = temp.xadc!;
-      final eoc = x.output('EOC');
-      final xdo = x.output('DO');
-      final drdy = x.output('DRDY');
-      eoc.inject(0);
-      xdo.inject(0xffff);
-      drdy.inject(0);
-      await release();
-      await bus.write(_ctrl, 0x1);
-
-      // DRP model (UG480): DEN, DADDR and DO move on the falling edge and
-      // the rising edge samples them. DEN while a read waits for DRDY is a
-      // protocol error. DO is only valid in the DRDY cycle.
-      var code = 0;
-      var eocs = 0;
-      var reads = 0;
-      var errors = 0;
-      var wait = 0;
-      var daddr = 0;
-      final sub = clk.negedge.listen((_) {
-        drdy.inject(0);
-        xdo.inject(0xffff);
+    test(
+      'XADC: DRP reads on EOS of channel 0 give UG480 millidegrees',
+      () async {
+        await setUpDut(HarborTemperatureSource.xilinxXadc);
+        final x = temp.xadc!;
+        final eoc = x.output('EOC');
+        final eos = x.output('EOS');
+        final channel = x.output('CHANNEL');
+        final xdo = x.output('DO');
+        final drdy = x.output('DRDY');
         eoc.inject(0);
-        if (wait > 0 && --wait == 0) {
-          drdy.inject(1);
-          xdo.inject(daddr == 0 ? code << 4 : 0x0010);
-        }
-        if (x.input('DEN').value.toBool()) {
-          if (wait > 0 || x.input('DWE').value.toBool()) {
-            errors++;
-          } else {
-            reads++;
-            daddr = x.input('DADDR').value.toInt();
-            wait = 3;
+        eos.inject(0);
+        channel.inject(0);
+        xdo.inject(0xffff);
+        drdy.inject(0);
+        await release();
+        await bus.write(_ctrl, 0x1);
+
+        // DRP model (UG480): DEN, DADDR and DO move on the falling edge and
+        // the rising edge samples them. DEN while a read waits for DRDY is a
+        // protocol error. DO is only valid in the DRDY cycle. Status register
+        // 00h only changes when an average is complete, with EOS.
+        var status0 = 0;
+        var averages = 0;
+        var reads = 0;
+        var errors = 0;
+        var wait = 0;
+        var daddr = 0;
+        final sub = clk.negedge.listen((_) {
+          drdy.inject(0);
+          xdo.inject(0xffff);
+          eoc.inject(0);
+          eos.inject(0);
+          if (wait > 0 && --wait == 0) {
+            drdy.inject(1);
+            xdo.inject(daddr == 0 ? status0 << 4 : 0x0010);
+          }
+          if (x.input('DEN').value.toBool()) {
+            if (wait > 0 || x.input('DWE').value.toBool()) {
+              errors++;
+            } else {
+              reads++;
+              daddr = x.input('DADDR').value.toInt();
+              wait = 3;
+            }
+          }
+        });
+
+        // One conversion: EOC with CHANNEL, and EOS on the last channel of the
+        // sequence once the average is complete. [stray] gives an EOS with
+        // no new temperature, which the channel filter must skip.
+        Future<void> conversion(
+          int ch, {
+          int? average,
+          bool stray = false,
+        }) async {
+          await clk.nextNegedge;
+          channel.inject(ch);
+          eoc.inject(1);
+          if (stray) eos.inject(1);
+          if (average != null) {
+            status0 = average;
+            eos.inject(1);
+            averages++;
+          }
+          for (var i = 0; i < 8; i++) {
+            await clk.nextPosedge;
           }
         }
-      });
 
-      Future<void> conversion(int c) async {
-        await clk.nextNegedge;
-        code = c;
-        eoc.inject(1);
-        eocs++;
-        for (var i = 0; i < 12; i++) {
-          await clk.nextPosedge;
+        var last = 0;
+        for (final c in [1, 2048, 2420, 2621, 0x9b6, 4095, 0]) {
+          // Passes without a complete average: calibration, then temperature.
+          for (var pass = 0; pass < 2; pass++) {
+            await conversion(8, stray: pass == 1);
+            await conversion(0);
+            expect(await bus.read(_tempRaw), equals(last));
+          }
+          await conversion(8);
+          await conversion(0, average: c);
+          last = c;
+          expect(await bus.read(_tempRaw), equals(c));
+          expect(
+            _s32(await bus.read(_tempC)),
+            equals(_xadcMilli(c)),
+            reason: 'code $c',
+          );
         }
-      }
-
-      for (final c in [0, 1, 2048, 2420, 2621, 0x9b6, 4095]) {
-        await conversion(c);
-        expect(await bus.read(_tempRaw), equals(c));
-        expect(
-          _s32(await bus.read(_tempC)),
-          equals(_xadcMilli(c)),
-          reason: 'code $c',
-        );
-      }
-      await sub.cancel();
-      expect(errors, equals(0));
-      expect(reads, equals(eocs));
-      expect(_xadcMilli(0), equals(-273150));
-      expect(_xadcMilli(4095), equals(230702));
-      await Simulator.endSimulation();
-    });
+        await sub.cancel();
+        expect(errors, equals(0));
+        expect(reads, equals(averages));
+        expect(_xadcMilli(0), equals(-273150));
+        expect(_xadcMilli(4095), equals(230702));
+        await Simulator.endSimulation();
+      },
+    );
 
     // DTR model (FPGA-TN-02210 Figure 4.2): STARTPULSE drops DTROUT7 and
     // the code is not valid. After the conversion the code settles, then

@@ -1433,8 +1433,48 @@ class XilinxStartupe2 extends BridgeModule {
 ///
 /// Provides on-die temperature and voltage monitoring.
 /// Channel 0 = temperature, channel 1 = VCCINT, channel 2 = VCCAUX.
+///
+/// [init40], [init41] and [init42] set configuration registers 40h to 42h
+/// (UG480 Tables 3-4 to 3-6). [init48] sets the sequencer channel selection
+/// (Table 4-1) and [init4a] the sequencer channel averaging. All 0 is
+/// default mode with ADCCLK = DCLK/2.
 class XilinxXadc extends BridgeModule {
-  XilinxXadc({super.name = 'xadc'}) : super('XADC', isSystemVerilogLeaf: true) {
+  /// DCLK range from DS181.
+  static const int dclkMinHz = 8000000;
+  static const int dclkMaxHz = 250000000;
+
+  /// ADCCLK maximum from DS181.
+  static const int adcclkMaxHz = 26000000;
+
+  /// The smallest DCLK divider (CD7 to CD0 in 42h) that keeps ADCCLK at or
+  /// below [adcclkMaxHz]. The minimum divider is 2.
+  static int clockDivider(int dclkHz) {
+    if (dclkHz < dclkMinHz || dclkHz > dclkMaxHz) {
+      throw ArgumentError.value(
+        dclkHz,
+        'dclkHz',
+        'must be in $dclkMinHz..$dclkMaxHz',
+      );
+    }
+    final cd = (dclkHz + adcclkMaxHz - 1) ~/ adcclkMaxHz;
+    return cd < 2 ? 2 : cd;
+  }
+
+  static String _hex(int v) => "16'h${v.toRadixString(16).padLeft(4, '0')}";
+
+  XilinxXadc({
+    int init40 = 0,
+    int init41 = 0,
+    int init42 = 0,
+    int init48 = 0,
+    int init4a = 0,
+    super.name = 'xadc',
+  }) : super('XADC', isSystemVerilogLeaf: true) {
+    createParameter('INIT_40', _hex(init40));
+    createParameter('INIT_41', _hex(init41));
+    createParameter('INIT_42', _hex(init42));
+    createParameter('INIT_48', _hex(init48));
+    createParameter('INIT_4A', _hex(init4a));
     createPort('DCLK', PortDirection.input);
     createPort('DEN', PortDirection.input);
     createPort('DWE', PortDirection.input);
@@ -1454,6 +1494,9 @@ class XilinxXadc extends BridgeModule {
     addOutput('EOS');
     addOutput('BUSY');
   }
+
+  /// Sets configuration register 42h. Call it before the build.
+  void setInit42(int value) => overrideParameter('INIT_42', _hex(value));
 }
 
 /// Xilinx 7-series DNA_PORT: access to the 57-bit device DNA (UG470, Device

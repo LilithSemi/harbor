@@ -65,6 +65,28 @@ void main() {
       expect(xadc, isNotNull);
       expect(xadc.output('DO').width, equals(16));
       expect(xadc.output('DRDY').width, equals(1));
+      expect(xadc.instantiationParameters, {
+        'INIT_40': "16'h0000",
+        'INIT_41': "16'h0000",
+        'INIT_42': "16'h0000",
+        'INIT_48': "16'h0000",
+        'INIT_4A': "16'h0000",
+      });
+    });
+
+    test('XilinxXadc.clockDivider keeps ADCCLK at or under 26 MHz', () {
+      expect(XilinxXadc.clockDivider(8000000), equals(2));
+      expect(XilinxXadc.clockDivider(52000000), equals(2));
+      expect(XilinxXadc.clockDivider(52000001), equals(3));
+      expect(XilinxXadc.clockDivider(250000000), equals(10));
+      for (var hz = 8000000; hz <= 250000000; hz += 999983) {
+        final cd = XilinxXadc.clockDivider(hz);
+        expect(hz / cd, lessThanOrEqualTo(26000000));
+        if (cd > 2) expect(hz / (cd - 1), greaterThan(26000000));
+      }
+      expect(() => XilinxXadc.clockDivider(0), throwsArgumentError);
+      expect(() => XilinxXadc.clockDivider(7999999), throwsArgumentError);
+      expect(() => XilinxXadc.clockDivider(250000001), throwsArgumentError);
     });
 
     test('XilinxDsp48e1 creates', () {
