@@ -57,6 +57,9 @@ class _Lanes {
 
   /// Entries for each lane as the read side sees them. Never too many.
   final List<Logic> rCount = [];
+
+  /// A flop that is high when [rCount] is not zero. Only for [cross] lanes.
+  final List<Logic> rAny = [];
   final List<Logic> head = [];
 
   /// The lane is full on the write side in the next clock if this clock
@@ -112,6 +115,11 @@ class _Lanes {
         final ws0 = Logic(name: '${n}_wg_sync0', width: pw);
         final ws1 = Logic(name: '${n}_wg_sync', width: pw);
         final wb = Logic(name: '${n}_wp_seen', width: pw);
+        final any = Logic(name: '${n}_rd_any');
+        final wbNext = _bin(ws1);
+        // The read enable only selects between two compares of flops.
+        final anyNext = ((reJ & wbNext.neq(rp + 1)) | (~reJ & wbNext.neq(rp)))
+            .named('${n}_rd_any_next');
         Sequential(wClk, [
           If(
             wClear,
@@ -129,13 +137,14 @@ class _Lanes {
         Sequential(rClk, [
           If(
             rClear,
-            then: [rp < 0, rg < 0, ws0 < 0, ws1 < 0, wb < 0],
+            then: [rp < 0, rg < 0, ws0 < 0, ws1 < 0, wb < 0, any < 0],
             orElse: [
               rp < rpNext,
               rg < _gray(rpNext),
               ws0 < wg,
               ws1 < ws0,
-              wb < _bin(ws1),
+              wb < wbNext,
+              any < anyNext,
             ],
           ),
         ]);
@@ -147,6 +156,7 @@ class _Lanes {
         fullNext.add(soon.gte(depth).named('${n}_full_next'));
         fullNextWrite.add(soon.gte(depth - 1).named('${n}_full_next_we'));
         rCount.add((wb - rp).named('${n}_rcount'));
+        rAny.add(any);
       } else {
         Sequential(wClk, [
           If(
@@ -470,10 +480,9 @@ class HarborCdcSram1rw {
 
     final availOk = [
       for (var j = 0; j < k; j++)
-        (macroOnWrite
-                ? into.rCount[j].neq(0)
-                : into.rCount[j].neq(0) & ~m.block)
-            .named('sram_in_ok$j'),
+        (macroOnWrite ? into.rCount[j].neq(0) : into.rAny[j] & ~m.block).named(
+          'sram_in_ok$j',
+        ),
     ];
     final held = [
       for (var j = 0; j < k; j++)
