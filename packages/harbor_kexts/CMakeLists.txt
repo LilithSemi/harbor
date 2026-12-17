@@ -7,6 +7,14 @@ endif()
 add_compile_definitions(XNU_PLATFORM_MacOSX=1)
 
 if(PUREDARWIN_ARCH STREQUAL "x86_64" OR PUREDARWIN_ARM64)
+    # PureDarwin builds and ships the families. Only their headers are used here.
+    set(PUREDARWIN_KEXT_HEADERS_ONLY ON)
+    add_subdirectory(PDI2CFamily)
+    add_subdirectory(PDSPIFamily)
+    unset(PUREDARWIN_KEXT_HEADERS_ONLY)
+
     add_subdirectory(HarborGPIO)
+    add_subdirectory(HarborI2C)
     add_subdirectory(HarborNexus)
+    add_subdirectory(HarborSPI)
 endif()

@@ -10,7 +10,9 @@
   arch,
   kexts ? [
     "HarborGPIO"
+    "HarborI2C"
     "HarborNexus"
+    "HarborSPI"
   ],
 }:
 let
@@ -34,6 +36,10 @@ let
     fileset = fs.unions [
       pdSources.kextsOnlyFiles
       (pdRoot + "/src/Kernel/Extensions/IOPCIFamily/include")
+      (pdRoot + "/src/Kernel/Extensions/PDI2CFamily/CMakeLists.txt")
+      (pdRoot + "/src/Kernel/Extensions/PDI2CFamily/include")
+      (pdRoot + "/src/Kernel/Extensions/PDSPIFamily/CMakeLists.txt")
+      (pdRoot + "/src/Kernel/Extensions/PDSPIFamily/include")
     ];
   };
 
