@@ -695,6 +695,15 @@ class HarborCdcSram1rw {
                       pushLeft.getRange(0, vw).lte(vis)))
               .named('rd_sees_all');
     }
+    // Both results come from flops and the pop selects them with AND and OR
+    // gates. Synthesis can merge two adders that feed one mux into a single
+    // adder that has the pop at its carry in.
+    final leftHold = (pushSeen - popCount).named('rd_push_left_hold');
+    final leftPop = (pushSeen + ~popCount).named('rd_push_left_pop');
+    final popAll = pop.replicate(cw);
+    final leftNext = ((popAll & leftPop) | (~popAll & leftHold)).named(
+      'rd_push_left_next',
+    );
     final fall =
         (headNext &
                 (vis == null
@@ -717,8 +726,7 @@ class HarborCdcSram1rw {
           pushSync[0] < pushGray,
           pushSync[1] < pushSync[0],
           pushSeen < _bin(pushSync[1]),
-          // A pop takes one more, so the pop is only the mux select.
-          pushLeft < mux(pop, pushSeen + ~popCount, pushSeen - popCount),
+          pushLeft < leftNext,
           If(pop, then: [popCount < popCount + 1]),
         ],
       ),

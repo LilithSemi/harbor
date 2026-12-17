@@ -11,36 +11,6 @@ import 'package:test/test.dart';
 
 import 'cdc_fifo_sram_1rw_harness.dart';
 
-/// The flops and the inputs of [fifo] that reach [port] with no flop
-/// between.
-Set<String> _sources(HarborCdcFifo fifo, Logic port) {
-  final seen = <Logic>{};
-  final out = <String>{};
-  final stack = [port.srcConnection!];
-  while (stack.isNotEmpty) {
-    final l = stack.removeLast();
-    if (!seen.add(l)) continue;
-    final m = l.parentModule;
-    if (m == fifo && l.isInput) {
-      out.add(l.name);
-      continue;
-    }
-    final src = l.srcConnection;
-    if (src != null) {
-      final sm = src.parentModule;
-      if (src.isOutput && (sm is Sequential || sm is FlipFlop)) {
-        out.add(l.name);
-        continue;
-      }
-      stack.add(src);
-    }
-    if (m != null && m != fifo && l.isOutput) {
-      stack.addAll(m.inputs.values);
-    }
-  }
-  return out;
-}
-
 void main() {
   tearDown(() async {
     await Simulator.reset();
@@ -53,7 +23,7 @@ void main() {
   ]) {
     test('wr_full comes from a flop, $w x $d on ${clock.name}', () async {
       final dut = await buildDut(dataWidth: w, depth: d, clock: clock);
-      expect(_sources(dut.fifo, dut.fifo.output('wr_full')), {
+      expect(coneSources(dut.fifo, dut.fifo.output('wr_full')), {
         'wr_reset',
         'wr_full_reg',
       });
@@ -73,7 +43,7 @@ void main() {
         clock: clock,
         almostFullMargin: d,
       );
-      expect(_sources(dut.fifo, dut.fifo.output('wr_almost_full')), {
+      expect(coneSources(dut.fifo, dut.fifo.output('wr_almost_full')), {
         'wr_reset',
         'wr_full_reg',
         'wr_almost_full_reg',

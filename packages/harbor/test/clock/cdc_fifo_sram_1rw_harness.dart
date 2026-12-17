@@ -424,3 +424,37 @@ int pushesSeen(CdcDut d) {
   final left = d.fifo.signals.firstWhere((s) => s.name == 'rd_push_left');
   return (v('rd_push_left') + v('rd_pop_count')) % (1 << left.width);
 }
+
+/// The flops and the inputs of [fifo] that reach [signal] with no flop
+/// between.
+Set<String> coneSources(HarborCdcFifo fifo, Logic signal) {
+  final seen = <Logic>{};
+  final out = <String>{};
+  final stack = [signal.srcConnection!];
+  while (stack.isNotEmpty) {
+    final l = stack.removeLast();
+    if (!seen.add(l)) continue;
+    final m = l.parentModule;
+    if (m == fifo && l.isInput) {
+      out.add(l.name);
+      continue;
+    }
+    final src = l.srcConnection;
+    if (src != null) {
+      final sm = src.parentModule;
+      if (src.isOutput && (sm is Sequential || sm is FlipFlop)) {
+        out.add(l.name);
+        continue;
+      }
+      stack.add(src);
+    }
+    if (m != null && m != fifo && l.isOutput) {
+      stack.addAll(m.inputs.values);
+    }
+  }
+  return out;
+}
+
+/// The signal of [fifo] with the name [name].
+Logic fifoSignal(HarborCdcFifo fifo, String name) =>
+    fifo.signals.firstWhere((s) => s.name == name);
