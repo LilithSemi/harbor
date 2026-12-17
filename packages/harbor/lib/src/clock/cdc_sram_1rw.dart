@@ -209,10 +209,27 @@ class _ResetSide {
       final ackS = Logic(name: '${name}_rst_ack_sync');
       final reqS0 = Logic(name: '${name}_rst_peer_sync0');
       final reqS = Logic(name: '${name}_rst_peer_sync');
+      // Flops hold the clear state and the blocked state less the reset
+      // input. Their values are the same as the values from the handshake
+      // flops, and they have no gate before them.
+      final clear = Logic(name: '${name}_clear');
+      final blockReg = Logic(name: '${name}_block_reg');
+      final blockNext = ((req & ~ackS) | ackS0 | reqS0).named(
+        '${name}_block_next',
+      );
       Sequential(clk, [
         If(
           reset,
-          then: [req < 1, ackS0 < 0, ackS < 0, reqS0 < 0, reqS < 0, ack < 0],
+          then: [
+            req < 1,
+            ackS0 < 0,
+            ackS < 0,
+            reqS0 < 0,
+            reqS < 0,
+            ack < 0,
+            clear < 0,
+            blockReg < 1,
+          ],
           orElse: [
             If(ackS, then: [req < 0]),
             ackS0 < otherAck,
@@ -220,15 +237,17 @@ class _ResetSide {
             reqS0 < otherReq,
             reqS < reqS0,
             ack < reqS,
+            clear < ackS0 | reqS0,
+            blockReg < blockNext,
           ],
         ),
       ]);
       return _ResetSide._(
         req,
         ack,
-        (reset | req | ackS | reqS).named('${name}_block'),
-        ((req & ~ackS) | ackS0 | reqS0).named('${name}_block_next'),
-        (ackS | reqS).named('${name}_clear'),
+        (reset | blockReg).named('${name}_block'),
+        blockNext,
+        clear,
       );
     }
 
@@ -524,9 +543,11 @@ class HarborCdcSram1rw {
             .named('sram_fetch_n');
     final wantFetch = (~macEmpty & roomN.gte(nFetch)).named('sram_want_fetch');
     // Reads go first, so that a drain gives one macro word on each clock
-    // while the flop lanes before the macros hold the new words.
-    final doFetch = (~m.clear & wantFetch).named('sram_fetch');
-    final doFlush = (~m.clear & wantFlush & ~doFetch).named('sram_flush');
+    // while the flop lanes before the macros hold the new words. A clear
+    // resets each flop that these two signals go to, and the macros get no
+    // select on the clock after a clear.
+    final doFetch = wantFetch.named('sram_fetch');
+    final doFlush = (wantFlush & ~doFetch).named('sram_flush');
     final bypassMask = lanesFrom(sMac, bypassN, 'sram_bypass_mask');
     final flushMask = lanesFrom(sMac, need, 'sram_flush_mask');
     final fetchMask = lanesFrom(sOut, nFetch, 'sram_fetch_mask');

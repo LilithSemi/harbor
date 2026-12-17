@@ -34,5 +34,36 @@ void main() {
       final next = fifoSignal(f, 'rd_push_left_next');
       expect(next.srcConnection!.parentModule, isA<Or2Gate>());
     });
+
+    test('the reset handshake gets to the macro side through two flops, '
+        '$w x $d on ${clock.name}', () async {
+      final dut = await buildDut(dataWidth: w, depth: d, clock: clock);
+      final f = dut.fifo;
+      final mReset = clock == HarborCdcSramClock.write
+          ? 'wr_reset'
+          : 'rd_reset';
+      for (final side in ['sram', 'peer']) {
+        expect(coneSources(f, fifoSignal(f, '${side}_clear')), {
+          '${side}_clear',
+        });
+      }
+      expect(coneSources(f, fifoSignal(f, 'sram_block')), {
+        mReset,
+        'sram_block_reg',
+      });
+      const handshake = {
+        'sram_rst_req',
+        'sram_rst_ack_sync',
+        'sram_rst_peer_sync',
+        'sram_clear',
+      };
+      for (final name in ['sram_fetch', 'sram_flush', 'rd_fall']) {
+        expect(
+          coneSources(f, fifoSignal(f, name)).intersection(handshake),
+          isEmpty,
+          reason: name,
+        );
+      }
+    });
   }
 }

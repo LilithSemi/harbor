@@ -430,7 +430,7 @@ int pushesSeen(CdcDut d) {
 Set<String> coneSources(HarborCdcFifo fifo, Logic signal) {
   final seen = <Logic>{};
   final out = <String>{};
-  final stack = [signal.srcConnection!];
+  final stack = [signal];
   while (stack.isNotEmpty) {
     final l = stack.removeLast();
     if (!seen.add(l)) continue;
