@@ -5,6 +5,7 @@
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOService.h>
 #include <libkern/c++/OSSharedPtr.h>
+#include <libkern/c++/OSSymbol.h>
 
 // One peripheral from the HDEV table. Its memory is a slice of BAR2.
 class HarborDevice : public IOService
@@ -23,6 +24,9 @@ public:
 
     virtual IOItemCount getDeviceMemoryCount(void) APPLE_KEXT_OVERRIDE;
     virtual IODeviceMemory *getDeviceMemoryWithIndex(unsigned int index) APPLE_KEXT_OVERRIDE;
+
+    // Publishes the SoC line as interrupt source 0 of the controller.
+    bool setInterrupt(const OSSymbol *controller);
 
     // The SoC interrupt line, or 0xFF for none.
     UInt8 getIrqLine(void) const;

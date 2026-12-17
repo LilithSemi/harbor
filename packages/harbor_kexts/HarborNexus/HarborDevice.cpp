@@ -1,4 +1,5 @@
 // Copyright (c) 2026 Lilith Semiconductor, SPDX-License-Identifier: BSD-2-Clause
+#include <libkern/c++/OSArray.h>
 #include <libkern/c++/OSData.h>
 #include <string.h>
 
@@ -51,6 +52,26 @@ HarborDevice::getDeviceMemoryWithIndex(unsigned int index)
         return NULL;
     }
     return fMemory.get();
+}
+
+bool
+HarborDevice::setInterrupt(const OSSymbol *controller)
+{
+    UInt32 line = fIrqLine;
+    const OSObject *name = controller;
+    OSSharedPtr<OSArray> controllers(OSArray::withObjects(&name, 1), OSNoRetain);
+    OSSharedPtr<OSData> spec(OSData::withBytes(&line, sizeof(line)), OSNoRetain);
+    if (!controllers || !spec) {
+        return false;
+    }
+    const OSObject *cell = spec.get();
+    OSSharedPtr<OSArray> specs(OSArray::withObjects(&cell, 1), OSNoRetain);
+    if (!specs) {
+        return false;
+    }
+    setProperty(gIOInterruptControllersKey, controllers.get());
+    setProperty(gIOInterruptSpecifiersKey, specs.get());
+    return true;
 }
 
 UInt8
