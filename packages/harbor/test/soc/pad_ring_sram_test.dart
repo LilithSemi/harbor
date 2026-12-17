@@ -34,6 +34,25 @@ HarborAsicTarget _target({List<HarborMacroPin> pins = const []}) =>
     );
 
 void main() {
+  test('catches a failed antenna repair only with sram macros', () {
+    final withSram = _target().generateOpenroadTcl(leafCells: _leaves);
+    expect(
+      withSram,
+      contains(
+        'if {[catch {repair_antennas \$_diode -iterations 3 -ratio_margin 10 '
+        '-allow_congestion} _err]} {\n'
+        '    puts \$_err\n'
+        '    detailed_placement -max_displacement \$sram_disp\n'
+        '    global_route -allow_congestion\n}',
+      ),
+    );
+    expect(withSram, contains('[catch {set _more [repair_antennas'));
+    final without = _target().generateOpenroadTcl(leafCells: ['some_pll']);
+    expect(without, isNot(contains('catch {repair_antennas')));
+    expect(without, isNot(contains('catch {set _more')));
+    expect(without, contains('\nrepair_antennas \$_diode -iterations 3'));
+  });
+
   test('reads the lef and liberty of each sram master once', () {
     final tcl = _target().generateOpenroadTcl(leafCells: _leaves);
     for (final cell in ['sram512x8m8wm1', 'sram64x8m8wm1']) {

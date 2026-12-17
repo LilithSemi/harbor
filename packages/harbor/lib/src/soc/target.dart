@@ -2515,21 +2515,35 @@ class HarborAsicTarget extends HarborDeviceTarget {
   /// Writes antenna repair around detailed routing.
   ///
   /// [withEnv] runs when [guardEnv] is set, [without] runs otherwise. With no
-  /// guard, [without] runs.
+  /// guard, [without] runs. With [sramLegalize], a failed antenna repair
+  /// legalizes with the SRAM displacement and routes again.
   static void _writeDetailedRoute(
     StringBuffer buf,
     StandardCellLibrary lib,
     String withEnv,
     String without, {
     String? guardEnv,
+    bool sramLegalize = false,
   }) {
     final diode = lib.antennaCell;
+    void recover(String indent) {
+      buf.writeln('${indent}puts \$_err');
+      buf.writeln('${indent}detailed_placement -max_displacement \$sram_disp');
+      buf.writeln('${indent}global_route -allow_congestion');
+    }
+
     if (diode != null) {
       buf.writeln('set _diode $diode');
-      buf.writeln(
-        'repair_antennas \$_diode -iterations 3 -ratio_margin 10 '
-        '-allow_congestion',
-      );
+      const first =
+          'repair_antennas \$_diode -iterations 3 -ratio_margin 10 '
+          '-allow_congestion';
+      if (sramLegalize) {
+        buf.writeln('if {[catch {$first} _err]} {');
+        recover('    ');
+        buf.writeln('}');
+      } else {
+        buf.writeln(first);
+      }
     }
     void route() {
       if (guardEnv == null) {
@@ -2546,10 +2560,17 @@ class HarborAsicTarget extends HarborDeviceTarget {
     route();
     if (diode != null) {
       buf.writeln('for {set _i 0} {\$_i < 10 && [check_antennas]} {incr _i} {');
-      buf.writeln(
-        '    if {![repair_antennas \$_diode -ratio_margin 10 '
-        '-allow_congestion]} { break }',
-      );
+      const again =
+          'repair_antennas \$_diode -ratio_margin 10 -allow_congestion';
+      if (sramLegalize) {
+        buf.writeln('    set _more 1');
+        buf.writeln('    if {[catch {set _more [$again]} _err]} {');
+        recover('        ');
+        buf.writeln('    }');
+        buf.writeln('    if {!\$_more} { break }');
+      } else {
+        buf.writeln('    if {![$again]} { break }');
+      }
       route();
       buf.writeln('}');
       buf.writeln('check_antennas -verbose');
@@ -2775,6 +2796,7 @@ class HarborAsicTarget extends HarborDeviceTarget {
           '-output_drc $top.drc.rpt',
       '    detailed_route -output_drc $top.drc.rpt',
       guardEnv: 'DROUTE_END_ITER',
+      sramLegalize: srams.isNotEmpty,
     );
     buf.writeln();
 
