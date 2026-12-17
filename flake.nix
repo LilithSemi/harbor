@@ -2,6 +2,8 @@
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs";
     flakever.url = "github:numinit/flakever";
+    # git with submodules, the PureDarwin toolchain needs external/corecrypto
+    pure-darwin.url = "git+https://github.com/PureDarwin/PureDarwin?shallow=1&submodules=1";
     treefmt-nix = {
       url = "github:numtide/treefmt-nix";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -14,6 +16,7 @@
       nixpkgs,
       flakever,
       treefmt-nix,
+      pure-darwin,
       ...
     }@inputs:
     let
@@ -150,12 +153,18 @@
       );
 
       packages = forAllSystems (
-        { pkgs, ... }:
+        { system, pkgs }:
         {
           inherit (pkgs) testfloat;
         }
         // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
           inherit (pkgs.linuxPackages_latest) harbor-kmod;
+        }
+        // lib.optionalAttrs (pure-darwin.legacyPackages ? ${system}) {
+          harbor-kexts-x86_64 = pkgs.callPackage ./nix/harbor-kexts.nix {
+            inherit system pure-darwin;
+            arch = "x86_64";
+          };
         }
       );
 
