@@ -222,25 +222,29 @@ class HarborSpiController extends BridgeModule
     final txEmpty = Logic(name: 'tx_empty');
     final rxReady = Logic(name: 'rx_ready');
     final spiClkReg = Logic(name: 'spi_clk_reg');
-    // MISO is latched mid-bit (during the stable active half-period) rather than
+    // For CPHA 0, MISO is latched mid-bit (in the stable active half) rather than
     // on a clock edge, which is what keeps the async return path clean at these
     // rates. (An input synchronizer flop can be added for very high SCK, but it
     // is not needed here and previously mis-registered the pin.)
     final misoSample = Logic(name: 'miso_sample');
-    // CPHA 1 puts the next bit on MOSI at the leading edge. This flop holds
-    // that bit while the shift register moves at the trailing edge.
-    final mosiReg = Logic(name: 'mosi_reg');
-    final mosi = Logic(name: 'mosi');
-    mosi <= mux(cpha, mosiReg, shiftReg[spiDataWidth - 1]);
-    // DIVIDER 0 toggles SCK every cycle, so no cycle lies between two edges
-    // to latch MISO in. The shift then takes MISO on the toggle cycle.
+    // MOSI comes from one flop. CPHA 0 loads the next MSB at the DATA write
+    // and at each trailing edge. CPHA 1 loads it at each leading edge.
+    final mosi = Logic(name: 'mosi_reg');
+    // CPHA 1 takes MISO on the trailing toggle cycle, a full half period
+    // after the slave changes it. DIVIDER 0 has no cycle between two edges,
+    // so CPHA 0 also takes it there. Other CPHA 0 cases use the bit latched
+    // during the active half.
     final rxBit = Logic(name: 'rx_bit');
     rxBit <=
         mux(
-          divider.eq(Const(0, width: 16)),
+          divider.eq(Const(0, width: 16)) | cpha,
           mux(loopback, mosi, miso),
           misoSample,
         );
+    final shifted = Logic(name: 'shifted', width: spiDataWidth);
+    shifted <=
+        (shiftReg << Const(1, width: spiDataWidth)) |
+            rxBit.zeroExtend(spiDataWidth);
 
     output('spi_clk') <= spiClkReg ^ cpol;
     output('spi_mosi') <= mosi;
@@ -352,7 +356,7 @@ class HarborSpiController extends BridgeModule
           rxData < Const(0, width: spiDataWidth),
           shiftReg < Const(0, width: spiDataWidth),
           misoSample < Const(0),
-          mosiReg < Const(0),
+          mosi < Const(0),
           bitCount < Const(0, width: 4),
           divCount < Const(0, width: 16),
           busy < Const(0),
@@ -394,23 +398,22 @@ class HarborSpiController extends BridgeModule
                   // modes shift on the trailing edge, inserting the bit
                   // latched during the active half before it. CPHA 1 also
                   // puts the next bit on MOSI at the leading edge.
-                  If(~spiClkReg, then: [mosiReg < shiftReg[spiDataWidth - 1]]),
+                  If(
+                    ~spiClkReg & cpha,
+                    then: [mosi < shiftReg[spiDataWidth - 1]],
+                  ),
                   If(
                     spiClkReg,
                     then: [
-                      shiftReg <
-                          (shiftReg << Const(1, width: spiDataWidth)) |
-                              rxBit.zeroExtend(spiDataWidth),
+                      shiftReg < shifted,
+                      If(~cpha, then: [mosi < shifted[spiDataWidth - 1]]),
                       bitCount < (bitCount + Const(1, width: 4)),
                       If(
                         bitCount.eq(Const(spiDataWidth - 1, width: 4)),
                         then: [
                           busy < Const(0),
-                          // Capture the byte INCLUDING this final (8th) shift.
-                          // shiftReg still holds the pre-shift value here.
-                          rxData <
-                              (shiftReg << Const(1, width: spiDataWidth)) |
-                                  rxBit.zeroExtend(spiDataWidth),
+                          // Capture the byte with this final (8th) shift.
+                          rxData < shifted,
                           rxReady < Const(1),
                           spiClkReg < Const(0),
                         ],
@@ -490,6 +493,7 @@ class HarborSpiController extends BridgeModule
                         bus.selAny(0x10, 1),
                         then: [
                           shiftReg < bus.selMerge(shiftReg, 0x10),
+                          mosi < bus.selMerge(shiftReg, 0x10)[spiDataWidth - 1],
                           busy < Const(1),
                           bitCount < Const(0, width: 4),
                           divCount < divider,
@@ -599,6 +603,7 @@ class HarborSpiController extends BridgeModule
               // dmaKick: launch one SPI byte. 0xFF on MOSI clocks a read byte in.
               CaseItem(Const(dmaKick, width: 3), [
                 shiftReg < Const(0xff, width: spiDataWidth),
+                mosi < Const(1),
                 busy < Const(1),
                 bitCount < Const(0, width: 4),
                 divCount < divider,

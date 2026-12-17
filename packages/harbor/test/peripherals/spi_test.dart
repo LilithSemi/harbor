@@ -115,14 +115,18 @@ void main() {
   _modeTests();
 }
 
-// Runs one byte exchange against a model SPI slave and returns what each
-// side received, the SCK pulse count and the SCK level after the transfer.
-Future<({int slaveGot, int masterGot, int pulses, int idleAfter})> _exchange({
+// Sends [masterBytes] back to back with CS held to a model SPI slave that
+// answers with [slaveBytes]. Returns what each side received, the SCK pulse
+// count and the SCK level after the last byte. The slave changes MISO
+// [tvd] clk cycles after the half cycle in which it sees the SCK edge.
+Future<({List<int> slaveGot, List<int> masterGot, int pulses, int idleAfter})>
+_exchange({
   required int cpol,
   required int cpha,
   required int divider,
-  required int masterByte,
-  required int slaveByte,
+  required List<int> masterBytes,
+  required List<int> slaveBytes,
+  int tvd = 0,
 }) async {
   final spi = HarborSpiController(baseAddress: 0x1000);
   final clk = SimpleClockGenerator(10).clk;
@@ -154,11 +158,24 @@ Future<({int slaveGot, int masterGot, int pulses, int idleAfter})> _exchange({
 
   var prevSck = cpol;
   var txBit = 0;
-  var slaveGot = 0;
+  var rxBits = 0;
+  var shift = 0;
+  final slaveGot = <int>[];
   var pulses = 0;
+  var wait = 0;
+  var next = 0;
   void drive() {
-    miso.inject(txBit < 8 ? (slaveByte >> (7 - txBit)) & 1 : 0);
+    final byte = txBit ~/ 8;
+    final v = byte < slaveBytes.length
+        ? (slaveBytes[byte] >> (7 - txBit % 8)) & 1
+        : 0;
     txBit++;
+    if (tvd == 0) {
+      miso.inject(v);
+    } else {
+      wait = tvd;
+      next = v;
+    }
   }
 
   // CPHA 0: the first bit is on the line before the first edge.
@@ -167,6 +184,7 @@ Future<({int slaveGot, int masterGot, int pulses, int idleAfter})> _exchange({
   // The model looks at the lines on the falling edge of clk, half a cycle
   // after the controller changes them.
   final sub = clk.negedge.listen((_) {
+    if (wait > 0 && --wait == 0) miso.inject(next);
     final s = sck.value.toInt();
     if (s == prevSck) return;
     prevSck = s;
@@ -174,23 +192,27 @@ Future<({int slaveGot, int masterGot, int pulses, int idleAfter})> _exchange({
     if (leading) pulses++;
     final sampleEdge = cpha == 0 ? leading : !leading;
     if (sampleEdge) {
-      slaveGot = (slaveGot << 1 | mosi.value.toInt()) & 0xff;
+      shift = (shift << 1 | mosi.value.toInt()) & 0xff;
+      if (++rxBits % 8 == 0) slaveGot.add(shift);
     } else {
       drive();
     }
   });
 
-  await bus.write(_data, masterByte);
-  var st = await bus.read(_status);
-  for (var i = 0; i < 1000 && st & 0x1 != 0; i++) {
-    st = await bus.read(_status);
+  final masterGot = <int>[];
+  for (final m in masterBytes) {
+    await bus.write(_data, m);
+    var st = await bus.read(_status);
+    for (var i = 0; i < 1000 && st & 0x1 != 0; i++) {
+      st = await bus.read(_status);
+    }
+    expect(st & 0x1, equals(0), reason: 'transfer should finish');
+    masterGot.add(await bus.read(_data) & 0xff);
   }
-  expect(st & 0x1, equals(0), reason: 'transfer should finish');
   for (var i = 0; i < 4 * (divider + 1); i++) {
     await clk.nextPosedge;
   }
   final idleAfter = sck.value.toInt();
-  final masterGot = await bus.read(_data) & 0xff;
   await sub.cancel();
   await Simulator.endSimulation();
   return (
@@ -201,6 +223,39 @@ Future<({int slaveGot, int masterGot, int pulses, int idleAfter})> _exchange({
   );
 }
 
+String _hex(List<int> b) => b.map((v) => v.toRadixString(16)).join(' ');
+
+Future<void> _expectExchange({
+  required int mode,
+  required int divider,
+  required List<int> masterBytes,
+  required List<int> slaveBytes,
+  int tvd = 0,
+}) async {
+  final cpol = mode >> 1;
+  final r = await _exchange(
+    cpol: cpol,
+    cpha: mode & 1,
+    divider: divider,
+    masterBytes: masterBytes,
+    slaveBytes: slaveBytes,
+    tvd: tvd,
+  );
+  expect(r.pulses, equals(8 * masterBytes.length), reason: 'SCK pulses');
+  expect(r.idleAfter, equals(cpol), reason: 'SCK idle level');
+  expect(
+    r.slaveGot,
+    equals(masterBytes),
+    reason: 'MOSI bytes: ${_hex(r.slaveGot)}',
+  );
+  expect(
+    r.masterGot,
+    equals(slaveBytes),
+    reason: 'MISO bytes: ${_hex(r.masterGot)}',
+  );
+  await Simulator.reset();
+}
+
 void _modeTests() {
   group('HarborSpiController SPI modes', () {
     tearDown(() async => Simulator.reset());
@@ -209,32 +264,40 @@ void _modeTests() {
       for (final divider in [0, 1, 3]) {
         test('mode $mode, divider $divider: 8 clocks and a byte each '
             'way', () async {
-          final cpol = mode >> 1;
-          final cpha = mode & 1;
           for (final (m, s) in [(0xc5, 0x3a), (0x81, 0x7e)]) {
-            final r = await _exchange(
-              cpol: cpol,
-              cpha: cpha,
+            await _expectExchange(
+              mode: mode,
               divider: divider,
-              masterByte: m,
-              slaveByte: s,
+              masterBytes: [m],
+              slaveBytes: [s],
             );
-            expect(r.pulses, equals(8), reason: 'SCK pulses');
-            expect(r.idleAfter, equals(cpol), reason: 'SCK idle level');
-            expect(
-              r.slaveGot,
-              equals(m),
-              reason: 'MOSI byte: 0x${r.slaveGot.toRadixString(16)}',
-            );
-            expect(
-              r.masterGot,
-              equals(s),
-              reason: 'MISO byte: 0x${r.masterGot.toRadixString(16)}',
-            );
-            await Simulator.reset();
           }
         });
       }
+
+      for (final divider in [0, 1, 3]) {
+        test('mode $mode, divider $divider: bytes back to back with CS '
+            'held', () async {
+          await _expectExchange(
+            mode: mode,
+            divider: divider,
+            masterBytes: const [0xc5, 0x80, 0x01, 0x3c],
+            slaveBytes: const [0x3a, 0x01, 0x80, 0xa5],
+          );
+        });
+      }
+
+      // The slave changes MISO 1.5 clk cycles after an SCK edge, so it is
+      // valid only for the second half of a DIVIDER 1 half period.
+      test('mode $mode, divider 1: a slow slave still reads right', () async {
+        await _expectExchange(
+          mode: mode,
+          divider: 1,
+          masterBytes: const [0xc5, 0x3c],
+          slaveBytes: const [0x3a, 0xa5],
+          tvd: 1,
+        );
+      });
     }
   });
 }
