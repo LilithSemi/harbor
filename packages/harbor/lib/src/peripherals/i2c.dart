@@ -227,17 +227,23 @@ class HarborI2cController extends BridgeModule
 
     // First of a bit's two low quarters: drives SCL low every cycle (so
     // it takes effect at once, even if the previous bit left SCL
-    // released) and applies [setup] (the next bit's SDA value) every
-    // cycle too. Low lasts this quarter plus the next, 2 x PRESCALE
-    // cycles, with no dependence on the bus.
-    List<Conditional> lowQuarter(List<Conditional> setup, int next) => [
+    // released). SDA keeps its value for this quarter, which is the data
+    // hold after the SCL fall. Low lasts 2 x (PRESCALE + 1) cycles, with no
+    // dependence on the bus.
+    List<Conditional> lowQuarter(int next) => [
       sclOeReg < Const(1),
-      ...setup,
       If(
         divCount.eq(Const(0, width: 16)),
         then: [subPhase < Const(next, width: 2), divCount < prescale],
         orElse: [divCount < (divCount - Const(1, width: 16))],
       ),
+    ];
+
+    // Second low quarter: applies [setup] (the next SDA value) on its first
+    // cycle, PRESCALE + 1 cycles after SCL reads low on the pin.
+    List<Conditional> setupQuarter(List<Conditional> setup, int next) => [
+      If(divCount.eq(prescale), then: setup),
+      onTick([subPhase < Const(next, width: 2)]),
     ];
 
     // Releases SCL and waits for it to read high before moving to
@@ -436,19 +442,17 @@ class HarborI2cController extends BridgeModule
                 // PRESCALE, outside of a stretch. See the class doc.
                 CaseItem(Const(stData, width: 4), [
                   Case(subPhase, [
+                    CaseItem(Const(0, width: 2), lowQuarter(1)),
                     CaseItem(
-                      Const(0, width: 2),
-                      lowQuarter([
+                      Const(1, width: 2),
+                      setupQuarter([
                         If(
                           readDir,
                           then: [sdaOeReg < Const(0)],
                           orElse: [sdaOeReg < ~shiftReg[7]],
                         ),
-                      ], 1),
+                      ], 2),
                     ),
-                    CaseItem(Const(1, width: 2), [
-                      onTick([subPhase < Const(2, width: 2)]),
-                    ]),
                     CaseItem(Const(2, width: 2), waitSclHigh(3)),
                     CaseItem(Const(3, width: 2), [
                       onTick([
@@ -505,19 +509,17 @@ class HarborI2cController extends BridgeModule
                 // quarter-bit shape as a data bit.
                 CaseItem(Const(stAck, width: 4), [
                   Case(subPhase, [
+                    CaseItem(Const(0, width: 2), lowQuarter(1)),
                     CaseItem(
-                      Const(0, width: 2),
-                      lowQuarter([
+                      Const(1, width: 2),
+                      setupQuarter([
                         If(
                           readDir,
                           then: [sdaOeReg < ~nackBit],
                           orElse: [sdaOeReg < Const(0)],
                         ),
-                      ], 1),
+                      ], 2),
                     ),
-                    CaseItem(Const(1, width: 2), [
-                      onTick([subPhase < Const(2, width: 2)]),
-                    ]),
                     CaseItem(Const(2, width: 2), waitSclHigh(3)),
                     CaseItem(Const(3, width: 2), [
                       onTick([
@@ -549,26 +551,22 @@ class HarborI2cController extends BridgeModule
                   ]),
                 ]),
 
-                // STOP: drive SDA low as a known starting point, release
-                // SCL and wait for it high, then release SDA while SCL is
-                // still high (the STOP edge). Both lines end up released,
-                // so the bus reads idle.
+                // STOP: hold SDA for one low quarter, drive SDA low for the
+                // next low quarter, release SCL and wait for it high, then
+                // release SDA while SCL is still high (the STOP edge). Both
+                // lines end up released, so the bus reads idle. A later
+                // START waits two quarters before its SDA edge (tBUF).
                 CaseItem(Const(stStop, width: 4), [
                   Case(subPhase, [
-                    CaseItem(Const(0, width: 2), [
-                      sdaOeReg < Const(1),
-                      sclOeReg < Const(1),
-                      onTick([subPhase < Const(1, width: 2)]),
-                    ]),
-                    CaseItem(Const(1, width: 2), waitSclHigh(2)),
-                    CaseItem(Const(2, width: 2), [
-                      onTick([
-                        sdaOeReg < Const(0),
-                        subPhase < Const(3, width: 2),
-                      ]),
-                    ]),
+                    CaseItem(Const(0, width: 2), lowQuarter(1)),
+                    CaseItem(
+                      Const(1, width: 2),
+                      setupQuarter([sdaOeReg < Const(1)], 2),
+                    ),
+                    CaseItem(Const(2, width: 2), waitSclHigh(3)),
                     CaseItem(Const(3, width: 2), [
                       onTick([
+                        sdaOeReg < Const(0),
                         busy < Const(0),
                         cmdDone < Const(1),
                         i2cState < Const(stIdle, width: 4),

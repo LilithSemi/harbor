@@ -161,8 +161,12 @@ void _abortTests(HarborFabricKind kind) {
 
     // Open-drain bus: a line reads low when the controller, the slave
     // model or a test hold pulls it low.
-    Future<void> setUpDut({int prescale = 2}) async {
-      i2c = HarborI2cController(baseAddress: 0x10003000, fabricKind: kind);
+    Future<void> setUpDut({int prescale = 2, int dataWidth = 32}) async {
+      i2c = HarborI2cController(
+        baseAddress: 0x10003000,
+        fabricKind: kind,
+        busDataWidth: dataWidth,
+      );
       clk = SimpleClockGenerator(10).clk;
       reset = Logic(name: 'reset');
       sclHold = Logic(name: 'scl_hold');
@@ -432,6 +436,20 @@ void _abortTests(HarborFabricKind kind) {
       expectReleased();
       await expectBusFree();
       s.cancel();
+      await Simulator.endSimulation();
+    });
+
+    test('bus_stuck reads and clears in byte 1 on a 64-bit fabric', () async {
+      await setUpDut(dataWidth: 64);
+      sdaHold.inject(1);
+      await bus.write(_cmd, _cmdAbort);
+      final st = await waitIdle();
+      expect(st & 0x180, equals(_stAbortDone | _stBusStuck));
+      // A store to byte 0 only does not touch bit 8.
+      await bus.write(_status, _stBusStuck | _stAbortDone, sel: 0x01);
+      expect(await bus.read(_status) & 0x180, equals(_stBusStuck));
+      await bus.write(_status, _stBusStuck, sel: 0x02);
+      expect(await bus.read(_status) & 0x180, equals(0));
       await Simulator.endSimulation();
     });
 
