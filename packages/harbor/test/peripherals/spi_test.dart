@@ -12,6 +12,7 @@ const _ctrl = 0x00;
 const _status = 0x08;
 const _data = 0x10;
 const _divider = 0x18;
+const _cs = 0x20;
 
 void main() {
   group('HarborSpiController', () {
@@ -110,6 +111,131 @@ void main() {
   for (final kind in HarborFabricKind.values) {
     _registerTests(kind);
   }
+  _modeTests();
+}
+
+// Runs one byte exchange against a model SPI slave and returns what each
+// side received, the SCK pulse count and the SCK level after the transfer.
+Future<({int slaveGot, int masterGot, int pulses, int idleAfter})> _exchange({
+  required int cpol,
+  required int cpha,
+  required int divider,
+  required int masterByte,
+  required int slaveByte,
+}) async {
+  final spi = HarborSpiController(baseAddress: 0x1000);
+  final clk = SimpleClockGenerator(10).clk;
+  final reset = Logic(name: 'reset');
+  final miso = Logic(name: 'miso');
+  spi.input('clk').srcConnection! <= clk;
+  spi.input('reset').srcConnection! <= reset;
+  spi.input('spi_miso').srcConnection! <= miso;
+  final bus = RegBus.attach(spi, clk);
+  await spi.build();
+
+  reset.inject(1);
+  bus.idle();
+  miso.inject(0);
+  Simulator.setMaxSimTime(1000000);
+  unawaited(Simulator.run());
+  await clk.nextPosedge;
+  await clk.nextPosedge;
+  reset.inject(0);
+  await clk.nextPosedge;
+
+  await bus.write(_divider, divider);
+  await bus.write(_ctrl, 0x1 | (cpol << 1) | (cpha << 2));
+  await bus.write(_cs, 0x1);
+
+  final sck = spi.output('spi_clk');
+  final mosi = spi.output('spi_mosi');
+  expect(sck.value.toInt(), equals(cpol), reason: 'SCK idles at CPOL');
+
+  var prevSck = cpol;
+  var txBit = 0;
+  var slaveGot = 0;
+  var pulses = 0;
+  void drive() {
+    miso.inject(txBit < 8 ? (slaveByte >> (7 - txBit)) & 1 : 0);
+    txBit++;
+  }
+
+  // CPHA 0: the first bit is on the line before the first edge.
+  if (cpha == 0) drive();
+
+  // The model looks at the lines on the falling edge of clk, half a cycle
+  // after the controller changes them.
+  final sub = clk.negedge.listen((_) {
+    final s = sck.value.toInt();
+    if (s == prevSck) return;
+    prevSck = s;
+    final leading = s != cpol;
+    if (leading) pulses++;
+    final sampleEdge = cpha == 0 ? leading : !leading;
+    if (sampleEdge) {
+      slaveGot = (slaveGot << 1 | mosi.value.toInt()) & 0xff;
+    } else {
+      drive();
+    }
+  });
+
+  await bus.write(_data, masterByte);
+  var st = await bus.read(_status);
+  for (var i = 0; i < 1000 && st & 0x1 != 0; i++) {
+    st = await bus.read(_status);
+  }
+  expect(st & 0x1, equals(0), reason: 'transfer should finish');
+  for (var i = 0; i < 4 * (divider + 1); i++) {
+    await clk.nextPosedge;
+  }
+  final idleAfter = sck.value.toInt();
+  final masterGot = await bus.read(_data) & 0xff;
+  await sub.cancel();
+  await Simulator.endSimulation();
+  return (
+    slaveGot: slaveGot,
+    masterGot: masterGot,
+    pulses: pulses,
+    idleAfter: idleAfter,
+  );
+}
+
+void _modeTests() {
+  group('HarborSpiController SPI modes', () {
+    tearDown(() async => Simulator.reset());
+
+    for (var mode = 0; mode < 4; mode++) {
+      for (final divider in [1, 3]) {
+        test('mode $mode, divider $divider: 8 clocks and a byte each '
+            'way', () async {
+          final cpol = mode >> 1;
+          final cpha = mode & 1;
+          for (final (m, s) in [(0xc5, 0x3a), (0x81, 0x7e)]) {
+            final r = await _exchange(
+              cpol: cpol,
+              cpha: cpha,
+              divider: divider,
+              masterByte: m,
+              slaveByte: s,
+            );
+            expect(r.pulses, equals(8), reason: 'SCK pulses');
+            expect(r.idleAfter, equals(cpol), reason: 'SCK idle level');
+            expect(
+              r.slaveGot,
+              equals(m),
+              reason: 'MOSI byte: 0x${r.slaveGot.toRadixString(16)}',
+            );
+            expect(
+              r.masterGot,
+              equals(s),
+              reason: 'MISO byte: 0x${r.masterGot.toRadixString(16)}',
+            );
+            await Simulator.reset();
+          }
+        });
+      }
+    }
+  });
 }
 
 void _registerTests(HarborFabricKind kind) {

@@ -220,9 +220,14 @@ class HarborSpiController extends BridgeModule
     // rates. (An input synchronizer flop can be added for very high SCK, but it
     // is not needed here and previously mis-registered the pin.)
     final misoSample = Logic(name: 'miso_sample');
+    // CPHA 1 puts the next bit on MOSI at the leading edge. This flop holds
+    // that bit while the shift register moves at the trailing edge.
+    final mosiReg = Logic(name: 'mosi_reg');
+    final mosi = Logic(name: 'mosi');
+    mosi <= mux(cpha, mosiReg, shiftReg[spiDataWidth - 1]);
 
     output('spi_clk') <= spiClkReg ^ cpol;
-    output('spi_mosi') <= shiftReg[spiDataWidth - 1];
+    output('spi_mosi') <= mosi;
     output('spi_cs_n') <= ~csReg;
 
     // DMA FSM states (3-bit dmaState).
@@ -326,6 +331,7 @@ class HarborSpiController extends BridgeModule
           rxData < Const(0, width: spiDataWidth),
           shiftReg < Const(0, width: spiDataWidth),
           misoSample < Const(0),
+          mosiReg < Const(0),
           bitCount < Const(0, width: 4),
           divCount < Const(0, width: 16),
           busy < Const(0),
@@ -362,12 +368,14 @@ class HarborSpiController extends BridgeModule
                   divCount < divider,
                   spiClkReg < ~spiClkReg,
 
-                  // `spiClkReg` still holds the pre-toggle level here, so
-                  // `spiClkReg ^ cpha` is true on the TRAILING edge (falling for
-                  // mode 0). Shift on the trailing edge, inserting the bit
-                  // latched during the preceding stable active phase.
+                  // `spiClkReg` still holds the pre-toggle level here, so it
+                  // is 1 on the trailing edge and 0 on the leading edge. All
+                  // modes shift on the trailing edge, inserting the bit
+                  // latched during the active half before it. CPHA 1 also
+                  // puts the next bit on MOSI at the leading edge.
+                  If(~spiClkReg, then: [mosiReg < shiftReg[spiDataWidth - 1]]),
                   If(
-                    spiClkReg ^ cpha,
+                    spiClkReg,
                     then: [
                       shiftReg <
                           (shiftReg << Const(1, width: spiDataWidth)) |
@@ -392,18 +400,12 @@ class HarborSpiController extends BridgeModule
                 orElse: [
                   divCount < (divCount - Const(1, width: 16)),
                   // Between edges, continuously latch MISO throughout the ACTIVE
-                  // half-period (SCLK high for mode 0, i.e. spiClkReg high after
-                  // the leading edge). The last value held before the trailing
-                  // edge is the stable mid-bit sample the shift consumes. Latching
-                  // across the whole phase (not on the toggle cycle) avoids the
-                  // registered-clock skew that reads MISO mid-transition.
-                  If(
-                    spiClkReg ^ cpha,
-                    then: [
-                      misoSample <
-                          mux(loopback, shiftReg[spiDataWidth - 1], miso),
-                    ],
-                  ),
+                  // half-period (spiClkReg high, after the leading edge). The
+                  // last value held before the trailing edge is the stable
+                  // mid-bit sample the shift consumes. Latching across the whole
+                  // phase (not on the toggle cycle) avoids the registered-clock
+                  // skew that reads MISO mid-transition.
+                  If(spiClkReg, then: [misoSample < mux(loopback, mosi, miso)]),
                 ],
               ),
             ],
