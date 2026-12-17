@@ -165,6 +165,10 @@
             inherit system pure-darwin;
             arch = "x86_64";
           };
+          harbor-kexts-aarch64 = pkgs.callPackage ./nix/harbor-kexts.nix {
+            inherit system pure-darwin;
+            arch = "aarch64";
+          };
         }
       );
 
