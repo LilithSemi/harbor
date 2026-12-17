@@ -7,6 +7,7 @@ import '../bus/bus_slave_port.dart';
 import '../soc/acpi.dart';
 import '../soc/device_tree.dart';
 import '../soc/svd.dart';
+import 'pcie/device_table.dart';
 
 /// HarborWatchdog timer peripheral.
 ///
@@ -31,7 +32,8 @@ class HarborWatchdog extends BridgeModule
         HarborAcpiDeviceProvider,
         HarborSvdPeripheralProvider,
         HarborNarrowSlaveOk,
-        HarborInputClockConsumer {
+        HarborInputClockConsumer,
+        HarborDeviceTableProvider {
   /// Base address in the SoC memory map.
   final int baseAddress;
 
@@ -237,6 +239,12 @@ class HarborWatchdog extends BridgeModule
   void provideInputClockHz(int hz) {
     if (clockFrequency == 0) clockFrequency = hz;
   }
+
+  @override
+  int get deviceTableType => HarborDeviceTable.fourccWdt;
+
+  @override
+  int get deviceTableParam => clockFrequency;
 
   @override
   HarborDeviceTreeNode get dtNode => HarborDeviceTreeNode(

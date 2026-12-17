@@ -7,6 +7,7 @@ import '../bus/bus_slave_port.dart';
 import '../soc/acpi.dart';
 import '../soc/device_tree.dart';
 import '../soc/svd.dart';
+import 'pcie/device_table.dart';
 
 /// General-Purpose I/O (GPIO) peripheral.
 ///
@@ -31,7 +32,8 @@ class HarborGpio extends BridgeModule
     with
         HarborDeviceTreeNodeProvider,
         HarborAcpiDeviceProvider,
-        HarborSvdPeripheralProvider {
+        HarborSvdPeripheralProvider,
+        HarborDeviceTableProvider {
   /// Number of GPIO pins.
   final int pinCount;
 
@@ -233,6 +235,12 @@ class HarborGpio extends BridgeModule
       ),
     ]);
   }
+
+  @override
+  int get deviceTableType => HarborDeviceTable.fourccGpio;
+
+  @override
+  int get deviceTableParam => pinCount;
 
   @override
   HarborDeviceTreeNode get dtNode => HarborDeviceTreeNode(

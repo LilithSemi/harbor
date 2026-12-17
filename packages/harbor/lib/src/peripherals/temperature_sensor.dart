@@ -11,6 +11,7 @@ import '../soc/acpi.dart';
 import '../soc/device_tree.dart';
 import '../soc/svd.dart';
 import '../soc/target.dart';
+import 'pcie/device_table.dart';
 
 /// Temperature sensor source backend.
 ///
@@ -132,7 +133,8 @@ class HarborTemperatureSensor extends BridgeModule
         HarborAcpiDeviceProvider,
         HarborSvdPeripheralProvider,
         HarborNarrowSlaveOk,
-        HarborInputClockConsumer {
+        HarborInputClockConsumer,
+        HarborDeviceTableProvider {
   /// XADC continuous sequence of the calibration channel and the temperature
   /// channel (41h SEQ 0010, 48h). A conversion on channel 8 updates the
   /// calibration coefficients (UG480 page 40). The temperature result is the
@@ -529,6 +531,12 @@ class HarborTemperatureSensor extends BridgeModule
     }
     await super.build();
   }
+
+  @override
+  int get deviceTableType => HarborDeviceTable.fourccTemp;
+
+  @override
+  int get deviceTableParam => 0;
 
   @override
   HarborDeviceTreeNode get dtNode => HarborDeviceTreeNode(

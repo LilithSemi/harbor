@@ -7,6 +7,7 @@ import '../bus/bus_slave_port.dart';
 import '../soc/acpi.dart';
 import '../soc/device_tree.dart';
 import '../soc/svd.dart';
+import 'pcie/device_table.dart';
 
 /// I2C master controller (slave mode is not implemented: ADDR is reserved
 /// for it and otherwise unused).
@@ -63,7 +64,8 @@ class HarborI2cController extends BridgeModule
         HarborDeviceTreeNodeProvider,
         HarborAcpiDeviceProvider,
         HarborSvdPeripheralProvider,
-        HarborInputClockConsumer {
+        HarborInputClockConsumer,
+        HarborDeviceTableProvider {
   /// Base address in the SoC memory map.
   final int baseAddress;
 
@@ -890,6 +892,12 @@ class HarborI2cController extends BridgeModule
   void provideInputClockHz(int hz) {
     if (clockFrequency == 0) clockFrequency = hz;
   }
+
+  @override
+  int get deviceTableType => HarborDeviceTable.fourccI2c;
+
+  @override
+  int get deviceTableParam => clockFrequency;
 
   @override
   HarborDeviceTreeNode get dtNode => HarborDeviceTreeNode(

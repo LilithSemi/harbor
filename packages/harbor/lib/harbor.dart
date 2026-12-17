@@ -425,6 +425,7 @@ export 'src/peripherals/pcie/pcie_trn_axi.dart';
 export 'src/peripherals/pcie/pcie_2_1_params.dart';
 export 'src/peripherals/pcie/pcie_2_1.dart';
 export 'src/peripherals/pcie/pcie_2_1_ports.dart';
+export 'src/peripherals/pcie/device_table.dart';
 export 'src/peripherals/pcie/pcie_dma.dart';
 export 'src/peripherals/pcie/pcie_endpoint.dart';
 export 'src/peripherals/pcie/pcie_interrupt.dart';
