@@ -28,10 +28,17 @@ void main() {
       expect(bb.definitionName, equals('BB'));
     });
 
-    test('Ecp5Dtr creates (has DTROUT8 output width=8)', () {
+    test('Ecp5Dtr has one-bit DTROUT7 to DTROUT0 outputs', () {
       final dtr = Ecp5Dtr();
-      expect(dtr, isNotNull);
-      expect(dtr.output('DTROUT8').width, equals(8));
+      expect(dtr.definitionName, equals('DTR'));
+      expect(dtr.inputs.keys, equals(['STARTPULSE']));
+      expect(
+        dtr.outputs.keys,
+        equals([for (var i = 7; i >= 0; i--) 'DTROUT$i']),
+      );
+      for (final o in dtr.outputs.values) {
+        expect(o.width, equals(1));
+      }
     });
   });
 

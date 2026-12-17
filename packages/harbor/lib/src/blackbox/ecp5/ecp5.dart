@@ -900,11 +900,17 @@ class Ecp5InitRom extends Module {
   }
 }
 
-/// ECP5 DTR: Die temperature readout.
+/// ECP5 DTR: die temperature readout (FPGA-TN-02210, section 4).
+///
+/// The cell has one output port for each bit. DTROUT5 to DTROUT0 are the
+/// temperature code, DTROUT6 is reserved and DTROUT7 is data valid. The
+/// outputs are asynchronous to the user clock.
 class Ecp5Dtr extends BridgeModule {
   Ecp5Dtr({super.name = 'dtr'}) : super('DTR', isSystemVerilogLeaf: true) {
     createPort('STARTPULSE', PortDirection.input);
-    addOutput('DTROUT8', width: 8);
+    for (var i = 7; i >= 0; i--) {
+      addOutput('DTROUT$i');
+    }
   }
 }
 

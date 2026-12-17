@@ -101,7 +101,7 @@ class HarborTemperatureConverter extends Module {
 ///
 /// Automatically instantiates the correct backend based on the build target:
 /// - **Xilinx 7-series**: instantiates [XilinxXadc], reads temperature from channel 0
-/// - **ECP5**: instantiates [Ecp5Dtr], reads 8-bit die temperature
+/// - **ECP5**: instantiates [Ecp5Dtr], latches DTROUT when DTROUT7 shows valid
 /// - **ASIC (Sky130/GF180)**: references the PDK bandgap sensor via
 ///   [PdkProvider.temperatureSensor]
 /// - **iCE40**: not supported (no on-die sensor)
@@ -262,35 +262,50 @@ class HarborTemperatureSensor extends BridgeModule
 
       case HarborTemperatureSource.ecp5Dtr:
         dtr = Ecp5Dtr(name: 'dtr_temp');
-        // Pulse STARTPULSE periodically. Use a simple counter
-        final startPulse = Logic(name: 'dtr_start');
+        // STARTPULSE is high for 4 cycles every 2^20 cycles. The pulse must
+        // be wider than 5 ns, and a conversion takes about 70 us.
         final dtrCounter = Logic(name: 'dtr_counter', width: 20);
+        final startPulse = Logic(name: 'dtr_start');
+        final dtrStarted = Logic(name: 'dtr_started');
+        final dtrConverting = Logic(name: 'dtr_converting');
+        final dtrValidSync = Logic(name: 'dtr_valid_sync', width: 2);
+        final dtrOut = [
+          for (var i = 7; i >= 0; i--) dtr!.output('DTROUT$i'),
+        ].concat();
+        // DTROUT7 is asynchronous to clk and is low while a conversion runs.
+        // The code bits are stable before it rises, so the first high
+        // DTROUT7 after a low one latches the code.
+        final dtrValid = dtrConverting & dtrValidSync[1];
         Sequential(clk, [
           If(
             reset,
-            then: [dtrCounter < Const(0, width: 20), startPulse < Const(0)],
+            then: [
+              dtrCounter < 0,
+              startPulse < 0,
+              dtrStarted < 0,
+              dtrConverting < 0,
+              dtrValidSync < 0,
+            ],
             orElse: [
               dtrCounter < dtrCounter + 1,
-              startPulse < Const(0),
+              startPulse < dtrCounter.getRange(2).eq(0),
+              dtrValidSync < [dtrValidSync[0], dtrOut[7]].concat(),
               If(
-                dtrCounter.eq(Const(0, width: 20)),
-                then: [startPulse < Const(1)],
+                startPulse,
+                then: [dtrStarted < 1, dtrConverting < 0],
+                orElse: [
+                  If(
+                    dtrStarted & ~dtrValidSync[1],
+                    then: [dtrStarted < 0, dtrConverting < 1],
+                  ),
+                  If(dtrValid, then: [dtrConverting < 0]),
+                ],
               ),
             ],
           ),
         ]);
         dtr!.input('STARTPULSE').srcConnection! <= startPulse;
-        // DTR provides 8-bit result, zero-extend to 12
-        tempRawIn = dtr!.output('DTROUT8').zeroExtend(12);
-        // Valid one cycle after start pulse (simplified)
-        final dtrValid = Logic(name: 'dtr_valid');
-        Sequential(clk, [
-          If(
-            reset,
-            then: [dtrValid < Const(0)],
-            orElse: [dtrValid < startPulse],
-          ),
-        ]);
+        tempRawIn = dtrOut.zeroExtend(12);
         tempValidIn = dtrValid;
 
       case HarborTemperatureSource.bandgap:

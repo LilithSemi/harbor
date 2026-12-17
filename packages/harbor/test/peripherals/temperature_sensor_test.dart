@@ -22,6 +22,30 @@ int _xadcMilli(int code) => (code * 503975 + 2048) ~/ 4096 - 273150;
 void main() {
   tearDown(() async => Simulator.reset());
 
+  test('ECP5 DTR instance uses the yosys DTR cell ports', () async {
+    final temp = HarborTemperatureSensor(
+      baseAddress: 0x13000,
+      source: HarborTemperatureSource.ecp5Dtr,
+    );
+    temp.input('clk').srcConnection! <= Logic(name: 'clk');
+    temp.input('reset').srcConnection! <= Logic(name: 'reset');
+    await temp.build();
+    final sv = SynthBuilder(temp, SystemVerilogSynthesizer()).synthesisResults
+        .expand((r) => r.toSynthFileContents())
+        .map((f) => f.contents)
+        .join('\n');
+    // cells_bb_ecp5.v: DTR(STARTPULSE, DTROUT7, ..., DTROUT0).
+    final inst = RegExp(r'DTR\s+dtr_temp\s*\(([^;]*)\);').firstMatch(sv);
+    expect(inst, isNotNull, reason: sv);
+    final ports = RegExp(
+      r'\.(\w+)\(',
+    ).allMatches(inst!.group(1)!).map((m) => m.group(1)).toSet();
+    expect(
+      ports,
+      equals({'STARTPULSE', for (var i = 0; i < 8; i++) 'DTROUT$i'}),
+    );
+  });
+
   group('HarborTemperatureSensor TEMP_C', () {
     late HarborTemperatureSensor temp;
     late Logic clk, reset, raw, valid;
@@ -125,14 +149,43 @@ void main() {
       await Simulator.endSimulation();
     });
 
-    test('ECP5 DTR: the code reads as the FPGA-TN-02210 temperature', () async {
+    // DTR model (FPGA-TN-02210 Figure 4.2): STARTPULSE drops DTROUT7 and
+    // the code is not valid. After the conversion the code settles, then
+    // DTROUT7 rises.
+    void setDtr(int v) {
+      for (var i = 0; i < 8; i++) {
+        temp.dtr!.output('DTROUT$i').inject((v >> i) & 1);
+      }
+    }
+
+    Future<void> dtrConversion(int code, {int cycles = 40}) async {
+      await temp.dtr!.input('STARTPULSE').nextPosedge;
+      setDtr(0x15);
+      for (var i = 0; i < cycles; i++) {
+        await clk.nextPosedge;
+      }
+      setDtr(code);
+      await clk.nextPosedge;
+      setDtr(0x80 | code);
+    }
+
+    test('ECP5 DTR: TEMP_RAW waits for DTROUT7 after STARTPULSE', () async {
       await setUpDut(HarborTemperatureSource.ecp5Dtr);
-      // Bit 7 is the DTR valid bit. Code 30 is 40 C in Table 4.3.
-      temp.dtr!.output('DTROUT8').inject(0x80 | 30);
+      // A stale valid code from before reset must not latch.
+      setDtr(0x80 | 63);
+      final conversion = dtrConversion(30);
       await release();
       await bus.write(_ctrl, 0x1);
-      // The first STARTPULSE comes right after reset.
-      expect(await bus.read(_tempRaw) & 0x3f, equals(30));
+      // In the conversion: nothing latched yet.
+      expect(await bus.read(_status) & 0x1, equals(0));
+      expect(await bus.read(_tempRaw), equals(0));
+      await conversion;
+      for (var i = 0; i < 4; i++) {
+        await clk.nextPosedge;
+      }
+      // Code 30 is 40 C in Table 4.3.
+      expect(await bus.read(_status) & 0x1, equals(1));
+      expect(await bus.read(_tempRaw), equals(0x80 | 30));
       expect(_s32(await bus.read(_tempC)), equals(40000));
       await Simulator.endSimulation();
     });
