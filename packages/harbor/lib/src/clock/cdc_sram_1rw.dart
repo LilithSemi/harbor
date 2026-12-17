@@ -58,6 +58,14 @@ class _Lanes {
   /// Entries for each lane as the read side sees them. Never too many.
   final List<Logic> rCount = [];
   final List<Logic> head = [];
+
+  /// The lane is full on the write side in the next clock if this clock
+  /// writes no entry to it.
+  final List<Logic> fullNext = [];
+
+  /// The lane is full on the write side in the next clock if this clock
+  /// writes an entry to it.
+  final List<Logic> fullNextWrite = [];
   final int depth;
 
   _Lanes(
@@ -134,7 +142,10 @@ class _Lanes {
         // Each side sees the pointer of the other side one clock late. So a
         // lane fills early on the write side and gives words late.
         wCount.add((wp - rb).named('${n}_wcount'));
-        wCountSoon.add((wp - _bin(rs1)).named('${n}_wcount_soon'));
+        final soon = (wp - _bin(rs1)).named('${n}_wcount_soon');
+        wCountSoon.add(soon);
+        fullNext.add(soon.gte(depth).named('${n}_full_next'));
+        fullNextWrite.add(soon.gte(depth - 1).named('${n}_full_next_we'));
         rCount.add((wb - rp).named('${n}_rcount'));
       } else {
         Sequential(wClk, [
@@ -147,6 +158,11 @@ class _Lanes {
         final c = (wp - rp).named('${n}_count');
         wCount.add(c);
         rCount.add(c);
+        // The count is never more than depth, so a read always frees a slot.
+        fullNext.add((~reJ & c.gte(depth)).named('${n}_full_next'));
+        fullNextWrite.add(
+          mux(reJ, c.gte(depth), c.gte(depth - 1)).named('${n}_full_next_we'),
+        );
       }
       head.add(_pick(mem, rp.getRange(0, aw)).named('${n}_head'));
     }
@@ -161,9 +177,12 @@ class _ResetSide {
   final Logic req;
   final Logic ackOut;
   final Logic block;
+
+  /// [block] in the next clock when the reset input is low in this clock.
+  final Logic blockNext;
   final Logic clear;
 
-  _ResetSide._(this.req, this.ackOut, this.block, this.clear);
+  _ResetSide._(this.req, this.ackOut, this.block, this.blockNext, this.clear);
 
   static (_ResetSide, _ResetSide) build(
     Logic aClk,
@@ -208,6 +227,7 @@ class _ResetSide {
         req,
         ack,
         (reset | req | ackS | reqS).named('${name}_block'),
+        ((req & ~ackS) | ackS0 | reqS0).named('${name}_block_next'),
         (ackS | reqS).named('${name}_clear'),
       );
     }
@@ -322,11 +342,32 @@ class HarborCdcSram1rw {
 
     // The write side puts entry e in lane e % k of [front].
     final wrLane = k == 1 ? null : Logic(name: 'wr_lane', width: lk);
-    final laneFull = _pick([
-      for (final cnt in front.wCount) cnt.gte(front.depth),
-    ], wrLane);
-    final wrFull = (wrSide.block | laneFull).named('wr_full_int');
+    // A flop holds the blocked or full state of this clock. It gets its value
+    // from the next state of the handshake and the lanes.
+    final wrReset = fifo.input('wr_reset');
+    final wrFullReg = Logic(name: 'wr_full_reg');
+    final wrFull = (wrReset | wrFullReg).named('wr_full_int');
     final push = (fifo.input('wr_en') & ~wrFull).named('wr_push');
+    // With more than one lane, a push moves to the next lane, which gets no
+    // write in this clock.
+    final laneFullNext =
+        (k == 1
+                ? mux(push, front.fullNextWrite.first, front.fullNext.first)
+                : mux(
+                    push,
+                    _pick([
+                      for (var j = 0; j < k; j++) front.fullNext[(j + 1) % k],
+                    ], wrLane),
+                    _pick(front.fullNext, wrLane),
+                  ))
+            .named('wr_lane_full_next');
+    Sequential(wrClk, [
+      If(
+        wrReset,
+        then: [wrFullReg < 1],
+        orElse: [wrFullReg < wrSide.blockNext | (~wrSide.clear & laneFullNext)],
+      ),
+    ]);
     for (var j = 0; j < k; j++) {
       front.we[j] <= (k == 1 ? push : push & wrLane!.eq(j));
       front.wd[j] <= fifo.input('wr_data');
@@ -710,24 +751,29 @@ class HarborCdcSram1rw {
     // The decoded pop count and the compare result are flops. A push can land
     // in the clock where the flag is old, so the threshold is one lower than
     // the margin. The flag can only rise early. A margin of depth means not
-    // empty, which is a short compare and stays without a flop.
+    // empty. Then the flag gets the next counts, so it has no early rise.
     final threshold = depth - margin - 1;
     final popSeen = Logic(name: 'wr_pop_seen', width: cw);
+    final popSeenNext = _bin(popSync.last).named('wr_pop_seen_next');
     final almostFull = Logic(name: 'wr_almost_full_reg');
     Sequential(wrClk, [
       If(
         wrSide.clear,
         then: [popSeen < 0, almostFull < 0],
         orElse: [
-          popSeen < _bin(popSync.last),
-          if (threshold >= 0)
-            almostFull <
-                (pushCount - popSeen).named('wr_occupancy').gt(threshold),
+          popSeen < popSeenNext,
+          almostFull <
+              (threshold >= 0
+                  ? (pushCount - popSeen).named('wr_occupancy').gt(threshold)
+                  : mux(
+                      push,
+                      (pushCount + 1).neq(popSeenNext),
+                      pushCount.neq(popSeenNext),
+                    )),
         ],
       ),
     ]);
-    final soon = threshold < 0 ? pushCount.neq(popSeen) : almostFull;
-    fifo.output('wr_almost_full') <= wrFull | soon;
+    fifo.output('wr_almost_full') <= wrFull | almostFull;
     fifo.output('rd_empty') <= rdEmpty;
     fifo.output('rd_data') <= _pick(back.head, rdLane);
     return HarborCdcSram1rw._(k, crossDepth, localDepth);
