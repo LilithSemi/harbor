@@ -1,0 +1,178 @@
+import 'dart:async';
+
+import 'package:harbor/harbor.dart';
+import 'package:rohd/rohd.dart';
+import 'package:test/test.dart';
+
+import '../util/reg_bus.dart';
+
+const _ctrl = 0x00;
+const _status = 0x08;
+const _tempRaw = 0x10;
+const _tempC = 0x18;
+const _alarmHi = 0x20;
+const _alarmLo = 0x28;
+const _intStatus = 0x30;
+
+int _s32(int v) => v.toSigned(32);
+
+/// UG480: T = code * 503.975 / 4096 - 273.15, rounded half up in mC.
+int _xadcMilli(int code) => (code * 503975 + 2048) ~/ 4096 - 273150;
+
+void main() {
+  tearDown(() async => Simulator.reset());
+
+  group('HarborTemperatureSensor TEMP_C', () {
+    late HarborTemperatureSensor temp;
+    late Logic clk, reset, raw, valid;
+    late RegBus bus;
+
+    Future<void> setUpDut(HarborTemperatureSource source) async {
+      temp = HarborTemperatureSensor(baseAddress: 0x13000, source: source);
+      clk = SimpleClockGenerator(10).clk;
+      reset = Logic(name: 'reset');
+      raw = Logic(name: 'raw', width: 12);
+      valid = Logic(name: 'valid');
+      temp.input('clk').srcConnection! <= clk;
+      temp.input('reset').srcConnection! <= reset;
+      if (source == HarborTemperatureSource.external_ ||
+          source == HarborTemperatureSource.bandgap) {
+        temp.input('temp_raw_in').srcConnection! <= raw;
+        temp.input('temp_valid_in').srcConnection! <= valid;
+      }
+      bus = RegBus.attach(temp, clk);
+      await temp.build();
+
+      reset.inject(1);
+      raw.inject(0);
+      valid.inject(0);
+      bus.idle();
+      Simulator.setMaxSimTime(1000000);
+      unawaited(Simulator.run());
+      await clk.nextPosedge;
+      await clk.nextPosedge;
+    }
+
+    Future<void> release() async {
+      reset.inject(0);
+      await clk.nextPosedge;
+    }
+
+    // Drives one sample on the raw input ports.
+    Future<void> sample(int code) async {
+      raw.inject(code);
+      valid.inject(1);
+      await clk.nextPosedge;
+      valid.inject(0);
+      await clk.nextPosedge;
+      await clk.nextPosedge;
+    }
+
+    for (final source in [
+      HarborTemperatureSource.external_,
+      HarborTemperatureSource.bandgap,
+    ]) {
+      test('${source.name}: 1/16 C codes read as millidegrees', () async {
+        await setUpDut(source);
+        await release();
+        await bus.write(_ctrl, 0x1);
+        // Signed 12-bit, 0.0625 C per LSB.
+        for (final (code, mc) in [
+          (0x000, 0),
+          (0x190, 25000), // 25 C
+          (0x7ff, 127938), // 127.9375 C
+          (0x001, 63), // 62.5 rounds half up
+          (0xfff, -62), // -62.5 rounds half up
+          (0xe70, -25000), // -25 C
+          (0x800, -128000),
+        ]) {
+          await sample(code);
+          expect(await bus.read(_tempRaw), equals(code));
+          expect(
+            _s32(await bus.read(_tempC)),
+            equals(mc),
+            reason: 'code 0x${code.toRadixString(16)}',
+          );
+        }
+        await Simulator.endSimulation();
+      });
+    }
+
+    test('XADC: 12-bit codes read as millidegrees (UG480)', () async {
+      await setUpDut(HarborTemperatureSource.xilinxXadc);
+      final xdo = temp.xadc!.output('DO');
+      final drdy = temp.xadc!.output('DRDY');
+      xdo.inject(0);
+      drdy.inject(0);
+      await release();
+      await bus.write(_ctrl, 0x1);
+      for (final code in [0, 1, 2048, 2420, 2621, 0x9b6, 4095]) {
+        xdo.inject(code << 4);
+        drdy.inject(1);
+        await clk.nextPosedge;
+        drdy.inject(0);
+        await clk.nextPosedge;
+        await clk.nextPosedge;
+        expect(await bus.read(_tempRaw), equals(code));
+        expect(
+          _s32(await bus.read(_tempC)),
+          equals(_xadcMilli(code)),
+          reason: 'code $code',
+        );
+      }
+      expect(_xadcMilli(0), equals(-273150));
+      expect(_xadcMilli(4095), equals(230702));
+      await Simulator.endSimulation();
+    });
+
+    test('ECP5 DTR: the code reads as the FPGA-TN-02210 temperature', () async {
+      await setUpDut(HarborTemperatureSource.ecp5Dtr);
+      // Bit 7 is the DTR valid bit. Code 30 is 40 C in Table 4.3.
+      temp.dtr!.output('DTROUT8').inject(0x80 | 30);
+      await release();
+      await bus.write(_ctrl, 0x1);
+      // The first STARTPULSE comes right after reset.
+      expect(await bus.read(_tempRaw) & 0x3f, equals(30));
+      expect(_s32(await bus.read(_tempC)), equals(40000));
+      await Simulator.endSimulation();
+    });
+
+    test('HI and LO alarms fire at their thresholds', () async {
+      await setUpDut(HarborTemperatureSource.external_);
+      await release();
+      await bus.write(_ctrl, 0x1);
+      await bus.write(_alarmHi, 50000);
+      await bus.write(_alarmLo, -10000 & 0xffffffff);
+
+      // 25 C: no alarm. Bit 0 says a sample is in.
+      await sample(0x190);
+      expect(await bus.read(_intStatus), equals(0x1));
+      expect(await bus.read(_status) & 0x2, equals(0));
+      await bus.write(_intStatus, 0x7);
+
+      // Exactly 50 C is not above the threshold.
+      await sample(50 * 16);
+      expect(await bus.read(_intStatus) & 0x6, equals(0));
+
+      // 50.0625 C is above it.
+      await sample(50 * 16 + 1);
+      expect(await bus.read(_intStatus) & 0x6, equals(0x2));
+      expect(await bus.read(_status) & 0x2, equals(0x2));
+      await bus.write(_intStatus, 0x7);
+
+      // Back to 25 C: over_temperature clears, and a clear of the
+      // alarm bits now holds.
+      await sample(0x190);
+      expect(await bus.read(_status) & 0x2, equals(0));
+      await bus.write(_intStatus, 0x7);
+      expect(await bus.read(_intStatus) & 0x6, equals(0));
+
+      // Exactly -10 C is not below LO. -10.0625 C is.
+      await sample(-10 * 16 & 0xfff);
+      expect(await bus.read(_intStatus) & 0x6, equals(0));
+      await sample((-10 * 16 - 1) & 0xfff);
+      expect(await bus.read(_intStatus) & 0x6, equals(0x4));
+      await Simulator.endSimulation();
+    });
+  });
+}

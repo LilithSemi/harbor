@@ -30,6 +30,73 @@ enum HarborTemperatureSource {
   external_,
 }
 
+/// Junction temperature in degrees C for each ECP5 DTR code DTROUT[5:0],
+/// from Table 4.3 of Lattice FPGA-TN-02210-1.4.
+const List<int> harborEcp5DtrCelsius = [
+  -58, -56, -54, -52, -45, -44, -43, -42, -41, -40, -39, -38, -37, -36, -30, //
+  -20, -10, -4, 0, 4, 10, 21, 22, 23, 24, 25, 26, 27, 28, 29, 40, 50, 60, //
+  70, 76, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 95, 96, 97, 98, 99, 100, //
+  101, 102, 103, 104, 105, 106, 107, 108, 116, 120, 124, 128, 132, //
+];
+
+/// Changes the 12-bit TEMP_RAW value of a [HarborTemperatureSource] to
+/// millidegrees C (signed 32-bit). The output is combinational.
+///
+/// - [HarborTemperatureSource.xilinxXadc]: UG480,
+///   T = code * 503.975 / 4096 - 273.15, rounded to the nearest mC (half up).
+/// - [HarborTemperatureSource.ecp5Dtr]: [harborEcp5DtrCelsius] for bits 5:0.
+/// - [HarborTemperatureSource.bandgap] and
+///   [HarborTemperatureSource.external_]: signed 12-bit, 0.0625 C per LSB
+///   (the TMP102 format), rounded half up.
+class HarborTemperatureConverter extends Module {
+  /// Millidegrees C.
+  Logic get milli => output('milli');
+
+  HarborTemperatureConverter(
+    Logic raw, {
+    required HarborTemperatureSource source,
+    super.name = 'temp_conv',
+  }) : super(definitionName: 'HarborTemperatureConverter_${source.name}') {
+    raw = addInput('raw', raw, width: 12);
+    addOutput('milli', width: 32);
+
+    switch (source) {
+      case HarborTemperatureSource.xilinxXadc:
+        // code * 503975 as shift-adds: 2^19 - 2^14 - 2^12 + 2^7 + 2^5 + 2^3 - 1.
+        // The constant adds the rounding half and removes 273150 * 4096.
+        const w = 34;
+        final r = raw.zeroExtend(w);
+        Logic sh(int n) => r << Const(n, width: w);
+        const offset = 2048 - 273150 * 4096;
+        final sum =
+            ((sh(19) - sh(14)) - (sh(12) + r)) +
+            ((sh(7) + sh(5)) +
+                (sh(3) + Const(offset & ((1 << w) - 1), width: w)));
+        milli <= sum.getRange(12, w).signExtend(32);
+      case HarborTemperatureSource.ecp5Dtr:
+        milli <=
+            cases(raw.getRange(0, 6), {
+              for (var i = 0; i < 64; i++)
+                Const(i, width: 6): Const(
+                  (harborEcp5DtrCelsius[i] * 1000) & 0xffffffff,
+                  width: 32,
+                ),
+            }, defaultValue: Const(0, width: 32));
+      case HarborTemperatureSource.bandgap:
+      case HarborTemperatureSource.external_:
+        // raw * 62.5 = (raw * 125 + 1) / 2, and raw * 125 = raw * 128 - raw * 4
+        // + raw.
+        final s = raw.signExtend(32);
+        final x =
+            (s << Const(7, width: 32)) -
+            (s << Const(2, width: 32)) +
+            s +
+            Const(1, width: 32);
+        milli <= x.getRange(1, 32).signExtend(32);
+    }
+  }
+}
+
 /// On-die temperature sensor peripheral.
 ///
 /// Automatically instantiates the correct backend based on the build target:
@@ -46,12 +113,17 @@ enum HarborTemperatureSource {
 /// access lands in the low word on both a 32-bit and a 64-bit fabric, and the
 /// byte-address decode needs no high/low-half selection):
 /// - 0x00: CTRL      (bit 0: enable, bit 1: continuous mode)
-/// - 0x08: STATUS    (bit 0: data valid, bit 1: over-temperature)
+/// - 0x08: STATUS    (bit 0: data valid, bit 1: over-temperature. Bit 1 is
+///   1 while TEMP_C is above ALARM_HI.)
 /// - 0x10: TEMP_RAW  (read-only, raw sensor value, 12 bits)
-/// - 0x18: TEMP_C    (read-only, temperature in millidegrees C, signed 32-bit)
+/// - 0x18: TEMP_C    (read-only, temperature in millidegrees C, signed 32-bit,
+///   from TEMP_RAW by [HarborTemperatureConverter]. It changes one cycle
+///   after TEMP_RAW, in the same cycle that data valid sets.)
 /// - 0x20: ALARM_HI  (read/write, high temperature alarm threshold, millidegrees C)
 /// - 0x28: ALARM_LO  (read/write, low temperature alarm threshold, millidegrees C)
-/// - 0x30: INT_STATUS (read/write-1-to-clear)
+/// - 0x30: INT_STATUS (read/write-1-to-clear. Bit 0: new sample. Bit 1:
+///   TEMP_C above ALARM_HI. Bit 2: TEMP_C below ALARM_LO. The thresholds
+///   are signed. Bits 1 and 2 set again while the condition stays.)
 /// - 0x38: INT_ENABLE (read/write, interrupt enable mask)
 class HarborTemperatureSensor extends BridgeModule
     with
@@ -240,6 +312,13 @@ class HarborTemperatureSensor extends BridgeModule
     final alarmLo = Logic(name: 'alarm_lo', width: 32);
     final intStatus = Logic(name: 'int_status', width: 3);
     final intEnable = Logic(name: 'int_enable', width: 3);
+    final convPending = Logic(name: 'conv_pending');
+    final conv = HarborTemperatureConverter(tempRaw, source: source);
+
+    // Signed compares: flip the sign bits, then compare unsigned.
+    final sign = Const(1 << 31, width: 32);
+    final aboveHi = (tempC ^ sign).gt(alarmHi ^ sign);
+    final belowLo = (tempC ^ sign).lt(alarmLo ^ sign);
 
     interrupt <= (intStatus & intEnable).or();
 
@@ -256,30 +335,34 @@ class HarborTemperatureSensor extends BridgeModule
           alarmLo < Const(0, width: 32),
           intStatus < Const(0, width: 3),
           intEnable < Const(0, width: 3),
+          convPending < Const(0),
           bus.ack < Const(0),
           bus.dataOut < Const(0, width: 32),
         ],
         orElse: [
-          // Latch temperature when valid and enabled
+          // Latch the raw value when valid and enabled. TEMP_C follows one
+          // cycle later.
+          convPending < Const(0),
           If(
             ctrl[0] & tempValidIn,
+            then: [tempRaw < tempRawIn, convPending < Const(1)],
+          ),
+          If(
+            convPending,
             then: [
-              tempRaw < tempRawIn,
+              tempC < conv.milli,
               dataValid < Const(1),
               intStatus < (intStatus | Const(1, width: 3)),
             ],
           ),
 
-          // Alarm check
+          overTemp < (dataValid & aboveHi),
           If(
-            dataValid & (tempC.gt(alarmHi)),
-            then: [
-              overTemp < Const(1),
-              intStatus < (intStatus | Const(2, width: 3)),
-            ],
+            dataValid & aboveHi,
+            then: [intStatus < (intStatus | Const(2, width: 3))],
           ),
           If(
-            dataValid & (tempC.lt(alarmLo)),
+            dataValid & belowLo,
             then: [intStatus < (intStatus | Const(4, width: 3))],
           ),
 
