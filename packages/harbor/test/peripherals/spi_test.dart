@@ -206,7 +206,7 @@ void _modeTests() {
     tearDown(() async => Simulator.reset());
 
     for (var mode = 0; mode < 4; mode++) {
-      for (final divider in [1, 3]) {
+      for (final divider in [0, 1, 3]) {
         test('mode $mode, divider $divider: 8 clocks and a byte each '
             'way', () async {
           final cpol = mode >> 1;

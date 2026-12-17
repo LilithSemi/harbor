@@ -232,6 +232,15 @@ class HarborSpiController extends BridgeModule
     final mosiReg = Logic(name: 'mosi_reg');
     final mosi = Logic(name: 'mosi');
     mosi <= mux(cpha, mosiReg, shiftReg[spiDataWidth - 1]);
+    // DIVIDER 0 toggles SCK every cycle, so no cycle lies between two edges
+    // to latch MISO in. The shift then takes MISO on the toggle cycle.
+    final rxBit = Logic(name: 'rx_bit');
+    rxBit <=
+        mux(
+          divider.eq(Const(0, width: 16)),
+          mux(loopback, mosi, miso),
+          misoSample,
+        );
 
     output('spi_clk') <= spiClkReg ^ cpol;
     output('spi_mosi') <= mosi;
@@ -391,7 +400,7 @@ class HarborSpiController extends BridgeModule
                     then: [
                       shiftReg <
                           (shiftReg << Const(1, width: spiDataWidth)) |
-                              misoSample.zeroExtend(spiDataWidth),
+                              rxBit.zeroExtend(spiDataWidth),
                       bitCount < (bitCount + Const(1, width: 4)),
                       If(
                         bitCount.eq(Const(spiDataWidth - 1, width: 4)),
@@ -401,7 +410,7 @@ class HarborSpiController extends BridgeModule
                           // shiftReg still holds the pre-shift value here.
                           rxData <
                               (shiftReg << Const(1, width: spiDataWidth)) |
-                                  misoSample.zeroExtend(spiDataWidth),
+                                  rxBit.zeroExtend(spiDataWidth),
                           rxReady < Const(1),
                           spiClkReg < Const(0),
                         ],
