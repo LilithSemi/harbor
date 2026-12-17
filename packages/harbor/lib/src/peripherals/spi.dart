@@ -17,10 +17,17 @@ import '../soc/svd.dart';
 /// access lands in the low word on both a 32-bit and a 64-bit fabric, and the
 /// byte-address decode needs no high/low-half selection):
 /// - 0x00: CTRL    (control: enable, CPOL, CPHA, master/slave, loopback)
-/// - 0x08: STATUS  (read-only: busy, tx_empty, rx_ready, overrun)
+/// - 0x08: STATUS  (bit 0 busy, bit 1 tx_empty, bit 2 rx_ready, and on a
+///   DMA build bit 3 dma_busy, bit 4 dma_done. tx_empty is 1 when DATA can
+///   take a new byte, that is while no transfer runs.)
 /// - 0x10: DATA    (write=TX, read=RX)
 /// - 0x18: DIVIDER (clock divider for baud rate)
 /// - 0x20: CS      (chip select output value)
+/// - 0x40: IRQ_EN  (interrupt enable, same bit positions as STATUS: bit 1
+///   tx_empty, bit 2 rx_ready, bit 4 dma_done on a DMA build. Other bits
+///   read 0. Reset is 0x04, or 0x14 on a DMA build, which gives the
+///   interrupt of a controller without IRQ_EN. The interrupt is high while
+///   a STATUS bit and its IRQ_EN bit are both 1.)
 ///
 /// Supports both master and slave mode. CPOL/CPHA configurable.
 class HarborSpiController extends BridgeModule
@@ -301,6 +308,10 @@ class HarborSpiController extends BridgeModule
     // Status register: busy | tx_empty<<1 | rx_ready<<2, plus dma_busy<<3 |
     // dma_done<<4 only on a DMA build (identical bit pattern otherwise).
     final status = Logic(name: 'status', width: dw);
+    final irqMask = dma ? 0x16 : 0x06;
+    final irqReset = dma ? 0x14 : 0x04;
+    final irqEn = Logic(name: 'irq_en', width: 5);
+    txEmpty <= ~busy;
     if (dma) {
       status <=
           busy.zeroExtend(dw) |
@@ -308,13 +319,14 @@ class HarborSpiController extends BridgeModule
               (rxReady.zeroExtend(dw) << Const(2, width: dw)) |
               (dmaBusy.zeroExtend(dw) << Const(3, width: dw)) |
               (dmaDone.zeroExtend(dw) << Const(4, width: dw));
-      interrupt <= rxReady | dmaDone;
+      interrupt <=
+          (txEmpty & irqEn[1]) | (rxReady & irqEn[2]) | (dmaDone & irqEn[4]);
     } else {
       status <=
           busy.zeroExtend(dw) |
               (txEmpty.zeroExtend(dw) << Const(1, width: dw)) |
               (rxReady.zeroExtend(dw) << Const(2, width: dw));
-      interrupt <= rxReady;
+      interrupt <= (txEmpty & irqEn[1]) | (rxReady & irqEn[2]);
     }
 
     Sequential(clk, [
@@ -335,7 +347,7 @@ class HarborSpiController extends BridgeModule
           bitCount < Const(0, width: 4),
           divCount < Const(0, width: 16),
           busy < Const(0),
-          txEmpty < Const(1),
+          irqEn < Const(irqReset, width: 5),
           rxReady < Const(0),
           spiClkReg < Const(0),
           bus.ack < Const(0),
@@ -470,7 +482,6 @@ class HarborSpiController extends BridgeModule
                         then: [
                           shiftReg < bus.selMerge(shiftReg, 0x10),
                           busy < Const(1),
-                          txEmpty < Const(0),
                           bitCount < Const(0, width: 4),
                           divCount < divider,
                         ],
@@ -496,6 +507,18 @@ class HarborSpiController extends BridgeModule
                     bus.we,
                     then: [csReg < bus.selMerge(csReg, 0x20)],
                     orElse: [bus.dataOut < csReg.zeroExtend(dw)],
+                  ),
+                ]),
+                // 0x40: IRQ_EN
+                CaseItem(Const(0x40, width: 12), [
+                  If(
+                    bus.we,
+                    then: [
+                      irqEn <
+                          (bus.selMerge(irqEn, 0x40) &
+                              Const(irqMask, width: 5)),
+                    ],
+                    orElse: [bus.dataOut < irqEn.zeroExtend(dw)],
                   ),
                 ]),
                 // The DMA register block exists only on a DMA-capable build.
@@ -570,7 +593,6 @@ class HarborSpiController extends BridgeModule
                 busy < Const(1),
                 bitCount < Const(0, width: 4),
                 divCount < divider,
-                txEmpty < Const(0),
                 dmaState < Const(dmaWait, width: 3),
               ]),
               // dmaWait: the shift engine sets rxReady when the byte lands.

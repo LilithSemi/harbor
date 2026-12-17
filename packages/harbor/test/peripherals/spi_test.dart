@@ -13,6 +13,7 @@ const _status = 0x08;
 const _data = 0x10;
 const _divider = 0x18;
 const _cs = 0x20;
+const _irqEn = 0x40;
 
 void main() {
   group('HarborSpiController', () {
@@ -372,6 +373,48 @@ void _registerTests(HarborFabricKind kind) {
       expect(await bus.read(_data, sel: 0x0f) & 0xff, equals(0x5a));
       expect(await bus.read(_status) & 0x4, equals(0));
 
+      await Simulator.endSimulation();
+    });
+
+    test('tx_empty clears for a transfer and sets again at its end', () async {
+      await setUpDut();
+      await bus.write(_divider, 3);
+      await bus.write(_ctrl, 0x9); // enable | loopback
+      await bus.write(_data, 0x5a);
+      var st = await bus.read(_status);
+      expect(st & 0x3, equals(0x1), reason: 'busy, tx_empty clear');
+      for (var i = 0; i < 200 && st & 0x1 != 0; i++) {
+        st = await bus.read(_status);
+      }
+      expect(st & 0x7, equals(0x6), reason: 'idle, tx_empty, rx_ready');
+      await Simulator.endSimulation();
+    });
+
+    test('IRQ_EN resets to rx_ready and masks each source', () async {
+      await setUpDut();
+      expect(await bus.read(_irqEn), equals(0x4));
+      expect(spi.interrupt.value.toInt(), equals(0));
+
+      await bus.write(_divider, 1);
+      await bus.write(_ctrl, 0x9); // enable | loopback
+      await bus.write(_data, 0xa5);
+      var st = await bus.read(_status);
+      for (var i = 0; i < 200 && st & 0x1 != 0; i++) {
+        st = await bus.read(_status);
+      }
+      expect(st & 0x4, equals(0x4));
+      expect(spi.interrupt.value.toInt(), equals(1), reason: 'rx_ready');
+
+      await bus.write(_irqEn, 0);
+      expect(spi.interrupt.value.toInt(), equals(0), reason: 'masked');
+      expect(await bus.read(_status) & 0x4, equals(0x4));
+
+      await bus.write(_irqEn, 0x2);
+      expect(spi.interrupt.value.toInt(), equals(1), reason: 'tx_empty');
+
+      // Only the tx_empty and rx_ready bits exist without DMA.
+      await bus.write(_irqEn, 0xffffffff);
+      expect(await bus.read(_irqEn), equals(0x6));
       await Simulator.endSimulation();
     });
 
