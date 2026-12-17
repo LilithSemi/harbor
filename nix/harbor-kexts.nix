@@ -8,7 +8,10 @@
   system,
   pure-darwin,
   arch,
-  kexts ? [ "HarborNexus" ],
+  kexts ? [
+    "HarborGPIO"
+    "HarborNexus"
+  ],
 }:
 let
   fs = lib.fileset;

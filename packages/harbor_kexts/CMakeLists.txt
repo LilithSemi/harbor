@@ -7,5 +7,6 @@ endif()
 add_compile_definitions(XNU_PLATFORM_MacOSX=1)
 
 if(PUREDARWIN_ARCH STREQUAL "x86_64" OR PUREDARWIN_ARM64)
+    add_subdirectory(HarborGPIO)
     add_subdirectory(HarborNexus)
 endif()

@@ -169,6 +169,12 @@
             inherit system pure-darwin;
             arch = "aarch64";
           };
+          harborctl-x86_64 =
+            pure-darwin.legacyPackages.${system}.pd.x86_64.callPackage ./nix/harborctl.nix
+              { };
+          harborctl-aarch64 =
+            pure-darwin.legacyPackages.${system}.pd.arm64.callPackage ./nix/harborctl.nix
+              { };
         }
       );
 
