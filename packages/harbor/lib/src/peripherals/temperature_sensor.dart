@@ -100,7 +100,8 @@ class HarborTemperatureConverter extends Module {
 /// On-die temperature sensor peripheral.
 ///
 /// Automatically instantiates the correct backend based on the build target:
-/// - **Xilinx 7-series**: instantiates [XilinxXadc], reads temperature from channel 0
+/// - **Xilinx 7-series**: instantiates [XilinxXadc], reads the temperature
+///   register over the DRP after each end of conversion
 /// - **ECP5**: instantiates [Ecp5Dtr], latches DTROUT when DTROUT7 shows valid
 /// - **ASIC (Sky130/GF180)**: references the PDK bandgap sensor via
 ///   [PdkProvider.temperatureSensor]
@@ -247,10 +248,25 @@ class HarborTemperatureSensor extends BridgeModule
         xadc = XilinxXadc(name: 'xadc_temp');
         xadc!.input('DCLK').srcConnection! <= clk;
         xadc!.input('RESET').srcConnection! <= reset;
-        xadc!.input('DEN').srcConnection! <= Const(1);
+        // UG480 DRP read: a one-cycle DEN per access, the next DEN only
+        // after DRDY. Each end of conversion reads the temperature status
+        // register at DRP address 0x00.
+        final den = Logic(name: 'xadc_den');
+        final drpBusy = Logic(name: 'xadc_drp_busy');
+        final drdy = xadc!.output('DRDY');
+        Sequential(clk, [
+          If(
+            reset,
+            then: [den < 0, drpBusy < 0],
+            orElse: [
+              den < xadc!.output('EOC') & ~den & ~drpBusy,
+              drpBusy < (drpBusy | den) & ~drdy,
+            ],
+          ),
+        ]);
+        xadc!.input('DEN').srcConnection! <= den;
         xadc!.input('DWE').srcConnection! <= Const(0);
-        xadc!.input('DADDR').srcConnection! <=
-            Const(0, width: 7); // channel 0 = temp
+        xadc!.input('DADDR').srcConnection! <= Const(0, width: 7);
         xadc!.input('DI').srcConnection! <= Const(0, width: 16);
         xadc!.input('CONVST').srcConnection! <= Const(0);
         xadc!.input('CONVSTCLK').srcConnection! <= Const(0);
@@ -258,7 +274,7 @@ class HarborTemperatureSensor extends BridgeModule
         xadc!.input('VN').srcConnection! <= Const(0);
         // XADC DO[15:4] is the 12-bit result
         tempRawIn = xadc!.output('DO').getRange(4, 16);
-        tempValidIn = xadc!.output('DRDY');
+        tempValidIn = drdy & drpBusy;
 
       case HarborTemperatureSource.ecp5Dtr:
         dtr = Ecp5Dtr(name: 'dtr_temp');

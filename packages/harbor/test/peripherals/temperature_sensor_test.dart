@@ -122,28 +122,68 @@ void main() {
       });
     }
 
-    test('XADC: 12-bit codes read as millidegrees (UG480)', () async {
+    test('XADC: DRP reads on EOC give UG480 millidegrees', () async {
       await setUpDut(HarborTemperatureSource.xilinxXadc);
-      final xdo = temp.xadc!.output('DO');
-      final drdy = temp.xadc!.output('DRDY');
-      xdo.inject(0);
+      final x = temp.xadc!;
+      final eoc = x.output('EOC');
+      final xdo = x.output('DO');
+      final drdy = x.output('DRDY');
+      eoc.inject(0);
+      xdo.inject(0xffff);
       drdy.inject(0);
       await release();
       await bus.write(_ctrl, 0x1);
-      for (final code in [0, 1, 2048, 2420, 2621, 0x9b6, 4095]) {
-        xdo.inject(code << 4);
-        drdy.inject(1);
-        await clk.nextPosedge;
+
+      // DRP model (UG480): DEN, DADDR and DO move on the falling edge and
+      // the rising edge samples them. DEN while a read waits for DRDY is a
+      // protocol error. DO is only valid in the DRDY cycle.
+      var code = 0;
+      var eocs = 0;
+      var reads = 0;
+      var errors = 0;
+      var wait = 0;
+      var daddr = 0;
+      final sub = clk.negedge.listen((_) {
         drdy.inject(0);
-        await clk.nextPosedge;
-        await clk.nextPosedge;
-        expect(await bus.read(_tempRaw), equals(code));
+        xdo.inject(0xffff);
+        eoc.inject(0);
+        if (wait > 0 && --wait == 0) {
+          drdy.inject(1);
+          xdo.inject(daddr == 0 ? code << 4 : 0x0010);
+        }
+        if (x.input('DEN').value.toBool()) {
+          if (wait > 0 || x.input('DWE').value.toBool()) {
+            errors++;
+          } else {
+            reads++;
+            daddr = x.input('DADDR').value.toInt();
+            wait = 3;
+          }
+        }
+      });
+
+      Future<void> conversion(int c) async {
+        await clk.nextNegedge;
+        code = c;
+        eoc.inject(1);
+        eocs++;
+        for (var i = 0; i < 12; i++) {
+          await clk.nextPosedge;
+        }
+      }
+
+      for (final c in [0, 1, 2048, 2420, 2621, 0x9b6, 4095]) {
+        await conversion(c);
+        expect(await bus.read(_tempRaw), equals(c));
         expect(
           _s32(await bus.read(_tempC)),
-          equals(_xadcMilli(code)),
-          reason: 'code $code',
+          equals(_xadcMilli(c)),
+          reason: 'code $c',
         );
       }
+      await sub.cancel();
+      expect(errors, equals(0));
+      expect(reads, equals(eocs));
       expect(_xadcMilli(0), equals(-273150));
       expect(_xadcMilli(4095), equals(230702));
       await Simulator.endSimulation();
