@@ -169,12 +169,27 @@
             inherit system pure-darwin;
             arch = "aarch64";
           };
+          harbor-kexts-riscv64 = pkgs.callPackage ./nix/harbor-kexts.nix {
+            inherit system pure-darwin;
+            arch = "riscv64";
+          };
           harborctl-x86_64 =
             pure-darwin.legacyPackages.${system}.pd.x86_64.callPackage ./nix/harborctl.nix
               { };
           harborctl-aarch64 =
             pure-darwin.legacyPackages.${system}.pd.arm64.callPackage ./nix/harborctl.nix
               { };
+          # The riscv64 set has no callPackage. It uses the arm64 SDK and linker.
+          harborctl-riscv64 =
+            let
+              pdRiscv64 = pure-darwin.legacyPackages.${system}.pd.riscv64;
+            in
+            pure-darwin.legacyPackages.${system}.pd.arm64.callPackage ./nix/harborctl.nix {
+              darwinCrossToolchain = pdRiscv64.riscv64-cross-toolchain;
+              libSystem = pdRiscv64.libsystem;
+              inherit (pdRiscv64) iokit;
+              targetTriple = "riscv64-apple-darwin20.4";
+            };
         }
       );
 
