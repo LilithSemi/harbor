@@ -58,8 +58,9 @@ class _Lanes {
   /// Entries for each lane as the read side sees them. Never too many.
   final List<Logic> rCount = [];
 
-  /// A flop that is high when [rCount] is not zero. Only for [cross] lanes.
-  final List<Logic> rAny = [];
+  /// [rCount] is not zero in the next clock if no clear comes. Only for
+  /// [cross] lanes.
+  final List<Logic> rAnyNext = [];
   final List<Logic> head = [];
 
   /// The lane is full on the write side in the next clock if this clock
@@ -115,7 +116,6 @@ class _Lanes {
         final ws0 = Logic(name: '${n}_wg_sync0', width: pw);
         final ws1 = Logic(name: '${n}_wg_sync', width: pw);
         final wb = Logic(name: '${n}_wp_seen', width: pw);
-        final any = Logic(name: '${n}_rd_any');
         final wbNext = _bin(ws1);
         // The read enable only selects between two compares of flops.
         final anyNext = ((reJ & wbNext.neq(rp + 1)) | (~reJ & wbNext.neq(rp)))
@@ -137,14 +137,13 @@ class _Lanes {
         Sequential(rClk, [
           If(
             rClear,
-            then: [rp < 0, rg < 0, ws0 < 0, ws1 < 0, wb < 0, any < 0],
+            then: [rp < 0, rg < 0, ws0 < 0, ws1 < 0, wb < 0],
             orElse: [
               rp < rpNext,
               rg < _gray(rpNext),
               ws0 < wg,
               ws1 < ws0,
               wb < wbNext,
-              any < anyNext,
             ],
           ),
         ]);
@@ -156,7 +155,7 @@ class _Lanes {
         fullNext.add(soon.gte(depth).named('${n}_full_next'));
         fullNextWrite.add(soon.gte(depth - 1).named('${n}_full_next_we'));
         rCount.add((wb - rp).named('${n}_rcount'));
-        rAny.add(any);
+        rAnyNext.add(anyNext);
       } else {
         Sequential(wClk, [
           If(
@@ -328,9 +327,12 @@ class HarborCdcSram1rw {
     final rdClk = fifo.input('rd_clk');
     final mClk = macroOnWrite ? wrClk : rdClk;
     final nClk = macroOnWrite ? rdClk : wrClk;
+    final mReset = macroOnWrite
+        ? fifo.input('wr_reset')
+        : fifo.input('rd_reset');
     final (m, n) = _ResetSide.build(
       mClk,
-      macroOnWrite ? fifo.input('wr_reset') : fifo.input('rd_reset'),
+      mReset,
       'sram',
       nClk,
       macroOnWrite ? fifo.input('rd_reset') : fifo.input('wr_reset'),
@@ -478,9 +480,25 @@ class HarborCdcSram1rw {
       ].concat().named(name);
     }
 
+    // The flags that block gates are flops that also hold the next blocked
+    // state less the reset input. Thus only the reset input goes from the
+    // handshake to the decisions.
+    final holdNext = (mReset | m.blockNext).named('sram_hold_next');
+    final inOk = [for (var j = 0; j < k; j++) Logic(name: 'sram_in_ok_reg$j')];
+    if (!macroOnWrite) {
+      Sequential(mClk, [
+        If(
+          m.clear,
+          then: [for (final o in inOk) o < 0],
+          orElse: [
+            for (var j = 0; j < k; j++) inOk[j] < into.rAnyNext[j] & ~holdNext,
+          ],
+        ),
+      ]);
+    }
     final availOk = [
       for (var j = 0; j < k; j++)
-        (macroOnWrite ? into.rCount[j].neq(0) : into.rAny[j] & ~m.block).named(
+        (macroOnWrite ? into.rCount[j].neq(0) : inOk[j] & ~mReset).named(
           'sram_in_ok$j',
         ),
     ];
@@ -515,7 +533,7 @@ class HarborCdcSram1rw {
     ];
     final roomOk = [
       for (var j = 0; j < k; j++)
-        (macroOnWrite ? room[j] & ~m.block : room[j]).named('sram_room_ok$j'),
+        (macroOnWrite ? room[j] & ~mReset : room[j]).named('sram_room_ok$j'),
     ];
     final roomN = leading(roomOk, sOut, 'sram_room_n');
     // A bypass needs empty macros, so then the two pointers have the same
@@ -631,8 +649,8 @@ class HarborCdcSram1rw {
           orElse: [
             for (var j = 0; j < k; j++) ...[
               bypassQ[j] < bypassMask[j],
-              roomIdle[j] < held[j].lt(outOf.depth),
-              roomStep[j] < held[j].lt(outOf.depth - 1),
+              roomIdle[j] < held[j].lt(outOf.depth) & ~holdNext,
+              roomStep[j] < held[j].lt(outOf.depth - 1) & ~holdNext,
             ],
           ],
         ),
