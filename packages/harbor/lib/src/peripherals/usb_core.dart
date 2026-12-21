@@ -288,9 +288,11 @@ class HarborUsbCore extends BridgeModule {
     // register, so the IN data path starts at a flop. Bytes 6 and 7 take
     // at least 4 more cycles to arrive, so the register is current before
     // the dispatch reads it.
+    final nextOf = <Logic, Logic>{};
     Logic decodeQ(Logic d) {
       final q = Logic(name: '${d.name}_q', width: d.width);
       Sequential(clk, [q < d]);
+      nextOf[q] = d;
       return q;
     }
 
@@ -298,6 +300,10 @@ class HarborUsbCore extends BridgeModule {
     // path. OUT reuses the same byte counter (never active at once).
     final bytesSent = Logic(name: 'bytes_sent', width: 16);
     final allSentQ = Logic(name: 'all_sent_q');
+    // Flops that hold the state of this cycle, loaded from the next state.
+    // Thus the byte count compares are not on the path into the engine.
+    final allDataSent = Logic(name: 'all_data_sent_q');
+    final ep0Put = Logic(name: 'ep0_put_q');
     final sendZlp = Logic(name: 'send_zlp_q');
     final ep0Stall = Logic(name: 'ep0_stall_q');
     final setupValidQ = Logic(name: 'setup_valid_q');
@@ -422,7 +428,6 @@ class HarborUsbCore extends BridgeModule {
     romOffset <= bytesSent.slice(7, 0);
 
     final romData = rom.output('data').named('rom_data');
-    final romLength = rom.output('length').named('rom_length');
     final romPresent = rom.output('present').named('rom_present');
 
     // ==================================================================
@@ -657,19 +662,6 @@ class HarborUsbCore extends BridgeModule {
         ),
       ),
     ).named('eff_data');
-    final effLength = mux(
-      isGetStatus,
-      Const(2, width: 16),
-      mux(
-        isGetStatusEp,
-        Const(2, width: 16),
-        mux(
-          isGetConfig,
-          Const(1, width: 16),
-          mux(isGetInterface, Const(1, width: 16), romLength),
-        ),
-      ),
-    ).named('eff_length');
     final effPresent =
         (isGetStatus |
                 (isGetStatusEp & getStatusEpMatched) |
@@ -695,25 +687,10 @@ class HarborUsbCore extends BridgeModule {
         .gte(wLength)
         .named('w_length_trunc_bound');
 
-    final allDataSentStd = (bytesSent.gte(effLength) | wLengthTruncBound).named(
-      'all_data_sent_std',
-    );
-    final allDataSentFunc = (funcLastLatched | wLengthTruncBound).named(
-      'all_data_sent_func',
-    );
-    final allDataSent = mux(
-      isStandard,
-      allDataSentStd,
-      allDataSentFunc,
-    ).named('all_data_sent');
-    final moreDataToSend = ~allDataSent.named('more_data_to_send');
-
     final ep0InValid = func.port('ep0_in_valid');
     final ep0InData = func.port('ep0_in_data');
     final ep0InLast = func.port('ep0_in_last');
 
-    final ep0Put = (ctrlState.eq(Const(cDataIn, width: 3)) & moreDataToSend)
-        .named('ep0_put');
     final ep0InAccept = mux(
       isStandard,
       ep0Put & ep0DataFree,
@@ -746,14 +723,9 @@ class HarborUsbCore extends BridgeModule {
                 ~wLengthTruncBound)
             .named('need_in_zlp');
     final finishDataIn = (ep0InAcked & allDataSent).named('finish_data_in');
-    final ep0Req = (ctrlState.eq(Const(cDataIn, width: 3)) & moreDataToSend)
-        .named('ep0_req');
-    final ep0InReadyOut =
-        (ctrlState.eq(Const(cDataIn, width: 3)) &
-                ~isStandard &
-                moreDataToSend &
-                ep0DataFree)
-            .named('ep0_in_ready_out');
+    final ep0InReadyOut = (ep0Put & ~isStandard & ep0DataFree).named(
+      'ep0_in_ready_out',
+    );
 
     // ==================================================================
     // OUT data stage: bytes drain from the engine's endpoint 0 buffer to
@@ -944,6 +916,70 @@ class HarborUsbCore extends BridgeModule {
       ),
     ]);
 
+    final countClear =
+        (((ctrlState.eq(Const(cStatusIn, width: 3)) |
+                        ctrlState.eq(Const(cStatusOut, width: 3))) &
+                    ctrlStateNext.eq(Const(cIdle, width: 3))) |
+                newSetupWhileBusy)
+            .named('ep0_count_clear');
+    final countUp = (consumeCond | ep0InAccept).named('ep0_count_up');
+    final lastUp = (ep0InAccept & ~isStandard & ep0InLast).named('ep0_last_up');
+    Logic setupLoad(int i) =>
+        ctrlState.eq(Const(cSetupCollect, width: 3)) &
+        drainPhase.eq(Const(0)) &
+        ep0Avail &
+        setupCount.eq(Const(i, width: 4));
+
+    // All data is sent in the next cycle. The count goes to 0, up by one, or
+    // stays, and the result of each case only goes into the last select.
+    final wLengthNext = [
+      for (final i in [7, 6]) mux(setupLoad(i), ep0Data, setupBytes[i]),
+    ].concat().named('w_length_next');
+    final isStandardNext = nextOf[isStandard]!;
+    final effLengthNext = mux(
+      nextOf[isGetStatus]! | nextOf[isGetStatusEp]!,
+      Const(2, width: 16),
+      mux(
+        nextOf[isGetConfig]! | nextOf[isGetInterface]!,
+        Const(1, width: 16),
+        rom.output('length_next'),
+      ),
+    ).named('eff_length_next');
+    Logic sentAt(Logic count, Logic lastLatched) {
+      final trunc = count.gte(wLengthNext);
+      return mux(
+        isStandardNext,
+        count.gte(effLengthNext) | trunc,
+        lastLatched | trunc,
+      );
+    }
+
+    final sentClear = sentAt(
+      Const(0, width: 16),
+      Const(0),
+    ).named('all_sent_clear');
+    final sentUp = sentAt(
+      bytesSent + Const(1, width: 16),
+      funcLastLatched | lastUp,
+    ).named('all_sent_up');
+    final sentHold = sentAt(bytesSent, funcLastLatched).named('all_sent_hold');
+    final allDataSentNext =
+        ((countClear & sentClear) |
+                (~countClear & countUp & sentUp) |
+                (~countClear & ~countUp & sentHold))
+            .named('all_data_sent_next');
+    Sequential(clk, [
+      If(
+        combinedReset,
+        then: [allDataSent < Const(1), ep0Put < Const(0)],
+        orElse: [
+          allDataSent < allDataSentNext,
+          ep0Put <
+              ctrlStateNext.eq(Const(cDataIn, width: 3)) & ~allDataSentNext,
+        ],
+      ),
+    ]);
+
     // ==================================================================
     // Control transfer sequential logic.
     // ==================================================================
@@ -1124,10 +1160,7 @@ class HarborUsbCore extends BridgeModule {
           // new SETUP abandons one early, so the next dispatch starts
           // fresh.
           If(
-            ((ctrlState.eq(Const(cStatusIn, width: 3)) |
-                        ctrlState.eq(Const(cStatusOut, width: 3))) &
-                    ctrlStateNext.eq(Const(cIdle, width: 3))) |
-                newSetupWhileBusy,
+            countClear,
             then: [
               bytesSent < Const(0, width: 16),
               setupCount < Const(0, width: 4),
@@ -1167,13 +1200,7 @@ class HarborUsbCore extends BridgeModule {
           combinedReset,
           then: [setupBytes[i] < Const(0, width: 8)],
           orElse: [
-            If(
-              ctrlState.eq(Const(cSetupCollect, width: 3)) &
-                  drainPhase.eq(Const(0)) &
-                  ep0Avail &
-                  setupCount.eq(Const(i, width: 4)),
-              then: [setupBytes[i] < ep0Data],
-            ),
+            If(setupLoad(i), then: [setupBytes[i] < ep0Data]),
           ],
         ),
       ]);
@@ -1219,7 +1246,7 @@ class HarborUsbCore extends BridgeModule {
     final outEpReqList = <Logic>[ep0Avail];
     final outDataGetList = <Logic>[getEp0];
     final outStallList = <Logic>[ep0Stall];
-    final inEpReqList = <Logic>[ep0Req];
+    final inEpReqList = <Logic>[ep0Put];
     final inEpDataPutList = <Logic>[ep0InAccept];
     final inEpDataList = <Logic>[effDataFinal];
     final inEpDataDoneList = <Logic>[ep0DataDone];

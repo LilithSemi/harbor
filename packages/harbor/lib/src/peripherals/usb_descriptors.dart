@@ -55,7 +55,7 @@ class UsbDescriptorRom extends BridgeModule {
   /// When true, a `clk` input exists and the key match goes through a
   /// register. `present`, `length` and `data` then follow a key change
   /// one cycle later. A change of `offset` shows on `data` in the same
-  /// cycle.
+  /// cycle. The `length_next` output then gives `length` of the next cycle.
   final bool registerKey;
 
   UsbDescriptorRom({
@@ -65,6 +65,7 @@ class UsbDescriptorRom extends BridgeModule {
   }) : super('UsbDescriptorRom', name: name ?? 'usb_desc_rom') {
     if (registerKey) {
       createPort('clk', PortDirection.input);
+      addOutput('length_next', width: 16);
     }
     createPort('desc_type', PortDirection.input, width: 8);
     createPort('desc_index', PortDirection.input, width: 8);
@@ -155,15 +156,16 @@ class UsbDescriptorRom extends BridgeModule {
 
     // length = the matched descriptor's byte count (0 if no match). Built as a
     // priority-free or-mux: keys are mutually exclusive by construction.
-    Logic lengthLocal = Const(0, width: 16);
-    for (var i = 0; i < descs.length; i++) {
-      lengthLocal = mux(
-        matches[i],
-        Const(descs[i].bytes.length, width: 16),
-        lengthLocal,
-      );
+    Logic lengthOf(List<Logic> keys) {
+      Logic out = Const(0, width: 16);
+      for (var i = 0; i < descs.length; i++) {
+        out = mux(keys[i], Const(descs[i].bytes.length, width: 16), out);
+      }
+      return out;
     }
-    output('length') <= lengthLocal;
+
+    output('length') <= lengthOf(matches);
+    if (registerKey) output('length_next') <= lengthOf(matchesComb);
 
     // data = byte at `offset` within the matched descriptor, else 0. For each
     // descriptor build an indexed mux over its bytes (offset out of range -> 0),
