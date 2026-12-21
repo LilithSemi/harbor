@@ -140,10 +140,16 @@ void main() {
       final d = Ddr3PhyXilinx.dfiFor(b.config, x);
       expect(d.tphyRdlat, 40);
       expect(d.rankGap, 17);
-      expect(d.rdWrGap, 11);
-      expect(d.wrRdGap, 11);
+      // The aligned CLKDIV adds one cycle to each turnaround gap.
+      expect(x.alignedDqClkDiv, isTrue);
+      expect(d.rdWrGap, 15);
+      expect(d.wrRdGap, 15);
       expect(d.wrdataLead, 1);
       expect(d.delayWidth, 8);
+      final na = HarborDdr3Board.kc705(alignedDqClkDiv: false);
+      final dn = Ddr3PhyXilinx.dfiFor(na.config, na.xilinx!);
+      expect(dn.rdWrGap, 11);
+      expect(dn.wrRdGap, 11);
     });
 
     test('a tCK of 2500 still builds the 400 MHz board', () {
