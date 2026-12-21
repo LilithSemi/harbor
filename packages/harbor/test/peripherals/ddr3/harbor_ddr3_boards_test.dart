@@ -14,6 +14,11 @@ final _boards = <String, (HarborDdr3Board, HarborFabricKind)>{
   ),
   'ax7203': (HarborDdr3Board.ax7203(), HarborFabricKind.axi4),
   'kc705': (HarborDdr3Board.kc705(), HarborFabricKind.tilelink),
+  'nexys-video': (HarborDdr3Board.nexysVideo(), HarborFabricKind.axi4),
+  'nexys-video runtime': (
+    HarborDdr3Board.nexysVideo(runtimeTrain: true),
+    HarborFabricKind.wishbone,
+  ),
   'orangecrab': (HarborDdr3Board.orangeCrab(), HarborFabricKind.wishbone),
 };
 
@@ -322,6 +327,7 @@ void main() {
       HarborDdrConfig.kc705(),
       HarborDdrConfig.artyS7(),
       HarborDdrConfig.ax7203(),
+      HarborDdrConfig.nexysVideo(),
       HarborDdrConfig.orangeCrab(),
     ];
     expect(fresh[0], const HarborDdrConfig.kc705());
@@ -347,6 +353,18 @@ void main() {
       ),
     );
     expect(arty2.board.xilinx!.idelayLocs, ['IDELAYCTRL_X1Y0']);
+    final nexys = HarborDdr3(
+      config: fresh[3],
+      baseAddress: 0,
+      clockHz: 100000000,
+      target: const HarborFpgaTarget.artix7(
+        device: 'xc7a200t',
+        package: 'sbg484',
+      ),
+    );
+    expect(nexys.board.name, 'nexys-video');
+    expect(nexys.board.xilinx!.idelayLocs, ['IDELAYCTRL_X1Y3']);
+    expect(nexys.board.rttNom, Ddr3Rtt.rzq4);
     // A kc705 part with another size is not the preset.
     const kcOther = HarborDdrConfig(
       type: HarborDdrType.ddr3,

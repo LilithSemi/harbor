@@ -487,6 +487,11 @@ class HarborDdr3 extends BridgeModule
           ? HarborDdr3Board.orangeCrab()
           : HarborDdr3Board.orangeCrab(tCkPs: t);
     }
+    if (config == const HarborDdrConfig.nexysVideo()) {
+      return t == null
+          ? HarborDdr3Board.nexysVideo()
+          : HarborDdr3Board.nexysVideo(tCkPs: t);
+    }
     if (config == const HarborDdrConfig.artyS7()) {
       return t == null
           ? HarborDdr3Board.artyS7()

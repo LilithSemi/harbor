@@ -214,6 +214,31 @@ class HarborDdrConfig with HarborPrettyString {
         spd: null,
       );
 
+  /// Digilent Nexys Video DDR3 config: one Micron MT41K256M16HA-125, 4 Gb
+  /// (512MB, 16-bit), run at 333.33 MHz (tCK 3000 ps, CL 5) at 1.5 V. The
+  /// part is 8 banks, 32K rows (A[14:0]) and 1K columns, with no chip select
+  /// pin. The -125 marking is DDR3-1600 CL 11, the 1600K bin, and tRFC of 4
+  /// Gb is 260 ns. 400 MHz is a later step through the tCK of
+  /// `HarborDdr3Board.nexysVideo`.
+  const HarborDdrConfig.nexysVideo({
+    Ddr3SpeedBin speedBin = Ddr3SpeedBin.s1600k,
+  }) : this(
+         speedBin: speedBin,
+         deviceWidth: 16,
+         type: HarborDdrType.ddr3,
+         size: 512 * 1024 * 1024,
+         dataWidth: 16,
+         frequency: 333333333,
+         ranks: 1,
+         banks: 8,
+         rowWidth: 15,
+         colWidth: 10,
+         casLatency: 5,
+         density: DdrDensity.gb4,
+         dmRemapping: null,
+         spd: null,
+       );
+
   /// Micron MT8JTF12864HZ-1G6 SODIMM on the KC705: 1 GB, 64-bit, one rank,
   /// run at 333.33 MHz (tCK 3000 ps, CL 5). 400 MHz is a later step through
   /// the tCK of `HarborDdr3Board.kc705`. Geometry and density are the worst

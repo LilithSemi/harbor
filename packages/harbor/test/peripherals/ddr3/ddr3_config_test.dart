@@ -42,6 +42,71 @@ void main() {
     });
   });
 
+  group('HarborDdrConfig.nexysVideo', () {
+    const c = HarborDdrConfig.nexysVideo();
+
+    test('is one 4 Gb x16 part at 333.33 MHz', () {
+      expect(c.type, HarborDdrType.ddr3);
+      expect(c.dataWidth, 16);
+      expect(c.size, 512 << 20);
+      expect(c.rowWidth, 15);
+      expect(c.colWidth, 10);
+      expect(c.ranks, 1);
+      expect(c.density, DdrDensity.gb4);
+      expect(c.density.tRfcNs, 260.0);
+      expect(c.speedBin, Ddr3SpeedBin.s1600k);
+      expect(c.deviceWidth, 16);
+      expect(c.tCkPs, 3000);
+      expect(c.spd, isNull);
+      expect(c.timings.cl, 5);
+      expect(c.timings.cwl, 5);
+      expect(
+        c.timings,
+        Ddr3Timings.forPart(Ddr3SpeedBin.s1600k, DdrDensity.gb4, 3000),
+      );
+    });
+
+    test('the board PHY sits on IDELAYCTRL_X1Y3 with 60 ohm Rtt_Nom', () {
+      final b = HarborDdr3Board.nexysVideo();
+      expect(b.name, 'nexys-video');
+      expect(b.tCkPs, 3000);
+      expect(b.xilinx!.bank, Ddr3XilinxBank.hr);
+      expect(b.xilinx!.idelayLocs, ['IDELAYCTRL_X1Y3']);
+      expect(b.rttNom, Ddr3Rtt.rzq4);
+    });
+
+    test('a tCK of 2500 builds the 400 MHz board with CL 6 and CWL 5', () {
+      final b = HarborDdr3Board.nexysVideo(tCkPs: 2500);
+      expect(b.tCkPs, 2500);
+      // The controller takes timings at the CK period of the board.
+      final ddr = HarborDdr3(
+        board: b,
+        baseAddress: 0,
+        clockHz: 100000000,
+        fastSim: true,
+      );
+      expect(ddr.ckPeriodPs, 2500);
+      final t = Ddr3Timings.forPart(
+        ddr.config.speedBin,
+        ddr.config.density,
+        ddr.ckPeriodPs,
+      );
+      expect(t.cl, 6);
+      expect(t.cwl, 5);
+      b.xilinx!.validate();
+      final d = Ddr3PhyXilinx.dfiFor(b.config, b.xilinx!);
+      expect(d.tphyRdlat, greaterThan(0));
+    });
+
+    test('the runtime train variant keeps the PHY and the name', () {
+      final b = HarborDdr3Board.nexysVideo(runtimeTrain: true);
+      expect(b.name, 'nexys-video-runtime');
+      expect(b.xilinx!.idelayLocs, ['IDELAYCTRL_X1Y3']);
+      expect(b.rttNom, Ddr3Rtt.rzq4);
+      expect(b.config, const HarborDdrConfig.nexysVideo());
+    });
+  });
+
   group('HarborDdrConfig.kc705', () {
     const c = HarborDdrConfig.kc705();
 

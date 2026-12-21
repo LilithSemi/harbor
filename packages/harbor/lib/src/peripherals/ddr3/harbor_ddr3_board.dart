@@ -217,6 +217,29 @@ class HarborDdr3Board {
     sched: _sched,
   );
 
+  /// Nexys Video: one x16 part on an HR bank, bank 35 of the xc7a200t at
+  /// speed grade -1. CK is 333.33 MHz like the Arty S7, and a [tCkPs] of 2500
+  /// gives 400 MHz. The part has no chip select pin. The xc7a200t is large,
+  /// so the scheduler is [HarborDdr3Scheduler.full]. The PHY has a write
+  /// phase, so training levels each lane write in both train modes.
+  factory HarborDdr3Board.nexysVideo({
+    int tCkPs = 3000,
+    bool runtimeTrain = false,
+  }) => HarborDdr3Board._(
+    name: runtimeTrain ? 'nexys-video-runtime' : 'nexys-video',
+    config: const HarborDdrConfig.nexysVideo(),
+    xilinx: Ddr3PhyXilinxConfig(
+      bank: Ddr3XilinxBank.hr,
+      tCkPs: tCkPs,
+      maxRoundTripPs: 2000,
+      idelayLocs: const ['IDELAYCTRL_X1Y3'],
+      writePhase: true,
+    ),
+    train: _xilinxTrain(runtimeTrain),
+    sched: _sched,
+    rttNom: Ddr3Rtt.rzq4,
+  );
+
   /// KC705: a 64-bit SODIMM with two ranks on HP banks 32 and 34 of the
   /// xc7k325t, with fly-by CK routing. The SPD is on I2C mux channel 6.
   /// CK is 333.33 MHz, the CK of `XilinxDdr3TreeSpec.kc705`, so the
