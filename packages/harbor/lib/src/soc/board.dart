@@ -137,6 +137,16 @@ class HarborBoard {
   bool siteIsClockCapable(String pin) =>
       clockCapableSites.contains(pin.trim().split(RegExp(r'\s+')).first);
 
+  /// The pins of PCIe lane 0 under the 1-bit port names `pcie_rxp`,
+  /// `pcie_rxn`, `pcie_txp` and `pcie_txn`, from the `pcie_rxp[0]` entries of
+  /// [pins]. A 1-bit top port needs a pin with its plain name, so a design
+  /// with a x1 endpoint passes this map as `extraPins` of [fpgaTarget]. The
+  /// map is empty when the board has no lane 0 pins.
+  Map<String, String> get pcieLane0Pins => {
+    for (final p in const ['pcie_rxp', 'pcie_rxn', 'pcie_txp', 'pcie_txn'])
+      if (pins['$p[0]'] case final site?) p: site,
+  };
+
   /// The DDR3 pin catalog for a given DLL engagement.
   ///
   /// DLL-on (default [pins]) uses a true differential SSTL135D_I pad for

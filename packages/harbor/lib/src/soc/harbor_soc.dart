@@ -1930,6 +1930,12 @@ class HarborSoC extends BridgeModule {
   /// burst range holds a slave that cannot take bursts (see
   /// [HarborFabric.slaveTakesBursts]).
   ///
+  /// [reachTargetsOnly] limits the [channel] to the slaves that overlap the
+  /// [targetRanges] of its masters. [buildFabric] adds that channel to
+  /// `channelSlaves` itself, so an access outside the ranges gets a bus error.
+  /// Every master of the channel must set it and pass [targetRanges]. A
+  /// `channelSlaves` entry of the caller for the channel takes its place.
+  ///
   /// A module can be a peripheral and a master, or have more than one
   /// master port. Its master then takes the name
   /// `<module>_<busInterfaceName>` on the fabric.
@@ -1949,7 +1955,15 @@ class HarborSoC extends BridgeModule {
     bool writeStallFree = false,
     List<BusAddressRange>? targetRanges,
     List<BusAddressRange>? burstRanges,
+    bool reachTargetsOnly = false,
   }) {
+    if (reachTargetsOnly && (targetRanges == null || targetRanges.isEmpty)) {
+      throw ArgumentError.value(
+        targetRanges,
+        'targetRanges',
+        'reachTargetsOnly needs target ranges',
+      );
+    }
     _requireDomain(master, clockDomainName);
     clockDomainName = _bindDomain(master, clockDomainName);
     _masters.add(
@@ -1967,6 +1981,7 @@ class HarborSoC extends BridgeModule {
         writeStallFree: writeStallFree,
         targetRanges: targetRanges,
         burstRanges: burstRanges,
+        reachTargetsOnly: reachTargetsOnly,
       ),
     );
     _wireOnce(master, clockDomainName);
@@ -2372,9 +2387,43 @@ class HarborSoC extends BridgeModule {
 
     // The slaves each channel reaches. Null when every master reaches all.
     final channels = {for (final m in _masters) m.channel};
+
+    // A channel of target-only masters reaches the slaves that overlap its
+    // target ranges. The other channels keep the map of the caller.
+    final limited = <String, Set<String>>{};
+    for (final c in channels) {
+      final ms = [for (final m in _masters) if (m.channel == c) m];
+      if (!ms.any((m) => m.reachTargetsOnly)) continue;
+      if (!ms.every((m) => m.reachTargetsOnly)) {
+        throw StateError(
+          'channel "$c" mixes masters with and without reachTargetsOnly',
+        );
+      }
+      limited[c] = {
+        for (final s in slaves)
+          if (ms.any(
+            (m) => m.targetRanges!.any(
+              (t) => t.start < s.range.end && s.range.start < t.end,
+            ),
+          ))
+            s.module.name,
+      };
+    }
+    final reachMap = limited.isEmpty
+        ? channelSlaves
+        : {
+            for (final c in channels)
+              if (channelSlaves?[c] ??
+                  limited[c] ??
+                  (channelSlaves == null
+                      ? {for (final s in slaves) s.module.name}
+                      : null)
+                  case final names?)
+                c: names,
+          };
     Set<String>? reachOf(String channel) {
-      if (channelSlaves == null) return null;
-      final names = channelSlaves[channel];
+      if (reachMap == null) return null;
+      final names = reachMap[channel];
       if (names == null) {
         throw StateError(
           'channel "$channel" has masters but is absent from channelSlaves',
@@ -2410,7 +2459,7 @@ class HarborSoC extends BridgeModule {
         }
       }
     }
-    if (channelSlaves != null) {
+    if (reachMap != null) {
       final orphans = [
         for (var i = 0; i < slaves.length; i++)
           if (!reach.values.any((r) => r!.contains(slaveName(i))))
@@ -3863,6 +3912,9 @@ class _MasterEntry {
   /// Address ranges where the master issues bursts, or null for none.
   final List<BusAddressRange>? burstRanges;
 
+  /// The channel reaches only the slaves that overlap [targetRanges].
+  final bool reachTargetsOnly;
+
   /// The memory port flag: [memory], else true for a full AXI4 port.
   bool get isMemoryPort =>
       memory ?? module.interface(busInterfaceName).interface is Axi4Interface;
@@ -3881,6 +3933,7 @@ class _MasterEntry {
     this.writeStallFree = false,
     this.targetRanges,
     this.burstRanges,
+    this.reachTargetsOnly = false,
   });
 }
 

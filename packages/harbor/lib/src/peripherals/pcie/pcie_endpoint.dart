@@ -63,6 +63,25 @@ class HarborPcieEndpointConfig {
     this.minMsiIntervalNs = 0,
   });
 
+  /// This config with [msiVectors] replaced.
+  HarborPcieEndpointConfig withMsiVectors(int msiVectors) =>
+      HarborPcieEndpointConfig(
+        vendorId: vendorId,
+        deviceId: deviceId,
+        revisionId: revisionId,
+        subsystemVendorId: subsystemVendorId,
+        subsystemId: subsystemId,
+        classCode: classCode,
+        bar0Bytes: bar0Bytes,
+        optionRomBytes: optionRomBytes,
+        deviceSerialNumber: deviceSerialNumber,
+        packetMemoryEntries: packetMemoryEntries,
+        bar2Bytes: bar2Bytes,
+        bar4Bytes: bar4Bytes,
+        msiVectors: msiVectors,
+        minMsiIntervalNs: minMsiIntervalNs,
+      );
+
   /// [minMsiIntervalNs] in cycles of a [userClkHz] clock, rounded up.
   /// Throws an [ArgumentError] when it is negative or does not fit the gap
   /// counter of [HarborPcieInterrupt].
