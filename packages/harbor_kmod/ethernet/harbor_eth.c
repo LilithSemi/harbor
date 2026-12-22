@@ -7,6 +7,8 @@
  * clears OWN, so OWN clear means that the data and the status are in memory.
  */
 
+#include <linux/acpi.h>
+#include <linux/acpi_mdio.h>
 #include <linux/bitfield.h>
 #include <linux/clk.h>
 #include <linux/crc32.h>
@@ -21,9 +23,9 @@
 #include <linux/netdevice.h>
 #include <linux/of.h>
 #include <linux/of_mdio.h>
-#include <linux/of_net.h>
 #include <linux/phy.h>
 #include <linux/platform_device.h>
+#include <linux/property.h>
 #include <linux/rtnetlink.h>
 #include <linux/skbuff.h>
 #include <linux/spinlock.h>
@@ -351,9 +353,14 @@ static int heth_mdio_write_c45(struct mii_bus *bus, int addr, int devad,
 			      FIELD_PREP(HETH_MDIO_DATA_ADDR, reg) | val);
 }
 
+static void heth_mdio_unregister(void *data)
+{
+	mdiobus_unregister(data);
+}
+
 static int heth_mdio_init(struct heth_priv *p, struct clk *clk)
 {
-	struct device_node *np;
+	struct fwnode_handle *np;
 	struct mii_bus *bus;
 	unsigned long rate = 0;
 	u32 freq;
@@ -384,14 +391,28 @@ static int heth_mdio_init(struct heth_priv *p, struct clk *clk)
 		bus->write_c45 = heth_mdio_write_c45;
 	}
 
-	/* With no PHY child node, a NULL node makes the bus scan all addresses. */
-	np = of_get_child_by_name(p->dev->of_node, "mdio");
-	if (np && !of_get_available_child_count(np)) {
-		of_node_put(np);
+	/*
+	 * ACPI names are upper case, so the PHY container is "MDIO" there. With
+	 * no PHY child node, the bus scans all addresses.
+	 */
+	if (is_acpi_node(dev_fwnode(p->dev)))
+		np = device_get_named_child_node(p->dev, "MDIO");
+	else
+		np = device_get_named_child_node(p->dev, "mdio");
+	if (np && !fwnode_get_child_node_count(np)) {
+		fwnode_handle_put(np);
 		np = NULL;
 	}
-	ret = devm_of_mdiobus_register(p->dev, bus, np);
-	of_node_put(np);
+	if (!np)
+		ret = mdiobus_register(bus);
+	else if (is_acpi_node(np))
+		ret = acpi_mdiobus_register(bus, np);
+	else
+		ret = of_mdiobus_register(bus, to_of_node(np));
+	fwnode_handle_put(np);
+	if (ret)
+		return ret;
+	ret = devm_add_action_or_reset(p->dev, heth_mdio_unregister, bus);
 	if (ret)
 		return ret;
 	p->mii = bus;
@@ -1073,14 +1094,21 @@ static void heth_adjust_link(struct net_device *ndev)
 static int heth_phy_connect(struct heth_priv *p)
 {
 	struct net_device *ndev = p->ndev;
-	struct device_node *np;
+	struct fwnode_handle *np;
 	struct phy_device *phy;
 
-	np = of_parse_phandle(p->dev->of_node, "phy-handle", 0);
-	if (np) {
-		phy =
-		    of_phy_connect(ndev, np, heth_adjust_link, 0, p->phy_iface);
-		of_node_put(np);
+	np = fwnode_find_reference(dev_fwnode(p->dev), "phy-handle", 0);
+	if (!IS_ERR(np)) {
+		phy = fwnode_phy_find_device(np);
+		fwnode_handle_put(np);
+		if (phy) {
+			int err = phy_connect_direct(ndev, phy, heth_adjust_link,
+						     p->phy_iface);
+
+			put_device(&phy->mdio.dev);
+			if (err)
+				phy = NULL;
+		}
 	} else {
 		phy = phy_find_first(p->mii);
 		if (phy && phy_connect_direct(ndev, phy, heth_adjust_link,
@@ -1365,8 +1393,10 @@ static int heth_probe(struct platform_device *pdev)
 	if (IS_ERR(clk))
 		return PTR_ERR(clk);
 
-	ret = of_get_phy_mode(dev->of_node, &p->phy_iface);
-	if (ret) {
+	ret = device_get_phy_mode(dev);
+	if (ret >= 0) {
+		p->phy_iface = ret;
+	} else {
 		if (p->caps & HETH_CAPS_GMII)
 			p->phy_iface = PHY_INTERFACE_MODE_GMII;
 		else if (p->caps & HETH_CAPS_RGMII)
