@@ -65,6 +65,7 @@ export 'src/clock/wishbone_cdc.dart';
 
 // SoC
 export 'src/soc/acpi.dart';
+export 'src/soc/board_gpio.dart';
 export 'src/soc/board_led.dart';
 export 'src/soc/board.dart';
 export 'src/soc/board_zon.dart';

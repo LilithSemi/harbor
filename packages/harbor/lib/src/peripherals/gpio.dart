@@ -51,6 +51,11 @@ class HarborGpio extends BridgeModule
   /// controller in a `<&label pin flags>` property.
   final String dtLabel;
 
+  /// The `gpio-line-names` of the device tree node, one name for each pin.
+  /// An empty name is a pin with no name. The node has no such property when
+  /// it is null. `HarborSoC.bindBoardGpio` sets it.
+  List<String>? lineNames;
+
   /// Bus slave port.
   late final BusSlavePort bus;
 
@@ -250,7 +255,12 @@ class HarborGpio extends BridgeModule
     // The driver builds an interrupt domain with two cells, the pin and the
     // trigger type, when the node has an interrupt.
     interruptDomainCells: 2,
-    properties: {'ngpios': pinCount, '#gpio-cells': 2, 'gpio-controller': true},
+    properties: {
+      'ngpios': pinCount,
+      '#gpio-cells': 2,
+      'gpio-controller': true,
+      if (lineNames case final names?) 'gpio-line-names': names,
+    },
   );
 
   @override

@@ -1,3 +1,4 @@
+import 'board_gpio.dart';
 import 'board_led.dart';
 import 'target.dart';
 
@@ -99,6 +100,10 @@ class HarborBoard {
   /// name of each pin. Empty for a board that has no preset.
   final List<HarborBoardLedChannel> ledChannels;
 
+  /// The pin groups that `HarborSoC.bindBoardGpio` can bind. A board with no
+  /// entry for a group cannot bind it.
+  final Map<HarborBoardGpioGroup, HarborBoardGpioPins> gpioGroups;
+
   /// Edits that the openXC7 Makefile makes to the FASM and the frames. See
   /// [HarborBitstreamPatch].
   final List<HarborBitstreamPatch> bitstreamPatches;
@@ -118,6 +123,7 @@ class HarborBoard {
     String? speedGrade,
     this.clockCapableSites = const {},
     this.ledChannels = const [],
+    this.gpioGroups = const {},
     this.bitstreamPatches = const [],
   }) : speedGrade =
            speedGrade ??
@@ -221,6 +227,7 @@ class HarborBoard {
     speedGrade: grade,
     clockCapableSites: clockCapableSites,
     ledChannels: ledChannels,
+    gpioGroups: gpioGroups,
     bitstreamPatches: bitstreamPatches,
   );
 
@@ -1209,6 +1216,33 @@ const _kc705 = HarborBoard(
   oscillatorHz: 200000000,
   clockNPortName: 'clk_n',
   progCommand: 'openFPGALoader -b kc705 \$(TOP).bit',
+  // The push buttons C, N, S, W and E, the DIP switches and the LEDs are
+  // active high.
+  gpioGroups: {
+    HarborBoardGpioGroup.buttons: HarborBoardGpioPins([
+      'btn_c',
+      'btn_n',
+      'btn_s',
+      'btn_w',
+      'btn_e',
+    ]),
+    HarborBoardGpioGroup.dips: HarborBoardGpioPins([
+      'dip[0]',
+      'dip[1]',
+      'dip[2]',
+      'dip[3]',
+    ]),
+    HarborBoardGpioGroup.leds: HarborBoardGpioPins([
+      'led[0]',
+      'led[1]',
+      'led[2]',
+      'led[3]',
+      'led[4]',
+      'led[5]',
+      'led[6]',
+      'led[7]',
+    ]),
+  },
   bitstreamPatches: [
     // The reference clock is in quad 115 and lane 0 is in quad 116. The
     // netlist uses the reference clock as a local one, so the tools do not

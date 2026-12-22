@@ -8,7 +8,14 @@ const _bar2 = HarborPcieEndpointConfig(bar2Bytes: 1 << 16, msiVectors: 2);
 
 HarborFpgaTarget _target(HarborBoard board, {bool himbaechel = true}) =>
     board.fpgaTarget(
-      pins: ['clk', 'clk_n', 'uart_tx', 'uart_rx', 'pcie_refclk_p'],
+      pins: [
+        'clk',
+        'clk_n',
+        'uart_tx',
+        'uart_rx',
+        'pcie_refclk_p',
+        for (final g in board.gpioGroups.values) ...g.pins,
+      ],
       extraPins: {
         'pcie_refclk_n': board.pins['pcie_refclk_n']!,
         'pcie_perst_n': board.pins['pcie_perst_n']!,
@@ -61,6 +68,10 @@ HarborSoC _soc(
     bar2Memory: bar2Memory,
     memoryRanges: const [BusAddressRange(0x80000000, 1 << 16)],
   );
+  final gpio = soc.addPeripheral(
+    HarborGpio(baseAddress: 0x10001000, fabricKind: kind),
+  );
+  soc.bindBoardGpio(gpio, HarborBoard.get('kc705'));
   return soc;
 }
 
@@ -73,7 +84,7 @@ void main() {
 
   final board = HarborBoard.get('kc705');
 
-  group('a KC705 SoC with the endpoint helper', () {
+  group('a KC705 SoC with the endpoint and GPIO helpers', () {
     late Directory dir;
     late String xdc;
     late String dts;
@@ -94,8 +105,7 @@ void main() {
     test('the pcie pins are bound to the preset sites', () {
       final sites = {
         for (final line in xdc.split('\n'))
-          if (_xdcLine.firstMatch(line) case final m?)
-            m.group(3)!: m.group(1)!,
+          if (_xdcLine.firstMatch(line) case final m?) m.group(3)!: m.group(1)!,
       };
       for (final (port, pin) in [
         ('pcie_refclk_p', 'pcie_refclk_p'),
@@ -164,6 +174,26 @@ void main() {
       expect(dts, contains('harbor,bar2-bytes = <65536>;'));
       expect(dts, contains('0x20000000'));
     });
+
+    test('the GPIO pins are bound to the preset sites', () {
+      final sites = {
+        for (final line in xdc.split('\n'))
+          if (_xdcLine.firstMatch(line) case final m?) m.group(3)!: m.group(1)!,
+      };
+      for (final g in board.gpioGroups.values) {
+        for (final pin in g.pins) {
+          expect(sites[pin], board.pins[pin]!.split(' ').first, reason: pin);
+        }
+      }
+      expect(sites['btn_c'], 'G12');
+      expect(sites['dip[3]'], 'Y28');
+      expect(sites['led[7]'], 'F16');
+    });
+
+    test('the device tree names the GPIO lines', () {
+      expect(dts, contains('"btn_c", "btn_n", "btn_s", "btn_w", "btn_e"'));
+      expect(dts, contains('"led[6]", "led[7]"'));
+    });
   });
 
   test('the DMA and the completer are masters of the fabric', () async {
@@ -185,10 +215,7 @@ void main() {
       final dir = Directory.systemTemp.createTempSync('harbor_kc705_pcie_k_');
       addTearDown(() => dir.deleteSync(recursive: true));
       await soc.generateAll(dir);
-      expect(
-        File('${dir.path}/PcieHelperSoc.xdc').existsSync(),
-        isTrue,
-      );
+      expect(File('${dir.path}/PcieHelperSoc.xdc').existsSync(), isTrue);
     });
   }
 
