@@ -51,8 +51,12 @@ class HarborEthClockConstraint {
 
   /// Pattern of the full hierarchical name of the pin that a generated clock
   /// is on, for [HarborEthClockConstraintKind.generatedClock]. When it is
-  /// set, the source is the port in [ports] and the clock is on this pin.
+  /// set, the clock is on this pin. The source is [sourcePin], or the port in
+  /// [ports] when [sourcePin] is null.
   final String? targetPin;
+
+  /// True when a generated clock is the inverse of its source.
+  final bool invert;
 
   /// Largest delay in ns, for a delay entry, or the largest skew for
   /// [HarborEthClockConstraintKind.busSkew].
@@ -88,6 +92,7 @@ class HarborEthClockConstraint {
     this.periodNs,
     this.sourcePin,
     this.targetPin,
+    this.invert = false,
     this.maxNs,
     this.minNs,
     this.clockFall = false,
@@ -108,6 +113,9 @@ class HarborEthClockConstraint {
   static String _filter(List<String> names) =>
       '-filter {${names.map((n) => 'NAME =~ $n').join(' || ')}}';
 
+  static String _pin(String name) =>
+      '[get_pins -hierarchical -filter {NAME =~ $name}]';
+
   static String _cells(List<String> names) =>
       '[get_cells -hierarchical ${_filter(names)}]';
 
@@ -117,16 +125,18 @@ class HarborEthClockConstraint {
       case HarborEthClockConstraintKind.clock:
         return ['create_clock -name $clock -period ${_ns(periodNs!)} $_ports'];
       case HarborEthClockConstraintKind.generatedClock when targetPin != null:
+        final src = sourcePin == null
+            ? '[get_ports ${ports.single}]'
+            : _pin(sourcePin!);
         return [
-          'create_generated_clock -name $clock '
-              '-source [get_ports ${ports.single}] -divide_by 1 '
-              '[get_pins -hierarchical -filter {NAME =~ $targetPin}]',
+          'create_generated_clock -name $clock -source $src '
+              '-divide_by 1 ${_pin(targetPin!)}',
         ];
       case HarborEthClockConstraintKind.generatedClock:
         return [
           'create_generated_clock -name $clock '
               '-source [get_pins -hierarchical -filter {NAME =~ $sourcePin}] '
-              '-multiply_by 1 $_ports',
+              '-multiply_by 1${invert ? ' -invert' : ''} $_ports',
         ];
       case HarborEthClockConstraintKind.inputDelay:
       case HarborEthClockConstraintKind.outputDelay:

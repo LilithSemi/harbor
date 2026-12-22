@@ -304,7 +304,10 @@ enum EthLink {
   rmii100(HarborEthPhy.rmii, 100),
   rgmii10(HarborEthPhy.rgmii, 10),
   rgmii100(HarborEthPhy.rgmii, 100),
-  rgmii1000(HarborEthPhy.rgmii, 1000);
+  rgmii1000(HarborEthPhy.rgmii, 1000),
+  gmii10(HarborEthPhy.gmii, 10),
+  gmii100(HarborEthPhy.gmii, 100),
+  gmii1000(HarborEthPhy.gmii, 1000);
 
   final HarborEthPhy phy;
   final int mbps;
@@ -481,6 +484,23 @@ class EthMacBench {
           top.output('rgmii_txc'),
           top.output('rgmii_txd'),
           top.output('rgmii_tx_ctl'),
+        );
+        phy = m;
+      case HarborEthPhy.gmii:
+        final m = EthGmiiModel(mbps: link.mbps);
+        drive('clk125', SimpleClockGenerator(8).clk);
+        drive('gmii_tx_clk', m.txClk);
+        drive('gmii_rx_clk', m.rxClk);
+        drive('gmii_rxd', m.rxd);
+        drive('gmii_rx_dv', m.rxDv);
+        drive('gmii_rx_er', m.rxEr);
+        drive('gmii_crs', m.crs);
+        drive('gmii_col', m.col);
+        m.attach(
+          top.output('gmii_gtx_clk'),
+          top.output('gmii_txd'),
+          top.output('gmii_tx_en'),
+          top.output('gmii_tx_er'),
         );
         phy = m;
     }

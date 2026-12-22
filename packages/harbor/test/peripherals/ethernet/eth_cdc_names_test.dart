@@ -36,6 +36,8 @@ List<String> _vivadoRegs(String sv, String top, String topInstance) {
     ).allMatches(body)) {
       final d = i.group(1)!;
       if (bodies.containsKey(d)) walk(d, '$path/${i.group(2)}');
+      // An output register in an I/O cell is a primitive with no body.
+      if (d == 'ODDR') regs.add('$path/${i.group(2)}');
     }
   }
 
@@ -200,6 +202,10 @@ HarborEthernetMac _mac(HarborEthernetConfig c) => HarborEthernetMac(
 void main() {
   test('RGMII full: every cell pattern matches a register', () async {
     await _check(_mac(HarborEthernetConfig.full(phy: HarborEthPhy.rgmii)));
+  });
+
+  test('GMII full: every cell pattern matches a register', () async {
+    await _check(_mac(HarborEthernetConfig.full(phy: HarborEthPhy.gmii)));
   });
 
   test('MII basic: every cell pattern matches a register', () async {

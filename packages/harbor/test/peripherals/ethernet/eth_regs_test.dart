@@ -19,6 +19,7 @@ EthLink _link(HarborEthPhy p) => switch (p) {
   HarborEthPhy.mii => EthLink.mii100,
   HarborEthPhy.rmii => EthLink.rmii100,
   HarborEthPhy.rgmii => EthLink.rgmii1000,
+  HarborEthPhy.gmii => EthLink.gmii1000,
 };
 
 Future<void> _resetValues(HarborEthernetConfig config) async {
@@ -31,7 +32,7 @@ Future<void> _resetValues(HarborEthernetConfig config) async {
     R.id: R.idValue,
     R.hwCaps: config.hwCaps,
     R.ctrl: 0x40,
-    R.status: 0,
+    R.status: config.phy == HarborEthPhy.gmii ? 0x800 : 0,
     R.intStatus: 0,
     R.intEnable: 0,
     R.macLo: 0,
@@ -629,6 +630,90 @@ Future<void> _softResetBusy() async {
   await b.finish();
 }
 
+/// GMII: CTRL speed applies only while TX and RX are stopped, and STATUS
+/// [9:8] shows the speed that the TX side uses.
+Future<void> _gmiiSpeed() async {
+  final b = await EthMacBench.start(
+    config: _full(HarborEthPhy.gmii),
+    link: EthLink.gmii1000,
+    loopback: false,
+  );
+  Future<int> txSpeed() async => (await b.read(R.status) >> 8) & 3;
+  Future<void> waitSpeed(int want) async {
+    for (var i = 0; i < 200 && await txSpeed() != want; i++) {
+      await b.cycles(10);
+    }
+  }
+
+  await b.write(R.ctrl, 0x20);
+  await waitSpeed(2);
+  check(await txSpeed(), 2, reason: 'stopped, so the write applies');
+  // tx_en and a new speed in one write: the MAC was stopped, so it applies.
+  await b.write(R.ctrl, 0x11);
+  await waitSpeed(1);
+  check(await txSpeed(), 1);
+  // A write while TX runs waits, and CTRL reads the written value.
+  await b.write(R.ctrl, 0x21);
+  await b.cycles(200);
+  check(await txSpeed(), 1, reason: 'TX runs, so the write waits');
+  check((await b.read(R.ctrl) >> 4) & 3, 2);
+  await b.write(R.ctrl, 0x20);
+  await waitSpeed(2);
+  check(await txSpeed(), 2, reason: 'TX stopped, so the write applies');
+  await b.finish();
+}
+
+/// GMII: a PHY that stops TX_CLK in a 10/100 frame sets STATUS tx_stall,
+/// and a speed write then applies and ends the frame.
+Future<void> _gmiiStall() async {
+  final b = await EthMacBench.start(
+    config: _full(HarborEthPhy.gmii),
+    link: EthLink.gmii100,
+    loopback: false,
+  );
+  final m = b.phy! as EthGmiiModel;
+  Future<int> status() => b.read(R.status);
+  await b.write(R.ctrl, 0x10);
+  await _waitFor(b, () async => (await status() >> 8) & 3 == 1, '100 Mbps');
+  final d = EthDriver(b);
+  await d.init(ctrl: 0x1 | 0x10);
+  final r = Random(21);
+  d.send(_frame(r, 1514));
+  await d.kickTx();
+  await _waitFor(b, () async => await status() & 1 == 1, 'frame starts');
+  await b.cycles(300);
+  m.txClkStopSlow = true;
+  await _waitFor(b, () async => (await status() >> 10) & 1 == 1, 'tx_stall');
+  check(await status() & 1, 1, reason: 'tx_running stays high');
+  check((await status() >> 11) & 1, 1, reason: 'idelay_rdy');
+  check(b.top.output('gmii_tx_stall').value.toInt(), 1, reason: 'port');
+  check(await status() & 0x30, 0, reason: 'no clk_lost');
+  // The speed write applies through the stall bit, with rx_en low.
+  await b.write(R.ctrl, 0x21);
+  m.mbps = 1000;
+  await _waitFor(b, () async => (await status() >> 8) & 3 == 2, 'tx_speed');
+  await _waitFor(
+    b,
+    () async => (await status() >> 10) & 1 == 0,
+    'tx_stall falls',
+  );
+  final stuck = <EthTxDone>[];
+  await _waitFor(
+    b,
+    () async => (stuck..addAll(d.reclaimTx())).isNotEmpty,
+    'the frame ends',
+  );
+  check(b.top.output('gmii_tx_stall').value.toInt(), 0, reason: 'port');
+  final next = _frame(r, 200);
+  d.send(next);
+  await d.kickTx();
+  await _waitFor(b, () async => d.reclaimTx().isNotEmpty, 'next frame');
+  await b.cycles(2000);
+  check(m.txFrames.last.bytes, ethWireFrame(next));
+  check(b.mem.errors, isEmpty);
+  await b.finish();
+}
+
 void _iso(String name, Future<void> Function() body) =>
     test(name, () => Isolate.run(body));
 
@@ -675,6 +760,11 @@ void main() {
   _iso('STATUS running covers the FIFO and the MACs', _running);
   _iso('rx_running waits for rx_en on the RX clock', _rxEnTail);
   _iso('a ring base write waits for the frame in flight', _ringMove);
+  _iso('gmii: CTRL speed waits for stop, STATUS shows it', _gmiiSpeed);
+  _iso(
+    'gmii: tx_clk stops in a 100 Mbps frame, a speed write recovers',
+    _gmiiStall,
+  );
   for (final kind in [HarborFabricKind.wishbone, HarborFabricKind.axi4]) {
     _iso(
       'DMA arbiter diagnostics read 0 after traffic, ${kind.name}',

@@ -159,7 +159,7 @@ class HarborEthPhyRgmii extends Module {
     s.txClk <= tclk;
     s.txReset <= tRst;
 
-    final tSpeed = _speedSync(speed, tclk, tRst, 2, 'tx');
+    final tSpeed = harborEthPhySpeedSync(speed, tclk, tRst, 2, 'tx');
 
     // The speed decode, the end of a nibble and the strobe are flops that
     // look one clock ahead. [atLim] is high on the clock where [div] is at
@@ -354,7 +354,7 @@ class HarborEthPhyRgmii extends Module {
     // stopped, so one more clock of delay has no effect.
     final rFast = Logic(name: 'rx_fast');
     Sequential(rclk, [
-      rFast < _speedSync(speed, rclk, rRst, 0, 'rx').eq(2),
+      rFast < harborEthPhySpeedSync(speed, rclk, rRst, 0, 'rx').eq(2),
     ], reset: rRst);
 
     final gData = Logic(name: 'rx_g_data', width: 8);
@@ -498,35 +498,6 @@ class HarborEthPhyRgmii extends Module {
   static const _txcD2 = 'txc_d2';
   static const _txcS1 = 'txc_s1';
   static const _txcS2 = 'txc_s2';
-
-  /// The [speed] synchronized into [clk]. It changes only to a value that
-  /// held for 2 clocks after the synchronizer.
-  static Logic _speedSync(
-    Logic speed,
-    Logic clk,
-    Logic reset,
-    int resetValue,
-    String n,
-  ) {
-    // The synchronizer has no reset. It fills while the reset is high.
-    final sync = HarborCdcSync(width: 2, name: '${n}_speed_sync');
-    sync.input('async_in').srcConnection! <= speed;
-    sync.input('dst_clk').srcConnection! <= clk;
-    sync.input('dst_reset').srcConnection! <= Const(0);
-    final prev = Logic(name: '${n}_speed_prev', width: 2);
-    final held = Logic(name: '${n}_speed_held', width: 2);
-    final init = Const(resetValue, width: 2);
-    Sequential(
-      clk,
-      [
-        prev < sync.syncOut,
-        If(sync.syncOut.eq(prev), then: [held < prev]),
-      ],
-      reset: reset,
-      resetValues: {prev: init, held: init},
-    );
-    return held;
-  }
 
   /// DDR input register in plain logic for a simulation target. It has the
   /// same timing as the vendor cells.

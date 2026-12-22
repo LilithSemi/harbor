@@ -60,7 +60,21 @@ abstract final class HarborEthReg {
 /// the same cycle as a clear wins.
 ///
 /// STATUS bits: 0 tx_running, 1 rx_running, 2 tx_ring_err, 3 rx_ring_err,
-/// 4 rx_clk_lost, 5 tx_clk_lost, 6 bus_bad_id, 7 bus_w_last.
+/// 4 rx_clk_lost, 5 tx_clk_lost, 6 bus_bad_id, 7 bus_w_last. With
+/// `tx_speed_ack` (GMII), bits [9:8] are tx_speed, read only: the speed
+/// that the TX side uses, with the CTRL speed codes. A GMII MAC applies a
+/// CTRL speed write only while tx_running and rx_running are 0, or the
+/// matching clk_lost bit is 1, or for TX the tx_stall bit is 1. Until then the MAC keeps the written value,
+/// and CTRL reads it back. After a speed change, the driver reads STATUS
+/// until tx_speed is the new speed.
+///
+/// Also with `tx_speed_ack`, bit 10 is tx_stall and bit 11 is idelay_rdy,
+/// both read only. tx_stall is 1 while the GMII TX side waits at 10 or 100
+/// Mbps for its PHY clock, and a frame in the MAC cannot end. Then the
+/// driver clears tx_en and rx_en and writes the speed 1000 Mbps. The MAC
+/// applies it, the frame ends, tx_running falls and tx_stall reads 0.
+/// idelay_rdy is 0 until the IDELAYCTRL of the RX inputs is calibrated, and
+/// 1 when the front end builds none.
 ///
 /// STATUS tx_ring_err and rx_ring_err set on the rising edge of the DMA
 /// `ring_err`. STATUS tx_clk_lost and rx_clk_lost show the FIFO `clk_lost`,
@@ -174,6 +188,9 @@ class HarborEthRegs extends Module {
     required Logic mdioRdata,
     required Logic txPathBusy,
     required Logic rxPathBusy,
+    Logic? txSpeedAck,
+    Logic? txStall,
+    Logic? idelayRdy,
     super.name = 'eth_regs',
   }) : super(
          definitionName:
@@ -220,6 +237,11 @@ class HarborEthRegs extends Module {
     mdioRdata = addInput('mdio_rdata', mdioRdata, width: 16);
     txPathBusy = addInput('tx_path_busy', txPathBusy);
     rxPathBusy = addInput('rx_path_busy', rxPathBusy);
+    if (txSpeedAck != null) {
+      txSpeedAck = addInput('tx_speed_ack', txSpeedAck, width: 2);
+      txStall = addInput('tx_stall', txStall!);
+      idelayRdy = addInput('idelay_rdy', idelayRdy!);
+    }
 
     final ackR = Logic(name: 'ack_r');
     final rdataR = Logic(name: 'rdata_r', width: 32);
@@ -279,11 +301,21 @@ class HarborEthRegs extends Module {
     final rxEnR = Logic(name: 'ctrl_rx_en');
     final keepBadR = Logic(name: 'ctrl_keep_bad');
     final gig = config.maxSpeed == HarborEthSpeed.mbps1000;
-    final speedR = Logic(name: 'ctrl_speed', width: gig ? 2 : 1);
+    // A GMII MAC keeps the written speed in speed_req and applies it only
+    // while TX and RX are stopped.
+    final gate = txSpeedAck != null;
+    final speedR = Logic(
+      name: gate ? 'speed_req' : 'ctrl_speed',
+      width: gig ? 2 : 1,
+    );
+    final speedA = gate
+        ? Logic(name: 'ctrl_speed', width: speedR.width)
+        : speedR;
     final promiscR = config.promiscuous ? Logic(name: 'ctrl_promisc') : null;
     final softPend = Logic(name: 'soft_pend');
     final softR = Logic(name: 'soft_reset_r');
     final speed2 = gig ? speedR : speedR.zeroExtend(2);
+    final speedOut = gig ? speedA : speedA.zeroExtend(2);
     final ctrlRead = [
       c(0, 24),
       softPend,
@@ -312,7 +344,7 @@ class HarborEthRegs extends Module {
     addOutput('tx_en') <= txEnFlop;
     addOutput('rx_en') <= rxEnFlop;
     addOutput('keep_bad') <= keepBadR;
-    addOutput('speed', width: 2) <= speed2;
+    addOutput('speed', width: 2) <= speedOut;
     addOutput('promisc') <= (promiscR ?? c(0, 1));
     addOutput('soft_reset') <= softR;
 
@@ -328,7 +360,13 @@ class HarborEthRegs extends Module {
       'rx_running',
     );
     final statusRead = [
-      c(0, 24),
+      if (txSpeedAck != null) ...[
+        c(0, 20),
+        idelayRdy!,
+        txStall!,
+        txSpeedAck,
+      ] else
+        c(0, 24),
       busWLast,
       busBadId,
       txClkLost,
@@ -574,6 +612,18 @@ class HarborEthRegs extends Module {
             If(wdata[7], then: [softPend < 1]),
           ],
         ),
+        if (gate)
+          If(
+            (~txRunning | txClkLost | txStall!) & (~rxRunning | rxClkLost),
+            then: [
+              speedA <
+                  mux(
+                    wrAt(HarborEthReg.ctrl) & sel[0],
+                    wdata.getRange(4, gig ? 6 : 5),
+                    speedR,
+                  ),
+            ],
+          ),
         If(softFire, then: [softPend < 0, softR < 1]),
 
         // STATUS and INT_STATUS.

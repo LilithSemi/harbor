@@ -21,9 +21,11 @@ import 'ethernet/eth_frame_fifo.dart';
 import 'ethernet/eth_mac_rx.dart';
 import 'ethernet/eth_mac_tx.dart';
 import 'ethernet/eth_mdio.dart';
+import 'ethernet/eth_phy_gmii.dart';
 import 'ethernet/eth_phy_mii.dart';
 import 'ethernet/eth_phy_rgmii.dart';
 import 'ethernet/eth_phy_rmii.dart';
+import 'ethernet/eth_phy_rx_stage.dart';
 import 'ethernet/eth_regs.dart';
 
 /// Ethernet MAC with descriptor DMA.
@@ -41,6 +43,14 @@ import 'ethernet/eth_regs.dart';
 /// - RGMII: inputs `clk125`, `clk125_90`, `rgmii_rxc`, `rgmii_rxd`,
 ///   `rgmii_rx_ctl`, and `clk200` when the front end builds an IDELAYCTRL.
 ///   Outputs `rgmii_txc`, `rgmii_txd`, `rgmii_tx_ctl`.
+/// - GMII: inputs `clk125`, `gmii_tx_clk`, `gmii_rx_clk`, `gmii_rxd`,
+///   `gmii_rx_dv`, `gmii_rx_er`, `gmii_crs`, `gmii_col`, and `clk200` when
+///   the front end builds an IDELAYCTRL. Outputs `gmii_gtx_clk`,
+///   `gmii_txd`, `gmii_tx_en`, `gmii_tx_er`, and `gmii_tx_sel`, which is
+///   high while TX uses the 1000 Mbps path, `gmii_tx_stall` and
+///   `gmii_idelay_rdy`, both on the sys clock. STATUS [9:8] shows the TX
+///   speed in use, bit 10 `gmii_tx_stall` and bit 11 `gmii_idelay_rdy`.
+///   See [HarborEthPhyGmii].
 ///
 /// MDIO uses `mdc`, `mdio_out`, `mdio_oe` and `mdio_in`, and the board
 /// makes the pad from them. With `mdioPad` true the MAC has one inout pad
@@ -119,6 +129,7 @@ class HarborEthernetMac extends BridgeModule
   late final HarborMemoryMasterPort dma;
 
   HarborEthPhyRgmii? _rgmii;
+  HarborEthPhyGmii? _gmii;
 
   /// Interrupt output.
   Logic get interrupt => output('interrupt');
@@ -158,7 +169,12 @@ class HarborEthernetMac extends BridgeModule
              'p${config.rgmiiPhyRxDelay ? 1 : 0}',
              if (!idelayCtrl) 'nc',
            ],
-           if (config.phy != HarborEthPhy.rgmii && target.blockRam != null)
+           if (config.phy == HarborEthPhy.gmii) ...[
+             target.name.replaceAll(RegExp('[^A-Za-z0-9]'), '_'),
+             'd${config.gmiiRxDelayTaps}',
+             if (!idelayCtrl) 'nc',
+           ],
+           if (!config.phy.gigabit && target.blockRam != null)
              target.blockRam!.name,
            if (mdioPad) 'pad',
          ]),
@@ -264,6 +280,13 @@ class HarborEthernetMac extends BridgeModule
     final mdioRdata = fwd('mdio_rdata', 16);
     final txPathBusy = fwd('tx_path_busy');
     final rxPathBusy = fwd('rx_path_busy');
+    final txSpeedAck = config.phy == HarborEthPhy.gmii
+        ? fwd('tx_speed_ack', 2)
+        : null;
+    final txStall = config.phy == HarborEthPhy.gmii ? fwd('tx_stall') : null;
+    final idelayRdy = config.phy == HarborEthPhy.gmii
+        ? fwd('idelay_rdy')
+        : null;
 
     final regs = HarborEthRegs(
       clk,
@@ -302,6 +325,9 @@ class HarborEthernetMac extends BridgeModule
       mdioRdata: mdioRdata,
       txPathBusy: txPathBusy,
       rxPathBusy: rxPathBusy,
+      txSpeedAck: txSpeedAck,
+      txStall: txStall,
+      idelayRdy: idelayRdy,
     );
     // The register file resets one cycle after the port, so its ack stays
     // low in that cycle.
@@ -333,6 +359,14 @@ class HarborEthernetMac extends BridgeModule
 
     final stream = HarborEthByteStream();
     _frontEnd(stream, reset, regs.speed, idelayCtrl);
+    if (txSpeedAck != null) {
+      txSpeedAck <=
+          harborEthPhySpeedSync(_gmii!.txSpeed, clk, reset, 0, 'tx_ack');
+      txStall! <= _sync('tx_stall', _gmii!.txStall, clk, reset);
+      idelayRdy! <= _sync('idelay_rdy', _gmii!.idelayRdy, clk, reset);
+      addOutput('gmii_tx_stall') <= txStall;
+      addOutput('gmii_idelay_rdy') <= idelayRdy;
+    }
 
     // Soft reset reaches the FIFOs, the DMAs and the bus arbiter.
     final dpReset = Logic(name: 'datapath_reset');
@@ -591,6 +625,34 @@ class HarborEthernetMac extends BridgeModule
         addOutput('rgmii_txc') <= phy.txc;
         addOutput('rgmii_txd', width: 4) <= phy.txd;
         addOutput('rgmii_tx_ctl') <= phy.txCtl;
+      case HarborEthPhy.gmii:
+        final needs200 =
+            config.gmiiRxDelayTaps > 0 &&
+            idelayCtrl &&
+            target is HarborFpgaTarget;
+        final phy = HarborEthPhyGmii(
+          stream,
+          config: config,
+          target: target,
+          reset: reset,
+          speed: speed,
+          clk125: inPort('clk125'),
+          gmiiTxClk: inPort('gmii_tx_clk'),
+          gmiiRxClk: inPort('gmii_rx_clk'),
+          gmiiRxd: inPort('gmii_rxd', 8),
+          gmiiRxDv: inPort('gmii_rx_dv'),
+          gmiiRxEr: inPort('gmii_rx_er'),
+          gmiiCrs: inPort('gmii_crs'),
+          gmiiCol: inPort('gmii_col'),
+          clk200: needs200 ? inPort('clk200') : null,
+          idelayCtrl: idelayCtrl,
+        );
+        _gmii = phy;
+        addOutput('gmii_gtx_clk') <= phy.gtxClk;
+        addOutput('gmii_txd', width: 8) <= phy.txd;
+        addOutput('gmii_tx_en') <= phy.txEn;
+        addOutput('gmii_tx_er') <= phy.txEr;
+        addOutput('gmii_tx_sel') <= phy.txSel;
     }
   }
 
@@ -615,7 +677,8 @@ class HarborEthernetMac extends BridgeModule
   }
 
   /// Timing constraints of the PHY pins. See [HarborEthPhyMii.constraints],
-  /// [HarborEthPhyRmii.constraints] and [HarborEthPhyRgmii.constraints].
+  /// [HarborEthPhyRmii.constraints], [HarborEthPhyRgmii.constraints] and
+  /// [HarborEthPhyGmii.constraints].
   List<HarborEthClockConstraint> constraints({
     String Function(String pin)? topPort,
     String? instance,
@@ -623,6 +686,10 @@ class HarborEthernetMac extends BridgeModule
     HarborEthPhy.mii => HarborEthPhyMii.constraints(topPort: topPort),
     HarborEthPhy.rmii => HarborEthPhyRmii.constraints(topPort: topPort),
     HarborEthPhy.rgmii => _rgmii!.constraints(
+      topPort: topPort,
+      instance: instance,
+    ),
+    HarborEthPhy.gmii => _gmii!.constraints(
       topPort: topPort,
       instance: instance,
     ),
@@ -635,8 +702,8 @@ class HarborEthernetMac extends BridgeModule
   /// period of the source clock, and each gray code bus also a skew of at
   /// most the smaller of the two periods. [sysPeriodNs] is the period of
   /// `clk`. The PHY periods are 40 ns for MII, 20 ns for RMII and 8 ns for
-  /// RGMII. The asynchronous presets of the reset synchronizers get no
-  /// timing check. The patterns use the register names that synthesis
+  /// RGMII and GMII. The asynchronous presets of the reset synchronizers get
+  /// no timing check. The patterns use the register names that synthesis
   /// keeps, below the MAC instance [instance].
   List<HarborEthClockConstraint> cdcConstraints({
     required double sysPeriodNs,
@@ -645,7 +712,7 @@ class HarborEthernetMac extends BridgeModule
     final phyNs = switch (config.phy) {
       HarborEthPhy.mii => 40.0,
       HarborEthPhy.rmii => 20.0,
-      HarborEthPhy.rgmii => 8.0,
+      HarborEthPhy.rgmii || HarborEthPhy.gmii => 8.0,
     };
     String at(String path) => instance == null ? '*$path' : '*$instance/*$path';
     const regs = 'eth_regs/';
@@ -709,6 +776,7 @@ class HarborEthernetMac extends BridgeModule
       HarborEthPhy.mii => const <String>[],
       HarborEthPhy.rmii => const ['eth_phy_rmii/speed'],
       HarborEthPhy.rgmii => const ['tx_speed', 'rx_speed'],
+      HarborEthPhy.gmii => const ['tx_speed', 'rx_speed'],
     };
     if (speedSyncs.isNotEmpty) {
       cross(
@@ -754,6 +822,59 @@ class HarborEthernetMac extends BridgeModule
     for (final n in ['tx_phy_busy', 'rx_phy_busy']) {
       cross(['$n*'], ['${n}_sync/sync_stage_0*'], phyNs);
     }
+    if (config.phy == HarborEthPhy.gmii) {
+      const gmii = 'eth_phy_gmii/';
+      const f = '${gmii}tx_slow_fifo/';
+      cross(['${gmii}tx_mode*'], ['tx_ack_speed_sync/sync_stage_0*'], phyNs);
+      cross(['${gmii}tx_stall_r*'], ['tx_stall_sync/sync_stage_0*'], phyNs);
+      cross(['${gmii}idelay_rdy_r*'], ['idelay_rdy_sync/sync_stage_0*'], 5.0);
+      // Between clk125 and gmii_tx_clk. The I/O registers on clk125 sample
+      // the nibble path, and a short path keeps the pins in the MII output
+      // window of 25 ns after the gmii_tx_clk rise.
+      for (final (from, to) in [
+        ('${f}wr_ptr_gray*', '${f}wr_gray_sync0*'),
+        ('${f}rd_ptr_gray*', '${f}rd_gray_sync0*'),
+      ]) {
+        list.add(
+          HarborEthClockConstraint(
+            kind: HarborEthClockConstraintKind.maxDelay,
+            clock: '',
+            ports: const [],
+            fromCells: [at(from)],
+            toCells: [at(to)],
+            maxNs: 8.0,
+          ),
+        );
+        list.add(
+          HarborEthClockConstraint(
+            kind: HarborEthClockConstraintKind.busSkew,
+            clock: '',
+            ports: const [],
+            fromCells: [at(from)],
+            toCells: [at(to)],
+            maxNs: 8.0,
+          ),
+        );
+      }
+      list.add(
+        HarborEthClockConstraint(
+          kind: HarborEthClockConstraintKind.maxDelay,
+          clock: '',
+          ports: const [],
+          fromCells: [
+            at('${gmii}txs_d*'),
+            at('${gmii}txs_en*'),
+            at('${gmii}txs_er*'),
+          ],
+          toCells: [
+            at('${gmii}txd_oddr_*'),
+            at('${gmii}tx_en_oddr*'),
+            at('${gmii}tx_er_oddr*'),
+          ],
+          maxNs: 6.0,
+        ),
+      );
+    }
     list.add(
       HarborEthClockConstraint(
         kind: HarborEthClockConstraintKind.falsePath,
@@ -791,6 +912,17 @@ class HarborEthernetMac extends BridgeModule
       'rgmii_rxc',
       'rgmii_rxd',
       'rgmii_rx_ctl',
+    ],
+    HarborEthPhy.gmii: [
+      'gmii_gtx_clk',
+      'gmii_tx_clk',
+      'gmii_txd',
+      'gmii_tx_en',
+      'gmii_tx_er',
+      'gmii_rx_clk',
+      'gmii_rxd',
+      'gmii_rx_dv',
+      'gmii_rx_er',
     ],
   };
 
@@ -874,6 +1006,7 @@ class HarborEthernetMac extends BridgeModule
       config.txClockShift
           ? (config.rgmiiPhyRxDelay ? 'rgmii-rxid' : 'rgmii')
           : (config.rgmiiPhyRxDelay ? 'rgmii-id' : 'rgmii-txid'),
+    HarborEthPhy.gmii => 'gmii',
   };
 
   Map<String, Object> get _properties => {

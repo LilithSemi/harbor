@@ -1,5 +1,7 @@
 import 'package:rohd/rohd.dart';
 
+import '../../clock/cdc.dart';
+
 /// Output of [harborEthPhyRxStage].
 typedef HarborEthPhyRxOut = ({Logic data, Logic dv, Logic er, Logic strobe});
 
@@ -113,4 +115,33 @@ HarborEthPhyRxOut harborEthPhyNibbleRx(
     dribble: half,
     idleTick: ~active & ~dv & idleTog & en,
   );
+}
+
+/// The [speed] synchronized into [clk]. It changes only to a value that
+/// held for 2 clocks after the synchronizer.
+Logic harborEthPhySpeedSync(
+  Logic speed,
+  Logic clk,
+  Logic reset,
+  int resetValue,
+  String n,
+) {
+  // The synchronizer has no reset. It fills while the reset is high.
+  final sync = HarborCdcSync(width: 2, name: '${n}_speed_sync');
+  sync.input('async_in').srcConnection! <= speed;
+  sync.input('dst_clk').srcConnection! <= clk;
+  sync.input('dst_reset').srcConnection! <= Const(0);
+  final prev = Logic(name: '${n}_speed_prev', width: 2);
+  final held = Logic(name: '${n}_speed_held', width: 2);
+  final init = Const(resetValue, width: 2);
+  Sequential(
+    clk,
+    [
+      prev < sync.syncOut,
+      If(sync.syncOut.eq(prev), then: [held < prev]),
+    ],
+    reset: reset,
+    resetValues: {prev: init, held: init},
+  );
+  return held;
 }

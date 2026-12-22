@@ -36,6 +36,14 @@ void main() {
         HarborEthernetConfig.full(phy: HarborEthPhy.rgmii).hwCaps,
         equals(fifo | filters | 0x4 | (1 << 3)),
       );
+      expect(
+        HarborEthernetConfig.full(phy: HarborEthPhy.gmii).hwCaps,
+        equals(fifo | filters | (1 << 10) | (1 << 3)),
+      );
+      expect(
+        HarborEthernetConfig.kc705().hwCaps,
+        HarborEthernetConfig.full(phy: HarborEthPhy.gmii).hwCaps,
+      );
     });
 
     test('mdioC45 bit, pause, checksum and PTP read 0', () {
@@ -77,7 +85,14 @@ void main() {
   });
 
   group('validation', () {
-    test('gigabit needs rgmii', () {
+    test('gigabit needs rgmii or gmii', () {
+      expect(
+        HarborEthernetConfig(
+          phy: HarborEthPhy.gmii,
+          maxSpeed: HarborEthSpeed.mbps1000,
+        ).maxSpeed,
+        HarborEthSpeed.mbps1000,
+      );
       expect(
         () => HarborEthernetConfig(
           phy: HarborEthPhy.mii,

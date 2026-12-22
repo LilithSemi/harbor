@@ -387,6 +387,12 @@ class HarborCdcFifo extends BridgeModule {
   /// stopped stays blocked until that clock runs.
   final HarborCdcSramClock? sramClock;
 
+  /// When true, a simulation starts the read pointer of the flop storage at
+  /// 0 with `rd_empty` high, as the read side reset does. A read side whose
+  /// clock is stopped during the reset then gives a valid level to the
+  /// write side. The SystemVerilog does not change.
+  final bool simReadPowerUp;
+
   /// The write clock part of the settle time of a pushed word. A word
   /// pushed on a `wr_clk` edge is in the count that the read side uses for
   /// `rd_empty` after [blindPopSettleWrCycles] write clocks plus
@@ -450,6 +456,7 @@ class HarborCdcFifo extends BridgeModule {
     this.target,
     this.blockRam = false,
     this.sramClock,
+    this.simReadPowerUp = false,
     super.name = 'cdc_fifo',
     // Derive the module definition name from the parameters so that two
     // differently-sized FIFOs (e.g. a Wishbone-CDC bridge's request and
@@ -630,6 +637,10 @@ class HarborCdcFifo extends BridgeModule {
 
     if (!usesBlockRam) {
       final rdEmpty = Logic(name: 'rd_empty_reg');
+      if (simReadPowerUp) {
+        harborSimPowerUp(input('rd_clk'), [rdPtr, rdPtrGray]);
+        harborSimPowerUp(input('rd_clk'), [rdEmpty], value: 1);
+      }
       final rdPop = (input('rd_en') & ~rdEmpty).named('rd_pop');
       final rdPtrNext = mux(rdPop, rdPtr + 1, rdPtr).named('rd_ptr_next');
       final rdGrayNext = gray(rdPtrNext).named('rd_ptr_gray_next');
