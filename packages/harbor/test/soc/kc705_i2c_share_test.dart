@@ -40,7 +40,7 @@ final _xdcLine = RegExp(
     timing: const HarborDisplayTiming.svga800x600(),
     baseAddress: 0x10008000,
     output: HarborDisplayInterface.adv7511,
-    adv7511StatusPin: 'led',
+    adv7511StatusPin: null,
     sharedI2c: true,
   );
   final i2c = soc.addKc705I2c(baseAddress: 0x10009000, display: display);
@@ -95,6 +95,14 @@ void main() {
       expect(src!.value.toInt(), 0, reason: port);
     }
   });
+
+  test(
+    'with no status pin the display has a ready output and takes no LED',
+    () {
+      expect(rtl, contains(RegExp(r'output\s+(logic\s+)?adv7511_ready\b')));
+      expect(xdc.keys.where((k) => k.startsWith('led')), isEmpty);
+    },
+  );
 
   test('the arbiter owns the I2C, mux reset and PMBus pads', () {
     expect(xdc['i2c_scl'], ('K21', 'LVCMOS25'));

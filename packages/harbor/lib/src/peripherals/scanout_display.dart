@@ -288,6 +288,10 @@ class HarborScanoutDisplay extends BridgeModule
   /// ADV7511 status, see [HarborAdv7511Initializer.status].
   Logic get adv7511Status => output('adv7511_status');
 
+  /// High when the last ADV7511 pass ended with no NACK and the chip ID read
+  /// back. It does not need a monitor.
+  Logic get adv7511Ready => output('adv7511_ready');
+
   HarborScanoutDisplay({
     required this.baseAddress,
     required this.timing,
@@ -546,6 +550,8 @@ class HarborScanoutDisplay extends BridgeModule
         output('adv_mux_reset_n') <= init.muxResetN;
         output('adv7511_status') <= init.status;
       }
+      final s = output('adv7511_status');
+      addOutput('adv7511_ready') <= s[5] & s[3] & ~s[4];
     } else {
       initializer = null;
       addOutput('gpdi', width: 4) <= display.gpdi;

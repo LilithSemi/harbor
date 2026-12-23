@@ -444,6 +444,10 @@ extension HarborSocScanoutDisplay on HarborSoC {
   /// when a format needs more than [maxBandwidthShare] of it.
   /// [busDataWidth] is the width of the fabric.
   ///
+  /// [adv7511StatusPin] binds the 8 bit status and [adv7511ReadyPin] the 1 bit
+  /// ready output. Null leaves that output unbound. The status register at
+  /// 0x78 has the same bits.
+  ///
   /// [sharedI2c] leaves out the I2C pins, and the ADV7511 initializer
   /// joins [HarborSocSharedI2c.addSharedI2c] in their place.
   HarborScanoutDisplay addFabricScanoutDisplay({
@@ -466,7 +470,8 @@ extension HarborSocScanoutDisplay on HarborSoC {
     double maxBandwidthShare = HarborScanoutBandwidth.defaultMaxShare,
     String hdmiPinPrefix = 'hdmi',
     String i2cPinPrefix = 'i2c',
-    String adv7511StatusPin = 'adv7511_status',
+    String? adv7511StatusPin = 'adv7511_status',
+    String? adv7511ReadyPin,
     int? adv7511RepeatCycles,
     bool sharedI2c = false,
     String? runningPin,
@@ -693,8 +698,9 @@ extension HarborSocScanoutDisplay on HarborSoC {
           ('adv_mux_reset_n', '${i2cPinPrefix}_mux_reset_n'),
         ],
         ('adv7511_status', adv7511StatusPin),
+        ('adv7511_ready', adv7511ReadyPin),
       ]) {
-        exposePin(display, port, externalName: pin);
+        if (pin != null) exposePin(display, port, externalName: pin);
       }
     } else {
       exposePin(display, 'gpdi', externalName: pinName);
