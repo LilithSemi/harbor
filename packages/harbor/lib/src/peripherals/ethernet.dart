@@ -1046,16 +1046,40 @@ class HarborEthernetMac extends BridgeModule
     );
   }
 
+  /// Name of the PHY device under the MDIO device, such as `PH01`.
+  String get _acpiPhyName {
+    final hex = config.phyAddress!.toRadixString(16).toUpperCase();
+    return 'PH${hex.padLeft(2, '0')}';
+  }
+
   @override
-  HarborAcpiDevice get acpiDevice => HarborAcpiDevice(
-    hid: 'PRP0001',
-    uid: 0,
-    memory: [BusAddressRange(baseAddress, windowBytes)],
-    properties: {
-      'compatible': ['harbor,ethernet-1'],
-      ..._properties,
-    },
-  );
+  HarborAcpiDevice get acpiDevice {
+    final addr = config.phyAddress;
+    return HarborAcpiDevice(
+      hid: 'PRP0001',
+      uid: 0,
+      memory: [BusAddressRange(baseAddress, windowBytes)],
+      properties: {
+        'compatible': ['harbor,ethernet-1'],
+        ..._properties,
+        if (addr != null)
+          'phy-handle': HarborAcpiReference(['MDIO', _acpiPhyName]),
+      },
+      children: [
+        HarborAcpiChild(
+          name: 'MDIO',
+          children: [
+            if (addr != null)
+              HarborAcpiChild(
+                name: _acpiPhyName,
+                adr: addr,
+                properties: config.phyDtProperties,
+              ),
+          ],
+        ),
+      ],
+    );
+  }
 
   @override
   HarborSvdPeripheral get svdPeripheral => HarborSvdPeripheral(

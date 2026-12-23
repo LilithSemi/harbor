@@ -810,6 +810,40 @@ void main() {
       );
     });
 
+    test('ACPI device carries the PHY properties of the device tree', () {
+      String asl(HarborEthernetConfig c) => HarborAcpiGenerator(
+        oemId: 'HARBOR',
+        oemTableId: 'ETHTEST',
+        peripherals: [mac(c)],
+      ).generate();
+
+      final with7 = asl(
+        HarborEthernetConfig(
+          phy: HarborEthPhy.rgmii,
+          maxSpeed: HarborEthSpeed.mbps1000,
+          phyAddress: 7,
+          phyDtProperties: const {'rxc-skew-ps': 240},
+        ),
+      );
+      expect(with7, contains('Name (_HID, "PRP0001")'));
+      expect(
+        with7,
+        contains('"compatible", Package () { "harbor,ethernet-1" }'),
+      );
+      expect(with7, contains('"phy-mode", "rgmii-rxid"'));
+      expect(with7, contains('"max-speed", 0x3E8'));
+      expect(with7, contains(r'"phy-handle", \_SB.D000.MDIO.PH07 }'));
+      expect(with7, contains('Device (MDIO)'));
+      expect(with7, contains('Device (PH07)'));
+      expect(with7, contains('Name (_ADR, 0x7)'));
+      expect(with7, contains('"rxc-skew-ps", 0xF0'));
+
+      final none = asl(HarborEthernetConfig(phy: HarborEthPhy.rmii));
+      expect(none, contains('"phy-mode", "rmii"'));
+      expect(none, isNot(contains('phy-handle')));
+      expect(none, isNot(contains('Device (PH')));
+    });
+
     test('pins follow the front end', () {
       final mii = mac(_basic(HarborEthPhy.mii));
       expect(mii.output('mii_txd').width, 4);

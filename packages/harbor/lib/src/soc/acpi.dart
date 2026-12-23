@@ -2,6 +2,38 @@ import '../bus/bus.dart';
 import 'cpu.dart';
 import 'device_tree.dart';
 
+/// A device nested in a [HarborAcpiDevice], such as the PHY under an MDIO bus.
+class HarborAcpiChild {
+  /// Four character ACPI name of the device.
+  final String name;
+
+  /// Value of `_ADR`, or null for a device with no address.
+  final int? adr;
+
+  /// Device properties, emitted as a `_DSD` like [HarborAcpiDevice.properties].
+  final Map<String, Object> properties;
+
+  /// Devices nested in this device.
+  final List<HarborAcpiChild> children;
+
+  const HarborAcpiChild({
+    required this.name,
+    this.adr,
+    this.properties = const {},
+    this.children = const [],
+  });
+}
+
+/// A `_DSD` property value that points at a nested device.
+///
+/// [path] holds the names from the owner device down to the target. The
+/// generator writes the full path from `\_SB`.
+class HarborAcpiReference {
+  final List<String> path;
+
+  const HarborAcpiReference(this.path);
+}
+
 class HarborAcpiDevice {
   /// ACPI Hardware ID
   final String hid;
@@ -31,6 +63,9 @@ class HarborAcpiDevice {
   /// Additional raw ACPI names emitted as `Name (KEY, value)` entries.
   final Map<String, Object> names;
 
+  /// Devices nested in this device, written after its properties.
+  final List<HarborAcpiChild> children;
+
   const HarborAcpiDevice({
     required this.hid,
     this.cid = const [],
@@ -39,6 +74,7 @@ class HarborAcpiDevice {
     this.interrupts = const [],
     this.properties = const {},
     this.names = const {},
+    this.children = const [],
   });
 }
 
@@ -248,7 +284,16 @@ class HarborAcpiGenerator {
       buf.writeln('            })');
     }
 
-    _writeDsd(buf, dev.properties.entries.toList(), indent: '            ');
+    _writeDsd(
+      buf,
+      dev.properties.entries.toList(),
+      indent: '            ',
+      owner: name,
+    );
+
+    for (final child in dev.children) {
+      _writeChild(buf, child, '            ');
+    }
 
     for (final entry in dev.names.entries) {
       buf.writeln(
@@ -258,6 +303,20 @@ class HarborAcpiGenerator {
     }
 
     buf.writeln('        }');
+  }
+
+  void _writeChild(StringBuffer buf, HarborAcpiChild child, String indent) {
+    buf.writeln('${indent}Device (${child.name})');
+    buf.writeln('$indent{');
+    if (child.adr != null) {
+      buf.writeln('$indent    Name (_ADR, ${_hex(child.adr!)})');
+    }
+    buf.writeln('$indent    Name (_STA, 0x0F)');
+    _writeDsd(buf, child.properties.entries.toList(), indent: '$indent    ');
+    for (final nested in child.children) {
+      _writeChild(buf, nested, '$indent    ');
+    }
+    buf.writeln('$indent}');
   }
 
   void _writeMemory(StringBuffer buf, BusAddressRange region) {
@@ -293,6 +352,7 @@ class HarborAcpiGenerator {
     StringBuffer buf,
     List<MapEntry<String, Object>> props, {
     required String indent,
+    String? owner,
   }) {
     if (props.isEmpty) return;
     // Standard ACPI device-properties UUID for _DSD.
@@ -303,7 +363,8 @@ class HarborAcpiGenerator {
     buf.writeln('$indent    {');
     for (final p in props) {
       buf.writeln(
-        '$indent        Package () { "${p.key}", ${_formatValue(p.value)} },',
+        '$indent        Package () { "${p.key}", '
+        '${_formatValue(p.value, owner)} },',
       );
     }
     buf.writeln('$indent    }');
@@ -337,7 +398,10 @@ class HarborAcpiGenerator {
   String _hex64(int v) =>
       '0x${v.toRadixString(16).toUpperCase().padLeft(16, '0')}';
 
-  String _formatValue(Object value) {
+  String _formatValue(Object value, [String? owner]) {
+    if (value is HarborAcpiReference) {
+      return '\\_SB.$owner.${value.path.join('.')}';
+    }
     if (value is String) return '"$value"';
     if (value is bool) return value ? 'One' : 'Zero';
     if (value is int) return _hex(value);
@@ -349,7 +413,7 @@ class HarborAcpiGenerator {
     }
     if (value is List) {
       return 'Package () { '
-          '${value.map((e) => _formatValue(e as Object)).join(', ')} }';
+          '${value.map((e) => _formatValue(e as Object, owner)).join(', ')} }';
     }
     return '"$value"';
   }
