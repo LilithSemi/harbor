@@ -73,6 +73,7 @@
 #define HETH_CTRL_SPEED	      GENMASK(5, 4)
 #define HETH_CTRL_FULL_DUPLEX BIT(6)
 #define HETH_CTRL_SOFT_RESET  BIT(7)
+#define HETH_CTRL_PHY_RESET   BIT(8)
 
 #define HETH_SPEED_10	0
 #define HETH_SPEED_100	1
@@ -89,6 +90,7 @@
 #define HETH_ST_TX_SPEED    GENMASK(9, 8)
 #define HETH_ST_TX_STALL    BIT(10)
 #define HETH_ST_IDELAY_RDY  BIT(11)
+#define HETH_ST_PHY_RESET   BIT(12)
 
 #define HETH_INT_TX_DONE   BIT(0)
 #define HETH_INT_RX_DONE   BIT(1)
@@ -139,6 +141,7 @@
 #define HETH_MAX_FRAME	     1518
 #define HETH_STOP_TIMEOUT_US 50000
 #define HETH_SPEED_TIMEOUT_US 1000
+#define HETH_PHY_RESET_TIMEOUT_US 1000000
 
 static const char *const heth_counter_names[] = {
     "hw_tx_frames",   "hw_rx_frames",	"hw_rx_fcs_err",
@@ -263,8 +266,8 @@ static void heth_write_ctrl(struct heth_priv *p, u32 set, u32 clear)
 	spin_lock_irqsave(&p->ctrl_lock, flags);
 	p->ctrl = (p->ctrl & ~clear) | set;
 	heth_wr(p, HETH_CTRL, p->ctrl);
-	/* soft_reset clears itself in the hardware. */
-	p->ctrl &= ~HETH_CTRL_SOFT_RESET;
+	/* soft_reset and phy_reset clear themselves in the hardware. */
+	p->ctrl &= ~(HETH_CTRL_SOFT_RESET | HETH_CTRL_PHY_RESET);
 	spin_unlock_irqrestore(&p->ctrl_lock, flags);
 }
 
@@ -1006,6 +1009,20 @@ static int heth_soft_reset(struct heth_priv *p)
 				  HETH_STOP_TIMEOUT_US);
 }
 
+/*
+ * Hold the PHY in reset again for the hold time of the MAC, so that it
+ * starts from its strap values. A MAC with no hold reads 0 at once.
+ */
+static int heth_phy_reset(struct heth_priv *p)
+{
+	u32 st;
+
+	heth_write_ctrl(p, HETH_CTRL_PHY_RESET, 0);
+	return readl_poll_timeout(p->base + HETH_STATUS, st,
+				  !(st & HETH_ST_PHY_RESET), 100,
+				  HETH_PHY_RESET_TIMEOUT_US);
+}
+
 static void heth_hw_stop(struct heth_priv *p)
 {
 	heth_wr(p, HETH_INT_ENABLE, 0);
@@ -1415,6 +1432,9 @@ static int heth_probe(struct platform_device *pdev)
 	if (heth_idelay_check(p))
 		return dev_err_probe(dev, -EIO,
 				     "RX input delay is not calibrated\n");
+
+	if (heth_phy_reset(p))
+		return dev_err_probe(dev, -ETIMEDOUT, "PHY reset did not end\n");
 
 	ret = heth_mdio_init(p, clk);
 	if (ret)
