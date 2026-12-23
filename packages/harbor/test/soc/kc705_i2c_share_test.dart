@@ -48,12 +48,30 @@ final _xdcLine = RegExp(
   return (soc: soc, i2c: i2c, pmbus: pmbus);
 }
 
+/// The ASL of the device [name] in [asl], from `Device` to its closing brace.
+String _aslDevice(String asl, String name) {
+  final start = asl.indexOf('Device ($name)');
+  expect(start, isNot(-1), reason: name);
+  var depth = 0;
+  for (var i = asl.indexOf('{', start); i < asl.length; i++) {
+    if (asl[i] == '{') depth++;
+    if (asl[i] == '}' && --depth == 0) return asl.substring(start, i + 1);
+  }
+  fail('$name has no closing brace');
+}
+
+String _i2cBus(int address, String source) =>
+    'I2cSerialBusV2 (0x${address.toRadixString(16).toUpperCase().padLeft(4, '0')}, '
+    'ControllerInitiated, 0x000186A0, AddressingMode7Bit, "\\\\_SB.$source", '
+    '0x00, ResourceConsumer, , Exclusive, )';
+
 void main() {
   late Directory dir;
   late HarborSharedI2c i2c;
   late String dts;
   late Map<String, (String, String)> xdc;
   late String rtl;
+  late String asl;
 
   setUpAll(() async {
     dir = Directory.systemTemp.createTempSync('harbor_kc705_i2c_');
@@ -61,6 +79,7 @@ void main() {
     i2c = built.i2c;
     await built.soc.generateAll(dir);
     dts = File('${dir.path}/Kc705I2c.dts').readAsStringSync();
+    asl = File('${dir.path}/Kc705I2c.asl').readAsStringSync();
     xdc = {
       for (final line in File('${dir.path}/Kc705I2c.xdc').readAsLinesSync())
         if (_xdcLine.firstMatch(line) case final m?)
@@ -140,6 +159,65 @@ void main() {
     expect(RegExp('ti,ucd9248').allMatches(dts).length, 3);
     expect(dts, contains('power-controller@34 {'));
     expect(dts, contains('harbor,i2c'));
+  });
+
+  test('ACPI has the PCA9548, its channels and the devices', () {
+    final controllers = [
+      for (final m in RegExp(r'Device \((D[0-9A-F]{3})\)').allMatches(asl))
+        if (_aslDevice(asl, m.group(1)!).contains('"harbor,i2c"')) m.group(1)!,
+    ];
+    expect(controllers, hasLength(2));
+    final ctrl = controllers.firstWhere(
+      (d) => _aslDevice(asl, d).contains('Device (I074)'),
+    );
+    final pmbus = controllers.firstWhere((d) => d != ctrl);
+
+    final mux = _aslDevice(_aslDevice(asl, ctrl), 'I074');
+    expect(mux, contains('Name (_HID, "PRP0001")'));
+    expect(mux, contains(_i2cBus(0x74, ctrl)));
+    expect(mux, contains('Package () { "compatible", "nxp,pca9548" }'));
+    expect(mux, contains('Package () { "i2c-mux-idle-disconnect", One }'));
+    expect(mux, isNot(contains('"reg"')));
+    expect(mux, isNot(contains('"#address-cells"')));
+
+    final channels = {
+      for (var ch = 0; ch < 8; ch++) ch: _aslDevice(mux, 'CH0$ch'),
+    };
+    for (final MapEntry(key: ch, value: block) in channels.entries) {
+      expect(block, contains('Name (_ADR, 0x$ch)'), reason: 'CH0$ch');
+      final own = block.substring(1).split('Device (').first;
+      expect(own, isNot(contains('_HID')), reason: 'CH0$ch');
+    }
+
+    void client(int ch, int address, String compatible) {
+      final dev = _aslDevice(
+        channels[ch]!,
+        'I${address.toRadixString(16).toUpperCase().padLeft(3, '0')}',
+      );
+      expect(dev, contains('Name (_HID, "PRP0001")'));
+      expect(dev, contains(_i2cBus(address, '$ctrl.I074.CH0$ch')));
+      expect(dev, contains(compatible));
+    }
+
+    client(0, 0x5d, '"silabs,si570"');
+    client(3, 0x54, 'Package () { "st,24c08", "atmel,24c08" }');
+    client(6, 0x50, '"atmel,spd"');
+    client(6, 0x18, '"jedec,jc-42.4-temp"');
+    client(7, 0x68, '"silabs,si5324"');
+    final si570 = _aslDevice(channels[0]!, 'I05D');
+    expect(si570, contains('Package () { "factory-fout", 0x9502F90 }'));
+    expect(si570, contains('Package () { "clock-output-names", "si570" }'));
+    expect(si570, isNot(contains('#clock-cells')));
+    for (final ch in [1, 2, 4, 5]) {
+      expect(channels[ch], isNot(contains('I2cSerialBusV2')), reason: '$ch');
+    }
+
+    final pm = _aslDevice(asl, pmbus);
+    for (final a in [0x34, 0x35, 0x36]) {
+      final dev = _aslDevice(pm, 'I0${a.toRadixString(16)}');
+      expect(dev, contains(_i2cBus(a, pmbus)));
+      expect(dev, contains('"ti,ucd9248"'));
+    }
   });
 
   test('a hardware master joins the open master', () {

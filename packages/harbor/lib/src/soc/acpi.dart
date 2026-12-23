@@ -7,8 +7,15 @@ class HarborAcpiChild {
   /// Four character ACPI name of the device.
   final String name;
 
+  /// Value of `_HID`, or null for a device with no hardware ID.
+  final String? hid;
+
   /// Value of `_ADR`, or null for a device with no address.
   final int? adr;
+
+  /// The I2C connection of the device, written as an `I2cSerialBusV2` in
+  /// its `_CRS`.
+  final HarborAcpiI2cSerialBus? i2c;
 
   /// Device properties, emitted as a `_DSD` like [HarborAcpiDevice.properties].
   final Map<String, Object> properties;
@@ -18,7 +25,9 @@ class HarborAcpiChild {
 
   const HarborAcpiChild({
     required this.name,
+    this.hid,
     this.adr,
+    this.i2c,
     this.properties = const {},
     this.children = const [],
   });
@@ -32,6 +41,29 @@ class HarborAcpiReference {
   final List<String> path;
 
   const HarborAcpiReference(this.path);
+}
+
+/// An I2C client connection of a [HarborAcpiChild].
+class HarborAcpiI2cSerialBus {
+  /// Address of the device on the bus.
+  final int address;
+
+  /// Bus speed in Hz.
+  final int speed;
+
+  /// The address has 10 bits.
+  final bool tenBit;
+
+  /// Names from the owner device down to the bus device. Empty when the
+  /// owner device is the bus.
+  final List<String> source;
+
+  const HarborAcpiI2cSerialBus({
+    required this.address,
+    required this.speed,
+    this.tenBit = false,
+    this.source = const [],
+  });
 }
 
 class HarborAcpiDevice {
@@ -292,7 +324,7 @@ class HarborAcpiGenerator {
     );
 
     for (final child in dev.children) {
-      _writeChild(buf, child, '            ');
+      _writeChild(buf, child, '            ', name);
     }
 
     for (final entry in dev.names.entries) {
@@ -305,16 +337,41 @@ class HarborAcpiGenerator {
     buf.writeln('        }');
   }
 
-  void _writeChild(StringBuffer buf, HarborAcpiChild child, String indent) {
+  void _writeChild(
+    StringBuffer buf,
+    HarborAcpiChild child,
+    String indent,
+    String owner,
+  ) {
     buf.writeln('${indent}Device (${child.name})');
     buf.writeln('$indent{');
+    if (child.hid != null) {
+      buf.writeln('$indent    Name (_HID, "${child.hid}")');
+    }
     if (child.adr != null) {
       buf.writeln('$indent    Name (_ADR, ${_hex(child.adr!)})');
     }
     buf.writeln('$indent    Name (_STA, 0x0F)');
-    _writeDsd(buf, child.properties.entries.toList(), indent: '$indent    ');
+    if (child.i2c case final i2c?) {
+      final source = ['\\\\_SB', owner, ...i2c.source].join('.');
+      final mode = i2c.tenBit ? 'AddressingMode10Bit' : 'AddressingMode7Bit';
+      buf.writeln('$indent    Name (_CRS, ResourceTemplate ()');
+      buf.writeln('$indent    {');
+      buf.writeln(
+        '$indent        I2cSerialBusV2 (${_hex16(i2c.address)}, '
+        'ControllerInitiated, ${_hex32(i2c.speed)}, $mode, "$source", '
+        '0x00, ResourceConsumer, , Exclusive, )',
+      );
+      buf.writeln('$indent    })');
+    }
+    _writeDsd(
+      buf,
+      child.properties.entries.toList(),
+      indent: '$indent    ',
+      owner: owner,
+    );
     for (final nested in child.children) {
-      _writeChild(buf, nested, '$indent    ');
+      _writeChild(buf, nested, '$indent    ', owner);
     }
     buf.writeln('$indent}');
   }
@@ -391,6 +448,9 @@ class HarborAcpiGenerator {
   }
 
   String _hex(int v) => '0x${v.toRadixString(16).toUpperCase()}';
+
+  String _hex16(int v) =>
+      '0x${v.toRadixString(16).toUpperCase().padLeft(4, '0')}';
 
   String _hex32(int v) =>
       '0x${v.toRadixString(16).toUpperCase().padLeft(8, '0')}';

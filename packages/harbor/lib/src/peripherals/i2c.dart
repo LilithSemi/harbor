@@ -107,11 +107,16 @@ class HarborI2cController extends BridgeModule
   /// Device tree nodes on the bus, such as a mux and its channels.
   List<HarborDeviceTreeChild> children;
 
+  /// SCL rate in Hz of the devices in [children]. ACPI writes it as the
+  /// connection speed of each device.
+  final int busFrequency;
+
   static const arbStatusOffset = 0x30;
 
   HarborI2cController({
     required this.baseAddress,
     this.clockFrequency = 0,
+    this.busFrequency = 100000,
     this.busAddressWidth = 12,
     this.busDataWidth = 32,
     this.arbitrated = false,
@@ -989,7 +994,74 @@ class HarborI2cController extends BridgeModule
       '#size-cells': 0,
       if (clockFrequency > 0) 'harbor,input-clock-hz': clockFrequency,
     },
+    children: _acpiClients(children, const []),
   );
+
+  /// The ACPI devices for the device tree [nodes] on the bus at [bus], a
+  /// path from this controller. The children of a device are mux channels.
+  /// Each channel gets `_ADR` set to its number, because the Linux mux core
+  /// finds the channel device by `_ADR` under the mux device.
+  List<HarborAcpiChild> _acpiClients(
+    List<HarborDeviceTreeChild> nodes,
+    List<String> bus,
+  ) => [for (final node in nodes) _acpiClient(node, bus)];
+
+  HarborAcpiChild _acpiClient(HarborDeviceTreeChild node, List<String> bus) {
+    final reg = _acpiReg(node);
+    final address = reg & 0x3ff;
+    final name = 'I${_acpiHex(address, 3)}';
+    return HarborAcpiChild(
+      name: name,
+      hid: 'PRP0001',
+      i2c: HarborAcpiI2cSerialBus(
+        address: address,
+        speed: busFrequency,
+        tenBit: reg & 0x80000000 != 0,
+        source: bus,
+      ),
+      properties: _acpiProperties(node),
+      children: [
+        for (final channel in node.children)
+          _acpiChannel(channel, [...bus, name]),
+      ],
+    );
+  }
+
+  HarborAcpiChild _acpiChannel(
+    HarborDeviceTreeChild channel,
+    List<String> mux,
+  ) {
+    final ch = _acpiReg(channel);
+    if (ch > 0xff) throw ArgumentError.value(ch, channel.name, 'channel');
+    final name = 'CH${_acpiHex(ch, 2)}';
+    return HarborAcpiChild(
+      name: name,
+      adr: ch,
+      properties: _acpiProperties(channel),
+      children: _acpiClients(channel.children, [...mux, name]),
+    );
+  }
+
+  static String _acpiHex(int v, int digits) =>
+      v.toRadixString(16).toUpperCase().padLeft(digits, '0');
+
+  static int _acpiReg(HarborDeviceTreeChild node) {
+    final reg = node.properties['reg'];
+    if (reg is List<int> && reg.isNotEmpty) return reg.first;
+    throw ArgumentError.value(node.name, 'node', 'has no reg for ACPI');
+  }
+
+  /// The `_DSD` form of the properties of [node]. ACPI has no `reg` and
+  /// no cell counts, and a property that is present reads as true.
+  static Map<String, Object> _acpiProperties(HarborDeviceTreeChild node) => {
+    for (final MapEntry(:key, :value) in node.properties.entries)
+      if (key != 'reg' && !key.startsWith('#') && value != false)
+        key: switch (value) {
+          HarborDeviceTreeRef() || HarborDeviceTreeCells() =>
+            throw ArgumentError.value(key, node.name, 'has no ACPI form'),
+          _ => value,
+        },
+  };
 
   @override
   HarborSvdPeripheral get svdPeripheral => HarborSvdPeripheral(
