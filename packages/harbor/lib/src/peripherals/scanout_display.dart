@@ -17,6 +17,7 @@ import '../video/adv7511_initializer.dart';
 import '../video/dual_clock_display.dart';
 import 'device_register.dart';
 import 'display.dart';
+import 'i2c_arbiter.dart' show HarborI2cArbiter;
 
 /// Who places the framebuffer of a [HarborScanoutDisplay].
 enum HarborFramebufferPlacement {
@@ -275,6 +276,12 @@ class HarborScanoutDisplay extends BridgeModule
   /// of [busClockHz].
   final int? adv7511RepeatCycles;
 
+  /// The ADV7511 initializer shares the I2C bus through a
+  /// [HarborI2cArbiter]. The display then has no I2C pads. It has the
+  /// `adv_scl_oe`, `adv_sda_oe` and `adv_i2c_request` outputs and the
+  /// `adv_scl_in`, `adv_sda_in` and `adv_i2c_grant` inputs.
+  final bool sharedI2c;
+
   /// The ADV7511 initializer, null unless the build has an adv7511 output.
   late final HarborAdv7511Initializer? initializer;
 
@@ -299,6 +306,7 @@ class HarborScanoutDisplay extends BridgeModule
     this.outputType = HarborDisplayInterface.dvi,
     this.busClockHz,
     this.adv7511RepeatCycles,
+    this.sharedI2c = false,
     HarborFabricKind fabricKind = HarborFabricKind.wishbone,
     this.busAddressWidth = 12,
     this.busDataWidth = 32,
@@ -327,6 +335,7 @@ class HarborScanoutDisplay extends BridgeModule
            if (fabricMemory) 'fm$burstBeats',
            if (outputType == HarborDisplayInterface.adv7511)
              'adv${busClockHz}_$adv7511RepeatCycles',
+           if (outputType == HarborDisplayInterface.adv7511 && sharedI2c) 'si',
            target is HarborFpgaTarget ? target.vendor.name : 'generic',
          ]),
        ) {
@@ -498,25 +507,45 @@ class HarborScanoutDisplay extends BridgeModule
       addOutput('adv_hsync') <= display.output('adv_hsync');
       addOutput('adv_vsync') <= display.output('adv_vsync');
       addOutput('adv_clk') <= display.output('adv_clk');
-      createPort('adv_scl', PortDirection.inOut);
-      createPort('adv_sda', PortDirection.inOut);
-      addOutput('adv_mux_reset_n');
       addOutput('adv7511_status', width: 8);
-      final scl = inOut('adv_scl');
-      final sda = inOut('adv_sda');
-      final init = HarborAdv7511Initializer(
-        clk: clk,
-        reset: reset,
-        sclIn: scl,
-        sdaIn: sda,
-        clockFrequency: busClockHz!,
-        repeatCycles: adv7511RepeatCycles,
-      );
-      initializer = init;
-      HarborOpenDrainPad(oe: init.sclOe, pad: scl, name: 'scl_pad');
-      HarborOpenDrainPad(oe: init.sdaOe, pad: sda, name: 'sda_pad');
-      output('adv_mux_reset_n') <= init.muxResetN;
-      output('adv7511_status') <= init.status;
+      if (sharedI2c) {
+        createPort('adv_scl_in', PortDirection.input);
+        createPort('adv_sda_in', PortDirection.input);
+        createPort('adv_i2c_grant', PortDirection.input);
+        final init = HarborAdv7511Initializer(
+          clk: clk,
+          reset: reset,
+          sclIn: input('adv_scl_in'),
+          sdaIn: input('adv_sda_in'),
+          grant: input('adv_i2c_grant'),
+          clockFrequency: busClockHz!,
+          repeatCycles: adv7511RepeatCycles,
+        );
+        initializer = init;
+        addOutput('adv_scl_oe') <= init.sclOe;
+        addOutput('adv_sda_oe') <= init.sdaOe;
+        addOutput('adv_i2c_request') <= init.output('request');
+        output('adv7511_status') <= init.status;
+      } else {
+        createPort('adv_scl', PortDirection.inOut);
+        createPort('adv_sda', PortDirection.inOut);
+        addOutput('adv_mux_reset_n');
+        final scl = inOut('adv_scl');
+        final sda = inOut('adv_sda');
+        final init = HarborAdv7511Initializer(
+          clk: clk,
+          reset: reset,
+          sclIn: scl,
+          sdaIn: sda,
+          clockFrequency: busClockHz!,
+          repeatCycles: adv7511RepeatCycles,
+        );
+        initializer = init;
+        HarborOpenDrainPad(oe: init.sclOe, pad: scl, name: 'scl_pad');
+        HarborOpenDrainPad(oe: init.sdaOe, pad: sda, name: 'sda_pad');
+        output('adv_mux_reset_n') <= init.muxResetN;
+        output('adv7511_status') <= init.status;
+      }
     } else {
       initializer = null;
       addOutput('gpdi', width: 4) <= display.gpdi;

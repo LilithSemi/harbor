@@ -443,6 +443,9 @@ extension HarborSocScanoutDisplay on HarborSoC {
   /// without it takes [busDataWidth] times the bus clock, and the build throws
   /// when a format needs more than [maxBandwidthShare] of it.
   /// [busDataWidth] is the width of the fabric.
+  ///
+  /// [sharedI2c] leaves out the I2C pins, and the ADV7511 initializer
+  /// joins [HarborSocSharedI2c.addSharedI2c] in their place.
   HarborScanoutDisplay addFabricScanoutDisplay({
     required BusAddressRange memory,
     required HarborDisplayTiming timing,
@@ -465,6 +468,7 @@ extension HarborSocScanoutDisplay on HarborSoC {
     String i2cPinPrefix = 'i2c',
     String adv7511StatusPin = 'adv7511_status',
     int? adv7511RepeatCycles,
+    bool sharedI2c = false,
     String? runningPin,
     String? underrunPin,
     String? updatePendingPin,
@@ -654,6 +658,7 @@ extension HarborSocScanoutDisplay on HarborSoC {
         outputType: output,
         busClockHz: busHz,
         adv7511RepeatCycles: adv7511RepeatCycles,
+        sharedI2c: sharedI2c,
         fabricKind: fabricKind,
         busAddressWidth: busAddressWidth,
         busDataWidth: busDataWidth,
@@ -682,9 +687,11 @@ extension HarborSocScanoutDisplay on HarborSoC {
         ('adv_hsync', '${hdmiPinPrefix}_hsync'),
         ('adv_vsync', '${hdmiPinPrefix}_vsync'),
         ('adv_clk', '${hdmiPinPrefix}_clk'),
-        ('adv_scl', '${i2cPinPrefix}_scl'),
-        ('adv_sda', '${i2cPinPrefix}_sda'),
-        ('adv_mux_reset_n', '${i2cPinPrefix}_mux_reset_n'),
+        if (!sharedI2c) ...[
+          ('adv_scl', '${i2cPinPrefix}_scl'),
+          ('adv_sda', '${i2cPinPrefix}_sda'),
+          ('adv_mux_reset_n', '${i2cPinPrefix}_mux_reset_n'),
+        ],
         ('adv7511_status', adv7511StatusPin),
       ]) {
         exposePin(display, port, externalName: pin);

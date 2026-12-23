@@ -2,6 +2,8 @@ import 'dart:math' as math;
 
 import 'package:rohd/rohd.dart';
 
+import '../peripherals/i2c_arbiter.dart' show HarborI2cArbiter;
+
 /// The ADV7511 registers that the initializer writes, in order, as
 /// (register, value).
 ///
@@ -74,6 +76,11 @@ const adv7511ReadRegisters = <int>[0x42, 0x9E, 0xF5, 0xF6, 0x3E, 0x3D];
 /// enable releases it. The module has no clock stretch support. [muxResetN]
 /// is high all the time.
 ///
+/// With [grant], the module shares the bus through a [HarborI2cArbiter].
+/// It sets `request` when a pass is due and starts the pass when `grant` is
+/// high. The pass then ends with a write of 0 to the PCA9548, so the next
+/// master finds all mux channels off. `request` goes low after that STOP.
+///
 /// [status] bits: 0 hot plug detect (0x42 bit 6), 1 monitor sense (0x42
 /// bit 5), 2 PLL locked (0x9E bit 4), 3 chip ID 0x7511 in 0xF5 and 0xF6,
 /// 4 a byte got a NACK in the last pass, 5 a pass ended since the reset.
@@ -98,8 +105,12 @@ class HarborAdv7511Initializer extends Module {
   static const opRead = 2;
   static const opStop = 3;
 
-  /// The op list of one pass.
-  static List<(int, int)> get ops {
+  /// The op list of one pass without the mux release.
+  static List<(int, int)> get ops => opList();
+
+  /// The op list of one pass. [releaseMux] adds the write of 0 to the
+  /// PCA9548 at the end.
+  static List<(int, int)> opList({bool releaseMux = false}) {
     final out = <(int, int)>[];
     void start() => out.add((opStart, 0));
     void write(int b) => out.add((opWrite, b));
@@ -122,6 +133,12 @@ class HarborAdv7511Initializer extends Module {
       start();
       write((chip << 1) | 1);
       out.add((opRead, i));
+      stop();
+    }
+    if (releaseMux) {
+      start();
+      write(muxAddress << 1);
+      write(0);
       stop();
     }
     return out;
@@ -148,6 +165,7 @@ class HarborAdv7511Initializer extends Module {
     required Logic reset,
     required Logic sclIn,
     required Logic sdaIn,
+    Logic? grant,
     required this.clockFrequency,
     this.i2cFrequency = 100000,
     int? repeatCycles,
@@ -156,7 +174,8 @@ class HarborAdv7511Initializer extends Module {
        super(
          definitionName:
              'HarborAdv7511Initializer_${clockFrequency}_${i2cFrequency}_'
-             '${repeatCycles ?? clockFrequency ~/ 10}',
+             '${repeatCycles ?? clockFrequency ~/ 10}'
+             '${grant == null ? '' : '_arb'}',
        ) {
     if (clockFrequency <= 0) {
       throw ArgumentError.value(clockFrequency, 'clockFrequency');
@@ -175,6 +194,7 @@ class HarborAdv7511Initializer extends Module {
     reset = addInput('reset', reset);
     sclIn = addInput('scl_in', sclIn);
     sdaIn = addInput('sda_in', sdaIn);
+    if (grant != null) grant = addInput('grant', grant);
     addOutput('mux_reset_n');
     addOutput('scl_oe');
     addOutput('sda_oe');
@@ -182,11 +202,12 @@ class HarborAdv7511Initializer extends Module {
     addOutput('passes', width: 8);
     addOutput('vic', width: 8);
     addOutput('timing', width: 8);
+    if (grant != null) addOutput('request');
 
     final quarter = math.max(2, clockFrequency ~/ (i2cFrequency * 4));
     final divW = math.max(1, (quarter - 1).bitLength);
     final waitW = math.max(1, this.repeatCycles.bitLength);
-    final opList = ops;
+    final opList = HarborAdv7511Initializer.opList(releaseMux: grant != null);
     final pcW = (opList.length - 1).bitLength;
 
     muxResetN <= Const(1);
@@ -282,12 +303,17 @@ class HarborAdv7511Initializer extends Module {
             If(
               wait.eq(0),
               then: [
-                running < 1,
-                pc < 0,
-                div < 0,
-                q < 0,
-                bitn < 0,
-                nackNow < 0,
+                If(
+                  grant ?? Const(1),
+                  then: [
+                    running < 1,
+                    pc < 0,
+                    div < 0,
+                    q < 0,
+                    bitn < 0,
+                    nackNow < 0,
+                  ],
+                ),
               ],
               orElse: [wait < wait - 1],
             ),
@@ -382,6 +408,9 @@ class HarborAdv7511Initializer extends Module {
       ],
     );
 
+    if (grant != null) {
+      output('request') <= running | wait.eq(0);
+    }
     sclOe <= sclLow;
     sdaOe <= sdaLow;
     status <= statusReg;
