@@ -152,11 +152,6 @@ Future<Map<String, String>> _run(int dw) => Isolate.run(() async {
   );
   final regs = soc.addPeripheral(_Regs(dw));
   final echo = dw == 64 ? soc.addPeripheral(_Echo()) : null;
-  flash.input('wr_req').srcConnection! <= Const(0);
-  flash.input('wr_op').srcConnection! <= Const(0);
-  flash.input('wr_addr').srcConnection! <= Const(0, width: 24);
-  flash.input('wr_len').srcConnection! <= Const(0, width: 9);
-  flash.input('wr_data').srcConnection! <= Const(0, width: 8);
   soc
     ..exposePin(flash, 'spi_clk', externalName: 'spi_clk')
     ..exposePin(flash, 'spi_cs_n', externalName: 'spi_cs_n')

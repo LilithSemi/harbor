@@ -53,11 +53,6 @@ void main() {
     final f = _controller();
     f.input('clk').srcConnection! <= clk;
     f.input('reset').srcConnection! <= reset;
-    f.input('wr_req').srcConnection! <= Const(0);
-    f.input('wr_op').srcConnection! <= Const(0);
-    f.input('wr_addr').srcConnection! <= Const(0, width: 24);
-    f.input('wr_len').srcConnection! <= Const(0, width: 9);
-    f.input('wr_data').srcConnection! <= Const(0, width: 8);
     f.input('bus_CYC').srcConnection! <= Const(0);
     f.input('bus_STB').srcConnection! <= Const(0);
     f.input('bus_WE').srcConnection! <= Const(0);

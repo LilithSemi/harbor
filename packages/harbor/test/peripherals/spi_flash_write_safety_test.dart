@@ -148,6 +148,7 @@ class _Harness {
     miso = Logic(name: 'miso');
 
     flash = HarborSpiFlashController(
+      dfuWritePort: true,
       config: HarborSpiFlashConfig(
         size: size,
         mode: HarborSpiFlashMode.standard,

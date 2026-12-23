@@ -172,6 +172,7 @@ void main() {
       final miso = Logic(name: 'miso');
 
       final flash = HarborSpiFlashController(
+        dfuWritePort: true,
         clockHz: 100000000,
         config: const HarborSpiFlashConfig(
           size: 1024 * 1024,

@@ -42,11 +42,6 @@ void main() {
     flash.input('bus_SEL').srcConnection! <=
         Const(0xF, width: flash.input('bus_SEL').width);
     flash.input('spi_miso').srcConnection! <= miso;
-    flash.input('wr_req').srcConnection! <= Const(0);
-    flash.input('wr_op').srcConnection! <= Const(0);
-    flash.input('wr_addr').srcConnection! <= Const(0, width: 24);
-    flash.input('wr_len').srcConnection! <= Const(0, width: 9);
-    flash.input('wr_data').srcConnection! <= Const(0, width: 8);
 
     await flash.build();
 

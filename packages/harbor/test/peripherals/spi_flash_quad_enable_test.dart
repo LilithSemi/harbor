@@ -191,6 +191,7 @@ class _Rig {
   Future<void> start() async {
     clk = SimpleClockGenerator(10).clk;
     flash = HarborSpiFlashController(
+      dfuWritePort: true,
       config: config,
       baseAddress: _xipBase,
       busAddressWidth: 32,

@@ -101,11 +101,6 @@ void main() {
       final cpu = soc.addMaster(_Cpu(kind));
       final flash = soc.addPeripheral(_flash(kind));
       flash.input('spi_io_in').srcConnection! <= Const(0, width: 4);
-      flash.input('wr_req').srcConnection! <= Const(0);
-      flash.input('wr_op').srcConnection! <= Const(0);
-      flash.input('wr_addr').srcConnection! <= Const(0, width: 24);
-      flash.input('wr_len').srcConnection! <= Const(0, width: 9);
-      flash.input('wr_data').srcConnection! <= Const(0, width: 8);
       cpu.pullUp(soc);
       soc.buildFabric();
       final clk = SimpleClockGenerator(10).clk;
@@ -135,6 +130,30 @@ void main() {
       await Simulator.endSimulation();
     });
   }
+
+  test('a SoC with no DFU sink leaves no empty write inputs', () async {
+    final soc = HarborSoC(
+      name: 'flash_no_dfu',
+      compatible: 'test,flash-no-dfu',
+      target: const HarborSimTarget(frequency: 50000000),
+    );
+    final cpu = soc.addMaster(_Cpu(HarborFabricKind.wishbone));
+    final flash = soc.addPeripheral(_flash(HarborFabricKind.wishbone));
+    flash.input('spi_io_in').srcConnection! <= Const(0, width: 4);
+    cpu.pullUp(soc);
+    soc.buildFabric();
+    soc.input('clk').srcConnection! <= Logic();
+    soc.input('reset').srcConnection! <= Logic();
+    await soc.build();
+    expect(flash.inputs.keys.where((n) => n.startsWith('wr_')), isEmpty);
+    final sv = SynthBuilder(
+      soc,
+      SystemVerilogSynthesizer(),
+    ).getSynthFileContents().map((f) => f.contents).join('\n');
+    expect(sv, isNot(matches(RegExp(r'\.wr_(req|op|addr|len|data)\(\s*\)'))));
+    expect(soc.inputs.keys.where((n) => n.contains('wr_req')), isEmpty);
+    expect(flash.outputs.keys, containsAll(['wr_busy', 'wr_done']));
+  });
 
   test('the device tree text of both nodes', () {
     expect(_flashNodes(_dts(_flash(HarborFabricKind.wishbone))), '''

@@ -83,11 +83,6 @@ Future<void> _run(int dw) async {
         clockHz: 50000000,
       ),
     );
-    flash.input('wr_req').srcConnection! <= Const(0);
-    flash.input('wr_op').srcConnection! <= Const(0);
-    flash.input('wr_addr').srcConnection! <= Const(0, width: 24);
-    flash.input('wr_len').srcConnection! <= Const(0, width: 9);
-    flash.input('wr_data').srcConnection! <= Const(0, width: 8);
     soc
       ..exposePin(flash, 'spi_clk', externalName: 'spi_clk')
       ..exposePin(flash, 'spi_cs_n', externalName: 'spi_cs_n')

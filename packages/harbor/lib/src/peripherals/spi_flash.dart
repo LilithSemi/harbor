@@ -639,9 +639,10 @@ ${hiAssign}endmodule''';
 /// those modes and for the release phase.
 ///
 /// The write command port (`wr_req`, `wr_op`, `wr_addr`, `wr_len`,
-/// `wr_data`) belongs to the DFU sink. The caller keeps `wr_req` high until
-/// `wr_busy` rises, because the engine takes a request only when the read
-/// FSM is idle and CS# has been high long enough.
+/// `wr_data`) belongs to the DFU sink and exists only when `dfuWritePort` is
+/// true. Without it the engine reads these inputs as zero. The caller keeps
+/// `wr_req` high until `wr_busy` rises, because the engine takes a request
+/// only when the read FSM is idle and CS# has been high long enough.
 class HarborSpiFlashController extends BridgeModule
     with
         HarborDeviceTreeNodeProvider,
@@ -709,6 +710,7 @@ class HarborSpiFlashController extends BridgeModule
     HarborFabricKind fabricKind = HarborFabricKind.wishbone,
     bool crossFabricClock = false,
     this.cpuPortBase,
+    bool dfuWritePort = false,
     String? name,
   }) : busBytes = (busDataWidth ?? 32) ~/ 8,
        super(
@@ -737,6 +739,7 @@ class HarborSpiFlashController extends BridgeModule
              'qe${config.quadEnable.name}'
                  '_${config.acceptedManufacturers.map((m) => m.toRadixString(16)).join('_')}',
            if (cpuPortBase != null) 'cpuport',
+           if (dfuWritePort) 'dfuport',
          ]),
          name: name ?? 'spi_flash',
        ) {
@@ -840,11 +843,25 @@ class HarborSpiFlashController extends BridgeModule
     }
     final wrAddrWidth = config.addressBytes * 8;
 
-    createPort('wr_req', PortDirection.input);
-    createPort('wr_op', PortDirection.input); // 0=sector-erase, 1=page-program
-    createPort('wr_addr', PortDirection.input, width: wrAddrWidth);
-    createPort('wr_len', PortDirection.input, width: 9); // 1..256 program bytes
-    createPort('wr_data', PortDirection.input, width: 8); // sink presents byte
+    final Logic wrReqIn, wrOpIn, wrAddrIn, wrLenIn, wrDataIn;
+    if (dfuWritePort) {
+      createPort('wr_req', PortDirection.input);
+      wrReqIn = input('wr_req');
+      createPort('wr_op', PortDirection.input);
+      wrOpIn = input('wr_op'); // 0=erase, 1=program
+      createPort('wr_addr', PortDirection.input, width: wrAddrWidth);
+      wrAddrIn = input('wr_addr');
+      createPort('wr_len', PortDirection.input, width: 9);
+      wrLenIn = input('wr_len'); // 1..256
+      createPort('wr_data', PortDirection.input, width: 8);
+      wrDataIn = input('wr_data');
+    } else {
+      wrReqIn = Const(0);
+      wrOpIn = Const(0);
+      wrAddrIn = Const(0, width: wrAddrWidth);
+      wrLenIn = Const(0, width: 9);
+      wrDataIn = Const(0, width: 8);
+    }
     addOutput('wr_data_index', width: 9); // index the sink should present
     addOutput('wr_busy');
     addOutput('wr_done');
@@ -943,7 +960,7 @@ class HarborSpiFlashController extends BridgeModule
     final ioDir = qeActive ? (ioRel & ~qeErr) : ioRel;
 
     final wrStart =
-        (cpuReq == null ? input('wr_req') : input('wr_req') | cpuReq) &
+        (cpuReq == null ? wrReqIn : wrReqIn | cpuReq) &
         spiState.eq(Const(0, width: 3)) &
         qeDone;
 
@@ -1442,12 +1459,12 @@ class HarborSpiFlashController extends BridgeModule
         wrAddrL.zeroExtend(32) << Const(32 - wrAddrWidth, width: 32);
     // The CPU port shares the engine with the DFU sink. A DFU request wins
     // when both wait, and an op that has started always finishes.
-    var reqOp = input('wr_op');
-    var reqAddr0 = input('wr_addr');
-    var reqLen = input('wr_len');
-    var engData = input('wr_data');
+    var reqOp = wrOpIn;
+    var reqAddr0 = wrAddrIn;
+    var reqLen = wrLenIn;
+    var engData = wrDataIn;
     if (cpuBus != null && cpuReq != null) {
-      final dfuReq = input('wr_req');
+      final dfuReq = wrReqIn;
       final port = HarborSpiFlashCpuPort.build(
         bus: cpuBus,
         clk: clk,

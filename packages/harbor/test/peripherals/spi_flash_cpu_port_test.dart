@@ -64,6 +64,7 @@ class _Rig {
   Future<void> start() async {
     clk = SimpleClockGenerator(10).clk;
     flash = HarborSpiFlashController(
+      dfuWritePort: true,
       config: HarborSpiFlashConfig(
         size: 1024 * 1024,
         mode: HarborSpiFlashMode.standard,
@@ -607,11 +608,6 @@ void main() {
     flash.input('clk').srcConnection! <= clk;
     flash.input('reset').srcConnection! <= reset;
     flash.input('spi_miso').srcConnection! <= Const(0);
-    flash.input('wr_req').srcConnection! <= Const(0);
-    flash.input('wr_op').srcConnection! <= Const(0);
-    flash.input('wr_addr').srcConnection! <= Const(0, width: 24);
-    flash.input('wr_len').srcConnection! <= Const(0, width: 9);
-    flash.input('wr_data').srcConnection! <= Const(0, width: 8);
     RegBus.attach(flash, clk, name: 'bus').idle();
     final cpu = RegBus.attach(flash, clk, name: 'cpu_bus');
     await flash.build();
@@ -720,6 +716,7 @@ void main() {
       final reset = Logic(name: 'reset');
       final wrReq = Logic(name: 'wr_req');
       final flash = HarborSpiFlashController(
+        dfuWritePort: true,
         config: const HarborSpiFlashConfig(
           size: 16 * 1024 * 1024,
           mode: HarborSpiFlashMode.quad,
@@ -817,11 +814,6 @@ void main() {
       flash.input('clk').srcConnection! <= clk;
       flash.input('reset').srcConnection! <= reset;
       flash.input('spi_miso').srcConnection! <= Const(0);
-      flash.input('wr_req').srcConnection! <= Const(0);
-      flash.input('wr_op').srcConnection! <= Const(0);
-      flash.input('wr_addr').srcConnection! <= Const(0, width: 24);
-      flash.input('wr_len').srcConnection! <= Const(0, width: 9);
-      flash.input('wr_data').srcConnection! <= Const(0, width: 8);
       RegBus.attach(flash, clk, name: 'bus').idle();
       final cpu = RegBus.attach(flash, clk, name: 'cpu_bus');
       await flash.build();
