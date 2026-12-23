@@ -1,8 +1,10 @@
 import 'package:rohd/rohd.dart';
 
 import 'eth_config.dart';
+import 'eth_dma_rx.dart' show HarborEthDmaRx;
 import 'eth_dma_tx.dart';
 import 'eth_mdio.dart';
+import 'eth_rx_csum.dart' show HarborEthRxCsum;
 
 /// Register offsets of the Ethernet MAC.
 abstract final class HarborEthReg {
@@ -126,6 +128,11 @@ abstract final class HarborEthReg {
 /// The buffer size must hold the pad too. The MAC reads the bit between
 /// frames, so a change applies from the next frame. Bit 8 is in the same
 /// byte, so do not read-modify-write CTRL while phy_reset reads 1.
+///
+/// With [HarborEthernetConfig.rxChecksum] (HW_CAPS bit 7), RX word 3 bits
+/// [27:26] are ip_csum for the IPv4 header and bits [21:20] are l4_csum for
+/// TCP or UDP: 0 not checked, 1 ok, 2 bad. See [HarborEthDmaRx] and
+/// [HarborEthRxCsum].
 ///
 /// Options that are off store nothing and read 0: promisc, MC_HASH, c45,
 /// devad, rx_pad and the pause counters.

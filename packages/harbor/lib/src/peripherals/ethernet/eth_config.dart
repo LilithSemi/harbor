@@ -1,4 +1,5 @@
 import '../../util/pretty_string.dart';
+import 'eth_rx_csum.dart' show HarborEthRxCsum;
 
 /// Ethernet PHY interface a MAC is built for.
 enum HarborEthPhy {
@@ -52,8 +53,13 @@ class HarborEthernetConfig with HarborPrettyString {
   /// Pause frames. Not built yet, so it must be false.
   final bool pause;
 
-  /// Checksum offload. Not built yet, so it must be false.
-  final bool checksumOffload;
+  /// TX checksum offload. Not built yet, so it must be false. HW_CAPS bit 23
+  /// is kept for it.
+  final bool txChecksum;
+
+  /// RX checksum check of the IPv4 header and of TCP or UDP over IPv4 and
+  /// IPv6. RX word 3 gives the results. See [HarborEthRxCsum].
+  final bool rxChecksum;
 
   /// PTP timestamping. Descriptors grow to 32 bytes. Not built yet, so it
   /// must be false.
@@ -121,7 +127,7 @@ class HarborEthernetConfig with HarborPrettyString {
 
   /// Creates a configuration and checks it.
   ///
-  /// Throws [ArgumentError] when [pause], [checksumOffload] or [ptp] is
+  /// Throws [ArgumentError] when [pause], [txChecksum] or [ptp] is
   /// true, when gigabit is used without RGMII or GMII, when a FIFO size is
   /// not a power of two of at least 2048, when [burstBeats] is not in 1 to 256,
   /// when [outstanding] is less than 1, when [rgmiiRxDelayTaps] is less
@@ -134,7 +140,8 @@ class HarborEthernetConfig with HarborPrettyString {
     this.multicastHash = false,
     this.promiscuous = false,
     this.pause = false,
-    this.checksumOffload = false,
+    this.txChecksum = false,
+    this.rxChecksum = false,
     this.ptp = false,
     this.mdioC45 = false,
     this.rxHeadPad = false,
@@ -153,7 +160,7 @@ class HarborEthernetConfig with HarborPrettyString {
   }) {
     for (final (on, name) in [
       (pause, 'pause'),
-      (checksumOffload, 'checksumOffload'),
+      (txChecksum, 'txChecksum'),
       (ptp, 'ptp'),
     ]) {
       if (on) {
@@ -201,7 +208,7 @@ class HarborEthernetConfig with HarborPrettyString {
   factory HarborEthernetConfig.basic({required HarborEthPhy phy}) =>
       HarborEthernetConfig(phy: phy);
 
-  /// Full MAC. Pause, checksum offload and PTP stay off until they exist.
+  /// Full MAC. Pause, TX checksum offload and PTP stay off until they exist.
   factory HarborEthernetConfig.full({required HarborEthPhy phy}) =>
       HarborEthernetConfig(
         phy: phy,
@@ -275,9 +282,10 @@ class HarborEthernetConfig with HarborPrettyString {
   /// Descriptor size in bytes.
   int get descBytes => ptp ? 32 : 16;
 
-  /// Value of the HW_CAPS register. Bits 6 to 8 (pause, checksum offload
-  /// and PTP) read 0, since these blocks are not built. Bit 10 is GMII and
-  /// bit 11 is [rxHeadPad].
+  /// Value of the HW_CAPS register. Bits 6 and 8 (pause and PTP) read 0,
+  /// since these blocks are not built. Bit 7 is [rxChecksum], bit 10 is GMII
+  /// and bit 11 is [rxHeadPad]. The TX FIFO field is bits 22 to 16, and bit
+  /// 23 is kept for [txChecksum]. It reads 0 until TX checksum is built.
   int get hwCaps {
     int log2(int v) => v.bitLength - 1;
     return (phy == HarborEthPhy.mii ? 1 : 0) |
@@ -286,6 +294,7 @@ class HarborEthernetConfig with HarborPrettyString {
         (maxSpeed == HarborEthSpeed.mbps1000 ? 1 << 3 : 0) |
         (multicastHash ? 1 << 4 : 0) |
         (promiscuous ? 1 << 5 : 0) |
+        (rxChecksum ? 1 << 7 : 0) |
         (mdioC45 ? 1 << 9 : 0) |
         (phy == HarborEthPhy.gmii ? 1 << 10 : 0) |
         (rxHeadPad ? 1 << 11 : 0) |
@@ -313,6 +322,7 @@ class HarborEthernetConfig with HarborPrettyString {
       if (promiscuous) 'promiscuous',
       if (mdioC45) 'mdioC45',
       if (rxHeadPad) 'rxHeadPad',
+      if (rxChecksum) 'rxChecksum',
     ];
     buf.writeln('${c}options: ${on.join(', ')},');
     buf.write('$p)');

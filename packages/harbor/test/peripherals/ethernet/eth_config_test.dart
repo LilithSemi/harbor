@@ -74,7 +74,7 @@ void main() {
     test('full', () {
       final c = HarborEthernetConfig.full(phy: HarborEthPhy.rmii);
       expect(c.maxSpeed, HarborEthSpeed.mbps100);
-      expect(c.pause || c.checksumOffload || c.ptp, isFalse);
+      expect(c.pause || c.txChecksum || c.rxChecksum || c.ptp, isFalse);
       expect([
         c.txFifoBytes,
         c.rxFifoBytes,
@@ -127,8 +127,8 @@ void main() {
       );
       expect(
         () =>
-            HarborEthernetConfig(phy: HarborEthPhy.mii, checksumOffload: true),
-        notBuilt('checksumOffload'),
+            HarborEthernetConfig(phy: HarborEthPhy.mii, txChecksum: true),
+        notBuilt('txChecksum'),
       );
       expect(
         () => HarborEthernetConfig(phy: HarborEthPhy.mii, ptp: true),

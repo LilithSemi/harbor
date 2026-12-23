@@ -406,6 +406,7 @@ export 'src/peripherals/ethernet/eth_phy_rmii.dart';
 export 'src/peripherals/ethernet/eth_phy_gmii.dart';
 export 'src/peripherals/ethernet/eth_phy_rgmii.dart';
 export 'src/peripherals/ethernet/eth_regs.dart';
+export 'src/peripherals/ethernet/eth_rx_csum.dart';
 export 'src/peripherals/ethernet/eth_rx_filter.dart';
 export 'src/peripherals/flash.dart';
 export 'src/peripherals/tdp_bram.dart';

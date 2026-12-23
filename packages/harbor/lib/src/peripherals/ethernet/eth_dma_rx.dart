@@ -6,6 +6,7 @@ import '../../arith/fpu_config.dart' show harborStableDefinitionName;
 import '../../bus/port/memory_waist.dart';
 import 'eth_config.dart';
 import 'eth_frame_fifo.dart' show harborEthRxStatusPad;
+import 'eth_rx_csum.dart';
 
 /// RX descriptor DMA on the sys clock.
 ///
@@ -54,9 +55,13 @@ import 'eth_frame_fifo.dart' show harborEthRxStatusPad;
 /// write to word 2 sets bits 31 to 24 to 0.
 ///
 /// Word 3 has [15:0] the length, [16] SOP and [17] EOP (both 1), [18]
-/// mcast, [19] bcast, [24:22] the error code and [28] pad. Pad is 1 when the
-/// buffer starts with 2 pad bytes, see [harborEthRxStatusPad]. Then the
-/// length counts them. The other bits are 0.
+/// mcast, [19] bcast, [21:20] l4_csum, [24:22] the error code, [27:26]
+/// ip_csum and [28] pad. Pad is 1 when the buffer starts with 2 pad bytes,
+/// see [harborEthRxStatusPad]. Then the length counts them. With
+/// [HarborEthernetConfig.rxChecksum], l4_csum and ip_csum are the results
+/// of [HarborEthRxCsum] (0 not checked, 1 ok, 2 bad), and they are 0 when
+/// the error code is not 0. The word 3 write waits for the results. The
+/// other bits are 0.
 class HarborEthDmaRx extends Module {
   /// Configuration of the MAC that contains this DMA.
   final HarborEthernetConfig config;
@@ -137,6 +142,7 @@ class HarborEthDmaRx extends Module {
            'o${config.outstanding}',
            'b${config.burstBeats}',
            if (config.rxHeadPad) 'p',
+           if (config.rxChecksum) 'k',
          ]),
        ) {
     final aw = waist.config.addressWidth;
@@ -179,6 +185,20 @@ class HarborEthDmaRx extends Module {
 
     final m = waist.clone()
       ..pairConnectIO(this, waist, PairRole.provider, uniquify: (n) => 'm_$n');
+
+    // The checksum check reads each word that the DMA takes from the FIFO.
+    final csum = config.rxChecksum
+        ? HarborEthRxCsum(
+            clk,
+            reset,
+            fire: rValid & rReadyOut,
+            data: rData,
+            bytes: rBytes,
+            last: rLast,
+            status: rStatus,
+            pad: config.rxHeadPad,
+          )
+        : null;
 
     final state = Logic(name: 'state', width: 4);
     Logic inState(int s) => state.eq(Const(s, width: 4));
@@ -274,10 +294,10 @@ class HarborEthDmaRx extends Module {
                 wordsLeft.neq(0) &
                 room)
             .named('data_req_valid');
-    final wbReqValid =
-        (inState(_writeBack) & ~wbReqDone & ~wbData & inflight.eq(0)).named(
-          'wb_req_valid',
-        );
+    var wbGo = inState(_writeBack) & ~wbReqDone & ~wbData & inflight.eq(0);
+    // Word 3 waits for the checksum results.
+    if (csum != null) wbGo = wbGo & ~csum.busy;
+    final wbReqValid = wbGo.named('wb_req_valid');
     m.reqValid <= inState(_descReq) | dataReqValid | wbReqValid;
     m.reqId <= Const(0, width: waist.config.idWidth);
     m.reqWrite <= ~inState(_descReq);
@@ -351,12 +371,17 @@ class HarborEthDmaRx extends Module {
       for (var i = 3; i >= 0; i--) put.gt(Const(i, width: 3)),
     ].concat().named('word_strb');
 
+    // The checksum results read 0 for a frame with an error.
+    Logic csumField(Logic Function(HarborEthRxCsum) f) => csum == null
+        ? Const(0, width: 2)
+        : mux(code.eq(errOk), f(csum), Const(0, width: 2));
     final word3 = [
       Const(0, width: 3),
       padR ?? Const(0),
-      Const(0, width: 3),
+      csumField((c) => c.ipStatus),
+      Const(0),
       code,
-      Const(0, width: 2),
+      csumField((c) => c.l4Status),
       status[5],
       status[4],
       Const(1),

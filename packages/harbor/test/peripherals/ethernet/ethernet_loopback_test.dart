@@ -5,6 +5,7 @@ import 'package:harbor/harbor.dart';
 import 'package:test/test.dart';
 
 import '../../util/eth_mac_bench.dart';
+import '../../util/eth_packets.dart';
 import '../../util/eth_phy_model.dart';
 
 const _mac = [0x02, 0, 0, 0, 0, 0];
@@ -47,7 +48,8 @@ Future<void> _loopback({
   List<int> fixed = _fixed,
   int maxLen = 1514,
   int dataWidth = 32,
-  bool pad = false,
+  _Pad pad = _Pad.none,
+  bool csum = false,
 }) async {
   final b = await EthMacBench.start(
     config: config,
@@ -61,10 +63,33 @@ Future<void> _loopback({
   );
   final r = Random(seed + 100);
   final frames = _frames(r, n, fixed: fixed, maxLen: maxLen);
+  // With the RX checksum, some frames are IP packets and the others have a
+  // type that is not IP. Each has its (ip, l4) status.
+  final want = List.filled(n, (0, 0));
+  if (csum) {
+    for (var i = fixed.length; i < n; i++) {
+      final f = frames[i];
+      if (i % 3 != 0) {
+        if (f.length >= 14) f.setAll(12, [0x88, 0xb5]);
+        continue;
+      }
+      final pay = ethPayload(1 + r.nextInt(max(1, maxLen - 80)), i);
+      final (pkt, st) = switch (i ~/ 3 % 4) {
+        0 => (ethIpv4(6, ethL4(6, ethIp4A, ethIp4B, pay)), (1, 1)),
+        1 => (ethIpv4(17, ethL4(17, ethIp4A, ethIp4B, pay)), (1, 1)),
+        2 => (ethIpv6(6, ethL4(6, ethIp6A, ethIp6B, pay)), (0, 1)),
+        _ => (ethIpv4(6, ethL4(6, ethIp4A, ethIp4B, pay, fix: 1)), (1, 2)),
+      };
+      frames[i] = ethFrame(i ~/ 3 % 4 == 2 ? 0x86dd : 0x0800, pkt);
+      want[i] = st;
+    }
+  }
   // On a wide bus the RX buffers start in the last word of a beat.
   final d = EthDriver(b, seed: seed, rxBufOffset: dataWidth ~/ 8 - 4);
   await b.write(HarborEthReg.intEnable, 0x1f);
-  await d.init(ctrl: 0x3 | (link.speedCode << 4) | (pad ? 0x200 : 0));
+  final ctrl = 0x3 | (link.speedCode << 4);
+  var padNow = pad == _Pad.on || pad == _Pad.toggle;
+  await d.init(ctrl: ctrl | (padNow ? 0x200 : 0));
   // The front end takes the speed before the first frame.
   await b.cycles(100);
 
@@ -101,6 +126,11 @@ Future<void> _loopback({
     if (cyc - lastProgress > quiet) break;
     await b.cycles(64);
     cyc += 64;
+    // The pad bit changes while frames flow.
+    if (pad == _Pad.toggle && cyc % 1024 == 0) {
+      padNow = !padNow;
+      await b.write(HarborEthReg.ctrl, ctrl | (padNow ? 0x200 : 0));
+    }
   }
 
   // Every TX descriptor came back done with no error.
@@ -121,25 +151,34 @@ Future<void> _loopback({
   }
 
   // Received frames are the sent frames in order, byte exact.
-  List<int> rxBytes(List<int> f) => [
-    if (pad) ...[0, 0],
+  List<int> rxBytes(List<int> f, bool padded) => [
+    if (padded) ...[0, 0],
     ..._padded(f),
   ];
+  final padSeen = <bool>{};
   var p = 0;
   for (final g in got) {
-    while (p < n && !_same(g.data, rxBytes(frames[p]))) {
+    final padded = g.word3 >> 28 & 1 == 1;
+    padSeen.add(padded);
+    while (p < n && !_same(g.data, rxBytes(frames[p], padded))) {
       p++;
     }
     check(p, lessThan(n), reason: 'rx ${g.index} matches no frame');
     final f = frames[p];
     final bcast = f.length >= 6 && f[0] == 0xff;
     check(g.err, 0, reason: 'rx frame $p err');
-    final pads = pad ? 2 : 0;
+    final pads = padded ? 2 : 0;
     check(g.length, max(f.length, 60) + pads, reason: 'rx frame $p length');
     check(g.word3 >> 16 & 0xf, 0x3 | (bcast ? 0x8 : 0), reason: 'flags $p');
-    check(g.word3 >> 25, pad ? 0x8 : 0, reason: 'pad bit $p');
+    if (pad != _Pad.toggle) {
+      check(padded, pad == _Pad.on, reason: 'pad bit $p');
+    }
+    check(g.word3 >> 25 & 1, 0, reason: 'ts_valid $p');
+    check((g.word3 >> 26 & 3, g.word3 >> 20 & 3), want[p], reason: 'csum $p');
     p++;
   }
+
+  if (pad == _Pad.toggle) check(padSeen, {false, true}, reason: 'pad bits');
 
   final c = {
     for (final (name, off) in [
@@ -196,8 +235,11 @@ class _Case {
   /// Test timeout in minutes.
   final int minutes;
 
-  /// A full MAC with the RX head pad built and on.
-  final bool pad;
+  /// A full MAC with the RX head pad built, and its CTRL rx_pad use.
+  final _Pad pad;
+
+  /// A full MAC with the RX checksum.
+  final bool csum;
 
   const _Case(
     this.link,
@@ -208,17 +250,19 @@ class _Case {
     this.maxLen = 1514,
     this.dataWidth = 32,
     this.minutes = 10,
-    this.pad = false,
+    this.pad = _Pad.none,
+    this.csum = false,
   });
 
   String get name =>
       '${link.name} ${kind.name} ${full ? 'full' : 'basic'}, $n frames'
       '${dataWidth == 32 ? '' : ', $dataWidth-bit DMA'}'
-      '${pad ? ', rx head pad' : ''}';
+      '${pad == _Pad.none && !csum ? '' : ', rx offload: pad ${pad.name}'}'
+      '${csum ? ', checksum' : ''}';
 
   HarborEthernetConfig get config {
     final p = link.phy;
-    if (pad) {
+    if (pad != _Pad.none || csum) {
       final f = HarborEthernetConfig.full(phy: p);
       return HarborEthernetConfig(
         phy: p,
@@ -229,7 +273,8 @@ class _Case {
         rxFifoBytes: f.rxFifoBytes,
         outstanding: f.outstanding,
         burstBeats: f.burstBeats,
-        rxHeadPad: true,
+        rxHeadPad: pad != _Pad.none,
+        rxChecksum: csum,
       );
     }
     // At 10 and 100 Mbps the RGMII cases send the TX clock with no shift.
@@ -267,8 +312,14 @@ class _Case {
     maxLen: maxLen,
     dataWidth: dataWidth,
     pad: pad,
+    csum: csum,
   );
 }
+
+/// RX head pad: not built, built with CTRL rx_pad 0, 1, or changing.
+enum _Pad { none, builtOff, on, toggle }
+
+const _on = _Pad.on;
 
 const _fixed = [1, 59, 60, 61, 64, 1514];
 const _wb = HarborFabricKind.wishbone;
@@ -314,8 +365,61 @@ const _cases = [
   _Case(EthLink.mii100, _wb, 30, sysPeriod: 20, dataWidth: 64),
   _Case(EthLink.mii100, _tl, 20, sysPeriod: 20, full: true, dataWidth: 64),
   _Case(EthLink.mii100, _axi, 30, sysPeriod: 20, full: true, dataWidth: 128),
-  _Case(EthLink.mii100, _axi, 30, sysPeriod: 20, full: true, pad: true),
-  _Case(EthLink.mii100, _wb, 30, sysPeriod: 20, dataWidth: 64, pad: true),
+  _Case(
+    EthLink.mii100,
+    _axi,
+    30,
+    sysPeriod: 20,
+    full: true,
+    pad: _on,
+    csum: true,
+  ),
+  _Case(
+    EthLink.mii100,
+    _wb,
+    30,
+    sysPeriod: 20,
+    dataWidth: 64,
+    pad: _on,
+    csum: true,
+  ),
+  _Case(
+    EthLink.mii100,
+    _axi,
+    16,
+    sysPeriod: 20,
+    full: true,
+    dataWidth: 128,
+    pad: _on,
+    csum: true,
+  ),
+  _Case(
+    EthLink.mii100,
+    _tl,
+    16,
+    sysPeriod: 20,
+    full: true,
+    dataWidth: 64,
+    csum: true,
+  ),
+  _Case(
+    EthLink.rgmii1000,
+    _axi,
+    16,
+    sysPeriod: 4,
+    full: true,
+    pad: _Pad.builtOff,
+    minutes: 20,
+  ),
+  _Case(
+    EthLink.mii100,
+    _axi,
+    24,
+    sysPeriod: 20,
+    full: true,
+    pad: _Pad.toggle,
+    csum: true,
+  ),
 ];
 
 /// Sends 1514-byte frames on a wire-limited link and returns the longest run
