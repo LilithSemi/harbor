@@ -503,6 +503,9 @@ class HarborEthernetMac extends BridgeModule
       inStatus: macRx.outStatus,
       rReady: dmaRReady,
       clkLostClear: regs.rxClkLostClear,
+      headPad: config.rxHeadPad
+          ? _sync('rx_pad', regs.rxPad, stream.rxClk, stream.rxReset)
+          : null,
       target: target,
     );
     final rxW = HarborMemoryWaist(waistConfig);
@@ -880,6 +883,13 @@ class HarborEthernetMac extends BridgeModule
       cross(
         ['${regs}ctrl_promisc*'],
         ['promisc_sync/sync_stage_0*'],
+        sysPeriodNs,
+      );
+    }
+    if (config.rxHeadPad) {
+      cross(
+        ['${regs}ctrl_rx_pad*'],
+        ['rx_pad_sync/sync_stage_0*'],
         sysPeriodNs,
       );
     }

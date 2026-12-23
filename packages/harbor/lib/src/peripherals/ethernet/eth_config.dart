@@ -62,6 +62,11 @@ class HarborEthernetConfig with HarborPrettyString {
   /// MDIO clause 45 access.
   final bool mdioC45;
 
+  /// RX head pad. The RX FIFO can put 2 bytes of 0 before each frame, so the
+  /// IP header and the TCP or UDP payload in the RX buffer start on a 4-byte
+  /// boundary. CTRL rx_pad turns it on.
+  final bool rxHeadPad;
+
   /// TX FIFO size in bytes.
   final int txFifoBytes;
 
@@ -132,6 +137,7 @@ class HarborEthernetConfig with HarborPrettyString {
     this.checksumOffload = false,
     this.ptp = false,
     this.mdioC45 = false,
+    this.rxHeadPad = false,
     this.txFifoBytes = 2048,
     this.rxFifoBytes = 2048,
     this.outstanding = 1,
@@ -270,7 +276,8 @@ class HarborEthernetConfig with HarborPrettyString {
   int get descBytes => ptp ? 32 : 16;
 
   /// Value of the HW_CAPS register. Bits 6 to 8 (pause, checksum offload
-  /// and PTP) read 0, since these blocks are not built. Bit 10 is GMII.
+  /// and PTP) read 0, since these blocks are not built. Bit 10 is GMII and
+  /// bit 11 is [rxHeadPad].
   int get hwCaps {
     int log2(int v) => v.bitLength - 1;
     return (phy == HarborEthPhy.mii ? 1 : 0) |
@@ -281,6 +288,7 @@ class HarborEthernetConfig with HarborPrettyString {
         (promiscuous ? 1 << 5 : 0) |
         (mdioC45 ? 1 << 9 : 0) |
         (phy == HarborEthPhy.gmii ? 1 << 10 : 0) |
+        (rxHeadPad ? 1 << 11 : 0) |
         (log2(descBytes) << 12) |
         (log2(txFifoBytes) << 16) |
         (log2(rxFifoBytes) << 24);
@@ -304,6 +312,7 @@ class HarborEthernetConfig with HarborPrettyString {
       if (multicastHash) 'multicastHash',
       if (promiscuous) 'promiscuous',
       if (mdioC45) 'mdioC45',
+      if (rxHeadPad) 'rxHeadPad',
     ];
     buf.writeln('${c}options: ${on.join(', ')},');
     buf.write('$p)');

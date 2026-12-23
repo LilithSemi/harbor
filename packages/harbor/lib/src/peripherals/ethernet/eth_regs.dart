@@ -118,8 +118,17 @@ abstract final class HarborEthReg {
 /// and MDIO_DATA [31:16] holds the clause 45 register address. After a
 /// read, MDIO_DATA [15:0] takes the result.
 ///
+/// CTRL bit 9 is rx_pad, with [HarborEthernetConfig.rxHeadPad] (HW_CAPS bit
+/// 11). When it is 1, the MAC writes 2 bytes of 0 at the start of each RX
+/// buffer and the frame after them. Then frame byte n is at buffer byte
+/// n + 2, and the IP header starts on a 4-byte boundary. The written back
+/// length counts the 2 pad bytes, and RX word 3 bit 28 is 1 for that frame.
+/// The buffer size must hold the pad too. The MAC reads the bit between
+/// frames, so a change applies from the next frame. Bit 8 is in the same
+/// byte, so do not read-modify-write CTRL while phy_reset reads 1.
+///
 /// Options that are off store nothing and read 0: promisc, MC_HASH, c45,
-/// devad and the pause counters.
+/// devad, rx_pad and the pause counters.
 class HarborEthRegs extends Module {
   /// Configuration of the MAC that contains this register file.
   final HarborEthernetConfig config;
@@ -134,6 +143,9 @@ class HarborEthRegs extends Module {
   Logic get rxEn => output('rx_en');
   Logic get promisc => output('promisc');
   Logic get keepBad => output('keep_bad');
+
+  /// CTRL rx_pad, 0 without [HarborEthernetConfig.rxHeadPad].
+  Logic get rxPad => output('rx_pad');
   Logic get speed => output('speed');
   Logic get macAddr => output('mac_addr');
   Logic get mcHash => output('mc_hash');
@@ -322,12 +334,14 @@ class HarborEthRegs extends Module {
         ? Logic(name: 'ctrl_speed', width: speedR.width)
         : speedR;
     final promiscR = config.promiscuous ? Logic(name: 'ctrl_promisc') : null;
+    final padR = config.rxHeadPad ? Logic(name: 'ctrl_rx_pad') : null;
     final softPend = Logic(name: 'soft_pend');
     final softR = Logic(name: 'soft_reset_r');
     final speed2 = gig ? speedR : speedR.zeroExtend(2);
     final speedOut = gig ? speedA : speedA.zeroExtend(2);
     final ctrlRead = [
-      c(0, 23),
+      c(0, 22),
+      padR ?? c(0, 1),
       phyHold,
       softPend,
       c(1, 1),
@@ -357,6 +371,7 @@ class HarborEthRegs extends Module {
     addOutput('keep_bad') <= keepBadR;
     addOutput('speed', width: 2) <= speedOut;
     addOutput('promisc') <= (promiscR ?? c(0, 1));
+    addOutput('rx_pad') <= (padR ?? c(0, 1));
     addOutput('soft_reset') <= softR;
     final phyStartR = Logic(name: 'phy_reset_start_r');
     addOutput('phy_reset_start') <= phyStartR;
@@ -640,6 +655,8 @@ class HarborEthRegs extends Module {
           ),
         If(softFire, then: [softPend < 0, softR < 1]),
         phyStartR < wrAt(HarborEthReg.ctrl) & sel[1] & wdata[8],
+        if (padR != null)
+          If(wrAt(HarborEthReg.ctrl) & sel[1], then: [padR < wdata[9]]),
 
         // STATUS and INT_STATUS.
         If.block([

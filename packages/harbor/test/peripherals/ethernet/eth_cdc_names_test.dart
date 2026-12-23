@@ -209,6 +209,12 @@ void main() {
     await _check(_mac(HarborEthernetConfig.full(phy: HarborEthPhy.gmii)));
   });
 
+  test('MII with the RX head pad: every cell pattern matches a register', () {
+    return _check(
+      _mac(HarborEthernetConfig(phy: HarborEthPhy.mii, rxHeadPad: true)),
+    );
+  });
+
   test('MII basic: every cell pattern matches a register', () async {
     await _check(_mac(HarborEthernetConfig.basic(phy: HarborEthPhy.mii)));
   });

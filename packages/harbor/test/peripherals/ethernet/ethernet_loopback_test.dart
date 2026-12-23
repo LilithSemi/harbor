@@ -47,6 +47,7 @@ Future<void> _loopback({
   List<int> fixed = _fixed,
   int maxLen = 1514,
   int dataWidth = 32,
+  bool pad = false,
 }) async {
   final b = await EthMacBench.start(
     config: config,
@@ -63,7 +64,7 @@ Future<void> _loopback({
   // On a wide bus the RX buffers start in the last word of a beat.
   final d = EthDriver(b, seed: seed, rxBufOffset: dataWidth ~/ 8 - 4);
   await b.write(HarborEthReg.intEnable, 0x1f);
-  await d.init(ctrl: 0x3 | (link.speedCode << 4));
+  await d.init(ctrl: 0x3 | (link.speedCode << 4) | (pad ? 0x200 : 0));
   // The front end takes the speed before the first frame.
   await b.cycles(100);
 
@@ -120,18 +121,23 @@ Future<void> _loopback({
   }
 
   // Received frames are the sent frames in order, byte exact.
+  List<int> rxBytes(List<int> f) => [
+    if (pad) ...[0, 0],
+    ..._padded(f),
+  ];
   var p = 0;
   for (final g in got) {
-    while (p < n && !_same(g.data, _padded(frames[p]))) {
+    while (p < n && !_same(g.data, rxBytes(frames[p]))) {
       p++;
     }
     check(p, lessThan(n), reason: 'rx ${g.index} matches no frame');
     final f = frames[p];
     final bcast = f.length >= 6 && f[0] == 0xff;
     check(g.err, 0, reason: 'rx frame $p err');
-    check(g.length, max(f.length, 60), reason: 'rx frame $p length');
+    final pads = pad ? 2 : 0;
+    check(g.length, max(f.length, 60) + pads, reason: 'rx frame $p length');
     check(g.word3 >> 16 & 0xf, 0x3 | (bcast ? 0x8 : 0), reason: 'flags $p');
-    check(g.word3 >> 25, 0);
+    check(g.word3 >> 25, pad ? 0x8 : 0, reason: 'pad bit $p');
     p++;
   }
 
@@ -190,6 +196,9 @@ class _Case {
   /// Test timeout in minutes.
   final int minutes;
 
+  /// A full MAC with the RX head pad built and on.
+  final bool pad;
+
   const _Case(
     this.link,
     this.kind,
@@ -199,14 +208,30 @@ class _Case {
     this.maxLen = 1514,
     this.dataWidth = 32,
     this.minutes = 10,
+    this.pad = false,
   });
 
   String get name =>
       '${link.name} ${kind.name} ${full ? 'full' : 'basic'}, $n frames'
-      '${dataWidth == 32 ? '' : ', $dataWidth-bit DMA'}';
+      '${dataWidth == 32 ? '' : ', $dataWidth-bit DMA'}'
+      '${pad ? ', rx head pad' : ''}';
 
   HarborEthernetConfig get config {
     final p = link.phy;
+    if (pad) {
+      final f = HarborEthernetConfig.full(phy: p);
+      return HarborEthernetConfig(
+        phy: p,
+        maxSpeed: f.maxSpeed,
+        multicastHash: true,
+        promiscuous: true,
+        txFifoBytes: f.txFifoBytes,
+        rxFifoBytes: f.rxFifoBytes,
+        outstanding: f.outstanding,
+        burstBeats: f.burstBeats,
+        rxHeadPad: true,
+      );
+    }
     // At 10 and 100 Mbps the RGMII cases send the TX clock with no shift.
     // The 90 degree clock then is the same clock, which halves the
     // simulator ticks.
@@ -241,6 +266,7 @@ class _Case {
     stall: 0.1,
     maxLen: maxLen,
     dataWidth: dataWidth,
+    pad: pad,
   );
 }
 
@@ -288,6 +314,8 @@ const _cases = [
   _Case(EthLink.mii100, _wb, 30, sysPeriod: 20, dataWidth: 64),
   _Case(EthLink.mii100, _tl, 20, sysPeriod: 20, full: true, dataWidth: 64),
   _Case(EthLink.mii100, _axi, 30, sysPeriod: 20, full: true, dataWidth: 128),
+  _Case(EthLink.mii100, _axi, 30, sysPeriod: 20, full: true, pad: true),
+  _Case(EthLink.mii100, _wb, 30, sysPeriod: 20, dataWidth: 64, pad: true),
 ];
 
 /// Sends 1514-byte frames on a wire-limited link and returns the longest run

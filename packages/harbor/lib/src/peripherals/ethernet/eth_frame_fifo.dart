@@ -10,6 +10,9 @@ const harborEthClkLostCycles = 1 << 12;
 /// Status bit on a last RX word: a clock loss cut the frame.
 const harborEthRxStatusCut = 1 << 6;
 
+/// Status bit on each RX word of a frame with 2 pad bytes at its start.
+const harborEthRxStatusPad = 1 << 7;
+
 Logic _gray(Logic b) => b ^ (b >>> 1);
 
 Logic _grayToBin(Logic g) {
@@ -521,6 +524,11 @@ class HarborEthTxFrameFifo extends Module {
 /// lost. If the reader has taken part of a frame, the read side gives one
 /// more word with `r_last` and [harborEthRxStatusCut] in `r_status`. On the RX
 /// side, the rest of a frame that the loss cut is dropped.
+///
+/// With `head_pad` on the RX clock, the FIFO puts 2 bytes of 0 before each
+/// frame while `head_pad` is high. It reads `head_pad` between frames. Each
+/// word of such a frame has [harborEthRxStatusPad] in `r_status`, and the
+/// frame length counts the pad.
 class HarborEthRxFrameFifo extends Module {
   /// Size of the storage in bytes.
   final int bytes;
@@ -555,12 +563,14 @@ class HarborEthRxFrameFifo extends Module {
     required Logic inStatus,
     required Logic rReady,
     Logic? clkLostClear,
+    Logic? headPad,
     this.target,
     super.name = 'eth_rx_frame_fifo',
   }) : super(
          definitionName:
              'HarborEthRxFrameFifo_$bytes'
-             '${target?.blockRam == null ? '' : '_${target!.blockRam!.name}'}',
+             '${target?.blockRam == null ? '' : '_${target!.blockRam!.name}'}'
+             '${headPad == null ? '' : '_p'}',
        ) {
     _checkBytes(bytes);
     rxClk = addInput('rx_clk', rxClk);
@@ -573,6 +583,7 @@ class HarborEthRxFrameFifo extends Module {
     inStatus = addInput('in_status', inStatus, width: 8);
     rReady = addInput('r_ready', rReady);
     final clear = addInput('clk_lost_clear', clkLostClear ?? Const(0));
+    if (headPad != null) headPad = addInput('head_pad', headPad);
 
     final rValid = addOutput('r_valid');
     final rData = addOutput('r_data', width: 32);
@@ -662,8 +673,17 @@ class HarborEthRxFrameFifo extends Module {
           k < 3 ? acc.getRange(8 * k, 8 * k + 8) : Const(0, width: 8),
         ),
     ];
+    // A padded frame starts at byte index 2, with 0 in the bytes below it.
+    final inFrame = headPad != null ? Logic(name: 'w_in_frame') : null;
+    final padF = headPad != null ? Logic(name: 'w_pad') : null;
+    final wStatus = padF == null
+        ? mux(inLast, inStatus, Const(0, width: 8))
+        : [
+            padF,
+            mux(inLast, inStatus.getRange(0, 7), Const(0, width: 7)),
+          ].concat();
     final wWord = [
-      mux(inLast, inStatus, Const(0, width: 8)),
+      wStatus,
       inLast,
       mux(inLast, bi + 1, Const(0, width: 2)),
       lanes.reversed.toList().concat(),
@@ -703,6 +723,17 @@ class HarborEthRxFrameFifo extends Module {
       ),
       If(inValid & inLast, then: [ovfDrop < Const(0)]),
       If(overflow, then: [ovfDrop < ~inLast]),
+      if (headPad != null) ...[
+        If(inValid, then: [inFrame! < ~inLast]),
+        If(
+          (~inFrame & ~inValid) | (inValid & inLast),
+          then: [
+            acc < Const(0, width: 24),
+            bi < [headPad, Const(0)].concat(),
+            padF! < headPad,
+          ],
+        ),
+      ],
     ], reset: rxRst);
 
     // A frame that a reset cut is dropped up to its last byte.

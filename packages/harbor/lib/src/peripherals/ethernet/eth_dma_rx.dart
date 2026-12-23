@@ -5,6 +5,7 @@ import 'package:rohd/rohd.dart';
 import '../../arith/fpu_config.dart' show harborStableDefinitionName;
 import '../../bus/port/memory_waist.dart';
 import 'eth_config.dart';
+import 'eth_frame_fifo.dart' show harborEthRxStatusPad;
 
 /// RX descriptor DMA on the sys clock.
 ///
@@ -51,6 +52,11 @@ import 'eth_config.dart';
 ///
 /// The low bits of `ring_base` below the descriptor size are ignored. The
 /// write to word 2 sets bits 31 to 24 to 0.
+///
+/// Word 3 has [15:0] the length, [16] SOP and [17] EOP (both 1), [18]
+/// mcast, [19] bcast, [24:22] the error code and [28] pad. Pad is 1 when the
+/// buffer starts with 2 pad bytes, see [harborEthRxStatusPad]. Then the
+/// length counts them. The other bits are 0.
 class HarborEthDmaRx extends Module {
   /// Configuration of the MAC that contains this DMA.
   final HarborEthernetConfig config;
@@ -130,6 +136,7 @@ class HarborEthDmaRx extends Module {
            'd${config.descBytes}',
            'o${config.outstanding}',
            'b${config.burstBeats}',
+           if (config.rxHeadPad) 'p',
          ]),
        ) {
     final aw = waist.config.addressWidth;
@@ -208,6 +215,8 @@ class HarborEthDmaRx extends Module {
     final hBytes = Logic(name: 'hold_bytes', width: 2);
     final hLast = Logic(name: 'hold_last');
     final hStatus = Logic(name: 'hold_status', width: 8);
+    // The pad bit of word 0. The abort word of a cut frame does not have it.
+    final padR = config.rxHeadPad ? Logic(name: 'frame_pad') : null;
 
     Logic minOf(Logic a, Logic b) => mux(a.lt(b), a, b);
 
@@ -343,7 +352,9 @@ class HarborEthDmaRx extends Module {
     ].concat().named('word_strb');
 
     final word3 = [
-      Const(0, width: 7),
+      Const(0, width: 3),
+      padR ?? Const(0),
+      Const(0, width: 3),
       code,
       Const(0, width: 2),
       status[5],
@@ -453,6 +464,7 @@ class HarborEthDmaRx extends Module {
               hBytes < rBytes,
               hLast < rLast,
               hStatus < rStatus,
+              if (padR != null) padR < rStatus[7],
               If(
                 headReg.eq(tail),
                 then: [missed < Const(1), state < Const(_drain, width: 4)],
