@@ -378,6 +378,8 @@ void main() {
       final bySite = <String, String>{};
       for (final e in pins.entries) {
         final site = e.value.split(' ').first;
+        // power_key is a second name for the rst_n ball. A build binds one.
+        if (e.key == 'power_key' && bySite[site] == 'rst_n') continue;
         expect(
           bySite[site],
           isNull,

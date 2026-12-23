@@ -108,6 +108,11 @@ class HarborBoard {
   /// [HarborBitstreamPatch].
   final List<HarborBitstreamPatch> bitstreamPatches;
 
+  /// Catalog names that are a second name for the ball of another entry.
+  /// [fpgaTarget] leaves them out of the "all pins" set, so two signals
+  /// never take one ball. A build can still select one by name.
+  final Set<String> pinAliases;
+
   const HarborBoard({
     required this.name,
     required this.vendor,
@@ -125,6 +130,7 @@ class HarborBoard {
     this.ledChannels = const [],
     this.gpioGroups = const {},
     this.bitstreamPatches = const [],
+    this.pinAliases = const {},
   }) : speedGrade =
            speedGrade ??
            (vendor == HarborFpgaVendor.ecp5
@@ -229,6 +235,7 @@ class HarborBoard {
     ledChannels: ledChannels,
     gpioGroups: gpioGroups,
     bitstreamPatches: bitstreamPatches,
+    pinAliases: pinAliases,
   );
 
   String get _vendorPrefix => switch (vendor) {
@@ -362,7 +369,7 @@ class HarborBoard {
     // A differential clock always takes both legs.
     final clkN = clockNPortName;
     final selected = {
-      ...(pins ?? catalog.keys),
+      ...(pins ?? catalog.keys.where((k) => !pinAliases.contains(k))),
       if (clkN != null &&
           pins != null &&
           (pins.contains(clockPortName) || pins.contains(clkN))) ...[
@@ -381,8 +388,24 @@ class HarborBoard {
       }
       pinMap[signal] = site;
     }
+    // With no named pins every catalog entry is a candidate, and an extra pin
+    // may take the site of one the design does not use. With named pins the
+    // extras are checked too.
+    final checked = pins == null ? {...pinMap} : {...pinMap, ...extraPins};
     pinMap.addAll(extraPins);
     pinMap.updateAll(_withSdPull);
+    final bySite = <String, String>{};
+    for (final e in checked.entries) {
+      final site = e.value.trim().split(RegExp(r'\s+')).first;
+      final other = bySite[site];
+      if (other != null) {
+        throw ArgumentError(
+          'Pins "$other" and "${e.key}" are both on site $site of board '
+          '"$name". Select one of them.',
+        );
+      }
+      bySite[site] = e.key;
+    }
     for (final e in {...this.pins, ...extraPins}.entries) {
       _checkPerstPull(e.key, e.value);
     }
@@ -458,8 +481,19 @@ const _ulx3s85f = HarborBoard(
     'led[7]': 'H3 LVCMOS33 DRIVE=4 PULLMODE=NONE',
     // BTN_PWRn. It is ACTIVE LOW (pressed reads 0), while the SoC top port
     // `reset` is active high, so a design must invert this pin, same as
-    // OrangeCrab's rst_n.
+    // OrangeCrab's rst_n. `power_key` and `rst_n` name the same ball D6, so
+    // a board build binds one of them and never both.
     'rst_n': 'D6 LVCMOS33 DRIVE=4 PULLMODE=UP',
+    'power_key': 'D6 LVCMOS33 DRIVE=4 PULLMODE=UP',
+    // Drive high for at least 0.5 s to remove the board power. The ball is
+    // G16 and it needs PCB v1.7.5 or newer. Sources: emard/ulx3s
+    // doc/constraints/ulx3s_v20.lpf (btn[0] D6 BTN_PWRn, shutdown G16) and
+    // the litex-boards radiona_ulx3s platform (shutdown G16, PULLMODE=DOWN).
+    'shutdown': 'G16 LVCMOS33 DRIVE=4 PULLMODE=DOWN',
+    // PROGRAMN reloads the bitstream from the flash. Drive it low for 1 ms
+    // or more. The ball M4 is wired to it from PCB v2.0.5 (user_programn in
+    // ulx3s_v20.lpf).
+    'programn': 'M4 LVCMOS33 DRIVE=4 PULLMODE=UP',
     // Fire and direction buttons. Active high, pulled down when idle.
     'btn_fire1': 'R1 LVCMOS33 DRIVE=4 PULLMODE=DOWN',
     'btn_fire2': 'T1 LVCMOS33 DRIVE=4 PULLMODE=DOWN',
@@ -511,6 +545,7 @@ const _ulx3s85f = HarborBoard(
   },
   // openFPGALoader knows the ULX3S. Loads the bitstream over USB.
   progCommand: 'openFPGALoader -b ulx3s \$(TOP).bit',
+  pinAliases: {'rst_n'},
   // Eight active high LEDs, each one a plain LED on its own pixel.
   ledChannels: [
     HarborBoardLedChannel(
