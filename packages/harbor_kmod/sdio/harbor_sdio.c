@@ -31,6 +31,7 @@
 #include <linux/platform_device.h>
 #include <linux/property.h>
 #include <linux/mmc/host.h>
+#include <linux/mmc/slot-gpio.h>
 #include <linux/mmc/mmc.h>
 #include <linux/io.h>
 #include <linux/iopoll.h>
@@ -261,6 +262,16 @@ static void harbor_sd_set_ios(struct mmc_host *mmc, struct mmc_ios *ios)
 static int harbor_sd_get_cd(struct mmc_host *mmc)
 {
 	struct harbor_sd *hs = mmc_priv(mmc);
+	int cd;
+
+	/* A fixed or broken switch always reports a card. */
+	if (mmc->caps & MMC_CAP_NONREMOVABLE)
+		return 1;
+	cd = mmc_gpio_get_cd(mmc);
+	if (cd >= 0)
+		return cd;
+	if (mmc->caps & MMC_CAP_NEEDS_POLL)
+		return 1;
 
 	return !!(readl(hs->base + HARBOR_SD_STATUS) &
 		  HARBOR_SD_ST_CARD_DETECT);
