@@ -43,6 +43,12 @@ enum HarborResetSource {
 /// - 0x28: WDOG_RST_EN (enable watchdog as reset source)
 /// - 0x30: SW_RST_KEY  (write 0xDEAD to trigger software reset)
 ///
+/// The `reset_start` output pulses for one cycle when a source other than the
+/// power-on reset starts a reset, and [resetCause] then holds the source.
+///
+/// The `soft_reset` input starts the same software reset as a write of
+/// SW_RST_KEY. A request while a reset is active waits for it to end.
+///
 /// The node is a `syscon` with a `syscon-reboot` child that writes 0xDEAD at
 /// offset 0x30, so the Linux restart handler triggers the software reset.
 /// `HarborSoC.addResetController` ORs [systemReset] into the SoC reset.
@@ -123,10 +129,12 @@ class HarborResetController extends BridgeModule
     createPort('wdog_reset', PortDirection.input); // from watchdog
     createPort('watchdog_wired', PortDirection.input); // WDOG_RST_EN reset
     createPort('debug_reset', PortDirection.input); // from debug module
+    createPort('soft_reset', PortDirection.input); // request, one clock pulse
 
     addOutput('system_reset');
     addOutput('domain_resets', width: domainCount);
     addOutput('reset_cause', width: 3);
+    addOutput('reset_start');
 
     // The bus port also resets while the controller holds the system reset.
     // The fabric resets then too, so a response that waits in the port
@@ -160,12 +168,14 @@ class HarborResetController extends BridgeModule
     final domainRstReg = Logic(name: 'domain_rst_reg', width: domainCount);
     final wdogEn = Logic(name: 'wdog_en');
     final swResetPending = Logic(name: 'sw_reset_pending');
+    final startReg = Logic(name: 'start_reg');
 
     systemReset <= resetActive | por;
     domainResets <=
         domainRstReg |
             [for (var i = 0; i < domainCount; i++) resetActive].concat();
     resetCause <= cause;
+    output('reset_start') <= startReg;
 
     Sequential(clk, [
       If(
@@ -183,10 +193,12 @@ class HarborResetController extends BridgeModule
           domainRstReg < Const(0, width: domainCount),
           wdogEn < input('watchdog_wired'),
           swResetPending < Const(0),
+          startReg < Const(0),
           bus.ack < Const(0),
           bus.dataOut < Const(0, width: 32),
         ],
         orElse: [
+          startReg < Const(0),
           // Reset hold timer
           If(
             resetActive,
@@ -203,11 +215,13 @@ class HarborResetController extends BridgeModule
           ),
 
           // Reset sources
+          If(input('soft_reset'), then: [swResetPending < Const(1)]),
           If(
             input('wdog_reset') & wdogEn & ~resetActive,
             then: [
               resetActive < Const(1),
               cause < Const(HarborResetSource.watchdog.index, width: 3),
+              startReg < Const(1),
             ],
           ),
           If(
@@ -215,6 +229,7 @@ class HarborResetController extends BridgeModule
             then: [
               resetActive < Const(1),
               cause < Const(HarborResetSource.debug.index, width: 3),
+              startReg < Const(1),
             ],
           ),
           If(
@@ -222,6 +237,7 @@ class HarborResetController extends BridgeModule
             then: [
               resetActive < Const(1),
               cause < Const(HarborResetSource.external_.index, width: 3),
+              startReg < Const(1),
             ],
           ),
           If(
@@ -229,6 +245,7 @@ class HarborResetController extends BridgeModule
             then: [
               resetActive < Const(1),
               cause < Const(HarborResetSource.software.index, width: 3),
+              startReg < Const(1),
               swResetPending < Const(0),
             ],
           ),

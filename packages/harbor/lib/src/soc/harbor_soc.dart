@@ -34,6 +34,7 @@ import '../peripherals/harbor_sdram.dart';
 import '../peripherals/jtag_uart.dart';
 import 'board_led.dart';
 import '../peripherals/maskrom.dart';
+import '../peripherals/power_controller.dart';
 import '../peripherals/reset_controller.dart';
 import '../peripherals/spi_flash.dart';
 import '../peripherals/sram.dart';
@@ -278,6 +279,51 @@ class HarborSoC extends BridgeModule {
       module.input('watchdog_wired').srcConnection! <=
           Const(_resetWatchdog == null ? 0 : 1);
       module.input('debug_reset').srcConnection! <= (_resetDebug ?? Const(0));
+      module.input('soft_reset').srcConnection! <= _powerResetRequest;
+      _resetStart <= module.output('reset_start');
+      _resetSource <= module.resetCause;
+    } else if (module is HarborPowerController) {
+      if (_softResetRequest == null) {
+        throw StateError('the power controller needs softReset: true');
+      }
+      _powerController = true;
+      // The controller is always on, so a soft reset does not reset it and
+      // its scratch words survive a reboot.
+      module.input('reset').srcConnection! <=
+          (domain != null ? _clockGen.hardResetOf(domain) : _hardReset);
+      final pin = _pinReset;
+      if (pin == null) {
+        module.input('ext_reset').srcConnection! <= Const(0);
+      } else {
+        final sync = Logic(name: 'power_ext_reset_sync', width: 2);
+        Sequential(clk, [
+          sync < [sync[0], pin].concat(),
+        ]);
+        module.input('ext_reset').srcConnection! <= sync[1];
+      }
+      module.input('reset_start').srcConnection! <= _resetStart;
+      module.input('reset_source').srcConnection! <= _resetSource;
+      _powerResetRequest <= module.resetRequest;
+      _powerControllerDomain = clockDomainName;
+      final t = target;
+      final hz =
+          domain?.config.frequency ??
+          switch (t) {
+            HarborFpgaTarget() => t.frequency,
+            HarborSimTarget() => t.frequency,
+            _ => null,
+          };
+      if (hz != null && module.config.clockHz != hz) {
+        throw ArgumentError(
+          'the power controller clockHz ${module.config.clockHz} differs '
+          'from its clock domain frequency $hz',
+        );
+      }
+      module.config.check(
+        target: t is HarborFpgaTarget ? t : null,
+        board: board,
+        memorySelfRefresh: false,
+      );
     } else {
       final extra = switch (module) {
         final HarborResetCopyInputs m => m.resetCopyInputs,
@@ -404,6 +450,17 @@ class HarborSoC extends BridgeModule {
   late final Logic? _pinReset;
 
   Logic? _softResetRequest;
+
+  // The reset request of the power controller, for the reset controller.
+  final Logic _powerResetRequest = Logic(name: 'powerResetRequest');
+  bool _powerController = false;
+  bool _powerResetDriven = false;
+  String? _powerControllerDomain;
+
+  // The reset start pulse and source of the reset controller, for the power
+  // controller.
+  final Logic _resetStart = Logic(name: 'resetStart');
+  final Logic _resetSource = Logic(name: 'resetSource', width: 3);
   HarborResetController? _resetController;
   String? _resetControllerDomain;
   Logic? _resetWatchdog;
@@ -2359,8 +2416,23 @@ class HarborSoC extends BridgeModule {
     if (softReset && _resetController == null) {
       throw StateError('$name has softReset but no reset controller');
     }
+    if (_powerController && _resetController == null) {
+      throw StateError('$name has a power controller but no reset controller');
+    }
+    if (_powerController &&
+        domainFor(_powerControllerDomain) !=
+            domainFor(_resetControllerDomain)) {
+      throw StateError(
+        '$name: the power controller and the reset controller must share '
+        'one clock domain',
+      );
+    }
     if (_resetController case final c?) {
       _checkResetHold(c, _resetControllerDomain);
+    }
+    if (!_powerController && !_powerResetDriven) {
+      _powerResetDriven = true;
+      _powerResetRequest <= Const(0);
     }
 
     if (_peripherals.isEmpty) {

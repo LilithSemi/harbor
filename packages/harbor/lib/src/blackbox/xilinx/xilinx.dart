@@ -2192,3 +2192,26 @@ class XilinxIserdese2 extends BridgeModule {
     addOutput('SHIFTOUT2');
   }
 }
+
+/// Xilinx 7-series ICAPE2: the internal configuration access port.
+///
+/// The power controller drives it to load the IPROG command, which starts a
+/// reconfigure from the address in WBSTAR. The data words are bit-swapped in
+/// each byte (UG470 Table 7-1). [csib] and [rdwrb] are active low, and a
+/// write needs both low. Keep [clk] at 70 MHz or less.
+class XilinxIcape2 extends BridgeModule {
+  XilinxIcape2({
+    required Logic clk,
+    required Logic csib,
+    required Logic rdwrb,
+    required Logic data,
+    super.name = 'icape2',
+  }) : super('ICAPE2', isSystemVerilogLeaf: true) {
+    createParameter('ICAP_WIDTH', '"X32"');
+    addInput('CLK', clk);
+    addInput('CSIB', csib);
+    addInput('RDWRB', rdwrb);
+    addInput('I', data, width: 32);
+    addOutput('O', width: 32);
+  }
+}

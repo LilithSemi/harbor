@@ -58,6 +58,7 @@ void registerTests(HarborFabricKind kind) {
       rc.input('wdog_reset').srcConnection! <= wdog;
       rc.input('watchdog_wired').srcConnection! <= wired;
       rc.input('debug_reset').srcConnection! <= Const(0);
+      rc.input('soft_reset').srcConnection! <= Const(0);
       bus = RegBus.attach(rc, clk);
 
       await rc.build();
