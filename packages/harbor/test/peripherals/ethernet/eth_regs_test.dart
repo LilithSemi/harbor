@@ -851,6 +851,7 @@ void main() {
       final dt = m.dtNode;
       expect(dt.compatible, ['harbor,ethernet-1']);
       expect(dt.reg.start, 0x40000000);
+      expect(dt.nodeName, 'ethernet@40000000');
       expect(dt.properties['phy-mode'], 'rmii');
       expect(dt.properties['max-speed'], 100);
       expect(dt.children.single.name, 'mdio');

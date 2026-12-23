@@ -1134,6 +1134,7 @@ class HarborEthernetMac extends BridgeModule
   HarborDeviceTreeNode get dtNode {
     final addr = config.phyAddress;
     return HarborDeviceTreeNode(
+      name: 'ethernet',
       compatible: ['harbor,ethernet-1'],
       reg: BusAddressRange(baseAddress, windowBytes),
       properties: {
