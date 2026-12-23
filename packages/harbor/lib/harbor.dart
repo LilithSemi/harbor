@@ -410,6 +410,7 @@ export 'src/peripherals/tdp_bram.dart';
 export 'src/peripherals/gpio.dart';
 export 'src/peripherals/hpm.dart';
 export 'src/peripherals/i2c.dart';
+export 'src/peripherals/i2c_arbiter.dart';
 export 'src/peripherals/imsic.dart';
 export 'src/peripherals/iommu.dart';
 export 'src/peripherals/maskrom.dart';

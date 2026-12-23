@@ -7,6 +7,7 @@ import '../bus/bus_slave_port.dart';
 import '../soc/acpi.dart';
 import '../soc/device_tree.dart';
 import '../soc/svd.dart';
+import 'i2c_arbiter.dart' show HarborI2cArbiter;
 import 'pcie/device_table.dart';
 
 /// I2C master controller (slave mode is not implemented: ADDR is reserved
@@ -58,6 +59,17 @@ import 'pcie/device_table.dart';
 ///     can abort again. The abort does not do arbitration. Do not use it
 ///     while a different master can use the bus.
 ///
+/// With [arbitrated], the controller shares the bus through a
+/// [HarborI2cArbiter]. It sets `i2c_request` from a START command until
+/// its STOP ends, and while CTRL bit 2 (hold) is 1. A command does not
+/// start until `i2c_grant` is high, and an ABORT also waits for it. Hold
+/// keeps the bus between two transactions, for example a mux select and
+/// the transfer after it.
+/// STATUS bit 9 (grant_wait) is request without grant, and bit 10
+/// (granted) is request with grant. 0x30 ARB_STATUS (read only) is the
+/// `arb_status` input, the status word of the arbiter. Without
+/// [arbitrated] these bits read 0 and the grant is always on.
+///
 /// Supports standard (100 kHz), fast (400 kHz), and fast-plus (1 MHz).
 class HarborI2cController extends BridgeModule
     with
@@ -89,11 +101,21 @@ class HarborI2cController extends BridgeModule
   /// Interrupt output.
   Logic get interrupt => output('interrupt');
 
+  /// The bus is shared through a [HarborI2cArbiter].
+  final bool arbitrated;
+
+  /// Device tree nodes on the bus, such as a mux and its channels.
+  List<HarborDeviceTreeChild> children;
+
+  static const arbStatusOffset = 0x30;
+
   HarborI2cController({
     required this.baseAddress,
     this.clockFrequency = 0,
     this.busAddressWidth = 12,
     this.busDataWidth = 32,
+    this.arbitrated = false,
+    this.children = const [],
     HarborFabricKind fabricKind = HarborFabricKind.wishbone,
     bool crossFabricClock = false,
     String? name,
@@ -105,6 +127,7 @@ class HarborI2cController extends BridgeModule
              dataWidth: busDataWidth,
              cross: crossFabricClock,
            ),
+           if (arbitrated) 'arb',
          ]),
          name: name ?? 'i2c',
        ) {
@@ -119,6 +142,11 @@ class HarborI2cController extends BridgeModule
     addOutput('sda_out');
     addOutput('sda_oe');
     addOutput('interrupt');
+    if (arbitrated) {
+      createPort('i2c_grant', PortDirection.input);
+      createPort('arb_status', PortDirection.input, width: 16);
+      addOutput('i2c_request');
+    }
 
     // Bus read-data width. The register file is 32-bit; a wider fabric sees the
     // registers zero-extended into the low word.
@@ -203,6 +231,16 @@ class HarborI2cController extends BridgeModule
     final abortSclLow = Logic(name: 'abort_scl_low');
     final abortSettle = Logic(name: 'abort_settle', width: 2);
 
+    // A transaction is open from its START command to the end of its STOP.
+    final hold = Logic(name: 'hold');
+    final txnOpen = Logic(name: 'txn_open');
+    List<Conditional> arb(List<Conditional> c) => arbitrated ? c : const [];
+    final request = arbitrated
+        ? (busy | txnOpen | hold).named('request')
+        : null;
+    final grant = arbitrated ? input('i2c_grant') : null;
+    if (request != null) output('i2c_request') <= request;
+
     const stIdle = 0;
     const stStart = 1;
     const stData = 2;
@@ -276,6 +314,7 @@ class HarborI2cController extends BridgeModule
       subPhase < Const(0, width: 2),
       sclOeReg < Const(0),
       sdaOeReg < Const(0),
+      ...arb([txnOpen < Const(0)]),
     ];
 
     // Same as [waitSclHigh], but a stretch longer than 1024 quarter bits
@@ -330,7 +369,7 @@ class HarborI2cController extends BridgeModule
       ),
     ];
 
-    final status =
+    var status =
         busy.zeroExtend(dw) |
         (ackReceived.zeroExtend(dw) << Const(1, width: dw)) |
         (arbLost.zeroExtend(dw) << Const(2, width: dw)) |
@@ -339,6 +378,12 @@ class HarborI2cController extends BridgeModule
         (cmdRejected.zeroExtend(dw) << Const(6, width: dw)) |
         (abortDone.zeroExtend(dw) << Const(7, width: dw)) |
         (busStuck.zeroExtend(dw) << Const(8, width: dw));
+    if (request != null && grant != null) {
+      status =
+          status |
+          ((request & ~grant).zeroExtend(dw) << Const(9, width: dw)) |
+          ((request & grant).zeroExtend(dw) << Const(10, width: dw));
+    }
 
     Sequential(clk, [
       If(
@@ -378,6 +423,7 @@ class HarborI2cController extends BridgeModule
           sclInSync < Const(1),
           sdaSync0 < Const(1),
           sdaInSync < Const(1),
+          ...arb([hold < Const(0), txnOpen < Const(0)]),
           bus.ack < Const(0),
           bus.dataOut < Const(0, width: dw),
         ],
@@ -397,7 +443,7 @@ class HarborI2cController extends BridgeModule
           // byte one quarter-bit at a time. A CMD write (below) picks the
           // state and loads shiftReg/readDir/nackBit/stopPending for it.
           If(
-            busy & enable,
+            grant == null ? busy & enable : busy & enable & grant,
             then: [
               Case(i2cState, [
                 CaseItem(Const(stIdle, width: 4), []),
@@ -482,6 +528,7 @@ class HarborI2cController extends BridgeModule
                               shiftReg[7] & ~sdaInSync,
                               then: [
                                 arbLost < Const(1),
+                                ...arb([txnOpen < Const(0)]),
                                 busy < Const(0),
                                 cmdDone < Const(1),
                                 i2cState < Const(stIdle, width: 4),
@@ -573,6 +620,7 @@ class HarborI2cController extends BridgeModule
                         cmdDone < Const(1),
                         i2cState < Const(stIdle, width: 4),
                         stopPending < Const(0),
+                        ...arb([txnOpen < Const(0)]),
                       ]),
                     ]),
                   ]),
@@ -692,6 +740,7 @@ class HarborI2cController extends BridgeModule
                   stopPending < Const(0),
                   sclOeReg < Const(0),
                   sdaOeReg < Const(0),
+                  ...arb([txnOpen < Const(0)]),
                 ],
               ),
             ],
@@ -712,14 +761,31 @@ class HarborI2cController extends BridgeModule
                 CaseItem(Const(0x00, width: 12), [
                   If(
                     bus.we & bus.selAny(0x00, 1),
-                    then: [enable < bus.dataIn[0], irqEn < bus.dataIn[1]],
+                    then: [
+                      enable < bus.dataIn[0],
+                      irqEn < bus.dataIn[1],
+                      ...arb([hold < bus.dataIn[2]]),
+                    ],
                     orElse: [
-                      bus.dataOut <
-                          enable.zeroExtend(dw) |
-                              (irqEn.zeroExtend(dw) << Const(1, width: dw)),
+                      if (arbitrated)
+                        bus.dataOut <
+                            enable.zeroExtend(dw) |
+                                (irqEn.zeroExtend(dw) << Const(1, width: dw)) |
+                                (hold.zeroExtend(dw) << Const(2, width: dw))
+                      else
+                        bus.dataOut <
+                            enable.zeroExtend(dw) |
+                                (irqEn.zeroExtend(dw) << Const(1, width: dw)),
                     ],
                   ),
                 ]),
+                if (arbitrated)
+                  CaseItem(Const(arbStatusOffset, width: 12), [
+                    If(
+                      ~bus.we,
+                      then: [bus.dataOut < input('arb_status').zeroExtend(dw)],
+                    ),
+                  ]),
                 // 0x08: STATUS
                 CaseItem(Const(0x08, width: 12), [
                   bus.dataOut < status,
@@ -808,6 +874,7 @@ class HarborI2cController extends BridgeModule
                                 then: [
                                   // START (or repeated START if already open).
                                   busy < Const(1),
+                                  ...arb([txnOpen < Const(1)]),
                                   arbLost < Const(0),
                                   bitCount < Const(0, width: 4),
                                   subPhase < Const(0, width: 2),
@@ -908,6 +975,7 @@ class HarborI2cController extends BridgeModule
       '#size-cells': 0,
       if (clockFrequency > 0) 'harbor,input-clock-hz': clockFrequency,
     },
+    children: children,
   );
 
   @override
