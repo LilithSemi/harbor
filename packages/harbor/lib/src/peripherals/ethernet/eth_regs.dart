@@ -76,6 +76,13 @@ abstract final class HarborEthReg {
 /// idelay_rdy is 0 until the IDELAYCTRL of the RX inputs is calibrated, and
 /// 1 when the front end builds none.
 ///
+/// STATUS bit 12 is phy_reset, read only: 1 while `phy_rst_n` of the MAC is
+/// low. A write of 1 to CTRL bit 8 (phy_reset) pulses `phy_reset_start`,
+/// and the MAC holds `phy_rst_n` low again for its hold time. CTRL bit 8
+/// reads the same value as STATUS phy_reset. After the write, the driver
+/// reads STATUS until phy_reset is 0. A MAC with no hold ignores the write,
+/// and both bits read 0.
+///
 /// STATUS tx_ring_err and rx_ring_err set on the rising edge of the DMA
 /// `ring_err`. STATUS tx_clk_lost and rx_clk_lost show the FIFO `clk_lost`,
 /// and a write 1 pulses `*_clk_lost_clear`. STATUS bus_bad_id and bus_w_last
@@ -150,6 +157,7 @@ class HarborEthRegs extends Module {
   Logic get mdioWdata => output('mdio_wdata');
   Logic get mdioAddr => output('mdio_addr');
   Logic get mdioDiv => output('mdio_div');
+  Logic get phyResetStart => output('phy_reset_start');
 
   HarborEthRegs(
     Logic clk,
@@ -188,6 +196,7 @@ class HarborEthRegs extends Module {
     required Logic mdioRdata,
     required Logic txPathBusy,
     required Logic rxPathBusy,
+    required Logic phyHold,
     Logic? txSpeedAck,
     Logic? txStall,
     Logic? idelayRdy,
@@ -237,6 +246,7 @@ class HarborEthRegs extends Module {
     mdioRdata = addInput('mdio_rdata', mdioRdata, width: 16);
     txPathBusy = addInput('tx_path_busy', txPathBusy);
     rxPathBusy = addInput('rx_path_busy', rxPathBusy);
+    phyHold = addInput('phy_hold', phyHold);
     if (txSpeedAck != null) {
       txSpeedAck = addInput('tx_speed_ack', txSpeedAck, width: 2);
       txStall = addInput('tx_stall', txStall!);
@@ -317,7 +327,8 @@ class HarborEthRegs extends Module {
     final speed2 = gig ? speedR : speedR.zeroExtend(2);
     final speedOut = gig ? speedA : speedA.zeroExtend(2);
     final ctrlRead = [
-      c(0, 24),
+      c(0, 23),
+      phyHold,
       softPend,
       c(1, 1),
       speed2,
@@ -347,6 +358,8 @@ class HarborEthRegs extends Module {
     addOutput('speed', width: 2) <= speedOut;
     addOutput('promisc') <= (promiscR ?? c(0, 1));
     addOutput('soft_reset') <= softR;
+    final phyStartR = Logic(name: 'phy_reset_start_r');
+    addOutput('phy_reset_start') <= phyStartR;
 
     // STATUS.
     final txRingErrS = Logic(name: 'st_tx_ring_err');
@@ -360,13 +373,14 @@ class HarborEthRegs extends Module {
       'rx_running',
     );
     final statusRead = [
+      c(0, 19),
+      phyHold,
       if (txSpeedAck != null) ...[
-        c(0, 20),
         idelayRdy!,
         txStall!,
         txSpeedAck,
       ] else
-        c(0, 24),
+        c(0, 4),
       busWLast,
       busBadId,
       txClkLost,
@@ -625,6 +639,7 @@ class HarborEthRegs extends Module {
             ],
           ),
         If(softFire, then: [softPend < 0, softR < 1]),
+        phyStartR < wrAt(HarborEthReg.ctrl) & sel[1] & wdata[8],
 
         // STATUS and INT_STATUS.
         If.block([

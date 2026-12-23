@@ -146,6 +146,8 @@ Future<void> _driverFlow(HarborFabricKind kind) async {
     fabricKind: kind,
     target: const HarborSimTarget(),
     busAddressWidth: 32,
+    // The PHY model has no reset pin.
+    phyResetHoldMs: 0,
   );
   soc.addPeripheral(mac);
   soc.addMaster(
@@ -476,7 +478,7 @@ Future<void> _wideBuild(HarborFabricKind kind, {int? dmaDataWidth}) async {
     ),
   );
   cpu.pullUp(soc);
-  for (final p in [..._macIn, ..._macOut]) {
+  for (final p in [..._macIn, ..._macOut, 'phy_rst_n']) {
     soc.exposePin(mac, p, externalName: 'eth_$p');
   }
   check(mac.dmaDataWidth, dmaDataWidth ?? 64);
@@ -484,6 +486,7 @@ Future<void> _wideBuild(HarborFabricKind kind, {int? dmaDataWidth}) async {
   soc.buildFabric();
   await soc.build();
   check(mac.clockFrequency, 100000000);
+  check(mac.phyResetHoldCycles, 2000000);
 }
 
 void main() {

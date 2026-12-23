@@ -16,8 +16,8 @@ extension HarborSoCEthernet on HarborSoC {
   /// has `config.outstanding` requests in flight, or 1 on Wishbone, where a
   /// fabric port takes one request at a time.
   ///
-  /// The MAC gets the clock rate of [clockDomainName] for the device tree.
-  /// The other arguments go to [HarborEthernetMac].
+  /// The MAC gets the clock rate of [clockDomainName] for the PHY reset hold
+  /// and the device tree. The other arguments go to [HarborEthernetMac].
   /// Call it before `buildFabric`.
   HarborEthernetMac addEthernetMac({
     required int baseAddress,
@@ -25,6 +25,7 @@ extension HarborSoCEthernet on HarborSoC {
     int? dmaAddressWidth,
     int? dmaDataWidth,
     int busAddressWidth = 12,
+    int phyResetHoldMs = 20,
     bool mdioPad = false,
     bool idelayCtrl = true,
     String channel = 'primary',
@@ -48,6 +49,7 @@ extension HarborSoCEthernet on HarborSoC {
       busAddressWidth: busAddressWidth,
       dmaAddressWidth: dmaAddressWidth ?? widths!.addressWidth,
       dmaDataWidth: dmaDataWidth ?? widths!.dataWidth,
+      phyResetHoldMs: phyResetHoldMs,
       mdioPad: mdioPad,
       idelayCtrl: idelayCtrl,
       name: name,

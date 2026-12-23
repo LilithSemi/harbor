@@ -89,6 +89,7 @@ void main() {
         baseAddress: 0x1000B000,
         fabricKind: HarborFabricKind.wishbone,
         target: const HarborSimTarget(),
+        phyResetHoldMs: 0,
       );
       for (final p in eth.inputs.keys.where(
         (p) => p.startsWith('mii_') || p.startsWith('dma_') || p == 'mdio_in',

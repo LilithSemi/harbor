@@ -196,6 +196,7 @@ HarborEthernetMac _mac(HarborEthernetConfig c) => HarborEthernetMac(
   config: c,
   fabricKind: HarborFabricKind.wishbone,
   target: _artix,
+  phyResetHoldMs: 0,
   name: 'eth0',
 );
 

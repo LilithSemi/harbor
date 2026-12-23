@@ -33,8 +33,8 @@ import 'ethernet/eth_regs.dart';
 ///
 /// The MAC has a 32-bit register port `bus` with the map in [HarborEthReg],
 /// a memory master port `dma` of [dmaDataWidth] bits, the MDIO pins, an
-/// `interrupt` output and the pins of the PHY front end that
-/// [HarborEthernetConfig.phy] selects:
+/// `interrupt` output, the PHY reset `phy_rst_n` and the pins of the PHY
+/// front end that [HarborEthernetConfig.phy] selects:
 ///
 /// - MII: inputs `mii_tx_clk`, `mii_rx_clk`, `mii_rxd`, `mii_rx_dv`,
 ///   `mii_rx_er`, `mii_crs`, `mii_col`. Outputs `mii_txd`, `mii_tx_en`,
@@ -70,6 +70,10 @@ import 'ethernet/eth_regs.dart';
 /// [HarborWaistArbiter]). STATUS bits 6 and 7 show them too. A frame that
 /// the TX FIFO drops because the TX clock is lost comes back with TX error
 /// code 4.
+///
+/// `phy_rst_n` is low in reset and for [phyResetHoldMs] after reset, counted
+/// on `clk` at [clockFrequency]. CTRL phy_reset starts a new hold, and STATUS
+/// phy_reset is 1 while `phy_rst_n` is low. See [HarborEthRegs].
 ///
 /// The MAC cores and the front end reset only with `reset`. CTRL soft_reset
 /// resets the FIFOs and the DMAs after the DMAs are idle. It also restarts
@@ -118,6 +122,11 @@ class HarborEthernetMac extends BridgeModule
   /// of the fabric, since a fabric does not adapt a master.
   final int dmaDataWidth;
 
+  /// Time in ms that `phy_rst_n` stays low after reset and after a CTRL
+  /// phy_reset write. With 0, `phy_rst_n` is low only in reset and CTRL
+  /// phy_reset has no effect.
+  final int phyResetHoldMs;
+
   /// True when MDIO is one inout pad `mdio`.
   final bool mdioPad;
 
@@ -153,6 +162,7 @@ class HarborEthernetMac extends BridgeModule
     this.busAddressWidth = 12,
     this.dmaAddressWidth = 32,
     this.dmaDataWidth = 32,
+    this.phyResetHoldMs = 20,
     this.mdioPad = false,
     this.clockFrequency = 0,
     bool crossFabricClock = false,
@@ -168,6 +178,7 @@ class HarborEthernetMac extends BridgeModule
            ),
            'm$dmaAddressWidth',
            if (dmaDataWidth != 32) 'md$dmaDataWidth',
+           if (phyResetHoldMs == 0) 'nr',
            config.phy.name,
            'c${config.hwCaps.toRadixString(16)}',
            'o${config.outstanding}',
@@ -202,6 +213,13 @@ class HarborEthernetMac extends BridgeModule
         dmaDataWidth,
         'dmaDataWidth',
         'must be 32, 64 or 128',
+      );
+    }
+    if (phyResetHoldMs < 0) {
+      throw ArgumentError.value(
+        phyResetHoldMs,
+        'phyResetHoldMs',
+        'must be 0 or more',
       );
     }
     createPort('clk', PortDirection.input);
@@ -266,6 +284,9 @@ class HarborEthernetMac extends BridgeModule
     // A registered copy of the reset, so the long reset net ends at one flop.
     final reset = Logic(name: 'sys_reset_r');
     Sequential(clk, [reset < resetIn]);
+    _clk = clk;
+    _reset = reset;
+    addOutput('phy_rst_n') <= _phyRstN;
 
     // Values from blocks that are built after the register file.
     Logic fwd(String n, [int w = 1]) => Logic(name: n, width: w);
@@ -345,7 +366,9 @@ class HarborEthernetMac extends BridgeModule
       txSpeedAck: txSpeedAck,
       txStall: txStall,
       idelayRdy: idelayRdy,
+      phyHold: ~_phyRstN,
     );
+    _phyResetStart = regs.phyResetStart;
     // The register file resets one cycle after the port, so its ack stays
     // low in that cycle.
     bus.ack <= regs.ack & ~reset;
@@ -587,6 +610,56 @@ class HarborEthernetMac extends BridgeModule
     txPathBusy <=
         notEmpty | hold.or() | _sync('tx_phy_busy', txPhyBusy, clk, reset);
     rxPathBusy <= _sync('rx_phy_busy', rxPhyBusy, clk, reset);
+  }
+
+  /// The hold time and the clock rate make the hold counter, so both are in
+  /// the name.
+  @override
+  String get definitionName => phyResetHoldMs == 0
+      ? super.definitionName
+      : '${super.definitionName}_h${phyResetHoldMs}_f$clockFrequency';
+
+  late final Logic _clk;
+  late final Logic _reset;
+  late final Logic _phyResetStart;
+  final _phyRstN = Logic(name: 'phy_rst_n_r');
+
+  /// Cycles of `clk` in the PHY reset hold, 0 with no hold. Throws when the
+  /// hold is on and [clockFrequency] is 0.
+  int get phyResetHoldCycles {
+    if (phyResetHoldMs == 0) return 0;
+    if (clockFrequency <= 0) {
+      throw StateError(
+        '$name: phyResetHoldMs $phyResetHoldMs needs the clk frequency. Give '
+        'clockFrequency, add the MAC to a SoC clock domain with a known rate, '
+        'or set phyResetHoldMs to 0.',
+      );
+    }
+    return (clockFrequency * phyResetHoldMs + 999) ~/ 1000;
+  }
+
+  // The SoC gives the clock frequency after the constructor, so the hold
+  // counter is made at build time.
+  void _buildPhyReset() {
+    final cycles = phyResetHoldCycles;
+    if (cycles == 0) {
+      Sequential(_clk, reset: _reset, [_phyRstN < Const(1)]);
+      return;
+    }
+    final count = Logic(name: 'phy_hold_count', width: cycles.bitLength);
+    final load = Const(cycles, width: count.width);
+    Sequential(
+      _clk,
+      reset: _reset,
+      resetValues: {count: load},
+      [
+        If.block([
+          Iff(_phyResetStart, [count < load]),
+          ElseIf(count.neq(0), [count < count - 1]),
+        ]),
+        _phyRstN < count.eq(0) & ~_phyResetStart,
+      ],
+    );
   }
 
   static Logic _sync(String name, Logic src, Logic clk, Logic reset) {
@@ -1013,7 +1086,8 @@ class HarborEthernetMac extends BridgeModule
     }
   }
 
-  /// Checks the DMA rate against the sys clock, see [checkDmaRate].
+  /// Checks the DMA rate against the sys clock, see [checkDmaRate], and
+  /// makes the PHY reset hold, see [phyResetHoldCycles].
   @override
   Future<void> build() async {
     final t = target;
@@ -1023,6 +1097,7 @@ class HarborEthernetMac extends BridgeModule
       _ => 0,
     };
     checkDmaRate(config, clockFrequency > 0 ? clockFrequency : targetHz);
+    _buildPhyReset();
     await super.build();
   }
 

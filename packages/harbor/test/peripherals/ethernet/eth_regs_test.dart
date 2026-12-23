@@ -714,6 +714,64 @@ Future<void> _gmiiStall() async {
   await b.finish();
 }
 
+/// The PHY reset hold after reset and after CTRL phy_reset. [holdMs] 1 at a
+/// stated 1 MHz is 1000 cycles. With 0 there is no hold.
+Future<void> _phyReset(int holdMs) async {
+  final b = await EthMacBench.start(
+    config: _basic(HarborEthPhy.mii),
+    link: EthLink.mii100,
+    phyResetHoldMs: holdMs,
+    clockFrequency: 1000000,
+    loopback: false,
+  );
+  final pin = b.top.output('phy_rst_n');
+  bool low() => !pin.value.toBool();
+  const cycles = 1000;
+  // The bench gives about 200 cycles after reset before it returns.
+  if (holdMs == 0) {
+    check(low(), isFalse, reason: 'no hold after reset');
+  } else {
+    check(low(), isTrue, reason: 'hold after reset');
+    check(await b.read(R.status) >> 12 & 1, 1, reason: 'STATUS phy_reset');
+    check(await b.read(R.ctrl) >> 8 & 1, 1, reason: 'CTRL phy_reset');
+    var n = 0;
+    while (low() && n < 2 * cycles) {
+      await b.clk.nextPosedge;
+      n++;
+    }
+    check(low(), isFalse, reason: 'the hold after reset ends');
+    check(n, lessThan(cycles), reason: 'hold after reset');
+  }
+  check(await b.read(R.status) >> 12 & 1, 0, reason: 'STATUS after hold');
+  check(await b.read(R.ctrl) & 0x1FF, 0x40, reason: 'CTRL after hold');
+
+  // A CTRL phy_reset write starts a new hold. The other CTRL bits keep
+  // their values.
+  await b.write(R.ctrl, 0x40 | 0x10);
+  var lowCycles = 0;
+  final sub = b.clk.posedge.listen((_) {
+    if (low()) lowCycles++;
+  });
+  await b.write(R.ctrl, 0x40 | 0x10 | 0x100);
+  await b.cycles(20);
+  check(
+    await b.read(R.status) >> 12 & 1,
+    holdMs == 0 ? 0 : 1,
+    reason: 'STATUS phy_reset in the hold',
+  );
+  await b.cycles(2 * cycles);
+  await sub.cancel();
+  if (holdMs == 0) {
+    check(lowCycles, 0, reason: 'CTRL phy_reset has no effect');
+  } else {
+    check(lowCycles, inInclusiveRange(cycles, cycles + 3));
+  }
+  check(low(), isFalse);
+  check(await b.read(R.status) >> 12 & 1, 0);
+  check(await b.read(R.ctrl) & 0x1FF, 0x50, reason: 'bit 8 reads 0 again');
+  await b.finish();
+}
+
 void _iso(String name, Future<void> Function() body) =>
     test(name, () => Isolate.run(body));
 
@@ -755,6 +813,8 @@ void main() {
     );
   }
   _iso('clock loss: STATUS bits and TX err 4', _clockLoss);
+  _iso('PHY reset hold after reset and CTRL phy_reset', () => _phyReset(1));
+  _iso('phyResetHoldMs 0 gives no hold', () => _phyReset(0));
   _iso('soft reset', _softReset);
   _iso('soft reset while both DMAs are busy', _softResetBusy);
   _iso('STATUS running covers the FIFO and the MACs', _running);
@@ -929,6 +989,47 @@ void main() {
             dmaDataWidth: 64,
           ).definitionName,
         ),
+      );
+    });
+
+    test('the PHY reset hold needs the clock frequency', () async {
+      HarborEthernetMac m({int hz = 0, int ms = 20}) => HarborEthernetMac(
+        baseAddress: 0,
+        config: _basic(HarborEthPhy.mii),
+        fabricKind: HarborFabricKind.wishbone,
+        target: const HarborSimTarget(),
+        clockFrequency: hz,
+        phyResetHoldMs: ms,
+      );
+      await expectLater(
+        m().build(),
+        throwsA(
+          isA<StateError>().having(
+            (e) => e.message,
+            'message',
+            contains('phyResetHoldMs 20'),
+          ),
+        ),
+      );
+      expect(m(hz: 125000000).phyResetHoldCycles, 2500000);
+      expect(m(hz: 100000000, ms: 10).phyResetHoldCycles, 1000000);
+      expect(m(ms: 0).phyResetHoldCycles, 0);
+      // A different hold counter is a different module.
+      expect({
+        m(hz: 100000000).definitionName,
+        m(hz: 125000000).definitionName,
+        m(hz: 100000000, ms: 10).definitionName,
+        m(ms: 0).definitionName,
+      }, hasLength(4));
+      expect(
+        () => HarborEthernetMac(
+          baseAddress: 0,
+          config: _basic(HarborEthPhy.mii),
+          fabricKind: HarborFabricKind.wishbone,
+          target: const HarborSimTarget(),
+          phyResetHoldMs: -1,
+        ),
+        throwsArgumentError,
       );
     });
 

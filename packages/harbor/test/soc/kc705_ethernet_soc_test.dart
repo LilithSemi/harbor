@@ -5,8 +5,8 @@ import 'package:rohd/rohd.dart';
 import 'package:rohd_bridge/rohd_bridge.dart';
 import 'package:test/test.dart';
 
-/// The PHY reset and a PLL that makes the 125 MHz GMII TX clock and the
-/// 200 MHz IDELAYCTRL reference from the 100 MHz sys clock.
+/// A PLL that makes the 125 MHz GMII TX clock and the 200 MHz IDELAYCTRL
+/// reference from the 100 MHz sys clock.
 class _EthIo extends BridgeModule
     with HarborDeviceTreeNodeProvider, HarborClockRateProvider {
   Logic get clk125 => output('clk125');
@@ -15,7 +15,6 @@ class _EthIo extends BridgeModule
   _EthIo() : super('Kc705EthIo', name: 'io') {
     final clk = createPort('clk', PortDirection.input).port;
     final reset = createPort('reset', PortDirection.input).port;
-    addOutput('eth0_rst_n') <= ~reset;
     // VCO 1000 MHz, CLKOUT0 is 125 MHz and CLKOUT1 is 200 MHz.
     final pll = XilinxPlle2Adv(
       clkfboutMult: 10,
@@ -79,7 +78,6 @@ HarborSoC _soc(HarborFpgaTarget target) {
     ],
   );
   final io = soc.addPeripheral(_EthIo());
-  soc.exposePin(io, 'eth0_rst_n', externalName: 'eth0_rst_n');
   final mac = soc.addEthernetMac(
     baseAddress: 0x30000000,
     config: HarborEthernetConfig.kc705(),
@@ -89,6 +87,7 @@ HarborSoC _soc(HarborFpgaTarget target) {
     mdioPad: true,
     name: 'eth0',
   );
+  soc.exposePin(mac, 'phy_rst_n', externalName: 'eth0_rst_n');
   soc.addPeripheral(
     HarborSram(baseAddress: 0x80000000, size: 0x1000, busAddressWidth: 32),
   );
@@ -111,10 +110,13 @@ void main() {
   late String xdc;
   late String rtl;
   late Map<String, String> sites;
+  late HarborEthernetMac mac;
 
   setUpAll(() async {
     dir = Directory.systemTemp.createTempSync('harbor_kc705_eth_');
-    await _soc(board.fpgaTarget(useHimbaechel: true)).generateAll(dir);
+    final soc = _soc(board.fpgaTarget(useHimbaechel: true));
+    mac = soc.peripherals.whereType<HarborEthernetMac>().single;
+    await soc.generateAll(dir);
     xdc = File('${dir.path}/Kc705Eth.xdc').readAsStringSync();
     rtl = Directory('${dir.path}/rtl')
         .listSync(recursive: true)
@@ -197,6 +199,13 @@ void main() {
     expect(rtl, contains(RegExp(r'\.gmii_txd\(eth0_gmii_txd\)')));
     expect(rtl, contains(RegExp(r'\.gmii_rx_clk\(eth0_gmii_rx_clk\)')));
     expect(rtl, contains(RegExp(r'\.clk200\(')));
+  });
+
+  test('the MAC holds the PHY in reset for 20 ms of the sys clock', () {
+    expect(mac.clockFrequency, 100000000);
+    expect(mac.phyResetHoldCycles, 2000000);
+    expect(rtl, contains(RegExp(r'\.phy_rst_n\(eth0_rst_n\)')));
+    expect(rtl, contains('phy_hold_count'));
   });
 
   test('the device tree has the MAC in gmii mode with the PHY at 7', () {

@@ -410,6 +410,8 @@ class EthMacBench {
     int sysPeriod = 10,
     int dmaAddressWidth = 32,
     int dmaDataWidth = 32,
+    int phyResetHoldMs = 0,
+    int clockFrequency = 0,
     int seed = 1,
     int Function(Random)? latency,
     double stall = 0,
@@ -426,6 +428,8 @@ class EthMacBench {
       target: const HarborSimTarget(),
       dmaAddressWidth: dmaAddressWidth,
       dmaDataWidth: dmaDataWidth,
+      phyResetHoldMs: phyResetHoldMs,
+      clockFrequency: clockFrequency,
     );
     final memConfig = HarborMemoryWaistConfig(
       addressWidth: dmaAddressWidth,
