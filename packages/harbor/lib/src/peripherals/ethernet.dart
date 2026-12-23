@@ -7,6 +7,7 @@ import '../bus/bus_slave_port.dart';
 import '../bus/port/memory_port.dart';
 import '../bus/port/memory_waist.dart';
 import '../bus/port/waist_arbiter.dart';
+import '../bus/port/waist_upsizer.dart';
 import '../clock/cdc.dart';
 import '../soc/acpi.dart';
 import '../soc/device_tree.dart';
@@ -31,9 +32,9 @@ import 'ethernet/eth_regs.dart';
 /// Ethernet MAC with descriptor DMA.
 ///
 /// The MAC has a 32-bit register port `bus` with the map in [HarborEthReg],
-/// a 32-bit memory master port `dma`, the MDIO pins, an `interrupt` output
-/// and the pins of the PHY front end that [HarborEthernetConfig.phy]
-/// selects:
+/// a memory master port `dma` of [dmaDataWidth] bits, the MDIO pins, an
+/// `interrupt` output and the pins of the PHY front end that
+/// [HarborEthernetConfig.phy] selects:
 ///
 /// - MII: inputs `mii_tx_clk`, `mii_rx_clk`, `mii_rxd`, `mii_rx_dv`,
 ///   `mii_rx_er`, `mii_crs`, `mii_col`. Outputs `mii_txd`, `mii_tx_en`,
@@ -61,7 +62,10 @@ import 'ethernet/eth_regs.dart';
 /// the clock domain crossings go into it on Xilinx. See [cdcConstraints].
 ///
 /// The TX and RX DMAs share `dma`. TX requests use ID 0 and RX requests use
-/// ID 2, so the responses of the two never mix. The outputs `arb_err_bad_id`
+/// ID 2, so the responses of the two never mix. The DMAs work on 32-bit
+/// words. On a wider port each DMA has a [HarborWaistUpsizer], which puts
+/// the words into full beats with the strobes of the bytes in the burst.
+/// The outputs `arb_err_bad_id`
 /// and `arb_err_w_last` are the sticky diagnostics of the DMA arbiter (see
 /// [HarborWaistArbiter]). STATUS bits 6 and 7 show them too. A frame that
 /// the TX FIFO drops because the TX clock is lost comes back with TX error
@@ -110,6 +114,10 @@ class HarborEthernetMac extends BridgeModule
   /// Address width of the DMA master port, 12 to 64.
   final int dmaAddressWidth;
 
+  /// Data width of the DMA master port, 32, 64 or 128. Use the data width
+  /// of the fabric, since a fabric does not adapt a master.
+  final int dmaDataWidth;
+
   /// True when MDIO is one inout pad `mdio`.
   final bool mdioPad;
 
@@ -144,6 +152,7 @@ class HarborEthernetMac extends BridgeModule
     required this.target,
     this.busAddressWidth = 12,
     this.dmaAddressWidth = 32,
+    this.dmaDataWidth = 32,
     this.mdioPad = false,
     this.clockFrequency = 0,
     bool crossFabricClock = false,
@@ -158,6 +167,7 @@ class HarborEthernetMac extends BridgeModule
              cross: crossFabricClock,
            ),
            'm$dmaAddressWidth',
+           if (dmaDataWidth != 32) 'md$dmaDataWidth',
            config.phy.name,
            'c${config.hwCaps.toRadixString(16)}',
            'o${config.outstanding}',
@@ -185,6 +195,13 @@ class HarborEthernetMac extends BridgeModule
         dmaAddressWidth,
         'dmaAddressWidth',
         'must be 12 to 64',
+      );
+    }
+    if (![32, 64, 128].contains(dmaDataWidth)) {
+      throw ArgumentError.value(
+        dmaDataWidth,
+        'dmaDataWidth',
+        'must be 32, 64 or 128',
       );
     }
     createPort('clk', PortDirection.input);
@@ -233,7 +250,7 @@ class HarborEthernetMac extends BridgeModule
       kind: fabricKind,
       config: HarborMemoryWaistConfig(
         addressWidth: dmaAddressWidth,
-        dataWidth: 32,
+        dataWidth: dmaDataWidth,
         idWidth: HarborWaistArbiter.indexBits(2) + waistConfig.idWidth,
         outstanding: config.outstanding,
       ),
@@ -483,10 +500,29 @@ class HarborEthernetMac extends BridgeModule
     );
     dmaRReady <= dmaRx.rReady;
 
+    var sources = [txW, rxW];
+    if (dmaDataWidth != 32) {
+      final wideConfig = HarborMemoryWaistConfig(
+        addressWidth: dmaAddressWidth,
+        dataWidth: dmaDataWidth,
+        idWidth: waistConfig.idWidth,
+        outstanding: config.outstanding,
+      );
+      sources = [
+        for (final (w, n) in [(txW, 'tx'), (rxW, 'rx')])
+          HarborWaistUpsizer(
+            clk,
+            dpReset,
+            narrow: w,
+            wide: HarborMemoryWaist(wideConfig),
+            name: '${n}_upsizer',
+          ).wide,
+      ];
+    }
     final arb = HarborWaistArbiter(
       clk,
       dpReset,
-      sources: [txW, rxW],
+      sources: sources,
       out: dma.waist,
     );
 

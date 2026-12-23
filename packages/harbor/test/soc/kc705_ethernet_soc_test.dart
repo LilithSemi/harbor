@@ -80,21 +80,14 @@ HarborSoC _soc(HarborFpgaTarget target) {
   );
   final io = soc.addPeripheral(_EthIo());
   soc.exposePin(io, 'eth0_rst_n', externalName: 'eth0_rst_n');
-  final mac = HarborEthernetMac(
+  final mac = soc.addEthernetMac(
     baseAddress: 0x30000000,
     config: HarborEthernetConfig.kc705(),
-    fabricKind: HarborFabricKind.wishbone,
-    target: target,
+    // The MAC is the only master, so it sets the fabric widths.
+    dmaAddressWidth: 32,
+    dmaDataWidth: 32,
     mdioPad: true,
     name: 'eth0',
-  );
-  soc.addPeripheral(mac);
-  soc.addMaster(
-    mac,
-    busInterfaceName: 'dma',
-    memory: true,
-    // A Wishbone fabric port takes one request at a time.
-    outstanding: 1,
   );
   soc.addPeripheral(
     HarborSram(baseAddress: 0x80000000, size: 0x1000, busAddressWidth: 32),

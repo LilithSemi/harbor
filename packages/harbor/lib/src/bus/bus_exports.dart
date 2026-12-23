@@ -15,6 +15,7 @@ export 'port/memory_waist.dart';
 export 'port/port_cdc.dart' hide harborMarkCrossed;
 export 'port/register_waist.dart';
 export 'port/waist_arbiter.dart';
+export 'port/waist_upsizer.dart';
 
 // Wishbone
 export 'wishbone/wishbone_interface.dart';

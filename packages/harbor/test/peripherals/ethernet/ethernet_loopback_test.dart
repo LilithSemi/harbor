@@ -46,19 +46,22 @@ Future<void> _loopback({
   int seed = 1,
   List<int> fixed = _fixed,
   int maxLen = 1514,
+  int dataWidth = 32,
 }) async {
   final b = await EthMacBench.start(
     config: config,
     link: link,
     kind: kind,
     sysPeriod: sysPeriod,
+    dmaDataWidth: dataWidth,
     latency: latency,
     stall: stall,
     seed: seed,
   );
   final r = Random(seed + 100);
   final frames = _frames(r, n, fixed: fixed, maxLen: maxLen);
-  final d = EthDriver(b, seed: seed);
+  // On a wide bus the RX buffers start in the last word of a beat.
+  final d = EthDriver(b, seed: seed, rxBufOffset: dataWidth ~/ 8 - 4);
   await b.write(HarborEthReg.intEnable, 0x1f);
   await d.init(ctrl: 0x3 | (link.speedCode << 4));
   // The front end takes the speed before the first frame.
@@ -159,6 +162,9 @@ Future<void> _loopback({
   check(await b.read(HarborEthReg.intStatus) & 0x1c, 0, reason: 'no err int');
   check(irqSeen, isTrue);
   check(b.mem.errors, isEmpty);
+  if (kind == HarborFabricKind.axi4) {
+    check(b.mem.sizes, {(dataWidth ~/ 8).bitLength - 1}, reason: 'full beats');
+  }
   await b.finish();
 }
 
@@ -178,6 +184,9 @@ class _Case {
   final int sysPeriod;
   final int maxLen;
 
+  /// DMA data width.
+  final int dataWidth;
+
   /// Test timeout in minutes.
   final int minutes;
 
@@ -188,11 +197,13 @@ class _Case {
     this.full = false,
     required this.sysPeriod,
     this.maxLen = 1514,
+    this.dataWidth = 32,
     this.minutes = 10,
   });
 
   String get name =>
-      '${link.name} ${kind.name} ${full ? 'full' : 'basic'}, $n frames';
+      '${link.name} ${kind.name} ${full ? 'full' : 'basic'}, $n frames'
+      '${dataWidth == 32 ? '' : ', $dataWidth-bit DMA'}';
 
   HarborEthernetConfig get config {
     final p = link.phy;
@@ -229,6 +240,7 @@ class _Case {
     latency: EthWaistMem.dramLatency,
     stall: 0.1,
     maxLen: maxLen,
+    dataWidth: dataWidth,
   );
 }
 
@@ -272,6 +284,10 @@ const _cases = [
   _Case(EthLink.rgmii100, _axi, 20, sysPeriod: 8, full: true),
   _Case(EthLink.rgmii1000, _wb, 200, sysPeriod: 4, full: true, minutes: 30),
   _Case(EthLink.rgmii1000, _axi, 200, sysPeriod: 4, full: true, minutes: 30),
+  _Case(EthLink.mii100, _axi, 40, sysPeriod: 20, full: true, dataWidth: 64),
+  _Case(EthLink.mii100, _wb, 30, sysPeriod: 20, dataWidth: 64),
+  _Case(EthLink.mii100, _tl, 20, sysPeriod: 20, full: true, dataWidth: 64),
+  _Case(EthLink.mii100, _axi, 30, sysPeriod: 20, full: true, dataWidth: 128),
 ];
 
 /// Sends 1514-byte frames on a wire-limited link and returns the longest run

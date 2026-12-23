@@ -904,6 +904,34 @@ void main() {
       );
     });
 
+    test('a DMA data width other than 32, 64 or 128 throws', () {
+      for (final w in [16, 48, 256]) {
+        expect(
+          () => HarborEthernetMac(
+            baseAddress: 0,
+            config: _basic(HarborEthPhy.mii),
+            fabricKind: HarborFabricKind.wishbone,
+            target: const HarborSimTarget(),
+            dmaDataWidth: w,
+          ),
+          throwsArgumentError,
+          reason: '$w',
+        );
+      }
+      expect(
+        mac(_basic(HarborEthPhy.mii)).definitionName,
+        isNot(
+          HarborEthernetMac(
+            baseAddress: 0x40000000,
+            config: _basic(HarborEthPhy.mii),
+            fabricKind: HarborFabricKind.wishbone,
+            target: const HarborSimTarget(),
+            dmaDataWidth: 64,
+          ).definitionName,
+        ),
+      );
+    });
+
     test('a TX DMA too slow for 1000 Mbps throws at build', () async {
       HarborEthernetMac mac(int burst, int hz) => HarborEthernetMac(
         baseAddress: 0,

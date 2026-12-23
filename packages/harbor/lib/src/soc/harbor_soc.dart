@@ -1583,6 +1583,22 @@ class HarborSoC extends BridgeModule {
   /// All registered bus masters.
   List<BridgeModule> get masters => _masters.map((e) => e.module).toList();
 
+  /// The address and data widths of the fabric of [channel], which are the
+  /// widths of the first master on it. Null when the channel has no master
+  /// yet. Each master of the channel must have these widths.
+  ({int addressWidth, int dataWidth})? channelWidths([
+    String channel = 'primary',
+  ]) {
+    for (final m in _masters) {
+      if (m.channel != channel) continue;
+      final (a, d) = harborPortWidths(
+        m.module.interface(m.busInterfaceName).interface,
+      );
+      return (addressWidth: a, dataWidth: d);
+    }
+    return null;
+  }
+
   /// Adds a peripheral to the SoC.
   ///
   /// The peripheral must implement [HarborDeviceTreeNodeProvider] so

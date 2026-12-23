@@ -87,6 +87,12 @@ class EthWaistMem {
   final Random rng;
   final int limit;
 
+  /// Bytes in one beat of the waist.
+  final int dataBytes;
+
+  /// The REQ_SIZE values of all requests.
+  final Set<int> sizes = {};
+
   /// Latency of one request in cycles.
   int Function(Random) latency;
 
@@ -100,6 +106,9 @@ class EthWaistMem {
 
   /// Byte ranges [lo, hi) that answer writes with an error.
   final List<(int, int)> writeErr = [];
+
+  /// Byte ranges [lo, hi) that no write strobe may reach.
+  final List<(int, int)> guards = [];
 
   /// Protocol errors the model saw.
   final List<String> errors = [];
@@ -124,6 +133,7 @@ class EthWaistMem {
     this.clk,
     this.rng, {
     required this.limit,
+    this.dataBytes = 4,
     int Function(Random)? latency,
     this.stall = 0,
   }) : latency = latency ?? ((_) => 0) {
@@ -170,6 +180,14 @@ class EthWaistMem {
   int word(int a) =>
       byte(a) | byte(a + 1) << 8 | byte(a + 2) << 16 | byte(a + 3) << 24;
 
+  BigInt _beat(int a) {
+    var v = BigInt.zero;
+    for (var i = dataBytes - 1; i >= 0; i--) {
+      v = (v << 8) | BigInt.from(byte(a + i));
+    }
+    return v;
+  }
+
   void putWord(int a, int v) {
     for (var i = 0; i < 4; i++) {
       bytes[a + i] = (v >> (8 * i)) & 0xff;
@@ -190,6 +208,12 @@ class EthWaistMem {
     final v = top.output('mem_$n').previousValue;
     if (v == null || !v.isValid) return 0;
     return v.toBigInt().toInt();
+  }
+
+  BigInt _pBig(String n) {
+    final v = top.output('mem_$n').previousValue;
+    if (v == null || !v.isValid) return BigInt.zero;
+    return v.toBigInt();
   }
 
   bool get _go => rng.nextDouble() >= stall;
@@ -215,15 +239,22 @@ class EthWaistMem {
         errors.add('write data with no request');
       } else {
         final w = _wq.first;
-        final a = w.beatAddr & ~3;
+        final a = w.beatAddr & ~(dataBytes - 1);
         final strb = _p('WDATA_STRB');
-        final data = _p('WDATA_DATA');
+        final data = _pBig('WDATA_DATA');
         if ((_p('WDATA_LAST') == 1) != (w.beat == w.len)) {
           errors.add('WDATA_LAST wrong at 0x${a.toRadixString(16)}');
         }
         if (!_in(writeErr, a)) {
-          for (var i = 0; i < 4; i++) {
-            if (strb & (1 << i) != 0) bytes[a + i] = (data >> (8 * i)) & 0xff;
+          for (var i = 0; i < dataBytes; i++) {
+            if (strb & (1 << i) != 0) {
+              if (_in(guards, a + i)) {
+                errors.add(
+                  'write to guard byte 0x${(a + i).toRadixString(16)}',
+                );
+              }
+              bytes[a + i] = ((data >> (8 * i)) & BigInt.from(0xff)).toInt();
+            }
           }
         }
         w.beat++;
@@ -232,7 +263,7 @@ class EthWaistMem {
           final err = [
             for (var k = 0; k <= w.len; k++)
               w.burst == 0 ? w.addr : w.addr + (k << w.size),
-          ].any((x) => _in(writeErr, x & ~3));
+          ].any((x) => _in(writeErr, x & ~(dataBytes - 1)));
           _bq.add((w.id, err, _now + latency(rng)));
         }
       }
@@ -247,6 +278,7 @@ class EthWaistMem {
         _now + latency(rng),
       );
       if (r.burst == 2) errors.add('WRAP burst');
+      sizes.add(r.size);
       _inflight++;
       maxInflight = max(maxInflight, _inflight);
       if (_p('REQ_WRITE') == 1) {
@@ -259,11 +291,11 @@ class EthWaistMem {
     }
   }
 
-  final Map<String, int> _last = {};
+  final Map<String, Object> _last = {};
 
   // Only a change is injected. An inject adds a delta tick, and each tick
   // costs time for every wire of the design.
-  void _set(String n, int v) {
+  void _set(String n, Object v) {
     if (_last[n] == v) return;
     _last[n] = v;
     _drv[n]!.inject(v);
@@ -276,11 +308,11 @@ class EthWaistMem {
     _set('WDATA_READY', _wReady ? 1 : 0);
     if (!_rValid && _rq.isNotEmpty && _rq.first.readyAt <= _now && _go) {
       final r = _rq.first;
-      final a = r.beatAddr & ~3;
+      final a = r.beatAddr & ~(dataBytes - 1);
       final err = _in(readErr, a);
       _rValid = true;
       _set('RDATA_ID', r.id);
-      _set('RDATA_DATA', err ? 0 : word(a));
+      _set('RDATA_DATA', err ? BigInt.zero : _beat(a));
       _set('RDATA_ERR', err ? 1 : 0);
       _set('RDATA_EXOKAY', 0);
       _set('RDATA_LAST', r.beat == r.len ? 1 : 0);
@@ -377,6 +409,7 @@ class EthMacBench {
     HarborFabricKind kind = HarborFabricKind.wishbone,
     int sysPeriod = 10,
     int dmaAddressWidth = 32,
+    int dmaDataWidth = 32,
     int seed = 1,
     int Function(Random)? latency,
     double stall = 0,
@@ -392,10 +425,11 @@ class EthMacBench {
       fabricKind: kind,
       target: const HarborSimTarget(),
       dmaAddressWidth: dmaAddressWidth,
+      dmaDataWidth: dmaDataWidth,
     );
     final memConfig = HarborMemoryWaistConfig(
       addressWidth: dmaAddressWidth,
-      dataWidth: 32,
+      dataWidth: dmaDataWidth,
       idWidth: 2,
       outstanding: 8,
     );
@@ -411,6 +445,7 @@ class EthMacBench {
       clk,
       rng,
       limit: memConfig.outstanding,
+      dataBytes: dmaDataWidth ~/ 8,
       latency: latency,
       stall: stall,
     );
@@ -590,6 +625,11 @@ class EthDriver {
   /// RX buffer size.
   final int rxBufSize;
 
+  /// Byte offset of each RX buffer, a multiple of 4.
+  final int rxBufOffset;
+
+  final Map<int, int> _txBuf = {};
+
   int txGiven = 0;
   int txDone = 0;
   int rxGiven = 0;
@@ -610,6 +650,7 @@ class EthDriver {
     this.txLog = 4,
     this.rxLog = 4,
     this.rxBufSize = 1536,
+    this.rxBufOffset = 0,
   }) : rng = Random(seed ?? 5);
 
   int get txN => 1 << txLog;
@@ -617,7 +658,7 @@ class EthDriver {
   int get _desc => b.config.descBytes;
   int txDesc(int i) => txRing + _desc * (i % txN);
   int rxDesc(int i) => rxRing + _desc * (i % rxN);
-  int rxBuf(int i) => rxBufs + 0x800 * (i % rxN);
+  int rxBuf(int i) => rxBufs + 0x800 * (i % rxN) + rxBufOffset;
 
   /// Writes the rings and the MAC address and gives all RX buffers.
   Future<void> init({
@@ -626,6 +667,10 @@ class EthDriver {
     bool give = true,
   }) async {
     final m = b.mem;
+    for (var i = 0; i < rxN && rxBufOffset > 0; i++) {
+      final slot = rxBufs + 0x800 * i;
+      m.guards.add((slot, slot + rxBufOffset));
+    }
     for (var i = 0; i < txN; i++) {
       for (var w = 0; w < _desc; w += 4) {
         m.putWord(txDesc(i) + w, 0);
@@ -672,11 +717,12 @@ class EthDriver {
     final c = cuts.toList()..sort();
     for (var k = 0; k + 1 < c.length; k++) {
       final i = txGiven;
-      final buf = txBufs + 0x800 * (i % txN) + rng.nextInt(4);
+      final buf = txBufs + 0x800 * (i % txN) + rng.nextInt(b.mem.dataBytes);
       final piece = frame.sublist(c[k], c[k + 1]);
       b.mem.putBytes(buf, piece);
       final d = txDesc(i);
       b.mem.putWord(d, buf);
+      _txBuf[i] = buf;
       b.mem.putWord(d + 4, 0);
       b.mem.putWord(d + 12, 0);
       b.mem.putWord(
@@ -700,6 +746,7 @@ class EthDriver {
       final d = txDesc(txDone);
       final w2 = b.mem.word(d + 8);
       if (w2 & own != 0) break;
+      check(b.mem.word(d), _txBuf[txDone], reason: 'tx $txDone word 0 kept');
       out.add(EthTxDone(txDone, w2, b.mem.word(d + 12)));
       txDone++;
     }
@@ -712,6 +759,7 @@ class EthDriver {
     while (rxDone < rxGiven) {
       final d = rxDesc(rxDone);
       if (b.mem.word(d + 8) & own != 0) break;
+      check(b.mem.word(d), rxBuf(rxDone), reason: 'rx $rxDone word 0 kept');
       final w3 = b.mem.word(d + 12);
       final len = w3 & 0xffff;
       out.add(EthRxDone(rxDone, w3, b.mem.getBytes(rxBuf(rxDone), len)));
