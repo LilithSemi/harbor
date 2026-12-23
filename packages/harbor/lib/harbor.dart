@@ -73,6 +73,7 @@ export 'src/soc/boot_sequencer.dart';
 export 'src/soc/cpu.dart';
 export 'src/soc/device_tree.dart';
 export 'src/soc/ethernet_soc.dart';
+export 'src/soc/i2c_share_soc.dart';
 export 'src/soc/scanout_display_soc.dart';
 export 'src/soc/graph.dart';
 export 'src/soc/harbor_soc.dart';

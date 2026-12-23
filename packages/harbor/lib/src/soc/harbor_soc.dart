@@ -1656,9 +1656,18 @@ class HarborSoC extends BridgeModule {
     return peripheral;
   }
 
+  final List<(Logic, int)> _undrivenTies = [];
+
+  /// Drives [net] with [value] at [build] when nothing else drives it, for
+  /// an input that a later helper can join.
+  void tieWhenUndriven(Logic net, int value) => _undrivenTies.add((net, value));
+
   @override
   Future<void> build() async {
     _tieDdr3DebugSel();
+    for (final (net, value) in _undrivenTies) {
+      if (net.srcConnection == null) net <= Const(value, width: net.width);
+    }
     await super.build();
     _checkJtagUarts(this, this);
   }
