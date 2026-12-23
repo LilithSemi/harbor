@@ -3175,7 +3175,13 @@ class HarborSoC extends BridgeModule {
   /// - Target-specific files:
   ///   - FPGA: constraint file (`.pcf`/`.lpf`/`.xdc`)
   ///   - ASIC: SDC timing constraints
-  Future<void> generateAll(Directory directory) async {
+  ///
+  /// [openocdAdapterSerial] pins the generated `openocd.cfg` to one USB
+  /// adapter when several share the host.
+  Future<void> generateAll(
+    Directory directory, {
+    String? openocdAdapterSerial,
+  }) async {
     directory.createSync(recursive: true);
     final path = directory.path;
 
@@ -3515,6 +3521,7 @@ class HarborSoC extends BridgeModule {
               t.generateOpenocdConfig(
                 innerIrWidth: dm.jtagInnerIrWidth,
                 dmIdcode: dm.jtagDmIdcode,
+                adapterSerial: openocdAdapterSerial,
               ),
             );
           }

@@ -12,9 +12,9 @@ void main() {
     expect(cfg, contains('adapter driver ftdi'));
     expect(
       cfg,
-      contains(r'jtag newtap $_CHIPNAME tap -irlen 6 -expected-id 0x0362f093'),
+      contains(r'jtag newtap $_CHIPNAME tap -irlen 6 -expected-id 0x0362f093 -ignore-version'),
     );
-    expect(cfg, contains('set _USER 0x23'));
+    expect(cfg, isNot(contains('irscan')));
     expect(cfg, contains('riscv use_bscan_tunnel 5 0'));
     expect(
       cfg,
@@ -36,8 +36,8 @@ void main() {
     final cfg = t.generateOpenocdConfig(innerIrWidth: 5);
     expect(cfg, contains('adapter driver dirtyjtag'));
     expect(cfg, contains('-irlen 8'));
-    expect(cfg, contains('set _USER 0x32'));
-    expect(cfg, contains('-expected-id 0x41111043'));
+    expect(cfg, isNot(contains('irscan')));
+    expect(cfg, contains('-expected-id 0x41111043 -ignore-version'));
   });
 
   test('Cyclone IV target emits a USB-Blaster config tunneled on USER1', () {
@@ -60,9 +60,9 @@ void main() {
     expect(cfg, contains('set _CHIPNAME ep4ce40'));
     expect(
       cfg,
-      contains(r'jtag newtap $_CHIPNAME tap -irlen 10 -expected-id 0x020f40dd'),
+      contains(r'jtag newtap $_CHIPNAME tap -irlen 10 -expected-id 0x020f40dd -ignore-version'),
     );
-    expect(cfg, contains('set _USER 0x0e'));
+    expect(cfg, isNot(contains('irscan')));
     expect(
       cfg,
       contains(
@@ -81,5 +81,23 @@ void main() {
     final cfg = t.generateOpenocdConfig(innerIrWidth: 5);
     expect(cfg, isNot(contains('set_bscan_tunnel_ir')));
     expect(cfg, isNot(contains('adapter serial')));
+  });
+
+  test('KC705 pins the xc7k325t id and the adapter serial', () {
+    const t = HarborFpgaTarget.kintex7(
+      device: 'xc7k325t',
+      package: 'ffg900',
+      useOpenXc7: true,
+    );
+    final withSerial = t.generateOpenocdConfig(
+      innerIrWidth: 5,
+      adapterSerial: '210203AF54AC',
+    );
+    expect(withSerial, contains('-expected-id 0x03651093 -ignore-version'));
+    expect(withSerial, contains('adapter serial 210203AF54AC\n'));
+    expect(withSerial, isNot(contains('irscan')));
+    expect(withSerial, isNot(contains('_USER')));
+    final without = t.generateOpenocdConfig(innerIrWidth: 5);
+    expect(without, isNot(contains('adapter serial')));
   });
 }

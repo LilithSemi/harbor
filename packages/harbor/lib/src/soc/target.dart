@@ -875,10 +875,12 @@ class HarborFpgaTarget extends HarborDeviceTarget {
   };
 
   /// Known boundary-scan IDCODE for this device, or null to accept any.
+  /// The generated config masks the version nibble in bits 31:28.
   int? get jtagIdcode => switch (device.toLowerCase()) {
     'xc7s50' => 0x0362F093,
     'xc7s25' => 0x0362D093,
     'xc7a200t' => 0x13636093,
+    'xc7k325t' => 0x03651093,
     'lfe5u-25f' => 0x41111043,
     'lfe5u-45f' => 0x41112043,
     'lfe5u-85f' => 0x41113043,
@@ -951,11 +953,8 @@ class HarborFpgaTarget extends HarborDeviceTarget {
     final fid = jtagIdcode;
     buf.writeln(
       'jtag newtap \$_CHIPNAME tap -irlen $jtagIrLength '
-      '-expected-id ${fid != null ? hex(fid, 8) : hex(0, 8)}',
-    );
-    buf.writeln(
-      'set _USER ${hex(jtagUserInstruction, 2)}  ;# config-JTAG user register '
-      'the DM tunnels through',
+      '-expected-id ${fid != null ? hex(fid, 8) : hex(0, 8)}'
+      '${fid != null ? ' -ignore-version' : ''}',
     );
     buf.writeln();
 
@@ -970,6 +969,7 @@ class HarborFpgaTarget extends HarborDeviceTarget {
     }
     buf.writeln();
 
+    // OpenOCD picks USER4 (0x23) for the tunnel, so no irscan follows init.
     // Enable the nested-tap BSCAN tunnel before init so examination reaches the
     // inner DM through it (hardware-proven: OpenOCD examines the RISC-V DM and
     // reads DDR over SBA through this). Then prefer System Bus Access so memory
@@ -985,7 +985,6 @@ class HarborFpgaTarget extends HarborDeviceTarget {
     buf.writeln();
 
     buf.writeln('init');
-    buf.writeln('irscan \$_CHIPNAME.tap \$_USER');
     buf.writeln('targets');
     return buf.toString();
   }
