@@ -191,6 +191,8 @@ extension HarborSocSharedI2c on HarborSoC {
     HarborScanoutDisplay? display,
     int spareMasters = 1,
     String? statusPin,
+    int busAddressWidth = 32,
+    int busDataWidth = 32,
     String name = 'i2c',
   }) => addSharedI2c(
     baseAddress: baseAddress,
@@ -198,6 +200,8 @@ extension HarborSocSharedI2c on HarborSoC {
     spareMasters: spareMasters,
     devices: kc705I2cDevices,
     statusPin: statusPin,
+    busAddressWidth: busAddressWidth,
+    busDataWidth: busDataWidth,
     name: name,
   );
 
@@ -205,9 +209,13 @@ extension HarborSocSharedI2c on HarborSoC {
   /// [kc705PmbusDevices].
   HarborSharedI2c addKc705Pmbus({
     required int baseAddress,
+    int busAddressWidth = 32,
+    int busDataWidth = 32,
     String name = 'pmbus',
   }) => addSharedI2c(
     baseAddress: baseAddress,
+    busAddressWidth: busAddressWidth,
+    busDataWidth: busDataWidth,
     devices: kc705PmbusDevices,
     sclPin: 'pmbus_clk',
     sdaPin: 'pmbus_data',
