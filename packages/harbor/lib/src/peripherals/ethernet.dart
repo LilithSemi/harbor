@@ -98,6 +98,7 @@ class HarborEthernetMac extends BridgeModule
         HarborAcpiDeviceProvider,
         HarborSvdPeripheralProvider,
         HarborPinConstraintProvider,
+        HarborClockRateProvider,
         HarborInputClockConsumer,
         HarborNarrowSlaveOk {
   /// MAC configuration.
@@ -487,6 +488,7 @@ class HarborEthernetMac extends BridgeModule
       macAddr: regs.macAddr,
       mcHash: config.multicastHash ? regs.mcHash : null,
       promisc: config.promiscuous ? regs.promisc : null,
+      name: _macRxName,
     );
     final dmaRReady = fwd('rx_dma_r_ready');
     final rxFifo = HarborEthRxFrameFifo(
@@ -1034,6 +1036,23 @@ class HarborEthernetMac extends BridgeModule
       'gmii_rx_er',
     ],
   };
+
+  /// On openXC7 the RGMII and GMII receive domain runs on a BUFR, and
+  /// nextpnr does not carry the pin clock through it. This gives the rate
+  /// of that net at 1000 Mbps. Yosys keeps the RX core clock port name after
+  /// flatten, and drops the names inside the front end.
+  @override
+  Map<String, double> clockRates(String instance) =>
+      switch ((target, config.phy)) {
+        (
+          HarborFpgaTarget(vendor: HarborFpgaVendor.openXc7),
+          HarborEthPhy.rgmii || HarborEthPhy.gmii,
+        ) =>
+          {'$instance.$_macRxName.clk': 125.0},
+        _ => const {},
+      };
+
+  static const _macRxName = 'eth_mac_rx';
 
   /// The PHY pin constraints when every PHY pin is on the top level, and
   /// the clock domain crossing constraints. They are XDC lines on Xilinx

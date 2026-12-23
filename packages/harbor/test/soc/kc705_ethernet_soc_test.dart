@@ -175,6 +175,7 @@ void main() {
           '[get_ports {eth0_gmii_txd[*] eth0_gmii_tx_en eth0_gmii_tx_er}]',
       'create_clock -period 8.000 [get_nets io.clk125_net]',
       'create_clock -period 5.000 [get_nets io.clk200_net]',
+      'create_clock -period 8.000 [get_nets eth0.eth_mac_rx.clk]',
     ]) {
       expect(xdc, contains(line));
     }
