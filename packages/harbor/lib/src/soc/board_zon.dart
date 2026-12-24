@@ -66,10 +66,23 @@ class HarborBoardZonGenerator {
   final List<HarborMemoryInfo> memories;
   final HarborBoard? board;
 
+  /// The SoC family name. The firmware joins it with [socVariant] and
+  /// [boardName] to make the SMBIOS product.
+  final String? socFamily;
+
+  /// The SoC variant name.
+  final String? socVariant;
+
+  /// The marketing name of the board.
+  final String? boardName;
+
   const HarborBoardZonGenerator({
     this.vendor,
     this.product,
     required this.family,
+    this.socFamily,
+    this.socVariant,
+    this.boardName,
     this.cpus = const [],
     this.memories = const [],
     this.board,
@@ -137,6 +150,13 @@ class HarborBoardZonGenerator {
     if (vendor != null) out.writeln('    .vendor = ${quote(vendor!)},');
     if (product != null) out.writeln('    .product = ${quote(product!)},');
     out.writeln('    .family = ${quote(family)},');
+    if (socFamily != null || socVariant != null) {
+      final fields = [
+        if (socFamily != null) '.family = ${quote(socFamily!)}',
+        if (socVariant != null) '.variant = ${quote(socVariant!)}',
+      ];
+      out.writeln('    .soc = .{ ${fields.join(', ')} },');
+    }
     if (cpus.isNotEmpty) {
       final first = cpus.first;
       final model = first.model;
@@ -158,11 +178,15 @@ class HarborBoardZonGenerator {
       out.writeln('    },');
     }
     final b = board;
+    final label = boardName;
     if (b != null) {
+      final name = label != null ? '.name = ${quote(label)}, ' : '';
       out.writeln(
-        '    .board = .{ .preset = ${quote(b.preset)}, '
+        '    .board = .{ $name.preset = ${quote(b.preset)}, '
         '.fpga_part = ${quote(fpgaPart(b))} },',
       );
+    } else if (label != null) {
+      out.writeln('    .board = .{ .name = ${quote(label)} },');
     }
     return (out..write('}\n')).toString();
   }

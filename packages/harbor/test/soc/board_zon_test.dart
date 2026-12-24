@@ -158,6 +158,76 @@ void main() {
     expect(soc.generateBoardZon(), '.{\n    .family = "bare",\n}\n');
   });
 
+  test('the soc and board names give the soc line and the board name', () {
+    final soc = HarborSoC(
+      name: 'kc705_soc',
+      compatible: 'test,kc705',
+      board: HarborBoard.get('kc705'),
+      socFamily: 'Estuary',
+      socVariant: 'V1',
+      boardName: 'KC705',
+    );
+    final lines = soc.generateBoardZon().split('\n');
+    const socLine = '    .soc = .{ .family = "Estuary", .variant = "V1" },';
+    expect(
+      lines.indexOf(socLine),
+      lines.indexOf('    .family = "kc705_soc",') + 1,
+    );
+    expect(
+      lines.where((l) => l.startsWith('    .board = ')).single,
+      startsWith('    .board = .{ .name = "KC705", .preset = '),
+    );
+  });
+
+  test('only the soc family gives a soc line with one field', () {
+    final soc = HarborSoC(
+      name: 'bare',
+      compatible: 'test,bare',
+      socFamily: 'Estuary',
+    );
+    expect(
+      soc.generateBoardZon(),
+      '.{\n    .family = "bare",\n    .soc = .{ .family = "Estuary" },\n}\n',
+    );
+  });
+
+  test('a board name with no board gives the name only', () {
+    final soc = HarborSoC(
+      name: 'bare',
+      compatible: 'test,bare',
+      boardName: 'KC705',
+    );
+    expect(
+      soc.generateBoardZon(),
+      '.{\n    .family = "bare",\n    .board = .{ .name = "KC705" },\n}\n',
+    );
+  });
+
+  test('no soc or board names leave the output as it was', () {
+    final soc = HarborSoC(
+      name: 'kc705_soc',
+      compatible: 'test,kc705',
+      board: HarborBoard.get('kc705'),
+    );
+    final zon = soc.generateBoardZon();
+    expect(zon, isNot(contains('.soc')));
+    expect(zon, isNot(contains('.name')));
+  });
+
+  test('a model with soc or board names gives no product', () {
+    final soc = HarborSoC(
+      name: 'kc705_soc',
+      compatible: 'test,kc705',
+      model: 'Estuary V1',
+      board: HarborBoard.get('kc705'),
+      socFamily: 'Estuary',
+      socVariant: 'V1',
+      boardName: 'KC705',
+    );
+    expect(soc.generateBoardZon(), isNot(contains('.product')));
+    expect(soc.model, 'Estuary V1');
+  });
+
   test('two memories give a tuple', () {
     const gen = HarborBoardZonGenerator(
       family: 'f',
@@ -247,6 +317,7 @@ void main() {
       'cpu',
       'memory',
       'board',
+      'soc',
     };
     const cpu = {'model', 'isa', 'harts', 'clock_hz'};
     const mem = {
@@ -256,7 +327,7 @@ void main() {
       'size_bytes',
       'max_size_bytes',
     };
-    const board = {'preset', 'fpga_part'};
+    const board = {'name', 'preset', 'fpga_part'};
     const types = {
       'other',
       'unknown',

@@ -623,6 +623,15 @@ class HarborSoC extends BridgeModule {
   /// of [generateBoardZon].
   final HarborBoard? board;
 
+  /// The SoC family name for the board zon, such as "Estuary".
+  final String? socFamily;
+
+  /// The SoC variant name for the board zon, such as "V1".
+  final String? socVariant;
+
+  /// The board marketing name for the board zon, such as "KC705".
+  final String? boardName;
+
   /// Vendor name for the generated CMSIS-SVD file.
   final String svdVendor;
 
@@ -759,6 +768,9 @@ class HarborSoC extends BridgeModule {
     String? model,
     this.manufacturer,
     this.board,
+    this.socFamily,
+    this.socVariant,
+    this.boardName,
     this.fabricKind = HarborFabricKind.wishbone,
     this.fabricTopology,
     this.acpiOemId = 'LILSEM',
@@ -3202,10 +3214,14 @@ class HarborSoC extends BridgeModule {
   /// its SMBIOS tables.
   ///
   /// Each field is present only when this SoC knows it. The memory fields
-  /// come from the peripherals that back system memory.
+  /// come from the peripherals that back system memory. When [socFamily],
+  /// [socVariant] or [boardName] is set, the firmware makes the product name
+  /// from them, so [model] does not go in as the product.
   String generateBoardZon() => HarborBoardZonGenerator(
     vendor: manufacturer,
-    product: _explicitModel,
+    product: socFamily == null && socVariant == null && boardName == null
+        ? _explicitModel
+        : null,
     family: name,
     cpus: _resolvedCpus(),
     memories: _peripherals
@@ -3214,6 +3230,9 @@ class HarborSoC extends BridgeModule {
         .map((p) => p.memoryInfo)
         .toList(),
     board: board,
+    socFamily: socFamily,
+    socVariant: socVariant,
+    boardName: boardName,
   ).generate();
 
   /// Generates a CMSIS-SVD (System View Description) file.
