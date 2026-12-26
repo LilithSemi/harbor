@@ -522,11 +522,18 @@ extension HarborSoCPcie on HarborSoC {
     );
 
     final crossingDebug = <String, Map<String, Logic>>{};
-    for (final (master, deviceReset, outstanding, label)
-        in <(BridgeModule, Logic, int, String)>[
+    for (final (master, deviceReset, outstanding, label, idWidth)
+        in <(BridgeModule, Logic, int, String, int?)>[
           if (dma != null)
-            (dma, dataReset | dma.memoryReset, dmaOutstanding, 'dma'),
-          if (completer != null) (completer, dataReset, 1, 'mem'),
+            (dma, dataReset | dma.memoryReset, dmaOutstanding, 'dma', null),
+          if (completer != null)
+            (
+              completer,
+              dataReset,
+              completer.memoryConfig.outstanding,
+              'mem',
+              completer.memoryConfig.idWidth,
+            ),
         ]) {
       final crossing = addMaster(
         HarborPcieMemoryCrossing(
@@ -536,6 +543,7 @@ extension HarborSoCPcie on HarborSoC {
           addressWidth: memoryAddressWidth,
           dataWidth: memoryDataWidth,
           outstanding: outstanding,
+          idWidth: idWidth,
           name: '${name}_${label}_cdc',
         ),
         busInterfaceName: 'memory',

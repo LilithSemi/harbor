@@ -25,6 +25,10 @@ class CompleterConfig {
   final int maxPayloadBytes;
   final bool registerMode;
 
+  /// Write and read depth of the completer, or null for its default.
+  final int? outstandingWrites;
+  final int? outstandingReads;
+
   /// The `user` bit of the BAR that the completer serves.
   final int userBit;
 
@@ -35,6 +39,8 @@ class CompleterConfig {
     this.memoryOffset = 0x4000,
     this.maxPayloadBytes = 256,
     this.registerMode = false,
+    this.outstandingWrites,
+    this.outstandingReads,
     this.userBit = HarborPcieStream.userBar2,
   });
 
@@ -103,6 +109,8 @@ class CompleterBench {
       memoryOffset: config.memoryOffset,
       maxPayloadBytes: config.maxPayloadBytes,
       registerMode: config.registerMode,
+      outstandingWrites: config.outstandingWrites,
+      outstandingReads: config.outstandingReads,
       barHitBit: config.userBit.bitLength - 1,
       timeoutCycles: timeoutCycles,
     );
@@ -110,10 +118,7 @@ class CompleterBench {
       dut,
       iface: 'memory',
       kind: config.kind,
-      config: HarborMemoryWaistConfig(
-        addressWidth: kAddressWidth,
-        dataWidth: config.dataWidth,
-      ),
+      config: dut.memoryConfig,
       withErr: true,
     );
     await top.build();

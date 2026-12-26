@@ -28,10 +28,12 @@ class HarborPcieMemoryCrossing extends BridgeModule {
     int addressWidth = 32,
     int dataWidth = 64,
     int outstanding = 1,
+    int? idWidth,
     super.name = 'pcie_memory_crossing',
   }) : super(
          'HarborPcieMemoryCrossing_A${addressWidth}_D${dataWidth}'
-         '_${fabricKind.name}${outstanding == 1 ? '' : '_N$outstanding'}',
+         '_${fabricKind.name}${outstanding == 1 ? '' : '_N$outstanding'}'
+         '${idWidth == null ? '' : '_I$idWidth'}',
        ) {
     createPort('clk', PortDirection.input);
     createPort('reset', PortDirection.input);
@@ -41,7 +43,7 @@ class HarborPcieMemoryCrossing extends BridgeModule {
     final config = HarborMemoryWaistConfig(
       addressWidth: addressWidth,
       dataWidth: dataWidth,
-      idWidth: outstanding > 1 ? (outstanding - 1).bitLength : 1,
+      idWidth: idWidth ?? (outstanding > 1 ? (outstanding - 1).bitLength : 1),
       outstanding: outstanding,
     );
     final device = HarborMemorySlavePort.create(

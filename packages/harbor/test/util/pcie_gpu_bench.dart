@@ -203,7 +203,12 @@ class PcieGpuTop extends BridgeModule {
       dataWidth: width,
     );
     for (final (prefix, master) in [('dma', dma), ('mem', completer)]) {
-      final target = addSubModule(WaistTarget(HarborFabricKind.axi4, cfg));
+      final target = addSubModule(
+        WaistTarget(
+          HarborFabricKind.axi4,
+          identical(master, completer) ? completer.memoryConfig : cfg,
+        ),
+      );
       target.input('clk').srcConnection! <= clk;
       target.input('reset').srcConnection! <= reset;
       connectInterfaces(master.interface('memory'), target.interface('bus'));

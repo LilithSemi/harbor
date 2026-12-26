@@ -9,6 +9,14 @@ void main() {
 
   for (final (seed, config) in [
     (
+      47,
+      const CompleterConfig(
+        kind: HarborFabricKind.wishbone,
+        outstandingWrites: 4,
+        outstandingReads: 4,
+      ),
+    ),
+    (
       44,
       const CompleterConfig(
         kind: HarborFabricKind.wishbone,
