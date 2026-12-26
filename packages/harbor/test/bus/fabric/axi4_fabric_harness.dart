@@ -162,6 +162,7 @@ class FabricShell extends BridgeModule {
     List<SlaveCfg> slaves = slaves3,
     int realtimeBurstCap = HarborFabric.defaultRealtimeBurstCap,
     HarborFabricPipeline? pipeline,
+    bool registerResponses = false,
   }) : super('FabricTestShell_${topology.name}', name: 'shell') {
     createPort('clk', PortDirection.input);
     createPort('reset', PortDirection.input);
@@ -226,6 +227,7 @@ class FabricShell extends BridgeModule {
       slaves: ss,
       realtimeBurstCap: realtimeBurstCap,
       pipeline: pipeline ?? harnessPipeline,
+      registerResponses: registerResponses,
     );
     createPort('bus_error', PortDirection.output);
     output('bus_error') <= fabric.busError;
@@ -312,6 +314,7 @@ class Bench {
     int maxTime = 4000000,
     int realtimeBurstCap = HarborFabric.defaultRealtimeBurstCap,
     HarborFabricPipeline? pipeline,
+    bool registerResponses = false,
     BridgeModule? shell,
   }) async {
     shell ??= FabricShell(
@@ -320,6 +323,7 @@ class Bench {
       slaves: slaves,
       realtimeBurstCap: realtimeBurstCap,
       pipeline: pipeline,
+      registerResponses: registerResponses,
     );
     final sim = Sim(shell);
     final rng = Random(seed);

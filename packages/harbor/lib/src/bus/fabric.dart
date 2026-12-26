@@ -4,6 +4,7 @@ import 'package:rohd/rohd.dart';
 
 import 'axi4/axi4_exclusive.dart';
 import 'axi4/axi4_fabric.dart';
+import 'axi4/axi4_link_slice.dart';
 import 'bus.dart';
 import 'bus_error_source.dart';
 import 'port/fabric_kind.dart';
@@ -287,6 +288,8 @@ abstract final class HarborFabric {
   ///
   /// [pipeline] sets the register stages of an AXI4 fabric. Wishbone and
   /// TileLink fabrics ignore it.
+  /// [registerResponses] gives a balanced AXI4 fabric the response stages of
+  /// the fast level (see [HarborAxi4Fabric.registerResponses]).
   static HarborFabricModule build({
     required HarborFabricKind kind,
     required HarborFabricTopology topology,
@@ -298,6 +301,7 @@ abstract final class HarborFabric {
     int? maxGrantCycles = harborDefaultWishboneGrantCap,
     int realtimeBurstCap = defaultRealtimeBurstCap,
     HarborFabricPipeline pipeline = HarborFabricPipeline.balanced,
+    bool registerResponses = false,
     String name = 'fabric',
   }) {
     if (realtimeBurstCap < 1) {
@@ -323,6 +327,13 @@ abstract final class HarborFabric {
         'is for Wishbone fabrics only',
       );
     }
+    if (registerResponses && kind != HarborFabricKind.axi4) {
+      throw ArgumentError.value(
+        registerResponses,
+        'registerResponses',
+        'is for AXI4 fabrics only',
+      );
+    }
     switch (kind) {
       case HarborFabricKind.axi4:
         return HarborAxi4Fabric(
@@ -333,6 +344,7 @@ abstract final class HarborFabric {
           slaves: slaves,
           realtimeBurstCap: realtimeBurstCap,
           pipeline: pipeline,
+          registerResponses: registerResponses,
           name: name,
         );
       case HarborFabricKind.tilelink:
@@ -563,8 +575,13 @@ abstract final class HarborFabric {
   /// - [cdcCycles] is the latency of each clock crossing on the path, from
   ///   its own documentation.
   /// - [linkSlices] is the number of `HarborAxi4LinkSlice` stages on the
-  ///   path (`HarborSoC.convergeLinkSlices`). Each costs 2 cycles: one on
-  ///   the request and one on the response.
+  ///   path (`HarborSoC.convergeLinkSlices`), each with the channel groups
+  ///   [linkSliceChannels]. Each costs 1 cycle for the requests and 1 for
+  ///   the responses.
+  /// - [registeredResponses] is the number of fabrics on the path built
+  ///   with `registerResponses` at the `balanced` level. Each costs 2
+  ///   cycles: the response stage of each target and the register of the
+  ///   response grant. A `fast` fabric counts them already.
   /// - [pipeline] is the [HarborFabricPipeline] of an AXI4 fabric.
   /// - [liteSlave] is set when the slave is AXI4-Lite. At the `balanced`
   ///   and `fast` levels its requests take 2 more cycles for their checks
@@ -578,6 +595,8 @@ abstract final class HarborFabric {
     int registerStages = 0,
     int cdcCycles = 0,
     int linkSlices = 0,
+    HarborLinkSliceChannels linkSliceChannels = HarborLinkSliceChannels.all,
+    int registeredResponses = 0,
   }) =>
       fabrics *
           switch (kind) {
@@ -597,7 +616,12 @@ abstract final class HarborFabric {
       memoryPorts * 8 +
       registerStages * 2 +
       cdcCycles +
-      linkSlices * 2;
+      linkSlices *
+          ((linkSliceChannels.slicesRequests ? 1 : 0) +
+              (linkSliceChannels.slicesResponses ? 1 : 0)) +
+      (kind == HarborFabricKind.axi4 && pipeline != HarborFabricPipeline.fast
+          ? registeredResponses * 2
+          : 0);
 
   /// The wait of a real-time request that goes through a channel fabric and
   /// then a converge fabric to a slave (see `HarborSoC.buildFabric`).

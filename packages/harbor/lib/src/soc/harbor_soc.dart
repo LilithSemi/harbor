@@ -171,13 +171,27 @@ class HarborSoC extends BridgeModule {
   int get convergeLinkSlices => _convergeLinkSlices;
   int _convergeLinkSlices = 0;
 
+  /// The channels of each [HarborAxi4LinkSlice] that `convergeSlice` of
+  /// [buildFabric] put in, or null with no slice.
+  HarborLinkSliceChannels? get convergeSliceChannels => _convergeSliceChannels;
+  HarborLinkSliceChannels? _convergeSliceChannels;
+
+  /// The names of the AXI4 fabrics that [buildFabric] built with
+  /// `registerResponses`.
+  Set<String> get registeredResponseFabrics =>
+      Set.unmodifiable(_registeredResponseFabrics);
+  final Set<String> _registeredResponseFabrics = {};
+
   /// The pipeline level of the AXI4 fabrics that [buildFabric] built.
   HarborFabricPipeline get axi4Pipeline => _axi4Pipeline;
   HarborFabricPipeline _axi4Pipeline = HarborFabricPipeline.balanced;
 
   /// [HarborFabric.pathCyclesOf] of an access from a channel fabric through
   /// a converge fabric of this SoC, after [buildFabric]. It takes the fabric
-  /// kind, the AXI4 pipeline level and [convergeLinkSlices] from the SoC.
+  /// kind, the AXI4 pipeline level, [convergeLinkSlices] and
+  /// [convergeSliceChannels] from the SoC. It counts registered responses
+  /// once for any channel fabric in [registeredResponseFabrics] and once for
+  /// any converge fabric there, so it is an upper bound for each path.
   int convergePathCycles({
     bool liteSlave = false,
     int memoryPorts = 1,
@@ -192,6 +206,14 @@ class HarborSoC extends BridgeModule {
     registerStages: registerStages,
     cdcCycles: cdcCycles,
     linkSlices: _convergeLinkSlices,
+    linkSliceChannels: _convergeSliceChannels ?? HarborLinkSliceChannels.all,
+    registeredResponses:
+        (_registeredResponseFabrics.any((n) => n.startsWith('fabric_'))
+            ? 1
+            : 0) +
+        (_registeredResponseFabrics.any((n) => n.startsWith('converge_'))
+            ? 1
+            : 0),
   );
 
   /// Sticky error flags of the master register stages.
@@ -2432,10 +2454,20 @@ class HarborSoC extends BridgeModule {
   /// [HarborDeviceTarget.defaultAxi4Pipeline]. Wishbone and TileLink fabrics
   /// ignore it.
   /// [convergeSlice] puts a [HarborAxi4LinkSlice] on each AXI4 leg from a
-  /// channel fabric to a converge fabric, so all five channels get a
-  /// register between the two fabrics. Each channel takes one more cycle on
-  /// that path (see [convergeLinkSlices] and [convergePathCycles]). On AXI4
-  /// it throws when the SoC has no such leg. Other fabric kinds ignore it.
+  /// channel fabric to a converge fabric, with flops on the channels it
+  /// names: [HarborLinkSliceChannels.responses] for B and R,
+  /// [HarborLinkSliceChannels.requests] for AW, AR and W, or
+  /// [HarborLinkSliceChannels.all]. Each of those channels takes one more
+  /// cycle on that path (see [convergeLinkSlices] and [convergePathCycles]).
+  /// Null puts in no slice. On AXI4 it throws when the SoC has no such leg.
+  /// Other fabric kinds ignore it.
+  /// [registerResponses] names the AXI4 fabrics that get the response
+  /// stages of the fast level at the balanced level (see
+  /// [HarborAxi4Fabric.registerResponses]): `fabric` for the one fabric,
+  /// `fabric_<channel>` for a channel fabric and `converge_<slave>` for a
+  /// converge fabric. B and R take 2 more cycles through each of them. It
+  /// throws for a name that is not a fabric of the build, and on Wishbone
+  /// and TileLink.
   void buildFabric({
     bool pipeline = false,
     Map<String, Set<String>>? channelSlaves,
@@ -2444,7 +2476,8 @@ class HarborSoC extends BridgeModule {
     int? maxGrantCycles = harborDefaultWishboneGrantCap,
     int realtimeBurstCap = HarborFabric.defaultRealtimeBurstCap,
     HarborFabricPipeline? axi4Pipeline,
-    bool convergeSlice = false,
+    HarborLinkSliceChannels? convergeSlice,
+    Set<String> registerResponses = const {},
   }) {
     _fabricBuilt = true;
     final axi4Level =
@@ -2452,7 +2485,16 @@ class HarborSoC extends BridgeModule {
         target?.defaultAxi4Pipeline ??
         HarborFabricPipeline.balanced;
     _axi4Pipeline = axi4Level;
-    final linkSlice = convergeSlice && fabricKind == HarborFabricKind.axi4;
+    final linkSlice = fabricKind == HarborFabricKind.axi4
+        ? convergeSlice
+        : null;
+    if (registerResponses.isNotEmpty && fabricKind != HarborFabricKind.axi4) {
+      throw ArgumentError.value(
+        registerResponses,
+        'registerResponses',
+        'is for AXI4 fabrics only',
+      );
+    }
     _fabricDomain; // throws when fabricClockDomain names no domain
     final unknown = localResetDomains.where(
       (n) => !_clockDomains.containsKey(n),
@@ -2766,6 +2808,22 @@ class HarborSoC extends BridgeModule {
       }
     }
 
+    // Every name in registerResponses must be a fabric of this build.
+    void finish() {
+      final missing = registerResponses.difference({
+        for (final f in fabrics) f.name,
+      });
+      if (missing.isNotEmpty) {
+        throw ArgumentError.value(
+          registerResponses,
+          'registerResponses',
+          'names ${missing.join(', ')}, but the fabrics are '
+              '${fabrics.map((f) => f.name).join(', ')}',
+        );
+      }
+      exposeTimeouts();
+    }
+
     HarborFabricModule build(
       String name,
       HarborFabricTopology topology,
@@ -2783,9 +2841,13 @@ class HarborSoC extends BridgeModule {
         maxGrantCycles: maxGrantCycles,
         realtimeBurstCap: realtimeBurstCap,
         pipeline: axi4Level,
+        registerResponses: registerResponses.contains(name),
         name: name,
       );
       fabrics.add(f);
+      if (registerResponses.contains(name)) {
+        _registeredResponseFabrics.add(name);
+      }
       return f;
     }
 
@@ -2793,14 +2855,14 @@ class HarborSoC extends BridgeModule {
     // channel over its reach set, and a converge fabric in front of each
     // slave that more than one channel reaches.
     if (channels.length == 1 || fabricTopology != null) {
-      if (linkSlice) throw _noLeg();
+      if (linkSlice != null) throw _noLeg();
       build(
         'fabric',
         fabricTopology ?? HarborFabricTopology.shared,
         [for (final c in channels) ...masters[c]!],
         [for (var i = 0; i < slaves.length; i++) realSlave(i)],
       );
-      exposeTimeouts();
+      finish();
       return;
     }
 
@@ -2851,7 +2913,7 @@ class HarborSoC extends BridgeModule {
           ),
           final other => other.clone(),
         };
-        if (linkSlice) {
+        if (linkSlice != null) {
           final down = leg.clone();
           final sliceName = 'converge_${slaveName(i)}_${c}_slice';
           HarborAxi4LinkSlice.nameLink(leg, '${sliceName}_m');
@@ -2862,6 +2924,7 @@ class HarborSoC extends BridgeModule {
             manager: leg,
             subordinate: down,
             name: sliceName,
+            channels: linkSlice,
           );
           (legs[i] ??= []).add((c, down));
         } else {
@@ -2890,9 +2953,10 @@ class HarborSoC extends BridgeModule {
           ),
       ], ss);
     }
-    if (linkSlice) {
+    if (linkSlice != null) {
       if (legs.isEmpty) throw _noLeg();
       _convergeLinkSlices = 1;
+      _convergeSliceChannels = linkSlice;
     }
     for (final MapEntry(key: i, value: ls) in legs.entries) {
       build(
@@ -2912,7 +2976,7 @@ class HarborSoC extends BridgeModule {
         [realSlave(i)],
       );
     }
-    exposeTimeouts();
+    finish();
   }
 
   // The masters in the order of the one fabric that [buildFabric] builds.

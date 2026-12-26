@@ -1,4 +1,4 @@
-// HarborAxi4LinkSlice: all five channels through flops at full rate, alone
+// HarborAxi4LinkSlice: each channel group through flops at full rate, alone
 // and on the legs between channel fabrics and a converge fabric.
 
 import 'dart:math';
@@ -13,7 +13,8 @@ import '../port/port_harness.dart';
 import 'axi4_fabric_harness.dart';
 
 class _SliceShell extends BridgeModule {
-  _SliceShell() : super('SliceShell', name: 'shell') {
+  _SliceShell([HarborLinkSliceChannels channels = HarborLinkSliceChannels.all])
+    : super('SliceShell', name: 'shell') {
     createPort('clk', PortDirection.input);
     createPort('reset', PortDirection.input);
     final up = Axi4Interface(addressWidth: addrW, dataWidth: dataW, idWidth: 4);
@@ -25,6 +26,7 @@ class _SliceShell extends BridgeModule {
       reset: input('reset'),
       manager: up,
       subordinate: down,
+      channels: channels,
     );
   }
 }
@@ -42,8 +44,11 @@ const _slaves = [
 ];
 
 class _ConvergeShell extends BridgeModule {
-  _ConvergeShell({required bool slice, required HarborFabricPipeline pipeline})
-    : super('ConvergeShell', name: 'shell') {
+  _ConvergeShell({
+    required HarborLinkSliceChannels? slice,
+    required HarborFabricPipeline pipeline,
+    required bool registered,
+  }) : super('ConvergeShell', name: 'shell') {
     createPort('clk', PortDirection.input);
     createPort('reset', PortDirection.input);
     final clk = input('clk');
@@ -61,6 +66,7 @@ class _ConvergeShell extends BridgeModule {
       masters: ms,
       slaves: ss,
       pipeline: pipeline,
+      registerResponses: registered,
     );
     HarborFabricMaster master(MasterCfg m) {
       final i = intf(m.idWidth);
@@ -89,7 +95,7 @@ class _ConvergeShell extends BridgeModule {
     // converge fabric sees.
     (PairInterface, PairInterface) leg(String c) {
       final up = s0.clone();
-      if (!slice) return (up, up);
+      if (slice == null) return (up, up);
       final down = up.clone();
       HarborAxi4LinkSlice(
         clk: clk,
@@ -97,6 +103,7 @@ class _ConvergeShell extends BridgeModule {
         manager: up,
         subordinate: down,
         name: '${c}_slice',
+        channels: slice,
       );
       return (up, down);
     }
@@ -129,14 +136,21 @@ class _ConvergeShell extends BridgeModule {
   }
 }
 
-// Sends [n] beats into channel [ch] of the slice and checks that the other
-// side gets every field of them all, in order, once each. With no stall, a
-// beat must come out on every cycle after the first, one cycle after it
-// went in.
-Future<void> _alone(String ch, {required double stall, int n = 200}) async {
-  final sim = Sim(_SliceShell());
+// Sends [n] beats into channel [ch] of a slice with [channels] and checks
+// that the other side gets every field of them all, in order, once each.
+// With no stall, a beat must come out on every cycle after the first, one
+// cycle after it went in, or in the same cycle when [channels] leaves [ch]
+// as wires.
+Future<void> _alone(
+  String ch, {
+  required double stall,
+  HarborLinkSliceChannels channels = HarborLinkSliceChannels.all,
+  int n = 200,
+}) async {
+  final sim = Sim(_SliceShell(channels));
   final rng = Random(ch.codeUnitAt(0) * 7 + ch.length + (stall * 100).round());
   final fwd = HarborAxi4LinkSlice.forward.contains(ch);
+  final sliced = fwd ? channels.slicesRequests : channels.slicesResponses;
   final (from, to) = fwd ? ('m', 's') : ('s', 'm');
   final ports = Axi4Interface(
     addressWidth: addrW,
@@ -184,7 +198,7 @@ Future<void> _alone(String ch, {required double stall, int n = 200}) async {
       at.add(cycle);
     },
     stall: stall,
-    latchOnFall: true,
+    latchOnFall: sliced,
   );
   final errors = <String>[];
   StableCheck(sim, '${to}_${ch}VALID', '${to}_${ch}READY', outs, errors);
@@ -199,7 +213,7 @@ Future<void> _alone(String ch, {required double stall, int n = 200}) async {
       must(at[i], at[i - 1] + 1, reason: 'a bubble before beat $i');
     }
     for (var i = 0; i < n; i++) {
-      must(at[i] - sent[i], 1, reason: 'the latency of beat $i');
+      must(at[i] - sent[i], sliced ? 1 : 0, reason: 'the latency of beat $i');
     }
   }
 }
@@ -224,7 +238,8 @@ bool _fromFlop(Logic s, Module m) {
 // in flight. Phase one writes each master's own pages, phase two reads
 // them back.
 Future<void> _converge({
-  required bool slice,
+  required HarborLinkSliceChannels? slice,
+  bool registered = false,
   required HarborFabricPipeline pipeline,
   required int seed,
 }) async {
@@ -233,7 +248,11 @@ Future<void> _converge({
     masters: _masters,
     slaves: _slaves,
     seed: seed,
-    shell: _ConvergeShell(slice: slice, pipeline: pipeline),
+    shell: _ConvergeShell(
+      slice: slice,
+      pipeline: pipeline,
+      registered: registered,
+    ),
   );
   final rng = Random(seed * 31 + 7);
   List<SlaveCfg> reach(int mi) => mi == 2 ? [_slaves[0]] : _slaves;
@@ -302,47 +321,73 @@ Future<void> _converge({
 void main() {
   tearDown(Simulator.reset);
 
-  for (final ch in [
-    ...HarborAxi4LinkSlice.forward,
-    ...HarborAxi4LinkSlice.back,
-  ]) {
-    for (final stall in [0.0, 0.4]) {
-      test(
-        '$ch alone, stall $stall',
-        () => isolated(() => _alone(ch, stall: stall)),
-        timeout: const Timeout(Duration(minutes: 3)),
-      );
+  for (final channels in HarborLinkSliceChannels.values) {
+    for (final ch in [
+      ...HarborAxi4LinkSlice.forward,
+      ...HarborAxi4LinkSlice.back,
+    ]) {
+      for (final stall in [0.0, 0.4]) {
+        test(
+          '${channels.name} slice: $ch alone, stall $stall',
+          () => isolated(() => _alone(ch, stall: stall, channels: channels)),
+          timeout: const Timeout(Duration(minutes: 3)),
+        );
+      }
     }
   }
 
-  test('every output of the slice comes from a flop', () async {
-    final shell = _SliceShell();
-    await shell.build();
-    final slice = shell.subModules.whereType<HarborAxi4LinkSlice>().single;
-    final comb = [
-      for (final o in slice.outputs.values)
-        if (!_fromFlop(o, slice)) o.name,
-    ];
-    expect(slice.outputs, hasLength(37));
-    expect(comb, isEmpty);
-  });
+  for (final channels in HarborLinkSliceChannels.values) {
+    test('${channels.name} slice: the outputs of its channels come from '
+        'flops', () async {
+      final shell = _SliceShell(channels);
+      await shell.build();
+      final slice = shell.subModules.whereType<HarborAxi4LinkSlice>().single;
+      bool sliced(String port) {
+        final p = port.substring(2);
+        return p.startsWith('B') || p.startsWith('R')
+            ? channels.slicesResponses
+            : channels.slicesRequests;
+      }
 
-  test('pathCyclesOf counts two cycles per slice', () {
-    for (final p in HarborFabricPipeline.values) {
+      final wrong = [
+        for (final o in slice.outputs.values)
+          if (_fromFlop(o, slice) != sliced(o.name)) o.name,
+      ];
+      expect(slice.outputs, hasLength(37));
+      expect(wrong, isEmpty);
       expect(
-        HarborFabric.pathCyclesOf(
-          kind: HarborFabricKind.axi4,
-          pipeline: p,
-          fabrics: 2,
-          linkSlices: 1,
-        ),
-        HarborFabric.pathCyclesOf(
-              kind: HarborFabricKind.axi4,
-              pipeline: p,
-              fabrics: 2,
-            ) +
-            2,
+        slice.definitionName,
+        channels == HarborLinkSliceChannels.all
+            ? 'HarborAxi4LinkSlice_a20_d32_i4'
+            : 'HarborAxi4LinkSlice_${channels.name}_a20_d32_i4',
       );
+    });
+  }
+
+  test('pathCyclesOf counts one cycle per channel group of a slice', () {
+    const groups = {
+      HarborLinkSliceChannels.responses: 1,
+      HarborLinkSliceChannels.requests: 1,
+      HarborLinkSliceChannels.all: 2,
+    };
+    for (final p in HarborFabricPipeline.values) {
+      for (final MapEntry(key: channels, value: cycles) in groups.entries) {
+        expect(
+          HarborFabric.pathCyclesOf(
+            kind: HarborFabricKind.axi4,
+            pipeline: p,
+            fabrics: 2,
+            linkSlices: 1,
+            linkSliceChannels: channels,
+          ),
+          HarborFabric.pathCyclesOf(
+                kind: HarborFabricKind.axi4,
+                pipeline: p,
+                fabrics: 2,
+              ) +
+              cycles,
+        );
+      }
     }
   });
 
@@ -373,14 +418,34 @@ void main() {
   });
 
   for (final pipeline in HarborFabricPipeline.values) {
-    for (final slice in [true, false]) {
+    for (final slice in [null, HarborLinkSliceChannels.all]) {
       test(
-        '${pipeline.name} converge traffic, slice ${slice ? 'on' : 'off'}',
+        '${pipeline.name} converge traffic, slice ${slice?.name ?? 'off'}',
         () => isolated(
           () => _converge(slice: slice, pipeline: pipeline, seed: 3),
         ),
         timeout: const Timeout(Duration(minutes: 5)),
       );
     }
+  }
+  for (final (slice, registered) in [
+    (HarborLinkSliceChannels.responses, false),
+    (HarborLinkSliceChannels.requests, false),
+    (null, true),
+    (HarborLinkSliceChannels.requests, true),
+  ]) {
+    test(
+      'balanced converge traffic, slice ${slice?.name ?? 'off'}'
+      '${registered ? ', registered responses' : ''}',
+      () => isolated(
+        () => _converge(
+          slice: slice,
+          pipeline: HarborFabricPipeline.balanced,
+          registered: registered,
+          seed: 3,
+        ),
+      ),
+      timeout: const Timeout(Duration(minutes: 5)),
+    );
   }
 }

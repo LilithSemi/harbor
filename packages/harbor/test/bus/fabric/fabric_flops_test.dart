@@ -25,8 +25,9 @@ class _Shell extends Module {
   _Shell(
     List<_Port> masters,
     List<(_Port, BusAddressRange)> slaves,
-    HarborFabricPipeline pipeline,
-  ) : super(name: 'shell') {
+    HarborFabricPipeline pipeline, {
+    bool registered = false,
+  }) : super(name: 'shell') {
     PairInterface expose(int? id, String name, PairDirection drive) {
       final intf = _intf(id);
       final driven = intf.getPorts([drive]);
@@ -66,6 +67,7 @@ class _Shell extends Module {
                   ),
               ],
               pipeline: pipeline,
+              registerResponses: registered,
             )
             as HarborAxi4Fabric;
     addOutput('bus_error') <= fabric.busError;
@@ -143,12 +145,13 @@ Map<String, (List<_Port>, List<(_Port, BusAddressRange)>)> _fabrics(
 Future<Map<String, int>> _totals(
   HarborFabricPipeline p, {
   int debugOutstanding = 4,
+  Set<String> registered = const {},
 }) async {
   final out = <String, int>{};
   for (final MapEntry(key: name, value: (ms, ss)) in _fabrics(
     debugOutstanding,
   ).entries) {
-    final shell = _Shell(ms, ss, p);
+    final shell = _Shell(ms, ss, p, registered: registered.contains(name));
     await shell.build();
     out[name] = harborFlopBits(shell.fabric).values.reduce((a, b) => a + b);
     Simulator.reset();
@@ -193,6 +196,16 @@ void main() {
       expect(await _totals(p), _bits[p]);
     });
   }
+
+  test('balanced with registered responses in each fabric', () async {
+    expect(
+      await _totals(
+        HarborFabricPipeline.balanced,
+        registered: _fabrics(4).keys.toSet(),
+      ),
+      {'fabric_primary': 5965, 'fabric_dma': 1081, 'converge_dram_2': 1401},
+    );
+  });
 
   test('compact: a debug master with one request in flight', () async {
     final bits = await _totals(

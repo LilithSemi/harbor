@@ -12,7 +12,27 @@ void main() {
   test('genip axi4: the display read stays under the summed bound', () async {
     await runGenip(HarborFabricKind.axi4);
   });
-  test('genip axi4: the bound holds with link slices', () async {
-    await runGenip(HarborFabricKind.axi4, slice: true);
+  for (final channels in HarborLinkSliceChannels.values) {
+    test('genip axi4: the bound holds with ${channels.name} link '
+        'slices', () async {
+      await runGenip(HarborFabricKind.axi4, slice: channels);
+    });
+  }
+  for (final fabrics in [
+    {'fabric_primary'},
+    {'fabric_primary', 'converge_mem'},
+  ]) {
+    test('genip axi4: the bound holds with registered responses in '
+        '${fabrics.join(' and ')}', () async {
+      await runGenip(HarborFabricKind.axi4, registerResponses: fabrics);
+    });
+  }
+  test('genip axi4: the bound holds with registered responses and response '
+      'link slices', () async {
+    await runGenip(
+      HarborFabricKind.axi4,
+      slice: HarborLinkSliceChannels.responses,
+      registerResponses: {'fabric_primary'},
+    );
   });
 }

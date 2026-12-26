@@ -378,8 +378,8 @@ class _Tracker {
 ///   B and R reach a master through 2 entry FIFOs. At the compact level a
 ///   master with outstanding 1 has one entry AW, AR and B FIFOs, and an
 ///   AXI4-Lite master with outstanding 1 has one entry W and R FIFOs too.
-///   At the fast level each target has a 2 entry response stage, and the
-///   master FIFOs have 4 entries.
+///   At the fast level, and with [registerResponses], each target has a 2
+///   entry response stage, and the master response FIFOs have 4 entries.
 /// - A fabric with one slave has no master FIFOs. The slave FIFOs are its
 ///   one request stage, so AWREADY, ARREADY and WREADY to a master follow
 ///   its VALID in the same cycle.
@@ -447,6 +447,16 @@ class HarborAxi4Fabric extends HarborFabricModule {
   /// The register stages of this fabric.
   final HarborFabricPipeline pipeline;
 
+  /// Gives a [HarborFabricPipeline.balanced] fabric the response stages of
+  /// the [HarborFabricPipeline.fast] level and none of its other stages. The
+  /// fast level always has them. B and R take 2 more cycles.
+  final bool registerResponses;
+
+  /// True when B and R go through a response stage at each target and a
+  /// response arbiter that sees only registers.
+  bool get responsesRegistered =>
+      registerResponses || pipeline == HarborFabricPipeline.fast;
+
   /// The signals from the response, W and slave side that the request side
   /// and the AXI4-Lite slave paths read, at the balanced and fast levels. A
   /// depth check of those parts counts them as constants.
@@ -461,6 +471,7 @@ class HarborAxi4Fabric extends HarborFabricModule {
     required this.slaves,
     this.realtimeBurstCap = HarborFabric.defaultRealtimeBurstCap,
     this.pipeline = HarborFabricPipeline.balanced,
+    this.registerResponses = false,
     super.name = 'fabric',
   }) : super(
          definitionName: _definitionName(
@@ -469,6 +480,7 @@ class HarborAxi4Fabric extends HarborFabricModule {
            slaves,
            realtimeBurstCap,
            pipeline,
+           registerResponses,
          ),
        ) {
     final (addrW, dataW, _) = _shape(masters.first.interface);
@@ -522,6 +534,12 @@ class HarborAxi4Fabric extends HarborFabricModule {
       dataWidth: dataW,
     );
     _checkExclusive(masters, slaves);
+    if (registerResponses && pipeline == HarborFabricPipeline.compact) {
+      throw ArgumentError(
+        '$name: registerResponses needs the balanced or fast level, got '
+        'compact',
+      );
+    }
 
     final c = addInput('clk', clk);
     final r = addInput('reset', reset);
@@ -554,9 +572,10 @@ class HarborAxi4Fabric extends HarborFabricModule {
     final pass = ns == 1;
     final headOn = pipeline != HarborFabricPipeline.compact;
     final fast = pipeline == HarborFabricPipeline.fast;
-    // At the fast level an entry of a master response FIFO comes back four
-    // cycles after its grant: the grant register, the push, the pop and the
-    // count. So four entries pass one response per cycle.
+    final respOn = responsesRegistered;
+    // With the response stages an entry of a master response FIFO comes
+    // back four cycles after its grant: the grant register, the push, the
+    // pop and the count. So four entries pass one response per cycle.
     const respDepth = 4;
     // A grant FIFO slot comes back four cycles after its grant: the grant
     // register, the push, the pop and the registered pop. With one more
@@ -2317,12 +2336,12 @@ class HarborAxi4Fabric extends HarborFabricModule {
         mids.add(full.getRange(0, maxId));
         dest.add(nm > 1 ? decodeIndex(full.getRange(maxId), nm) : [Const(1)]);
       }
-      // The fields the master FIFOs take: from the slave side, or at the
-      // fast level from the front entry of each response stage.
+      // The fields the master FIFOs take: from the slave side, or from the
+      // front entry of each response stage.
       var iMid = mids;
       var iPay = [for (final x in resp) x.payload];
       var iLast = [for (final x in resp) x.last];
-      final stage = fast
+      final stage = respOn
           ? [
               for (var t = 0; t < nt; t++)
                 _respStage(
@@ -2369,7 +2388,7 @@ class HarborAxi4Fabric extends HarborFabricModule {
           for (var t = 0; t < nt; t++)
             harborPack([
               iMid[t].getRange(0, a.idWidth),
-              if (worst[m] != null && fast)
+              if (worst[m] != null && respOn)
                 _worse(worst[m]!, iPay[t])
               else if (worst[m] != null)
                 mux(
@@ -2391,7 +2410,7 @@ class HarborAxi4Fabric extends HarborFabricModule {
           name: '${masters[m].name}_$d',
           clk: c,
           reset: r,
-          depth: fast
+          depth: respOn
               ? respDepth
               : (dir == 0 ? oneReq[m] : oneBeat[m])
               ? 1
@@ -2643,12 +2662,12 @@ class HarborAxi4Fabric extends HarborFabricModule {
     return (valid: has, data: head);
   }
 
-  // The response stage of a target at the fast level: two entries, each with
-  // the master side ID, the payload, the last flag and the destination
-  // master one-hot. [pop] is the grant register, which takes the front
-  // entry. The arbiter sees the entry after it: with [pop] high the second
-  // entry ([v1], [dest1]), else the front entry ([v0], [dest0]). [mid],
-  // [payload] and [last] are of the front entry.
+  // The response stage of a target with registered responses: two entries,
+  // each with the master side ID, the payload, the last flag and the
+  // destination master one-hot. [pop] is the grant register, which takes
+  // the front entry. The arbiter sees the entry after it: with [pop] high
+  // the second entry ([v1], [dest1]), else the front entry ([v0],
+  // [dest0]). [mid], [payload] and [last] are of the front entry.
   static ({
     Logic v0,
     Logic v1,
@@ -4070,6 +4089,7 @@ class HarborAxi4Fabric extends HarborFabricModule {
     List<HarborFabricSlave> slaves,
     int realtimeBurstCap,
     HarborFabricPipeline pipeline,
+    bool registerResponses,
   ) {
     if (masters.isEmpty) {
       throw ArgumentError.value(masters, 'masters', 'must not be empty');
@@ -4082,6 +4102,7 @@ class HarborAxi4Fabric extends HarborFabricModule {
     return harborStableDefinitionName('HarborAxi4Fabric', [
       topology.name,
       if (pipeline != HarborFabricPipeline.compact) pipeline.name,
+      if (registerResponses && pipeline == HarborFabricPipeline.balanced) 'rr',
       'a$addrW',
       'd$dataW',
       if (masters.any((m) => m.realtime)) 'q$realtimeBurstCap',

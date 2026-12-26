@@ -67,12 +67,14 @@ Burst _wr(int addr, int len) => Burst(
 );
 
 /// Runs the genip shaped SoC of [kind] and checks the wait of the display
-/// read against the bound. With [slice] the legs to the converge fabric
-/// have link slices.
+/// read against the bound. [slice] puts link slices on the legs to the
+/// converge fabric, and [registerResponses] names the fabrics with
+/// registered responses.
 Future<void> runGenip(
   HarborFabricKind kind, {
   bool pipeline = false,
-  bool slice = false,
+  HarborLinkSliceChannels? slice,
+  Set<String> registerResponses = const {},
 }) async {
   final soc = HarborSoC(
     name: 'Genip_${kind.name}',
@@ -121,6 +123,7 @@ Future<void> runGenip(
     realtimeBurstCap: _cap,
     pipeline: pipeline,
     convergeSlice: slice,
+    registerResponses: registerResponses,
   );
   for (final m in [rt, cpu, dma]) {
     m.pullUp(soc);
@@ -275,7 +278,9 @@ Future<void> runGenip(
   final worst = waits.reduce(max);
   // ignore: avoid_print
   print(
-    'genip ${kind.name}${pipeline ? ' pipeline' : ''}${slice ? ' slice' : ''}: '
+    'genip ${kind.name}${pipeline ? ' pipeline' : ''}'
+    '${slice != null ? ' slice ${slice.name}' : ''}'
+    '${registerResponses.isEmpty ? '' : ' registered ${registerResponses.join(' ')}'}: '
     'worst wait $worst, '
     'bound $bound, unloaded $unloaded, write latency $writeLatency, '
     'cycles per beat $beatCycles',

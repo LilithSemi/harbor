@@ -4,14 +4,33 @@ import '../port/waist_arbiter.dart';
 import 'axi4_interface.dart';
 import 'axi4_lite_interface.dart';
 
-/// A register slice on all five channels of an AXI4 or AXI4-Lite link.
+/// The channels that a [HarborAxi4LinkSlice] puts through flops.
+enum HarborLinkSliceChannels {
+  /// B and R.
+  responses,
+
+  /// AW, AR and W.
+  requests,
+
+  /// AW, AR, W, B and R.
+  all;
+
+  /// True when AW, AR and W go through flops.
+  bool get slicesRequests => this != HarborLinkSliceChannels.responses;
+
+  /// True when B and R go through flops.
+  bool get slicesResponses => this != HarborLinkSliceChannels.requests;
+}
+
+/// A register slice on the channels of an AXI4 or AXI4-Lite link.
 ///
 /// [manager] is the port that sends the requests and [subordinate] the port
 /// that sends the responses. Both are of the same type and widths. AW, AR
-/// and W go from [manager] to [subordinate], and B and R go back, each
-/// through a [harborRegSlice]. So VALID, READY and the payload of each
-/// channel come from flops on both sides. Each channel takes one more
-/// cycle and still passes one beat per cycle.
+/// and W go from [manager] to [subordinate], and B and R go back. Each
+/// channel in [channels] goes through a [harborRegSlice], so its VALID,
+/// READY and payload come from flops on both sides. Such a channel takes one
+/// more cycle and still passes one beat per cycle. The other channels are
+/// wires.
 class HarborAxi4LinkSlice extends Module {
   /// The channels from the manager to the subordinate.
   static const forward = ['AW', 'AR', 'W'];
@@ -19,13 +38,22 @@ class HarborAxi4LinkSlice extends Module {
   /// The channels from the subordinate to the manager.
   static const back = ['B', 'R'];
 
+  /// The channels that go through flops.
+  final HarborLinkSliceChannels channels;
+
   HarborAxi4LinkSlice({
     required Logic clk,
     required Logic reset,
     required PairInterface manager,
     required PairInterface subordinate,
+    this.channels = HarborLinkSliceChannels.all,
     super.name = 'axi4_link_slice',
-  }) : super(definitionName: 'HarborAxi4LinkSlice_${_tag(manager)}') {
+  }) : super(
+         definitionName:
+             'HarborAxi4LinkSlice_'
+             '${channels == HarborLinkSliceChannels.all ? '' : '${channels.name}_'}'
+             '${_tag(manager)}',
+       ) {
     if (_tag(subordinate) != _tag(manager)) {
       throw ArgumentError(
         'the subordinate port ${_tag(subordinate)} does not match the '
@@ -55,6 +83,14 @@ class HarborAxi4LinkSlice extends Module {
         for (final k in from.getPorts([dir]).keys)
           if (_channel(k) == ch && k != '${ch}VALID') k,
       ];
+      if (!(fwd ? channels.slicesRequests : channels.slicesResponses)) {
+        from.port('${ch}READY') <= to.port('${ch}READY');
+        to.port('${ch}VALID') <= from.port('${ch}VALID');
+        for (final f in fields) {
+          to.port(f) <= from.port(f);
+        }
+        return;
+      }
       final s = harborRegSlice(
         c,
         r,

@@ -396,10 +396,22 @@ void main() {
     await Simulator.endSimulation();
   });
 
-  for (final (kind, slice) in [
-    for (final k in HarborFabricKind.values) ...[(k, false), (k, true)],
+  // The cases: no slice, and all five channels sliced on every kind. On
+  // AXI4 also each channel group alone, and registered responses in both
+  // fabrics on the path.
+  for (final (kind, slice, registered) in [
+    for (final k in HarborFabricKind.values) ...[
+      (k, null, false),
+      (k, HarborLinkSliceChannels.all, false),
+    ],
+    (HarborFabricKind.axi4, HarborLinkSliceChannels.responses, false),
+    (HarborFabricKind.axi4, HarborLinkSliceChannels.requests, false),
+    (HarborFabricKind.axi4, null, true),
   ]) {
-    final on = slice ? ', link slice on' : '';
+    final on = [
+      if (slice != null) ', ${slice.name} link slice on',
+      if (registered) ', registered responses',
+    ].join();
     test('${kind.name}: two channels meet at a shared slave$on', () async {
       final soc = _soc(kind);
       final cpu = soc.addMaster(_Cpu(kind));
@@ -414,12 +426,35 @@ void main() {
           'dma': {'gpio_b'},
         },
         convergeSlice: slice,
+        registerResponses: registered
+            ? {'fabric_primary', 'converge_gpio_b'}
+            : const {},
       );
       expect(soc.fabrics.map((f) => f.name), [
         'fabric_primary',
         'fabric_dma',
         'converge_gpio_b',
       ]);
+      expect([
+        for (final f in soc.fabrics)
+          if (f is HarborAxi4Fabric && f.responsesRegistered) f.name,
+      ], registered ? ['fabric_primary', 'converge_gpio_b'] : isEmpty);
+      final sliced = kind == HarborFabricKind.axi4 ? slice : null;
+      expect(soc.convergeSliceChannels, sliced);
+      expect(
+        soc.convergePathCycles(),
+        HarborFabric.pathCyclesOf(
+              kind: kind,
+              pipeline: soc.axi4Pipeline,
+              fabrics: 2,
+            ) +
+            switch (sliced) {
+              null => 0,
+              HarborLinkSliceChannels.all => 2,
+              _ => 1,
+            } +
+            (registered ? 4 : 0),
+      );
 
       final clk = SimpleClockGenerator(10).clk;
       final reset = Logic(name: 'reset')..inject(1);
@@ -432,19 +467,21 @@ void main() {
       final cBus = RegBus.attach(soc, clk, name: 'cpu', kind: kind);
       final dBus = RegBus.attach(soc, clk, name: 'dma', kind: kind);
       await soc.build();
+      final slices = [
+        for (final m in soc.subModules)
+          if (m is HarborAxi4LinkSlice) m,
+      ];
       expect(
-        [
-          for (final m in soc.subModules)
-            if (m is HarborAxi4LinkSlice) m.name,
-        ],
-        slice && kind == HarborFabricKind.axi4
+        [for (final m in slices) m.name],
+        sliced != null
             ? unorderedEquals([
                 'converge_gpio_b_primary_slice',
                 'converge_gpio_b_dma_slice',
               ])
             : isEmpty,
       );
-      if (slice && kind == HarborFabricKind.axi4) {
+      expect(slices.every((m) => m.channels == sliced), isTrue);
+      if (sliced != null) {
         // The nets of each leg carry the name of their slice.
         final sv = [
           for (final f in SynthBuilder(
@@ -784,7 +821,7 @@ void main() {
             'primary': {'gpio_a'},
             'dma': {'gpio_b'},
           },
-          convergeSlice: true,
+          convergeSlice: HarborLinkSliceChannels.responses,
         ),
         throwsA(
           isA<StateError>().having(
@@ -793,6 +830,42 @@ void main() {
             contains('no slave sits behind a converge fabric'),
           ),
         ),
+      );
+    });
+
+    test('registerResponses with a name that is not a fabric throws', () {
+      final soc = _soc(HarborFabricKind.axi4);
+      soc.addMaster(_Cpu(HarborFabricKind.axi4));
+      soc.addPeripheral(_gpio(HarborFabricKind.axi4, 0x10001000, 'gpio_a'));
+      expect(
+        () => soc.buildFabric(registerResponses: {'fabric_primary'}),
+        throwsA(
+          isA<ArgumentError>().having(
+            (e) => e.message,
+            'message',
+            contains('names fabric_primary, but the fabrics are fabric'),
+          ),
+        ),
+      );
+    });
+
+    test('registerResponses at the compact level or on Wishbone throws', () {
+      final soc = _soc(HarborFabricKind.axi4);
+      soc.addMaster(_Cpu(HarborFabricKind.axi4));
+      soc.addPeripheral(_gpio(HarborFabricKind.axi4, 0x10001000, 'gpio_a'));
+      expect(
+        () => soc.buildFabric(
+          axi4Pipeline: HarborFabricPipeline.compact,
+          registerResponses: {'fabric'},
+        ),
+        throwsArgumentError,
+      );
+      final wb = _soc(HarborFabricKind.wishbone);
+      wb.addMaster(_Cpu(HarborFabricKind.wishbone));
+      wb.addPeripheral(_gpio(HarborFabricKind.wishbone, 0x10001000, 'gpio_a'));
+      expect(
+        () => wb.buildFabric(registerResponses: {'fabric'}),
+        throwsArgumentError,
       );
     });
   });
