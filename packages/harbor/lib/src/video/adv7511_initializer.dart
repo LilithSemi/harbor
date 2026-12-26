@@ -215,6 +215,7 @@ class HarborAdv7511Initializer extends Module {
     final pc = Logic(name: 'pc', width: pcW);
     final running = Logic(name: 'running');
     final wait = Logic(name: 'wait_count', width: waitW);
+    final waitDone = Logic(name: 'wait_done');
     final div = Logic(name: 'div', width: divW);
     final q = Logic(name: 'q', width: 2);
     final bitn = Logic(name: 'bitn', width: 4);
@@ -281,6 +282,7 @@ class HarborAdv7511Initializer extends Module {
         pc: 0,
         running: 0,
         wait: this.repeatCycles,
+        waitDone: this.repeatCycles == 0 ? 1 : 0,
         div: 0,
         q: 0,
         bitn: 0,
@@ -301,7 +303,7 @@ class HarborAdv7511Initializer extends Module {
           ~running,
           then: [
             If(
-              wait.eq(0),
+              waitDone,
               then: [
                 If(
                   grant ?? Const(1),
@@ -315,7 +317,7 @@ class HarborAdv7511Initializer extends Module {
                   ],
                 ),
               ],
-              orElse: [wait < wait - 1],
+              orElse: [wait < wait - 1, waitDone < wait.eq(1)],
             ),
           ],
           orElse: [
@@ -390,6 +392,7 @@ class HarborAdv7511Initializer extends Module {
                           then: [
                             running < 0,
                             wait < this.repeatCycles,
+                            waitDone < (this.repeatCycles == 0 ? 1 : 0),
                             statusReg < statusNext,
                             passReg <
                                 mux(passReg.eq(0xff), passReg, passReg + 1),
@@ -409,7 +412,7 @@ class HarborAdv7511Initializer extends Module {
     );
 
     if (grant != null) {
-      output('request') <= running | wait.eq(0);
+      output('request') <= running | waitDone;
     }
     sclOe <= sclLow;
     sdaOe <= sdaLow;

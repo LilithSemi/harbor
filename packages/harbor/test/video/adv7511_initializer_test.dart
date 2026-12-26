@@ -210,7 +210,7 @@ void main() {
       expect(r.passEnds.length, greaterThanOrEqualTo(2));
       // The next pass starts about [_repeat] clocks after the last one ends.
       final gap = r.passStarts[1] - r.passEnds[0];
-      expect(gap, inInclusiveRange(_repeat - 4, _repeat + 40));
+      expect(gap, inInclusiveRange(_repeat, _repeat + 40));
       // The bus is released between passes. The gap check counts clocks where
       // a line is pulled after a pass ended and before the next START.
       expect(gapBusy, lessThan(2));
