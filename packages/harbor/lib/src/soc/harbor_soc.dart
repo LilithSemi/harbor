@@ -391,6 +391,12 @@ class HarborSoC extends BridgeModule {
       for (var i = 0; i < extra.length; i++) {
         module.input(extra[i]).srcConnection! <= copies[i + 1];
       }
+      if (module case final HarborSystemResetInputs m) {
+        for (final name in m.systemResetInputs) {
+          module.input(name).srcConnection! <=
+              (domain != null ? _clockGen.hardResetOf(domain) : _hardReset);
+        }
+      }
     }
   }
 
@@ -3275,6 +3281,27 @@ class HarborSoC extends BridgeModule {
     } on Exception {
       return false;
     }
+  }
+
+  /// The `interrupt` output of [module] for the interrupt controller.
+  ///
+  /// With [controller], a line on another clock than the controller goes
+  /// through two flops on the controller clock. This adds 2 controller
+  /// cycles. A crossing line with an edge trigger must hold each level for 2
+  /// controller clock periods or more.
+  Logic interruptSignal(BridgeModule module, {BridgeModule? controller}) {
+    final irq = module.output('interrupt');
+    if (controller == null) return irq;
+    final dest = domainFor(_boundDomain[controller]);
+    final source = domainFor(_boundDomain[module]);
+    if (dest == null || identical(source?.clk, dest.clk)) return irq;
+    final sync = Logic(name: '${module.name}_irq_sync', width: 2);
+    Sequential(dest.clk, reset: dest.reset, [
+      sync < [sync[0], irq].concat(),
+    ]);
+    final out = Logic(name: '${module.name}_irq_sync_q');
+    out <= sync[1];
+    return out;
   }
 
   /// Generates a ACPICA compatible `.asl` file.

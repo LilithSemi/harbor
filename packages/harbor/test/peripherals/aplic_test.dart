@@ -28,7 +28,7 @@ void main() {
     test('DT node is correct', () {
       final aplic = HarborAplic(baseAddress: 0x0D000000, sources: 128);
       final dt = aplic.dtNode;
-      expect(dt.compatible.first, equals('riscv,aplic'));
+      expect(dt.compatible, equals(['harbor,aplic', 'riscv,aplic']));
       expect(dt.interruptController, isTrue);
       expect(dt.interruptCells, equals(2));
     });

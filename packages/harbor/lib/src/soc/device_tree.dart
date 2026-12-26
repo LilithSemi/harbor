@@ -142,6 +142,20 @@ class HarborInterruptContext {
   String toString() => 'hart $hartId cause $cause';
 }
 
+/// The trigger type cell of an interrupt specifier, with the values of the
+/// Linux `IRQ_TYPE_` constants.
+enum HarborInterruptTrigger {
+  edgeRising(1),
+  edgeFalling(2),
+  levelHigh(4),
+  levelLow(8);
+
+  /// The cell value.
+  final int cell;
+
+  const HarborInterruptTrigger(this.cell);
+}
+
 class HarborDeviceTreeNode with HarborPrettyString {
   /// Device tree `compatible` strings.
   ///
@@ -195,6 +209,14 @@ class HarborDeviceTreeNode with HarborPrettyString {
   /// compatible string.
   final String? name;
 
+  /// True for an interrupt controller that sends MSIs. It gets no
+  /// `interrupts-extended` from the interrupt contexts of the SoC.
+  final bool msiDelivery;
+
+  /// The trigger of the interrupts of this device, for an interrupt parent
+  /// with two cells.
+  final HarborInterruptTrigger interruptTrigger;
+
   const HarborDeviceTreeNode({
     required this.compatible,
     required this.reg,
@@ -208,6 +230,8 @@ class HarborDeviceTreeNode with HarborPrettyString {
     this.label,
     this.interruptDomainCells,
     this.name,
+    this.msiDelivery = false,
+    this.interruptTrigger = HarborInterruptTrigger.levelHigh,
   });
 
   /// The primary compatible string (first in the list).
@@ -675,6 +699,9 @@ class HarborDeviceTreeGenerator {
           '        interrupt-parent = <&${controllerLabel(controllers.first)}>;',
         );
       }
+      final parentCells = controllers.isEmpty
+          ? 1
+          : controllers.first.dtNode.interruptCells;
 
       final entries = [
         for (final p in peripherals) ...[
@@ -711,12 +738,14 @@ class HarborDeviceTreeGenerator {
             '<0x${controllerPhandle[p]!.toRadixString(16)}>;',
           );
           // One pair per hardware context, in context order: the hart's
-          // cpu-intc phandle and the cause that context drives.
+          // cpu-intc phandle and the cause that context drives. A controller
+          // that sends MSIs has no hart wires.
           final pairs = [
-            for (final ctx in interruptContexts)
-              if (cpuIntcPhandle[ctx.hartId] != null)
-                '<&${cpuIntcLabel(ctx.hartId)} '
-                    '0x${ctx.cause.toRadixString(16)}>',
+            if (!node.msiDelivery)
+              for (final ctx in interruptContexts)
+                if (cpuIntcPhandle[ctx.hartId] != null)
+                  '<&${cpuIntcLabel(ctx.hartId)} '
+                      '0x${ctx.cause.toRadixString(16)}>',
           ];
           if (pairs.isNotEmpty) {
             buf.writeln(
@@ -749,7 +778,14 @@ class HarborDeviceTreeGenerator {
         }
 
         if (irqList.isNotEmpty) {
-          final irqs = irqList.map((i) => '0x${i.toRadixString(16)}').join(' ');
+          // A parent with two cells takes the trigger type after each number.
+          final irqs = irqList
+              .map(
+                (i) => parentCells == 2
+                    ? '0x${i.toRadixString(16)} ${node.interruptTrigger.cell}'
+                    : '0x${i.toRadixString(16)}',
+              )
+              .join(' ');
           buf.writeln('            interrupts = <$irqs>;');
           if (!node.interruptController && node.interruptDomainCells != null) {
             buf.writeln('            interrupt-controller;');

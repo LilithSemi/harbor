@@ -24,6 +24,13 @@ abstract interface class HarborResetCopyInputs {
   List<String> get resetCopyInputs;
 }
 
+/// A module with inputs that only the system reset drives, never a local
+/// reset of the module. The SoC drives each input in [systemResetInputs]
+/// with the hard reset of the clock domain of the module.
+abstract interface class HarborSystemResetInputs {
+  List<String> get systemResetInputs;
+}
+
 /// Marks a module whose FDRE instances must stay in the netlist, also with
 /// no load on their output.
 ///

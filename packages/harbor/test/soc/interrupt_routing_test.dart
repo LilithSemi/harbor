@@ -1,5 +1,29 @@
 import 'package:harbor/harbor.dart';
+import 'package:rohd/rohd.dart';
 import 'package:test/test.dart';
+
+HarborImsic aiaImsic(
+  int harts, {
+  int sBase = 0x28000000,
+  int mBase = 0x24000000,
+  int guestIndexBits = 0,
+  int identities = 63,
+}) => HarborImsic(
+  harts: harts,
+  sBase: sBase,
+  mBase: mBase,
+  levels: HarborImsicLevels.supervisorAndMachine,
+  guestIndexBits: guestIndexBits,
+  identities: identities,
+);
+
+HarborAplic msiAplic(HarborImsic imsic, {int sources = 32}) => HarborAplic(
+  baseAddress: 0x0C000000,
+  sources: sources,
+  harts: imsic.harts,
+  delivery: HarborAplicDelivery.msi,
+  msi: HarborAplicMsiConfig.forImsic(imsic),
+);
 
 void main() {
   group('HarborInterruptRouting', () {
@@ -20,21 +44,46 @@ void main() {
     });
 
     test('AIA routing with IMSIC', () {
-      final aplic = HarborAplic(baseAddress: 0x0C000000, sources: 64, harts: 2);
-      final imsic = HarborImsic(harts: 2, sBase: 0x28000000);
+      final imsic = aiaImsic(2, sBase: 0x28000000);
+      final aplic = msiAplic(imsic, sources: 64);
       final routing = HarborInterruptRouting.aia(aplic: aplic, imsic: imsic);
       expect(routing.numHarts, equals(2));
     });
 
     test('aia needs the same hart count in the APLIC and the IMSIC', () {
-      final aplic = HarborAplic(baseAddress: 0x0C000000, sources: 64, harts: 2);
+      final aplic = msiAplic(aiaImsic(2, sBase: 0x28000000));
       expect(
         () => HarborInterruptRouting.aia(
           aplic: aplic,
-          imsic: HarborImsic(harts: 4, sBase: 0x28000000),
+          imsic: aiaImsic(4, sBase: 0x28000000),
         ),
         throwsArgumentError,
       );
+    });
+
+    test('aia needs an APLIC in MSI mode', () {
+      expect(
+        () => HarborInterruptRouting.aia(
+          aplic: HarborAplic(baseAddress: 0x0C000000, sources: 64, harts: 2),
+          imsic: aiaImsic(2, sBase: 0x28000000),
+        ),
+        throwsArgumentError,
+      );
+    });
+
+    test('aia needs the MSI layout of the IMSIC', () {
+      final aplic = msiAplic(aiaImsic(2, sBase: 0x28000000));
+      for (final imsic in [
+        aiaImsic(2, sBase: 0x2C000000),
+        aiaImsic(2, sBase: 0x28000000, guestIndexBits: 1),
+        aiaImsic(2, sBase: 0x28000000, identities: 127),
+        aiaImsic(2, mBase: 0x20000000),
+      ]) {
+        expect(
+          () => HarborInterruptRouting.aia(aplic: aplic, imsic: imsic),
+          throwsArgumentError,
+        );
+      }
     });
 
     test('connectSource assigns incrementing indices', () {
@@ -87,8 +136,8 @@ void main() {
     });
 
     test('hartInterrupt with IMSIC returns seip', () {
-      final aplic = HarborAplic(baseAddress: 0x0C000000, sources: 32, harts: 1);
-      final imsic = HarborImsic(harts: 1, sBase: 0x28000000);
+      final imsic = aiaImsic(1, sBase: 0x28000000);
+      final aplic = msiAplic(imsic);
       final routing = HarborInterruptRouting.aia(aplic: aplic, imsic: imsic);
 
       final irq = routing.hartInterrupt(0);
@@ -104,18 +153,8 @@ void main() {
       final plicRouting = HarborInterruptRouting.plic(plic: plic);
       expect(plicRouting.hartMachineInterrupt(0), isNull);
 
-      final aplic = HarborAplic(baseAddress: 0x0C000000, sources: 32, harts: 1);
-      final sOnly = HarborInterruptRouting.aia(
-        aplic: aplic,
-        imsic: HarborImsic(harts: 1, sBase: 0x28000000),
-      );
-      expect(sOnly.hartMachineInterrupt(0), isNull);
-      final imsic = HarborImsic(
-        harts: 1,
-        sBase: 0x28000000,
-        mBase: 0x24000000,
-        levels: HarborImsicLevels.supervisorAndMachine,
-      );
+      final imsic = aiaImsic(1);
+      final aplic = msiAplic(imsic);
       final aiaRouting = HarborInterruptRouting.aia(aplic: aplic, imsic: imsic);
       expect(aiaRouting.hartMachineInterrupt(0), isNotNull);
     });
@@ -173,6 +212,19 @@ void main() {
       return soc;
     }
 
+    test('an APLIC in MSI mode gives AIA routing with the SoC IMSIC', () {
+      final soc = HarborSoC(name: 'aia_soc', compatible: 'lilith,aia-soc');
+      final imsic = soc.addPeripheral(aiaImsic(2, sBase: 0x28000000));
+      final aplic = soc.addPeripheral(msiAplic(imsic));
+      final routing = HarborInterruptRouting.forSoC(soc)!;
+      expect(routing.aplic, same(aplic));
+      expect(routing.imsic, same(imsic));
+
+      final alone = HarborSoC(name: 'msi_soc', compatible: 'lilith,msi-soc')
+        ..addPeripheral(msiAplic(aiaImsic(2, sBase: 0x28000000)));
+      expect(() => HarborInterruptRouting.forSoC(alone), throwsStateError);
+    });
+
     test('finds the SoC interrupt controller', () {
       final routing = HarborInterruptRouting.forSoC(buildSoC());
       expect(routing, isNotNull);
@@ -202,6 +254,40 @@ void main() {
       final routing = HarborInterruptRouting.forSoC(soc)!;
       final assigned = routing.connectSoCSources(soc);
       expect(assigned.values, everyElement(greaterThanOrEqualTo(1)));
+    });
+
+    test('a line from another clock domain gets a sync', () {
+      final soc = HarborSoC(
+        name: 'sync_soc',
+        compatible: 'lilith,sync-soc',
+        target: const HarborSimTarget(frequency: 50000000),
+        clocks: [
+          HarborClockConfig.fixed(
+            name: 'sys',
+            frequency: 50000000,
+            sourceFrequency: 50000000,
+            isPrimary: true,
+          ),
+          HarborClockConfig.fixed(
+            name: 'dev',
+            frequency: 30000000,
+            sourceFrequency: 50000000,
+          ),
+        ],
+      );
+      final uart = soc.addPeripheral(
+        HarborUart(baseAddress: 0x10000000),
+        clockDomainName: 'dev',
+      );
+      final gpio = soc.addPeripheral(HarborGpio(baseAddress: 0x10001000));
+      final plic = soc.addPeripheral(
+        HarborPlic(baseAddress: 0x0C000000, sources: 8, contexts: 1),
+      );
+      HarborInterruptRouting.forSoC(soc)!.connectSoCSources(soc);
+      Logic driver(int i) =>
+          plic.input('src_irq_$i').srcConnection!.srcConnection!;
+      expect(driver(1), isNot(same(uart.output('interrupt'))));
+      expect(driver(2), same(gpio.output('interrupt')));
     });
 
     test('the interrupt controller is not its own source', () {

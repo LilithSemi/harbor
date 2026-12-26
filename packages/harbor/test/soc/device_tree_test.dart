@@ -2,6 +2,7 @@ import 'package:harbor/harbor.dart';
 import 'package:test/test.dart';
 
 void main() {
+  interruptSpecifierTests();
   group('HarborDeviceTreeGenerator', () {
     test('an ESP32 child on the SPI node refers to the GPIO node', () {
       final gpio = HarborGpio(baseAddress: 0x10001000, pinCount: 16);
@@ -330,7 +331,7 @@ void main() {
     test('APLIC has correct DT properties', () {
       final aplic = HarborAplic(baseAddress: 0x0D000000, sources: 128);
       final dt = aplic.dtNode;
-      expect(dt.compatible.first, equals('riscv,aplic'));
+      expect(dt.compatible, equals(['harbor,aplic', 'riscv,aplic']));
       expect(dt.interruptController, isTrue);
       expect(dt.interruptCells, equals(2));
       expect(dt.properties['riscv,num-sources'], equals(128));
@@ -422,4 +423,48 @@ class _LabelledController with HarborDeviceTreeNodeProvider {
     interruptController: true,
     label: 'myintc',
   );
+}
+
+class _Device with HarborDeviceTreeNodeProvider {
+  final int base;
+  final HarborInterruptTrigger trigger;
+
+  _Device(this.base, [this.trigger = HarborInterruptTrigger.levelHigh]);
+
+  @override
+  HarborDeviceTreeNode get dtNode => HarborDeviceTreeNode(
+    compatible: ['test,device'],
+    reg: BusAddressRange(base, 0x1000),
+    interruptTrigger: trigger,
+  );
+}
+
+void interruptSpecifierTests() {
+  group('interrupt specifiers', () {
+    String dts(HarborDeviceTreeNodeProvider controller) {
+      final level = _Device(0x10000000);
+      final edge = _Device(0x10001000, HarborInterruptTrigger.edgeRising);
+      return HarborDeviceTreeGenerator(
+        model: 'm',
+        compatible: 'c',
+        peripherals: [controller, level, edge],
+        interrupts: {
+          level: [1],
+          edge: [2, 3],
+        },
+      ).generate();
+    }
+
+    test('a parent with two cells gets the trigger type', () {
+      final text = dts(HarborAplic(baseAddress: 0x0C000000));
+      expect(text, contains('interrupts = <0x1 4>;'));
+      expect(text, contains('interrupts = <0x2 1 0x3 1>;'));
+    });
+
+    test('a PLIC parent keeps one cell', () {
+      final text = dts(HarborPlic(baseAddress: 0x0C000000, sources: 32));
+      expect(text, contains('interrupts = <0x1>;'));
+      expect(text, contains('interrupts = <0x2 0x3>;'));
+    });
+  });
 }

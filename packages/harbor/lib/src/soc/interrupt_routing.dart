@@ -59,15 +59,16 @@ class HarborInterruptRouting {
   ///
   /// This is the recommended configuration for RVA23 SoCs.
   /// APLIC converts wired interrupts from peripherals into MSIs
-  /// delivered to the IMSIC files of each hart. The APLIC and the IMSIC must
-  /// have the same hart count.
+  /// delivered to the IMSIC files of each hart. The APLIC must be in MSI
+  /// mode, have the same hart count as the IMSIC, and send each MSI to the
+  /// IMSIC file of its hart. Add the APLIC MSI master with [addMsiMaster].
   HarborInterruptRouting.aia({
     required HarborAplic this.aplic,
     required HarborImsic this.imsic,
   }) : plic = null,
-       numHarts = _sameHarts(aplic, imsic);
+       numHarts = _checkAia(aplic, imsic);
 
-  static int _sameHarts(HarborAplic aplic, HarborImsic imsic) {
+  static int _checkAia(HarborAplic aplic, HarborImsic imsic) {
     if (aplic.harts != imsic.harts) {
       throw ArgumentError.value(
         imsic.harts,
@@ -75,7 +76,41 @@ class HarborInterruptRouting {
         'has ${imsic.harts} harts, but the APLIC has ${aplic.harts}',
       );
     }
+    final msi = aplic.msi;
+    if (aplic.delivery != HarborAplicDelivery.msi || msi == null) {
+      throw ArgumentError.value(
+        aplic.delivery,
+        'aplic',
+        'must be in MSI delivery mode for AIA routing',
+      );
+    }
+    final why = msi.mismatch(imsic, aplic.harts);
+    if (why != null) {
+      throw ArgumentError.value(msi, 'aplic', why);
+    }
     return imsic.harts;
+  }
+
+  /// Adds the MSI master of the APLIC to [soc] on its own channel. The
+  /// channel reaches only the IMSIC files of the APLIC domains, so a write to
+  /// another address is a counted bus error. The `msi_error_count` output
+  /// becomes the SoC port `<aplic>_msi_error_count`.
+  void addMsiMaster(HarborSoC soc, {String? clockDomainName}) {
+    final a = aplic;
+    final i = imsic;
+    final msi = a?.msi;
+    if (a == null || i == null || msi == null) {
+      throw StateError('addMsiMaster needs AIA routing');
+    }
+    soc.addMaster(
+      a,
+      busInterfaceName: 'msi',
+      clockDomainName: clockDomainName,
+      channel: '${a.name}_msi',
+      targetRanges: [i.mRange!, if (msi.hasSupervisor) i.sRange],
+      reachTargetsOnly: true,
+    );
+    soc.exposePin(a, 'msi_error_count');
   }
 
   /// Map of peripheral name to assigned source index.
@@ -171,13 +206,23 @@ class HarborInterruptRouting {
 
   /// Builds the routing for the interrupt controller [soc] contains.
   ///
-  /// Returns null when the SoC has no PLIC and no APLIC.
+  /// Returns null when the SoC has no PLIC and no APLIC. An APLIC in MSI mode
+  /// needs an IMSIC in the SoC and gives AIA routing.
   static HarborInterruptRouting? forSoC(HarborSoC soc) {
     for (final p in soc.peripherals) {
       if (p is HarborPlic) return HarborInterruptRouting.plic(plic: p);
     }
     for (final p in soc.peripherals) {
-      if (p is HarborAplic) return HarborInterruptRouting.aplicWired(aplic: p);
+      if (p is! HarborAplic) continue;
+      if (p.delivery == HarborAplicDelivery.direct) {
+        return HarborInterruptRouting.aplicWired(aplic: p);
+      }
+      for (final i in soc.peripherals) {
+        if (i is HarborImsic) {
+          return HarborInterruptRouting.aia(aplic: p, imsic: i);
+        }
+      }
+      throw StateError('${p.name} is in MSI mode, but the SoC has no IMSIC');
     }
     return null;
   }
@@ -224,7 +269,9 @@ class HarborInterruptRouting {
     for (var i = 0; i < maxSources; i++) {
       final source = driven[i];
       controller.input('src_irq_$i').srcConnection! <=
-          (source == null ? Const(0) : source.output('interrupt'));
+          (source == null
+              ? Const(0)
+              : soc.interruptSignal(source, controller: controller));
     }
     return assignments;
   }
