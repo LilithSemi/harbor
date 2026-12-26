@@ -260,33 +260,55 @@ class HarborAplicMsiConfig {
   }
 }
 
-/// RISC-V Advanced Platform-Level Interrupt Controller (APLIC).
+/// The domain layout of an APLIC in direct delivery mode (AIA 4.8).
+class HarborAplicDirectConfig {
+  /// When true, the APLIC has a supervisor child domain after the machine
+  /// root domain. An OS in supervisor mode needs it. When false, the APLIC
+  /// only has the machine domain, for a system with no supervisor mode.
+  final bool supervisor;
+
+  /// When true, each source is delegated to the supervisor domain at reset,
+  /// so the OS gets its interrupts also when the machine firmware does not
+  /// delegate them. To take a source back, machine software writes its
+  /// sourcecfg with D = 0 and a source mode. It has no effect without a
+  /// supervisor domain.
+  final bool resetDelegated;
+
+  const HarborAplicDirectConfig({
+    this.supervisor = true,
+    this.resetDelegated = true,
+  });
+
+  List<String> get _nameParts => [
+    'dir',
+    if (supervisor) 's',
+    if (supervisor && !resetDelegated) 'nd',
+  ];
+}
+
+/// RISC-V Advanced Platform-Level Interrupt Controller (APLIC, AIA 4).
 ///
-/// Part of the RISC-V Advanced Interrupt Architecture (AIA) spec.
-/// Supports direct interrupt delivery mode.
+/// Source `i` is `src_irq_i`, for `i` from 1 to `sources - 1`. `src_irq_0`
+/// is not a source. The APLIC has a machine root domain at [baseAddress]
+/// and, when [hasSupervisor] is true, one supervisor child domain after it.
+/// Each domain has the AIA 4.5 register map. The root domain delegates a
+/// source to the child with sourcecfg.D. domaincfg.DM is fixed by
+/// [delivery], and BE is 0.
 ///
-/// Register map (RISC-V AIA APLIC spec):
-/// - `domaincfg`:     0x0000
-/// - `sourcecfg[i]`:  0x0004 + (i-1)*4
-/// - `setip`:         0x1C00       (set pending bitmap)
-/// - `clrip`:         0x1D00       (clear pending bitmap)
-/// - `setie`:         0x1E00       (set enable bitmap)
-/// - `clrie`:         0x1F00       (clear enable bitmap)
-/// - `target[i]`:     0x3004 + (i-1)*4
-/// - IDC per hart:    0x4000 + hart*32
-///   - `idelivery` +0x00, `iforce` +0x04, `ithreshold` +0x08, `claimi` +0x1C
+/// In direct mode each domain is 0x8000 bytes, with one IDC structure for
+/// each hart index at offset 0x4000 (AIA 4.8). Bit `h` of `meip` is the
+/// external interrupt of hart index `h` from the machine domain, and bit `h`
+/// of `seip` is the one from the supervisor domain. topi is a register, so
+/// an edge on `src_irq_i` gets to `meip` or `seip` after 2 clock cycles.
+/// Each IDC has its own priority tree over all sources, so the logic grows
+/// with harts times sources.
 ///
-/// With [delivery] set to [HarborAplicDelivery.msi], the APLIC has a machine
-/// root domain at [baseAddress] and, when [msi] has a supervisor layout, a
-/// supervisor child domain at `baseAddress + 0x4000`. Each domain has the
-/// AIA 4.5 register map and no IDC structures. The root domain delegates a
-/// source to the child with sourcecfg.D. Source `i` is `src_irq_i`, for `i`
-/// from 1 to `sources - 1`. domaincfg.DM reads 1 and is fixed. A pending and
-/// enabled source sends one 32-bit MSI write of its EIID on the `msi` master
-/// port. Add that port to the SoC with `HarborInterruptRouting.addMsiMaster`.
-/// One MSI is open at a time, the next starts after the ack, and the sources
-/// take turns. `msi_error_count` counts the MSI writes that ended with a bus
-/// error.
+/// In MSI mode each domain is 0x4000 bytes, with no IDC structures. A
+/// pending and enabled source sends one 32-bit MSI write of its EIID on the
+/// `msi` master port. Add that port to the SoC with
+/// `HarborInterruptRouting.addMsiMaster`. One MSI is open at a time, the
+/// next starts after the ack, and the sources take turns.
+/// `msi_error_count` counts the MSI writes that ended with a bus error.
 class HarborAplic extends BridgeModule
     with
         HarborDeviceTreeNodeProvider,
@@ -295,8 +317,12 @@ class HarborAplic extends BridgeModule
         HarborSecondarySlaveProvider,
         HarborNarrowSlaveOk
     implements HarborSystemResetInputs {
+  /// The count of `src_irq_` inputs. Source 0 is not a source, so the APLIC
+  /// has `sources - 1` sources.
   final int sources;
   final int harts;
+
+  /// IPRIOLEN, the bits of a priority number in direct mode, 1 to 8.
   final int priorityBits;
   final int baseAddress;
 
@@ -306,8 +332,15 @@ class HarborAplic extends BridgeModule
   /// The MSI layout, or null in direct mode.
   final HarborAplicMsiConfig? msi;
 
-  late final List<Logic> externalInterrupt;
+  /// The direct layout, or null in MSI mode.
+  final HarborAplicDirectConfig? direct;
+
   late final List<Logic> sourceInterrupt;
+
+  /// The supervisor external interrupt of each hart index, the bits of
+  /// `seip`. It is empty without a supervisor domain and in MSI mode, because
+  /// then no line of the APLIC goes to SEIP.
+  late final List<Logic> externalInterrupt;
 
   /// Bus slave port.
   late final BusSlavePort bus;
@@ -315,10 +348,25 @@ class HarborAplic extends BridgeModule
   /// The MSI master port, or null in direct mode.
   late final BusMasterPort? msiBus;
 
+  /// The most harts in direct mode, so that the IDC structures fit in the
+  /// 0x8000 bytes of a domain.
+  static const maxDirectHarts = 512;
+
   /// Count of MSI writes with a bus error, saturating at 65535. Null in
   /// direct mode.
   Logic? get msiErrorCount =>
       delivery == HarborAplicDelivery.msi ? output('msi_error_count') : null;
+
+  /// The machine external interrupt of each hart index in direct mode, or
+  /// null in MSI mode.
+  Logic? get meip =>
+      delivery == HarborAplicDelivery.direct ? output('meip') : null;
+
+  /// The supervisor external interrupt of each hart index in direct mode, or
+  /// null without a supervisor domain or in MSI mode.
+  Logic? get seip => delivery == HarborAplicDelivery.direct && hasSupervisor
+      ? output('seip')
+      : null;
 
   /// The input that resets the MSI address registers. It exists only when
   /// they are not locked from reset. The SoC drives it with the system reset.
@@ -328,21 +376,21 @@ class HarborAplic extends BridgeModule
   List<String> get systemResetInputs =>
       msi != null && !msi!.locked ? const [systemResetPort] : const [];
 
+  /// True when the APLIC has a supervisor domain.
+  bool get hasSupervisor => msi?.hasSupervisor ?? direct!.supervisor;
+
+  /// The size of the register region of one domain.
+  int get domainSize => delivery == HarborAplicDelivery.msi ? 0x4000 : 0x8000;
+
   /// The size of the register region.
-  int get regionSize => switch (msi) {
-    null => 0x8000,
-    final m => m.hasSupervisor ? 0x8000 : 0x4000,
-  };
+  int get regionSize => hasSupervisor ? 2 * domainSize : domainSize;
 
   /// The machine domain region.
-  BusAddressRange get machineRange => BusAddressRange(
-    baseAddress,
-    delivery == HarborAplicDelivery.msi ? 0x4000 : 0x8000,
-  );
+  BusAddressRange get machineRange => BusAddressRange(baseAddress, domainSize);
 
   /// The supervisor domain region, or null without a supervisor domain.
-  BusAddressRange? get supervisorRange => msi?.hasSupervisor ?? false
-      ? BusAddressRange(baseAddress + 0x4000, 0x4000)
+  BusAddressRange? get supervisorRange => hasSupervisor
+      ? BusAddressRange(baseAddress + domainSize, domainSize)
       : null;
 
   @override
@@ -359,10 +407,14 @@ class HarborAplic extends BridgeModule
     this.priorityBits = 8,
     this.delivery = HarborAplicDelivery.direct,
     this.msi,
+    HarborAplicDirectConfig? direct,
     HarborFabricKind fabricKind = HarborFabricKind.wishbone,
     bool crossFabricClock = false,
     String? name,
-  }) : super(
+  }) : direct = delivery == HarborAplicDelivery.direct
+           ? direct ?? const HarborAplicDirectConfig()
+           : direct,
+       super(
          harborStableDefinitionName('HarborAplic', [
            ...BusSlavePort.definitionNameParts(
              kind: fabricKind,
@@ -375,9 +427,46 @@ class HarborAplic extends BridgeModule
            'p$priorityBits',
            if (delivery == HarborAplicDelivery.msi && msi != null)
              ...msi._nameParts,
+           if (delivery == HarborAplicDelivery.direct)
+             ...(direct ?? const HarborAplicDirectConfig())._nameParts,
          ]),
          name: name ?? 'aplic',
        ) {
+    final cfg = msi;
+    if (delivery == HarborAplicDelivery.msi) {
+      if (cfg == null) {
+        throw ArgumentError.value(msi, 'msi', 'is necessary in MSI mode');
+      }
+      if (this.direct != null) {
+        throw ArgumentError.value(
+          this.direct,
+          'direct',
+          'must be null in MSI mode',
+        );
+      }
+    } else if (cfg != null) {
+      throw ArgumentError.value(msi, 'msi', 'must be null in direct mode');
+    }
+    if (sources < 2 || sources > 1024) {
+      throw RangeError.range(sources, 2, 1024, 'sources');
+    }
+    final maxHarts = cfg != null ? 1 << 14 : maxDirectHarts;
+    if (harts < 1 || harts > maxHarts) {
+      throw RangeError.range(harts, 1, maxHarts, 'harts');
+    }
+    if (cfg == null && (priorityBits < 1 || priorityBits > 8)) {
+      throw RangeError.range(priorityBits, 1, 8, 'priorityBits');
+    }
+    cfg?._check(harts);
+    if (baseAddress % regionSize != 0) {
+      throw ArgumentError.value(
+        baseAddress,
+        'baseAddress',
+        'must be aligned to the 0x${regionSize.toRadixString(16)} byte '
+            'region',
+      );
+    }
+
     createPort('clk', PortDirection.input);
     createPort('reset', PortDirection.input);
 
@@ -396,298 +485,209 @@ class HarborAplic extends BridgeModule
       fabricClock: fabricClock,
     );
 
-    if (delivery == HarborAplicDelivery.msi) {
-      final cfg = msi;
-      if (cfg == null) {
-        throw ArgumentError.value(msi, 'msi', 'is necessary in MSI mode');
-      }
-      _buildMsi(cfg, fabricKind, fabricClock);
-      return;
-    }
-    if (msi != null) {
-      throw ArgumentError.value(msi, 'msi', 'must be null in direct mode');
-    }
-    msiBus = null;
-
-    final clk = input('clk');
-    final reset = bus.reset;
-    // Decode only the bits of the 0x8000 window, so absolute and relative
-    // addresses both work.
-    final addr = bus.windowAddr(0x8000);
-    final datIn = bus.dataIn;
-    final datOut = bus.dataOut;
-    final ack = bus.ack;
-    final stb = bus.stb;
-    final we = bus.we;
-
     sourceInterrupt = List.generate(sources, (i) {
       createPort('src_irq_$i', PortDirection.input);
       return input('src_irq_$i');
     });
 
-    externalInterrupt = List.generate(harts, (i) => addOutput('ext_irq_$i'));
+    final b = _Domains(this);
+    if (cfg != null) {
+      externalInterrupt = const [];
+      _buildMsi(cfg, b, fabricKind, fabricClock);
+    } else {
+      msiBus = null;
+      _buildDirect(b);
+      final os = seip;
+      externalInterrupt = [
+        if (os != null)
+          for (var h = 0; h < harts; h++) os[h],
+      ];
+    }
+    b.finish();
+  }
 
-    final domaincfg = Logic(name: 'domaincfg', width: 32);
-    final sourcecfg = List.generate(
-      sources,
-      (i) => Logic(name: 'sourcecfg_$i', width: 10),
-    );
-    final pending = List.generate(sources, (i) => Logic(name: 'pending_$i'));
-    final enabled = List.generate(sources, (i) => Logic(name: 'enabled_$i'));
-    final target = List.generate(
-      sources,
-      (i) => Logic(name: 'target_$i', width: 32),
-    );
+  void _buildDirect(_Domains b) {
+    final n = b.n;
+    final hs = b.hs;
+    final pb = priorityBits;
+    final iw = n.bitLength;
+    final d = b.d;
+    String dn(int x) => _Domains.dn(x);
 
-    final idelivery = List.generate(harts, (i) => Logic(name: 'idelivery_$i'));
-    final iforce = List.generate(harts, (i) => Logic(name: 'iforce_$i'));
-    final ithreshold = List.generate(
-      harts,
-      (i) => Logic(name: 'ithreshold_$i', width: priorityBits),
-    );
+    final tHart = [
+      for (var i = 1; i <= n; i++) Logic(name: 'target_hart_$i', width: hs),
+    ];
+    final tPrio = [
+      for (var i = 1; i <= n; i++) Logic(name: 'target_iprio_$i', width: pb),
+    ];
+    List<List<Logic>> perHart(String name, [int width = 1]) => [
+      for (var x = 0; x < b.doms; x++)
+        [
+          for (var h = 0; h < harts; h++)
+            Logic(name: '${name}_${dn(x)}_$h', width: width),
+        ],
+    ];
+    final idel = perHart('idelivery');
+    final ifrc = perHart('iforce');
+    final ithr = perHart('ithreshold', pb);
+    final topId = perHart('topi_id', iw);
+    final topPrio = perHart('topi_iprio', pb);
 
-    final hartIdWidth = harts.bitLength.clamp(1, 18);
+    int idc(int h, int o) => 0x4000 + 32 * h + o;
+    final read = b.fire & ~bus.we;
+    final claim = [
+      for (var x = 0; x < b.doms; x++)
+        [
+          for (var h = 0; h < harts; h++)
+            (read & b.domIs(x) & b.at(idc(h, 0x1C))).named('claim_${dn(x)}_$h'),
+        ],
+    ];
 
-    // Interrupt delivery
-    for (var h = 0; h < harts; h++) {
-      Logic anyActive = iforce[h];
-      for (var src = 0; src < sources; src++) {
-        final targetHart = target[src].getRange(0, hartIdWidth);
-        final targetPri = target[src].getRange(18, 18 + priorityBits);
-        final active =
-            pending[src] &
-            enabled[src] &
-            idelivery[h] &
-            targetHart.eq(Const(h, width: hartIdWidth)) &
-            targetPri.gt(ithreshold[h]);
-        anyActive = anyActive | active;
-      }
-      externalInterrupt[h] <= anyActive;
+    // AIA 4.8.1.5: a claim clears the pending bit of the source that topi
+    // shows. Only one IDC can have the access, so an OR selects its topi.
+    final claimed = [
+      for (var x = 0; x < b.doms; x++)
+        for (var h = 0; h < harts; h++)
+          mux(claim[x][h], topId[x][h], Const(0, width: iw)),
+    ].reduce((p, q) => p | q).named('claimed_id');
+    for (var j = 0; j < n; j++) {
+      b.take[j] <= claimed.eq(Const(j + 1, width: iw));
     }
 
-    Sequential(clk, [
+    // AIA 4.8.1.4: the top interrupt has the lowest priority number, and of
+    // those the lowest identity. The minimum is the only candidate to check
+    // against ithreshold.
+    final topIdNext = <List<Logic>>[];
+    final topPrioNext = <List<Logic>>[];
+    for (var x = 0; x < b.doms; x++) {
+      topIdNext.add([]);
+      topPrioNext.add([]);
+      for (var h = 0; h < harts; h++) {
+        var level = <({Logic valid, Logic prio, Logic id})>[
+          for (var j = 0; j < n; j++)
+            (
+              valid:
+                  b.pend[j] &
+                  b.en[j] &
+                  b.owns(x, j) &
+                  (b.hw > 0 ? tHart[j].eq(Const(h, width: hs)) : Const(1)),
+              prio: tPrio[j],
+              id: Const(j + 1, width: iw),
+            ),
+        ];
+        while (level.length > 1) {
+          final next = <({Logic valid, Logic prio, Logic id})>[];
+          for (var k = 0; k + 1 < level.length; k += 2) {
+            final l = level[k];
+            final r = level[k + 1];
+            final left = l.valid & (~r.valid | l.prio.lte(r.prio));
+            next.add((
+              valid: l.valid | r.valid,
+              prio: mux(left, l.prio, r.prio),
+              id: mux(left, l.id, r.id),
+            ));
+          }
+          if (level.length.isOdd) next.add(level.last);
+          level = next;
+        }
+        final top = level.single;
+        final thr = ithr[x][h];
+        final hit = (top.valid & (thr.eq(0) | top.prio.lt(thr))).named(
+          'topi_hit_${dn(x)}_$h',
+        );
+        topIdNext[x].add(mux(hit, top.id, Const(0, width: iw)));
+        topPrioNext[x].add(mux(hit, top.prio, Const(0, width: pb)));
+      }
+    }
+
+    // AIA 4.8.2.
+    for (var x = 0; x < b.doms; x++) {
+      final eip = addOutput(x == 0 ? 'meip' : 'seip', width: harts);
+      eip <=
+          [
+            for (var h = 0; h < harts; h++)
+              b.ie[x] & idel[x][h] & (ifrc[x][h] | topId[x][h].or()),
+          ].rconcat();
+    }
+
+    Logic field(int j) => [
+      if (b.hw > 0)
+        tHart[j].getRange(0, b.hw).zeroExtend(14)
+      else
+        Const(0, width: 14),
+      Const(0, width: 10),
+      tPrio[j].zeroExtend(8),
+    ].concat();
+
+    for (var x = 0; x < b.doms; x++) {
+      Logic topi(int h) => [
+        Const(0, width: 6),
+        topId[x][h].zeroExtend(10),
+        Const(0, width: 8),
+        topPrio[x][h].zeroExtend(8),
+      ].concat();
+      b.items[x].addAll([
+        for (var j = 0; j < n; j++)
+          CaseItem(b.offset(0x3000 + 4 * (j + 1)), [
+            b.rd[x] <
+                mux(b.active[j] & b.owns(x, j), field(j), Const(0, width: 32)),
+          ]),
+        for (var h = 0; h < harts; h++) ...[
+          CaseItem(b.offset(idc(h, 0x00)), [
+            b.rd[x] < idel[x][h].zeroExtend(32),
+          ]),
+          CaseItem(b.offset(idc(h, 0x04)), [
+            b.rd[x] < ifrc[x][h].zeroExtend(32),
+          ]),
+          CaseItem(b.offset(idc(h, 0x08)), [
+            b.rd[x] < ithr[x][h].zeroExtend(32),
+          ]),
+          CaseItem(b.offset(idc(h, 0x18)), [b.rd[x] < topi(h)]),
+          CaseItem(b.offset(idc(h, 0x1C)), [b.rd[x] < topi(h)]),
+        ],
+      ]);
+    }
+
+    final prioIn = d.getRange(0, pb);
+    Sequential(b.clk, [
       If(
-        reset,
+        b.reset,
         then: [
-          domaincfg < Const(0, width: 32),
-          for (var i = 0; i < sources; i++) ...[
-            sourcecfg[i] < Const(0, width: 10),
-            pending[i] < Const(0),
-            enabled[i] < Const(0),
-            target[i] < Const(0, width: 32),
-          ],
-          for (var h = 0; h < harts; h++) ...[
-            idelivery[h] < Const(0),
-            iforce[h] < Const(0),
-            ithreshold[h] < Const(0, width: priorityBits),
-          ],
-          ack < Const(0),
-          datOut < Const(0, width: 32),
+          for (var j = 0; j < n; j++) ...[tHart[j] < 0, tPrio[j] < 1],
+          for (var x = 0; x < b.doms; x++)
+            for (var h = 0; h < harts; h++) ...[
+              idel[x][h] < 0,
+              ifrc[x][h] < 0,
+              ithr[x][h] < 0,
+              topId[x][h] < 0,
+              topPrio[x][h] < 0,
+            ],
         ],
         orElse: [
-          for (var i = 0; i < sources; i++)
-            If(sourceInterrupt[i], then: [pending[i] < Const(1)]),
-
-          ack < Const(0),
-          datOut < Const(0, width: 32),
-
-          If(
-            stb & ~ack,
-            then: [
-              ack < Const(1),
-
-              // domaincfg
-              If(
-                addr.eq(Const(0x0000, width: 15)),
-                then: [
-                  If(
-                    we,
-                    then: [domaincfg < bus.selMerge(domaincfg, 0x0000)],
-                    orElse: [datOut < domaincfg],
-                  ),
-                ],
-              ),
-
-              // sourcecfg
-              for (var i = 0; i < sources; i++)
-                If(
-                  addr.eq(Const(0x0004 + i * 4, width: 15)),
-                  then: [
-                    If(
-                      we,
-                      then: [
-                        sourcecfg[i] <
-                            bus.selMerge(sourcecfg[i], 0x0004 + i * 4),
-                      ],
-                      orElse: [datOut < sourcecfg[i].zeroExtend(32)],
-                    ),
-                  ],
-                ),
-
-              // setip
-              If(
-                addr.eq(Const(0x1C00, width: 15)),
-                then: [
-                  If(
-                    we,
-                    then: [
-                      // A bit whose byte SEL does not select stays as it
-                      // was: a byte store only reaches the sources in the
-                      // bytes it selects.
-                      for (var i = 0; i < sources && i < 32; i++)
-                        If(
-                          datIn[i] & bus.sel[i ~/ 8],
-                          then: [pending[i] < Const(1)],
-                        ),
-                    ],
-                    orElse: [
-                      datOut <
-                          [
-                            for (
-                              var i = (sources > 32 ? 31 : sources - 1);
-                              i >= 0;
-                              i--
-                            )
-                              pending[i],
-                          ].concat().zeroExtend(32),
-                    ],
-                  ),
-                ],
-              ),
-
-              // clrip
-              If(
-                addr.eq(Const(0x1D00, width: 15)),
-                then: [
-                  If(
-                    we,
-                    then: [
-                      for (var i = 0; i < sources && i < 32; i++)
-                        If(
-                          datIn[i] & bus.sel[i ~/ 8],
-                          then: [pending[i] < Const(0)],
-                        ),
-                    ],
-                  ),
-                ],
-              ),
-
-              // setie
-              If(
-                addr.eq(Const(0x1E00, width: 15)),
-                then: [
-                  If(
-                    we,
-                    then: [
-                      for (var i = 0; i < sources && i < 32; i++)
-                        If(
-                          datIn[i] & bus.sel[i ~/ 8],
-                          then: [enabled[i] < Const(1)],
-                        ),
-                    ],
-                    orElse: [
-                      datOut <
-                          [
-                            for (
-                              var i = (sources > 32 ? 31 : sources - 1);
-                              i >= 0;
-                              i--
-                            )
-                              enabled[i],
-                          ].concat().zeroExtend(32),
-                    ],
-                  ),
-                ],
-              ),
-
-              // clrie
-              If(
-                addr.eq(Const(0x1F00, width: 15)),
-                then: [
-                  If(
-                    we,
-                    then: [
-                      for (var i = 0; i < sources && i < 32; i++)
-                        If(
-                          datIn[i] & bus.sel[i ~/ 8],
-                          then: [enabled[i] < Const(0)],
-                        ),
-                    ],
-                  ),
-                ],
-              ),
-
-              // target
-              for (var i = 0; i < sources; i++)
-                If(
-                  addr.eq(Const(0x3004 + i * 4, width: 15)),
-                  then: [
-                    If(
-                      we,
-                      then: [
-                        target[i] < bus.selMerge(target[i], 0x3004 + i * 4),
-                      ],
-                      orElse: [datOut < target[i]],
-                    ),
-                  ],
-                ),
-
-              // IDC per hart
-              for (var h = 0; h < harts; h++) ...[
-                If(
-                  addr.eq(Const(0x4000 + h * 32, width: 15)),
-                  then: [
-                    If(
-                      we & bus.selAny(0x4000 + h * 32, 1),
-                      then: [idelivery[h] < datIn[0]],
-                      orElse: [datOut < idelivery[h].zeroExtend(32)],
-                    ),
-                  ],
-                ),
-                If(
-                  addr.eq(Const(0x4000 + h * 32 + 4, width: 15)),
-                  then: [
-                    If(
-                      we & bus.selAny(0x4000 + h * 32 + 4, 1),
-                      then: [iforce[h] < datIn[0]],
-                      orElse: [datOut < iforce[h].zeroExtend(32)],
-                    ),
-                  ],
-                ),
-                If(
-                  addr.eq(Const(0x4000 + h * 32 + 8, width: 15)),
-                  then: [
-                    If(
-                      we,
-                      then: [
-                        ithreshold[h] <
-                            bus.selMerge(ithreshold[h], 0x4000 + h * 32 + 8),
-                      ],
-                      orElse: [datOut < ithreshold[h].zeroExtend(32)],
-                    ),
-                  ],
-                ),
-                // claimi
-                If(
-                  addr.eq(Const(0x4000 + h * 32 + 0x1C, width: 15)),
-                  then: [
-                    for (var src = 0; src < sources; src++)
-                      If(
-                        pending[src] &
-                            enabled[src] &
-                            target[src]
-                                .getRange(0, hartIdWidth)
-                                .eq(Const(h, width: hartIdWidth)),
-                        then: [
-                          datOut < Const(src, width: 32),
-                          pending[src] < Const(0),
-                        ],
-                      ),
-                  ],
-                ),
+          for (var j = 0; j < n; j++)
+            If(
+              b.wrAny(0x3000 + 4 * (j + 1)) & b.active[j] & b.ownsWrite(j),
+              then: [
+                if (b.hw > 0)
+                  If(b.hartOk, then: [tHart[j] < b.hartOf(d).zeroExtend(hs)]),
+                // AIA 4.5.16: a write of IPRIO 0 sets 1.
+                tPrio[j] < mux(prioIn.eq(0), Const(1, width: pb), prioIn),
               ],
+            ),
+          for (var x = 0; x < b.doms; x++)
+            for (var h = 0; h < harts; h++) ...[
+              If(b.wrDom(x, idc(h, 0x00)), then: [idel[x][h] < d[0]]),
+              If(
+                b.wrDom(x, idc(h, 0x04)),
+                then: [ifrc[x][h] < d[0]],
+                orElse: [
+                  If(claim[x][h] & ~topId[x][h].or(), then: [ifrc[x][h] < 0]),
+                ],
+              ),
+              If(b.wrDom(x, idc(h, 0x08)), then: [ithr[x][h] < prioIn]),
+              topId[x][h] < topIdNext[x][h],
+              topPrio[x][h] < topPrioNext[x][h],
             ],
-          ),
         ],
       ),
     ]);
@@ -695,32 +695,20 @@ class HarborAplic extends BridgeModule
 
   void _buildMsi(
     HarborAplicMsiConfig cfg,
+    _Domains b,
     HarborFabricKind fabricKind,
     HarborFabricClock? fabricClock,
   ) {
-    if (sources < 2 || sources > 1024) {
-      throw RangeError.range(sources, 2, 1024, 'sources');
-    }
-    if (harts < 1 || harts > 1 << 14) {
-      throw RangeError.range(harts, 1, 1 << 14, 'harts');
-    }
-    cfg._check(harts);
+    final clk = b.clk;
+    final reset = b.reset;
+    final hasS = b.hasS;
+    final d = b.d;
+    final ie = b.ie;
+    final dl = b.dl;
+    final pend = b.pend;
+    final en = b.en;
+    String dn(int x) => _Domains.dn(x);
 
-    final clk = input('clk');
-    final reset = bus.reset;
-    final hasS = cfg.hasSupervisor;
-    final a = bus.windowAddr(regionSize);
-    final off = hasS ? a.getRange(0, 14) : a;
-    final dom = hasS ? a[14] : Const(0);
-    final d = bus.dataIn;
-    final datOut = bus.dataOut;
-    final ack = bus.ack;
-
-    sourceInterrupt = List.generate(sources, (i) {
-      createPort('src_irq_$i', PortDirection.input);
-      return input('src_irq_$i');
-    });
-    externalInterrupt = const [];
     if (!cfg.locked) createPort(systemResetPort, PortDirection.input);
 
     final aw = cfg.addressWidth;
@@ -738,31 +726,13 @@ class HarborAplic extends BridgeModule
     msiBus = m;
     final errCount = addOutput('msi_error_count', width: 16);
 
-    final n = sources - 1;
-    final words = (sources + 31) ~/ 32;
-    final hw = (harts - 1).bitLength;
-    final hs = hw == 0 ? 1 : hw;
+    final n = b.n;
+    final hw = b.hw;
+    final hs = b.hs;
     final k = cfg.eiidBits;
     final ppnBits = aw - 12;
-    final doms = hasS ? 2 : 1;
-    String dn(int x) => x == 0 ? 'm' : 's';
+    final doms = b.doms;
 
-    final fire = bus.stb & ~ack;
-    final wr = (fire & bus.we & bus.sel.and() & ~reset).named('reg_write');
-    Logic at(int o) => off.eq(Const(o, width: 14));
-    Logic wrAny(int o) => wr & at(o);
-    Logic wrM(int o) => wr & ~dom & at(o);
-    Logic wrS(int o) => wr & dom & at(o);
-    Logic wrDom(int x, int o) => x == 0 ? wrM(o) : wrS(o);
-    // Hart Index is WLRL. A write of an index above harts - 1 keeps the old
-    // index.
-    final hartOk = d
-        .getRange(18)
-        .lte(Const(harts - 1, width: 14))
-        .named('hart_ok');
-    Logic hartOf(Logic v) => v.getRange(18, 18 + hw);
-
-    final ie = [for (var x = 0; x < doms; x++) Logic(name: 'ie_${dn(x)}')];
     final genBusy = [
       for (var x = 0; x < doms; x++) Logic(name: 'genmsi_busy_${dn(x)}'),
     ];
@@ -775,16 +745,6 @@ class HarborAplic extends BridgeModule
         Logic(name: 'genmsi_eiid_${dn(x)}', width: k),
     ];
 
-    final sm = [for (var i = 1; i <= n; i++) Logic(name: 'sm_$i', width: 3)];
-    // D of the root domain sourcecfg. The supervisor domain owns the source
-    // while it is 1.
-    final dl = [
-      for (var i = 1; i <= n; i++)
-        hasS ? Logic(name: 'delegated_$i') : Const(0),
-    ];
-    final pend = [for (var i = 1; i <= n; i++) Logic(name: 'pending_$i')];
-    final en = [for (var i = 1; i <= n; i++) Logic(name: 'enabled_$i')];
-    final prev = [for (var i = 1; i <= n; i++) Logic(name: 'wire_q_$i')];
     final tHart = [
       for (var i = 1; i <= n; i++) Logic(name: 'target_hart_$i', width: hs),
     ];
@@ -813,23 +773,6 @@ class HarborAplic extends BridgeModule
         : Logic(name: 's_base_ppn', width: ppnBits);
     final lock = cfg.locked ? Const(1) : Logic(name: 'msiaddrcfg_lock');
 
-    final active = <Logic>[];
-    final isLevel = <Logic>[];
-    final rect = <Logic>[];
-    final inv = <Logic>[];
-    for (var j = 0; j < n; j++) {
-      final s = sm[j];
-      final i = j + 1;
-      final edge = (s[2] & ~s[1]).named('edge_$i');
-      final level = (s[2] & s[1]).named('level_$i');
-      active.add(s.neq(0).named('active_$i'));
-      isLevel.add(level);
-      inv.add((s[2] & s[0]).named('inverted_$i'));
-      rect.add(
-        ((edge | level) & (sourceInterrupt[i] ^ inv[j])).named('rect_$i'),
-      );
-    }
-
     final cand = [
       for (var j = 0; j < n; j++)
         pend[j] & en[j] & (hasS ? mux(dl[j], ie[1], ie[0]) : ie[0]),
@@ -856,56 +799,9 @@ class HarborAplic extends BridgeModule
       'msi_start_src',
     );
     Logic pickOf(List<Logic> l) => l.length == 1 ? l.first : pick.selectFrom(l);
-
-    final numHigh = d.getRange(10).eq(0);
-    final num = d.getRange(0, 10);
-    final setNumWr = wrAny(0x1CDC) | wrAny(0x2000);
-
-    final pendNext = <Logic>[];
-    final enNext = <Logic>[];
     for (var j = 0; j < n; j++) {
-      final i = j + 1;
-      final w = i ~/ 32;
-      final b = i % 32;
-      // A register write reaches the source only in the domain that owns it.
-      final own = hasS ? ~(dom ^ dl[j]) : Const(1);
-      final numIs = (numHigh & num.eq(Const(i, width: 10))).named('num_$i');
-      final swSet = own & ((wrAny(0x1C00 + 4 * w) & d[b]) | (setNumWr & numIs));
-      final swClr =
-          own & ((wrAny(0x1D00 + 4 * w) & d[b]) | (wrAny(0x1DDC) & numIs));
-      final ieSet =
-          own & ((wrAny(0x1E00 + 4 * w) & d[b]) | (wrAny(0x1EDC) & numIs));
-      final ieClr =
-          own & ((wrAny(0x1F00 + 4 * w) & d[b]) | (wrAny(0x1FDC) & numIs));
-      final r = rect[j];
-      // The edge comes from the wire, so a mode change makes no edge.
-      final rise = r & ~(prev[j] ^ inv[j]);
-      // AIA 4.7: a level source takes a setip write only while its
-      // rectified input is high, and its pending bit is 0 while it is low.
-      final set = (sm[j][2] & rise) | (swSet & active[j] & (~isLevel[j] | r));
-      final fwd = startSrc & pick.eq(Const(j, width: pick.width));
-      final clr = swClr | fwd;
-      // AIA 4.5.2: a source that moves to the other domain is inactive there
-      // before, so its pending and enable bits start at 0.
-      final move = hasS ? wrM(4 * i) & (d[10] ^ dl[j]) : Const(0);
-      pendNext.add(
-        (active[j] & ~move & ~(isLevel[j] & ~r) & (set | (pend[j] & ~clr)))
-            .named('pending_next_$i'),
-      );
-      enNext.add(
-        (active[j] & ~move & (ieSet | (en[j] & ~ieClr))).named(
-          'enabled_next_$i',
-        ),
-      );
+      b.take[j] <= startSrc & pick.eq(Const(j, width: pick.width));
     }
-
-    Logic bits(List<Logic> perSource, int w) => [
-      for (var b = 31; b >= 0; b--)
-        if (w * 32 + b >= 1 && w * 32 + b <= n)
-          perSource[w * 32 + b - 1]
-        else
-          Const(0),
-    ].concat();
 
     Logic field(Logic hart, Logic eiid) => [
       if (hw > 0) hart.getRange(0, hw).zeroExtend(14) else Const(0, width: 14),
@@ -933,112 +829,44 @@ class HarborAplic extends BridgeModule
           ].concat()
         : null;
 
-    Logic readDomain(int x) {
-      final s = x == 1;
-      Logic owns(int j) => hasS ? (s ? dl[j] : ~dl[j]) : Const(1);
-      List<Logic> view(List<Logic> l) =>
-          hasS ? [for (var j = 0; j < n; j++) l[j] & owns(j)] : l;
-      final rd = Logic(name: 'reg_read_${dn(x)}', width: 32);
-      Combinational([
-        Case(
-          off,
-          [
-            CaseItem(Const(0x0000, width: 14), [
-              rd <
-                  [
-                    Const(0x80, width: 8),
-                    Const(0, width: 15),
-                    ie[x],
-                    Const(4, width: 8),
-                  ].concat(),
-            ]),
-            for (var j = 0; j < n; j++)
-              CaseItem(Const(4 * (j + 1), width: 14), [
-                rd <
-                    (!hasS
-                        ? sm[j].zeroExtend(32)
-                        : s
-                        ? mux(dl[j], sm[j].zeroExtend(32), Const(0, width: 32))
-                        : mux(
-                            dl[j],
-                            Const(0x400, width: 32),
-                            sm[j].zeroExtend(32),
-                          )),
-              ]),
-            if (!s) ...[
-              CaseItem(Const(0x1BC0, width: 14), [
-                rd < ppnLow(ppn, cfg.basePpn),
-              ]),
-              CaseItem(Const(0x1BC4, width: 14), [rd < mmHigh]),
-              if (hasS) ...[
-                CaseItem(Const(0x1BC8, width: 14), [
-                  rd < ppnLow(sPpn, cfg.sBasePpn!),
-                ]),
-                CaseItem(Const(0x1BCC, width: 14), [rd < smHigh!]),
-              ],
-            ],
-            for (var w = 0; w < words; w++) ...[
-              CaseItem(Const(0x1C00 + 4 * w, width: 14), [
-                rd < bits(view(pend), w),
-              ]),
-              CaseItem(Const(0x1D00 + 4 * w, width: 14), [
-                rd < bits(view(rect), w),
-              ]),
-              CaseItem(Const(0x1E00 + 4 * w, width: 14), [
-                rd < bits(view(en), w),
-              ]),
-            ],
-            CaseItem(Const(0x3000, width: 14), [
-              rd <
-                  (field(genHart[x], genEiid[x]) |
-                      (genBusy[x].zeroExtend(32) << 12)),
-            ]),
-            for (var j = 0; j < n; j++)
-              CaseItem(Const(0x3000 + 4 * (j + 1), width: 14), [
-                rd <
-                    mux(
-                      active[j] & owns(j),
-                      field(tHart[j], tEiid[j]),
-                      Const(0, width: 32),
-                    ),
-              ]),
+    for (var x = 0; x < doms; x++) {
+      final rd = b.rd[x];
+      b.items[x].addAll([
+        if (x == 0) ...[
+          CaseItem(b.offset(0x1BC0), [rd < ppnLow(ppn, cfg.basePpn)]),
+          CaseItem(b.offset(0x1BC4), [rd < mmHigh]),
+          if (hasS) ...[
+            CaseItem(b.offset(0x1BC8), [rd < ppnLow(sPpn, cfg.sBasePpn!)]),
+            CaseItem(b.offset(0x1BCC), [rd < smHigh!]),
           ],
-          defaultItem: [rd < Const(0, width: 32)],
-        ),
+        ],
+        CaseItem(b.offset(0x3000), [
+          rd <
+              (field(genHart[x], genEiid[x]) |
+                  (genBusy[x].zeroExtend(32) << 12)),
+        ]),
+        for (var j = 0; j < n; j++)
+          CaseItem(b.offset(0x3000 + 4 * (j + 1)), [
+            rd <
+                mux(
+                  b.active[j] & b.owns(x, j),
+                  field(tHart[j], tEiid[j]),
+                  Const(0, width: 32),
+                ),
+          ]),
       ]);
-      return rd;
     }
-
-    final rd = hasS ? mux(dom, readDomain(1), readDomain(0)) : readDomain(0);
-
-    // AIA 4.5.2: SM values 2 and 3 are reserved and become Inactive, and a
-    // leaf domain sets the full register to 0 for a write with D set.
-    final smIn = d.getRange(0, 3);
-    final smWrite = mux(
-      ~d[10] & (smIn.eq(1) | smIn[2]),
-      smIn,
-      Const(0, width: 3),
-    ).named('sm_write');
 
     Sequential(clk, [
       If(
         reset,
         then: [
           for (var x = 0; x < doms; x++) ...[
-            ie[x] < 0,
             genBusy[x] < 0,
             genHart[x] < 0,
             genEiid[x] < 0,
           ],
-          for (var j = 0; j < n; j++) ...[
-            sm[j] < 0,
-            if (hasS) dl[j] < (cfg.resetDelegated ? 1 : 0),
-            pend[j] < 0,
-            en[j] < 0,
-            prev[j] < 0,
-            tHart[j] < 0,
-            tEiid[j] < 0,
-          ],
+          for (var j = 0; j < n; j++) ...[tHart[j] < 0, tEiid[j] < 0],
           mStb < 0,
           mGen < 0,
           if (hasS) mS < 0,
@@ -1048,49 +876,27 @@ class HarborAplic extends BridgeModule
           genYield < 0,
           if (hasS) sFirst < 0,
           if (ptr != null) ptr < 0,
-          ack < 0,
-          datOut < 0,
         ],
         orElse: [
-          ack < fire,
-          datOut < mux(fire & ~bus.we, rd, Const(0, width: 32)),
-          for (var x = 0; x < doms; x++) ...[
-            If(wrDom(x, 0x0000), then: [ie[x] < d[8]]),
+          for (var x = 0; x < doms; x++)
             If(
-              wrDom(x, 0x3000) & ~genBusy[x],
+              b.wrDom(x, 0x3000) & ~genBusy[x],
               then: [
                 genBusy[x] < 1,
                 if (hw > 0)
-                  If(hartOk, then: [genHart[x] < hartOf(d).zeroExtend(hs)]),
+                  If(b.hartOk, then: [genHart[x] < b.hartOf(d).zeroExtend(hs)]),
                 genEiid[x] < d.getRange(0, k),
               ],
             ),
-          ],
-          for (var j = 0; j < n; j++) ...[
-            pend[j] < pendNext[j],
-            en[j] < enNext[j],
-            prev[j] < sourceInterrupt[j + 1],
+          for (var j = 0; j < n; j++)
             If(
-              wrM(4 * (j + 1)),
-              then: [
-                if (hasS) dl[j] < d[10],
-                // AIA 4.5.2: a write that keeps the source delegated keeps the
-                // state of the child.
-                sm[j] < (hasS ? mux(d[10] & dl[j], sm[j], smWrite) : smWrite),
-              ],
-            ),
-            if (hasS) If(wrS(4 * (j + 1)) & dl[j], then: [sm[j] < smWrite]),
-            If(
-              wrAny(0x3000 + 4 * (j + 1)) &
-                  active[j] &
-                  (hasS ? ~(dom ^ dl[j]) : Const(1)),
+              b.wrAny(0x3000 + 4 * (j + 1)) & b.active[j] & b.ownsWrite(j),
               then: [
                 if (hw > 0)
-                  If(hartOk, then: [tHart[j] < hartOf(d).zeroExtend(hs)]),
+                  If(b.hartOk, then: [tHart[j] < b.hartOf(d).zeroExtend(hs)]),
                 tEiid[j] < d.getRange(0, k),
               ],
             ),
-          ],
           If(
             startGenM,
             then: [
@@ -1184,7 +990,7 @@ class HarborAplic extends BridgeModule
                   if (sPpn != null) (sPpn, 0x1BC8, 0x1BCC),
                 ]) ...[
                   If(
-                    wrM(lo),
+                    b.wrM(lo),
                     then: [
                       if (ppnBits <= 32)
                         reg < d.getRange(0, ppnBits)
@@ -1194,7 +1000,7 @@ class HarborAplic extends BridgeModule
                   ),
                   if (ppnBits > 32)
                     If(
-                      wrM(hi),
+                      b.wrM(hi),
                       then: [
                         reg <
                             [
@@ -1204,7 +1010,7 @@ class HarborAplic extends BridgeModule
                       ],
                     ),
                 ],
-                If(wrM(0x1BC4), then: [lock < d[31]]),
+                If(b.wrM(0x1BC4), then: [lock < d[31]]),
               ],
             ),
           ],
@@ -1262,33 +1068,33 @@ class HarborAplic extends BridgeModule
     );
   }
 
+  // The devices of the SoC take the supervisor domain as their interrupt
+  // parent when it exists, because the OS owns that domain.
   @override
-  HarborDeviceTreeNode get dtNode {
-    final cfg = msi;
-    if (cfg == null) {
-      return HarborDeviceTreeNode(
-        compatible: const ['harbor,aplic', 'riscv,aplic'],
-        reg: BusAddressRange(baseAddress, 0x8000),
-        interruptController: true,
-        interruptCells: 2,
-        properties: {'riscv,num-sources': sources},
-      );
-    }
-    // The devices of the SoC take the supervisor domain as their interrupt
-    // parent when it exists, because the OS owns that domain.
-    return cfg.hasSupervisor ? _supervisorNode(cfg) : _machineNode(cfg);
-  }
+  HarborDeviceTreeNode get dtNode =>
+      hasSupervisor ? _supervisorNode() : _machineNode();
 
   @override
   List<HarborDeviceTreeNode> get extraDtNodes => [
-    if (msi case final cfg? when cfg.hasSupervisor) _machineNode(cfg),
+    if (hasSupervisor) _machineNode(),
   ];
 
   String get _machineLabel => harborDeviceTreeLabel('${name}_m');
   String get _supervisorLabel => harborDeviceTreeLabel('${name}_s');
 
-  HarborDeviceTreeNode _machineNode(HarborAplicMsiConfig cfg) {
-    final s = cfg.hasSupervisor;
+  // In direct mode, entry h of `interrupts-extended` is IDC h, and hart
+  // index h is hart ID h.
+  List<HarborInterruptContext> _hartInterrupts(HarborAplicLevel level) => [
+    if (msi == null)
+      for (var h = 0; h < harts; h++)
+        level == HarborAplicLevel.machine
+            ? HarborInterruptContext.machine(h)
+            : HarborInterruptContext.supervisor(h),
+  ];
+
+  HarborDeviceTreeNode _machineNode() {
+    final s = hasSupervisor;
+    final cfg = msi;
     return HarborDeviceTreeNode(
       compatible: const ['harbor,aplic', 'riscv,aplic'],
       name: 'interrupt-controller',
@@ -1296,11 +1102,12 @@ class HarborAplic extends BridgeModule
       reg: machineRange,
       interruptController: !s,
       interruptCells: 2,
-      msiDelivery: true,
+      msiDelivery: cfg != null,
+      hartInterrupts: _hartInterrupts(HarborAplicLevel.machine),
       properties: {
         if (s) ...{'interrupt-controller': true, '#interrupt-cells': 2},
         'riscv,num-sources': sources - 1,
-        'msi-parent': HarborDeviceTreeRef(cfg.msiParentLabel),
+        if (cfg != null) 'msi-parent': HarborDeviceTreeRef(cfg.msiParentLabel),
         if (s) ...{
           'riscv,children': HarborDeviceTreeRef(_supervisorLabel),
           'riscv,delegation': HarborDeviceTreeCells([
@@ -1313,20 +1120,24 @@ class HarborAplic extends BridgeModule
     );
   }
 
-  HarborDeviceTreeNode _supervisorNode(HarborAplicMsiConfig cfg) =>
-      HarborDeviceTreeNode(
-        compatible: const ['harbor,aplic', 'riscv,aplic'],
-        name: 'interrupt-controller',
-        label: _supervisorLabel,
-        reg: supervisorRange!,
-        interruptController: true,
-        interruptCells: 2,
-        msiDelivery: true,
-        properties: {
-          'riscv,num-sources': sources - 1,
+  HarborDeviceTreeNode _supervisorNode() {
+    final cfg = msi;
+    return HarborDeviceTreeNode(
+      compatible: const ['harbor,aplic', 'riscv,aplic'],
+      name: 'interrupt-controller',
+      label: _supervisorLabel,
+      reg: supervisorRange!,
+      interruptController: true,
+      interruptCells: 2,
+      msiDelivery: cfg != null,
+      hartInterrupts: _hartInterrupts(HarborAplicLevel.supervisor),
+      properties: {
+        'riscv,num-sources': sources - 1,
+        if (cfg != null)
           'msi-parent': HarborDeviceTreeRef(cfg.sMsiParentLabel!),
-        },
-      );
+      },
+    );
+  }
 
   @override
   HarborAcpiDevice get acpiDevice => HarborAcpiDevice(
@@ -1349,4 +1160,278 @@ class HarborAplic extends BridgeModule
     baseAddress: baseAddress,
     size: regionSize,
   );
+}
+
+// The parts that the two delivery modes share: the bus decode, domaincfg,
+// and the source block of AIA 4.5.2 to 4.5.12 and 4.7. A delivery mode adds
+// its read items to [items], and drives [take].
+class _Domains {
+  final HarborAplic aplic;
+  final bool msiMode;
+  final bool hasS;
+
+  /// The offset bits of one domain.
+  final int ob;
+
+  /// The count of sources.
+  final int n;
+
+  /// The hart index bits, and the width of a hart index register.
+  final int hw;
+  final int hs;
+  final int doms;
+
+  late final Logic clk;
+  late final Logic reset;
+  late final Logic off;
+  late final Logic dom;
+  late final Logic d;
+  late final Logic fire;
+  late final Logic wr;
+
+  /// High when the Hart Index of the written value is a hart. Hart Index is
+  /// WLRL, so a write of a larger index keeps the old index.
+  late final Logic hartOk;
+
+  final ie = <Logic>[];
+  final sm = <Logic>[];
+
+  /// D of the root domain sourcecfg. The supervisor domain owns the source
+  /// while it is 1.
+  final dl = <Logic>[];
+  final pend = <Logic>[];
+  final en = <Logic>[];
+  final prev = <Logic>[];
+  final active = <Logic>[];
+  final isLevel = <Logic>[];
+  final rect = <Logic>[];
+  final inv = <Logic>[];
+
+  /// High to clear the pending bit of a source that is not level sensitive:
+  /// a forwarded MSI or a claim.
+  final take = <Logic>[];
+
+  /// The read value of each domain.
+  final rd = <Logic>[];
+
+  /// The read items of each domain that the delivery mode adds.
+  final items = <List<CaseItem>>[];
+
+  static String dn(int x) => x == 0 ? 'm' : 's';
+
+  _Domains(this.aplic)
+    : msiMode = aplic.delivery == HarborAplicDelivery.msi,
+      hasS = aplic.hasSupervisor,
+      ob = aplic.domainSize.bitLength - 1,
+      n = aplic.sources - 1,
+      hw = (aplic.harts - 1).bitLength,
+      hs = aplic.harts == 1 ? 1 : (aplic.harts - 1).bitLength,
+      doms = aplic.hasSupervisor ? 2 : 1 {
+    final bus = aplic.bus;
+    clk = aplic.input('clk');
+    reset = bus.reset;
+    final a = bus.windowAddr(aplic.regionSize);
+    off = hasS ? a.getRange(0, ob) : a;
+    dom = hasS ? a[ob] : Const(0);
+    d = bus.dataIn;
+    fire = bus.stb & ~bus.ack;
+    wr = (fire & bus.we & bus.sel.and() & ~reset).named('reg_write');
+    hartOk = d
+        .getRange(18)
+        .lte(Const(aplic.harts - 1, width: 14))
+        .named('hart_ok');
+
+    for (var x = 0; x < doms; x++) {
+      ie.add(Logic(name: 'ie_${dn(x)}'));
+      rd.add(Logic(name: 'reg_read_${dn(x)}', width: 32));
+      items.add([]);
+    }
+    for (var i = 1; i <= n; i++) {
+      final s = Logic(name: 'sm_$i', width: 3);
+      sm.add(s);
+      dl.add(hasS ? Logic(name: 'delegated_$i') : Const(0));
+      pend.add(Logic(name: 'pending_$i'));
+      en.add(Logic(name: 'enabled_$i'));
+      prev.add(Logic(name: 'wire_q_$i'));
+      take.add(Logic(name: msiMode ? 'msi_take_$i' : 'claim_take_$i'));
+      final edge = (s[2] & ~s[1]).named('edge_$i');
+      final level = (s[2] & s[1]).named('level_$i');
+      active.add(s.neq(0).named('active_$i'));
+      isLevel.add(level);
+      inv.add((s[2] & s[0]).named('inverted_$i'));
+      rect.add(
+        ((edge | level) & (aplic.sourceInterrupt[i] ^ inv.last)).named(
+          'rect_$i',
+        ),
+      );
+    }
+  }
+
+  Const offset(int o) => Const(o, width: ob);
+  Logic at(int o) => off.eq(offset(o));
+  Logic domIs(int x) => hasS ? (x == 1 ? dom : ~dom) : Const(1);
+  Logic wrAny(int o) => wr & at(o);
+  Logic wrM(int o) => wr & ~dom & at(o);
+  Logic wrS(int o) => wr & dom & at(o);
+  Logic wrDom(int x, int o) => x == 0 ? wrM(o) : wrS(o);
+  Logic hartOf(Logic v) => v.getRange(18, 18 + hw);
+
+  /// High when domain [x] owns source `j + 1`.
+  Logic owns(int x, int j) => hasS ? (x == 1 ? dl[j] : ~dl[j]) : Const(1);
+
+  /// High when the domain of the access owns source `j + 1`.
+  Logic ownsWrite(int j) => hasS ? ~(dom ^ dl[j]) : Const(1);
+
+  void finish() {
+    final numHigh = d.getRange(10).eq(0);
+    final num = d.getRange(0, 10);
+    final setNumWr = wrAny(0x1CDC) | wrAny(0x2000);
+    final words = (n + 32) ~/ 32;
+
+    final pendNext = <Logic>[];
+    final enNext = <Logic>[];
+    for (var j = 0; j < n; j++) {
+      final i = j + 1;
+      final w = i ~/ 32;
+      final b = i % 32;
+      // A register write reaches the source only in the domain that owns it.
+      final own = ownsWrite(j);
+      final numIs = (numHigh & num.eq(Const(i, width: 10))).named('num_$i');
+      final swSet = own & ((wrAny(0x1C00 + 4 * w) & d[b]) | (setNumWr & numIs));
+      final swClr =
+          own & ((wrAny(0x1D00 + 4 * w) & d[b]) | (wrAny(0x1DDC) & numIs));
+      final ieSet =
+          own & ((wrAny(0x1E00 + 4 * w) & d[b]) | (wrAny(0x1EDC) & numIs));
+      final ieClr =
+          own & ((wrAny(0x1F00 + 4 * w) & d[b]) | (wrAny(0x1FDC) & numIs));
+      final r = rect[j];
+      // The edge comes from the wire, so a mode change makes no edge.
+      final rise = r & ~(prev[j] ^ inv[j]);
+      final clr = swClr | take[j];
+      // AIA 4.5.2: a source that moves to the other domain is inactive there
+      // before, so its pending and enable bits start at 0.
+      final move = hasS ? wrM(4 * i) & (d[10] ^ dl[j]) : Const(0);
+      final Logic next;
+      if (msiMode) {
+        // AIA 4.7: a level source takes a setip write only while its
+        // rectified input is high, and its pending bit is 0 while it is low.
+        final set = (sm[j][2] & rise) | (swSet & active[j] & (~isLevel[j] | r));
+        next = ~(isLevel[j] & ~r) & (set | (pend[j] & ~clr));
+      } else {
+        // AIA 4.7: in direct mode the pending bit of a level source is its
+        // rectified input.
+        final set = (sm[j][2] & rise) | swSet;
+        next = mux(isLevel[j], r, set | (pend[j] & ~clr));
+      }
+      pendNext.add((active[j] & ~move & next).named('pending_next_$i'));
+      enNext.add(
+        (active[j] & ~move & (ieSet | (en[j] & ~ieClr))).named(
+          'enabled_next_$i',
+        ),
+      );
+    }
+
+    Logic bits(List<Logic> perSource, int w) => [
+      for (var b = 31; b >= 0; b--)
+        if (w * 32 + b >= 1 && w * 32 + b <= n)
+          perSource[w * 32 + b - 1]
+        else
+          Const(0),
+    ].concat();
+
+    for (var x = 0; x < doms; x++) {
+      final s = x == 1;
+      List<Logic> view(List<Logic> l) =>
+          hasS ? [for (var j = 0; j < n; j++) l[j] & owns(x, j)] : l;
+      Combinational([
+        Case(
+          off,
+          [
+            CaseItem(offset(0x0000), [
+              rd[x] <
+                  [
+                    Const(0x80, width: 8),
+                    Const(0, width: 15),
+                    ie[x],
+                    Const(msiMode ? 4 : 0, width: 8),
+                  ].concat(),
+            ]),
+            for (var j = 0; j < n; j++)
+              CaseItem(offset(4 * (j + 1)), [
+                rd[x] <
+                    (!hasS
+                        ? sm[j].zeroExtend(32)
+                        : s
+                        ? mux(dl[j], sm[j].zeroExtend(32), Const(0, width: 32))
+                        : mux(
+                            dl[j],
+                            Const(0x400, width: 32),
+                            sm[j].zeroExtend(32),
+                          )),
+              ]),
+            for (var w = 0; w < words; w++) ...[
+              CaseItem(offset(0x1C00 + 4 * w), [rd[x] < bits(view(pend), w)]),
+              CaseItem(offset(0x1D00 + 4 * w), [rd[x] < bits(view(rect), w)]),
+              CaseItem(offset(0x1E00 + 4 * w), [rd[x] < bits(view(en), w)]),
+            ],
+            ...items[x],
+          ],
+          defaultItem: [rd[x] < Const(0, width: 32)],
+        ),
+      ]);
+    }
+
+    final read = hasS ? mux(dom, rd[1], rd[0]) : rd[0];
+
+    // AIA 4.5.2: SM values 2 and 3 are reserved and become Inactive, and a
+    // leaf domain sets the full register to 0 for a write with D set.
+    final smIn = d.getRange(0, 3);
+    final smWrite = mux(
+      ~d[10] & (smIn.eq(1) | smIn[2]),
+      smIn,
+      Const(0, width: 3),
+    ).named('sm_write');
+
+    final bus = aplic.bus;
+    final resetDelegated =
+        aplic.msi?.resetDelegated ?? aplic.direct!.resetDelegated;
+    Sequential(clk, [
+      If(
+        reset,
+        then: [
+          for (var x = 0; x < doms; x++) ie[x] < 0,
+          for (var j = 0; j < n; j++) ...[
+            sm[j] < 0,
+            if (hasS) dl[j] < (resetDelegated ? 1 : 0),
+            pend[j] < 0,
+            en[j] < 0,
+            prev[j] < 0,
+          ],
+          bus.ack < 0,
+          bus.dataOut < 0,
+        ],
+        orElse: [
+          bus.ack < fire,
+          bus.dataOut < mux(fire & ~bus.we, read, Const(0, width: 32)),
+          for (var x = 0; x < doms; x++)
+            If(wrDom(x, 0x0000), then: [ie[x] < d[8]]),
+          for (var j = 0; j < n; j++) ...[
+            pend[j] < pendNext[j],
+            en[j] < enNext[j],
+            prev[j] < aplic.sourceInterrupt[j + 1],
+            If(
+              wrM(4 * (j + 1)),
+              then: [
+                if (hasS) dl[j] < d[10],
+                // AIA 4.5.2: a write that keeps the source delegated keeps the
+                // state of the child.
+                sm[j] < (hasS ? mux(d[10] & dl[j], sm[j], smWrite) : smWrite),
+              ],
+            ),
+            if (hasS) If(wrS(4 * (j + 1)) & dl[j], then: [sm[j] < smWrite]),
+          ],
+        ],
+      ),
+    ]);
+  }
 }

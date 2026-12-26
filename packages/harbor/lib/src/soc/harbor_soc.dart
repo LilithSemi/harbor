@@ -721,10 +721,12 @@ class HarborSoC extends BridgeModule {
 
   /// The interrupt controller's contexts, in hardware context order.
   ///
-  /// Entry N describes context N of the SoC's PLIC/APLIC: which hart claims
-  /// from it and which hart-local cause it drives. [generateDts] emits it as
+  /// Entry N describes context N of the SoC's PLIC: which hart claims from
+  /// it and which hart-local cause it drives. [generateDts] emits it as
   /// `interrupts-extended`, and the SoC integrator wires `ext_irq_<N>` from the
-  /// same list, so the tables and the wires stay in step.
+  /// same list, so the tables and the wires stay in step. A direct mode APLIC
+  /// does not use this list. Its node lists one entry per hart index, and the
+  /// integrator wires `meip` and `seip`.
   final List<HarborInterruptContext> interruptContexts;
 
   /// Add an active-low external reset input (`reset_n`) that ORs into the

@@ -182,8 +182,9 @@ class HarborDeviceTreeNode with HarborPrettyString {
   final int interruptCells;
 
   /// Hart interrupts that this node drives directly, written as its
-  /// `interrupts-extended`. The node does not become the interrupt parent of
-  /// the bus. An IMSIC node uses this.
+  /// `interrupts-extended`. They do not make the node the interrupt parent of
+  /// the bus. An IMSIC node and a direct mode APLIC node use this. The
+  /// interrupt contexts of the SoC are not written for such a node.
   final List<HarborInterruptContext> hartInterrupts;
 
   /// Additional device tree properties.
@@ -739,9 +740,10 @@ class HarborDeviceTreeGenerator {
           );
           // One pair per hardware context, in context order: the hart's
           // cpu-intc phandle and the cause that context drives. A controller
-          // that sends MSIs has no hart wires.
+          // that sends MSIs has no hart wires, and a node with its own hart
+          // interrupts writes them below.
           final pairs = [
-            if (!node.msiDelivery)
+            if (!node.msiDelivery && node.hartInterrupts.isEmpty)
               for (final ctx in interruptContexts)
                 if (cpuIntcPhandle[ctx.hartId] != null)
                   '<&${cpuIntcLabel(ctx.hartId)} '

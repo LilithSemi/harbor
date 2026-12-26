@@ -334,7 +334,7 @@ void main() {
       expect(dt.compatible, equals(['harbor,aplic', 'riscv,aplic']));
       expect(dt.interruptController, isTrue);
       expect(dt.interruptCells, equals(2));
-      expect(dt.properties['riscv,num-sources'], equals(128));
+      expect(dt.properties['riscv,num-sources'], equals(127));
     });
 
     test('UART has correct DT properties', () {
@@ -447,6 +447,7 @@ void interruptSpecifierTests() {
       return HarborDeviceTreeGenerator(
         model: 'm',
         compatible: 'c',
+        cpus: [HarborCpu(hartId: 0, isa: 'rv64imac')],
         peripherals: [controller, level, edge],
         interrupts: {
           level: [1],

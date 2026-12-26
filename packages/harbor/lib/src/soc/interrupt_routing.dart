@@ -175,7 +175,9 @@ class HarborInterruptRouting {
   /// Returns the external interrupt output for hart [index].
   ///
   /// For PLIC: returns `ext_irq_<index>`
-  /// For APLIC (wired): returns `ext_irq_<index>`
+  /// For APLIC (wired): returns bit [index] of `seip`. It throws a
+  /// [StateError] when the APLIC has no supervisor domain, because no APLIC
+  /// line then goes to SEIP. Use [hartMachineInterrupt] for MEIP.
   /// For APLIC+IMSIC: returns IMSIC's `seip` (supervisor external interrupt)
   Logic hartInterrupt(int index) {
     if (index >= numHarts) {
@@ -187,7 +189,14 @@ class HarborInterruptRouting {
     } else if (plic != null) {
       return plic!.externalInterrupt[index];
     } else if (aplic != null) {
-      return aplic!.externalInterrupt[index];
+      final a = aplic!;
+      if (a.externalInterrupt.isEmpty) {
+        throw StateError(
+          '${a.name} has no supervisor domain, so it drives no SEIP. Use '
+          'hartMachineInterrupt for its MEIP lines',
+        );
+      }
+      return a.externalInterrupt[index];
     }
 
     throw StateError('No interrupt controller configured');
@@ -195,10 +204,12 @@ class HarborInterruptRouting {
 
   /// Returns the machine-level external interrupt for hart [index].
   ///
-  /// Only available with an IMSIC that has machine level.
+  /// Only available with an IMSIC that has machine level, or with an APLIC
+  /// in direct mode.
   Logic? hartMachineInterrupt(int index) {
     if (index >= numHarts) return null;
-    return imsic?.meip?[index];
+    if (imsic != null) return imsic!.meip?[index];
+    return aplic?.meip?[index];
   }
 
   /// Total number of interrupt sources connected.

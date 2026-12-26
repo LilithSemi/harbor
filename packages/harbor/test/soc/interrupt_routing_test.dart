@@ -43,6 +43,37 @@ void main() {
       expect(routing.numHarts, equals(4));
     });
 
+    test('APLIC wired routing gives the line of each level', () {
+      final mOnly = HarborAplic(
+        baseAddress: 0x0C000000,
+        harts: 2,
+        direct: const HarborAplicDirectConfig(supervisor: false),
+      );
+      final m = HarborInterruptRouting.aplicWired(aplic: mOnly);
+      // The machine line must never become SEIP.
+      expect(
+        () => m.hartInterrupt(1),
+        throwsA(
+          isA<StateError>().having(
+            (e) => e.message,
+            'message',
+            contains('no supervisor domain'),
+          ),
+        ),
+      );
+      expect(m.hartMachineInterrupt(1), isNotNull);
+
+      final both = HarborAplic(
+        baseAddress: 0x0C000000,
+        harts: 2,
+        direct: const HarborAplicDirectConfig(supervisor: true),
+      );
+      final s = HarborInterruptRouting.aplicWired(aplic: both);
+      expect(s.hartInterrupt(1), same(both.externalInterrupt[1]));
+      expect(s.hartMachineInterrupt(1), isNotNull);
+      expect(() => s.hartInterrupt(2), throwsRangeError);
+    });
+
     test('AIA routing with IMSIC', () {
       final imsic = aiaImsic(2, sBase: 0x28000000);
       final aplic = msiAplic(imsic, sources: 64);
@@ -223,6 +254,49 @@ void main() {
       final alone = HarborSoC(name: 'msi_soc', compatible: 'lilith,msi-soc')
         ..addPeripheral(msiAplic(aiaImsic(2, sBase: 0x28000000)));
       expect(() => HarborInterruptRouting.forSoC(alone), throwsStateError);
+    });
+
+    test('a direct APLIC takes source n on src_irq_n', () {
+      final soc = HarborSoC(
+        name: 'aplic_soc',
+        compatible: 'lilith,aplic-soc',
+        cpus: [
+          for (var h = 0; h < 2; h++) HarborCpu(hartId: h, isa: 'rv64imac'),
+        ],
+      );
+      final uart = soc.addPeripheral(HarborUart(baseAddress: 0x10000000));
+      final gpio = soc.addPeripheral(HarborGpio(baseAddress: 0x10001000));
+      final aplic = soc.addPeripheral(
+        HarborAplic(
+          baseAddress: 0x0C000000,
+          sources: 8,
+          harts: 2,
+          direct: const HarborAplicDirectConfig(supervisor: true),
+        ),
+      );
+      final routing = HarborInterruptRouting.forSoC(soc)!;
+      expect(routing.aplic, same(aplic));
+      expect(routing.imsic, isNull);
+      routing.connectSoCSources(soc);
+      Logic driver(int i) =>
+          aplic.input('src_irq_$i').srcConnection!.srcConnection!;
+      expect(driver(1), same(uart.output('interrupt')));
+      expect(driver(2), same(gpio.output('interrupt')));
+      expect(driver(0), isA<Const>());
+
+      final dts = soc.generateDts();
+      expect(dts, contains('interrupt-parent = <&aplic_s>;'));
+      expect(dts, contains('interrupts = <0x1 4>;'));
+      expect(dts, contains('interrupts = <0x2 4>;'));
+      expect(
+        dts,
+        contains('interrupts-extended = <&cpu0_intc 0x9 &cpu1_intc 0x9>;'),
+      );
+      expect(
+        dts,
+        contains('interrupts-extended = <&cpu0_intc 0xb &cpu1_intc 0xb>;'),
+      );
+      expect(dts, contains('riscv,delegation = <&aplic_s 1 7>;'));
     });
 
     test('finds the SoC interrupt controller', () {

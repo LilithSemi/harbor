@@ -112,12 +112,12 @@ void main() {
     });
 
     test('aplic', () async {
-      // Bit 15 of the base is above the 0x8000 window but inside the port.
-      final aplic = HarborAplic(baseAddress: 0x0C008000, sources: 4, harts: 1);
+      // The base has bit 16 set, above the 0x10000 window.
+      final aplic = HarborAplic(baseAddress: 0x0C010000, sources: 4, harts: 1);
       for (var i = 0; i < 4; i++) {
         aplic.port('src_irq_$i').getsLogic(Const(0));
       }
-      await _absoluteRoundTrip(aplic, 0x0C008000, 0x0004, 0x01);
+      await _absoluteRoundTrip(aplic, 0x0C010000, 0x0004, 0x01);
     });
 
     test('trace encoder', () async {
