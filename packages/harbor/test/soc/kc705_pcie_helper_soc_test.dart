@@ -207,6 +207,11 @@ void main() {
     for (final p in ['dma', 'mem']) {
       expect(soc.tryOutput('pcie_${p}_debug_dropped'), isNull, reason: p);
     }
+    // The DMA takes every completion, so a stray tag reaches its stale count.
+    final router = soc.subModules.whereType<HarborPcieRouter>().single;
+    final dma = router.clients.singleWhere((c) => c.name == 'dma');
+    expect(dma.takesCompletions, isTrue);
+    expect(dma.completionTags, isNull);
   });
 
   for (final kind in [HarborFabricKind.wishbone, HarborFabricKind.tilelink]) {

@@ -47,6 +47,10 @@ class HarborPcieDma extends BridgeModule {
   /// Value of the ID register.
   static const identifier = 0x48444d41;
 
+  /// The tags of the engine reads. A tag value is `(base + slot) mod 32`,
+  /// see [HarborPcieDmaTags].
+  static const completionTags = (first: 0, count: 32);
+
   static const registerId = 0x000;
   static const registerCaps = 0x004;
   static const registerControl = 0x008;

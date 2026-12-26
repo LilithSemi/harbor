@@ -37,6 +37,7 @@ class _Bench {
   static Future<_Bench> create({
     required int width,
     required List<(String, int, bool)> clients,
+    Map<String, ({int first, int count})> completionTags = const {},
     double gapChance = 0.3,
     double readyChance = 0.6,
     int seed = 1,
@@ -52,6 +53,7 @@ class _Bench {
           name: name,
           barMask: mask,
           takesCompletions: takes,
+          completionTags: completionTags[name],
           rx: HarborPcieStream(width: width, name: '${name}_rx'),
           tx: HarborPcieStream(width: width, name: '${name}_tx'),
         ),
@@ -159,6 +161,11 @@ class _RawTlp extends PcieTlp {
 const _bar0 = HarborPcieStream.userBar0;
 const _bar2 = HarborPcieStream.userBar2;
 const _rom = HarborPcieStream.userRom;
+
+const _splitTags = {
+  'dma': (first: 0, count: 32),
+  'host': (first: 32, count: 4),
+};
 
 const _allClients = [
   ('dma', _bar0, true),
@@ -455,6 +462,245 @@ void main() {
         ]);
         expect(bench.clientSinks['rom']!.received, isEmpty);
         expect(bench.upSink.received, isEmpty);
+        expect(bench.router.cplUnclaimed.value.toInt(), 1);
+        await bench.finish();
+      });
+
+      PcieTlp cpl(Random random, int tag, int bytes) => PcieTlp.completion(
+        completerId: 0x0100,
+        requesterId: _completerId,
+        tag: tag,
+        byteCount: bytes == 0 ? 4 : bytes,
+        data: bytes == 0 ? const [] : _bytes(random, bytes),
+        status: bytes == 0 ? PcieCplStatus.unsupported : PcieCplStatus.success,
+      );
+
+      for (final seed in [1, 2]) {
+        test('routes completions by tag range, seed $seed', () async {
+          final bench = await _Bench.create(
+            width: width,
+            clients: [
+              _allClients[0],
+              ('host', HarborPcieStream.userBar4, true),
+              _allClients[1],
+            ],
+            completionTags: _splitTags,
+            seed: seed * 10,
+          );
+          await bench.start();
+          final random = Random(seed);
+          final toDma = <PcieTlp>[];
+          final toHost = <PcieTlp>[];
+          final toMem = <PcieTlp>[];
+          for (var i = 0; i < 24; i++) {
+            final PcieTlp tlp;
+            final int user;
+            final List<PcieTlp> into;
+            switch (random.nextInt(4)) {
+              case 0:
+                tlp = cpl(random, random.nextInt(32), 4 * random.nextInt(20));
+                user = 0;
+                into = toDma;
+              case 1:
+                tlp = cpl(
+                  random,
+                  32 + random.nextInt(4),
+                  4 * random.nextInt(20),
+                );
+                user = 0;
+                into = toHost;
+              case 2:
+                tlp = PcieTlp.memWrite(
+                  address: i * 0x40,
+                  data: _bytes(random, 4 * (1 + random.nextInt(12))),
+                  tag: i,
+                );
+                user = _bar2;
+                into = toMem;
+              default:
+                tlp = PcieTlp.memWrite(
+                  address: i * 0x40,
+                  data: _bytes(random, 8),
+                );
+                user = _bar0;
+                into = toDma;
+            }
+            into.add(tlp);
+            await bench.upDriver.send(tlp, user: user);
+          }
+          await bench.clientSinks['dma']!.waitFor(toDma.length);
+          await bench.clientSinks['host']!.waitFor(toHost.length);
+          await bench.clientSinks['mem']!.waitFor(toMem.length);
+          await bench.idle(50);
+          expect(_dwords(bench.clientSinks['dma']!.received), _dwords(toDma));
+          expect(_dwords(bench.clientSinks['host']!.received), _dwords(toHost));
+          expect(_dwords(bench.clientSinks['mem']!.received), _dwords(toMem));
+          expect(bench.upSink.received, isEmpty);
+          expect(bench.router.cplUnclaimed.value.toInt(), 0);
+          await bench.finish();
+        });
+      }
+
+      test('drops and counts a completion outside every range', () async {
+        final bench = await _Bench.create(
+          width: width,
+          clients: [
+            _allClients[0],
+            ('host', HarborPcieStream.userBar4, true),
+            _allClients[1],
+          ],
+          completionTags: _splitTags,
+        );
+        await bench.start();
+        final random = Random(12);
+        final host = cpl(random, 33, 12);
+        final write = PcieTlp.memWrite(
+          address: 0x80,
+          data: _bytes(random, 12),
+          tag: 2,
+        );
+        await bench.upDriver.send(cpl(random, 0x80, 40), user: 0);
+        await bench.upDriver.send(host, user: 0);
+        await bench.upDriver.send(cpl(random, 0xff, 0), user: 0);
+        await bench.upDriver.send(cpl(random, 36, 64), user: 0);
+        await bench.upDriver.send(write, user: _bar2);
+        await bench.clientSinks['host']!.waitFor(1);
+        await bench.clientSinks['mem']!.waitFor(1);
+        await bench.idle(50);
+        expect(_dwords(bench.clientSinks['host']!.received), _dwords([host]));
+        expect(_dwords(bench.clientSinks['mem']!.received), _dwords([write]));
+        expect(bench.clientSinks['dma']!.received, isEmpty);
+        expect(bench.upSink.received, isEmpty);
+        expect(bench.router.cplUnclaimed.value.toInt(), 3);
+        await bench.finish();
+      });
+
+      for (final pending in [false, true]) {
+        test('a completion after an unclaimed read gives no extra UR, '
+            '${pending ? 'UR still pending' : 'UR sent'}', () async {
+          final bench = await _Bench.create(
+            width: width,
+            clients: [
+              _allClients[0],
+              ('host', HarborPcieStream.userBar4, true),
+            ],
+            completionTags: _splitTags,
+            gapChance: 0,
+          );
+          await bench.start(startUpSink: !pending);
+          final random = Random(14);
+          final read = PcieTlp.memRead(
+            address: 0x100,
+            lengthDw: 1,
+            requesterId: 0x0208,
+            tag: 0x2a,
+          );
+          final toHost = cpl(random, 33, 16);
+          await bench.upDriver.send(read, user: _rom);
+          await bench.upDriver.send(toHost, user: 0);
+          await bench.clientSinks['host']!.waitFor(1);
+          if (pending) bench.upSink.start();
+          await bench.upSink.waitFor(1);
+          await bench.idle(50);
+          expect(bench.upSink.received, hasLength(1));
+          final ur = bench.upSink.received.single;
+          expect(ur.status, PcieCplStatus.unsupported);
+          expect(ur.requesterId, 0x0208);
+          expect(ur.tag, 0x2a);
+          expect(
+            _dwords(bench.clientSinks['host']!.received),
+            _dwords([toHost]),
+          );
+          expect(bench.clientSinks['dma']!.received, isEmpty);
+          await bench.finish();
+        });
+      }
+
+      test(
+        'mixes unclaimed reads and ranged completions with no gaps',
+        () async {
+          final bench = await _Bench.create(
+            width: width,
+            clients: [
+              _allClients[0],
+              ('host', HarborPcieStream.userBar4, true),
+            ],
+            completionTags: _splitTags,
+            gapChance: 0,
+            readyChance: 0.5,
+            seed: 77,
+          );
+          await bench.start();
+          final random = Random(15);
+          final toDma = <PcieTlp>[];
+          final toHost = <PcieTlp>[];
+          final urRequests = <PcieTlp>[];
+          for (var i = 0; i < 30; i++) {
+            switch (random.nextInt(3)) {
+              case 0:
+                final t = cpl(
+                  random,
+                  random.nextInt(32),
+                  4 * random.nextInt(9),
+                );
+                toDma.add(t);
+                await bench.upDriver.send(t, user: 0);
+              case 1:
+                final t = cpl(
+                  random,
+                  32 + random.nextInt(4),
+                  4 * random.nextInt(9),
+                );
+                toHost.add(t);
+                await bench.upDriver.send(t, user: 0);
+              default:
+                final t = PcieTlp.memRead(
+                  address: i * 0x40,
+                  lengthDw: 1,
+                  requesterId: 0x0400 + i,
+                  tag: i,
+                );
+                urRequests.add(t);
+                await bench.upDriver.send(t, user: _rom);
+            }
+          }
+          await bench.clientSinks['dma']!.waitFor(toDma.length);
+          await bench.clientSinks['host']!.waitFor(toHost.length);
+          await bench.upSink.waitFor(urRequests.length);
+          await bench.idle(50);
+          expect(_dwords(bench.clientSinks['dma']!.received), _dwords(toDma));
+          expect(_dwords(bench.clientSinks['host']!.received), _dwords(toHost));
+          final up = bench.upSink.received;
+          expect(up.map((t) => (t.requesterId, t.tag)).toList(), [
+            for (final r in urRequests) (r.requesterId, r.tag),
+          ]);
+          expect(
+            up.map((t) => t.status),
+            everyElement(PcieCplStatus.unsupported),
+          );
+          await bench.finish();
+        },
+      );
+
+      test('sends a tag outside every range to the default client', () async {
+        final bench = await _Bench.create(
+          width: width,
+          clients: [_allClients[0], ('host', HarborPcieStream.userBar4, true)],
+          completionTags: {'host': _splitTags['host']!},
+        );
+        await bench.start();
+        final random = Random(13);
+        final toDma = [cpl(random, 0, 8), cpl(random, 0x80, 64)];
+        final toHost = [cpl(random, 32, 0), cpl(random, 35, 20)];
+        for (final t in [toDma[0], toHost[0], toDma[1], toHost[1]]) {
+          await bench.upDriver.send(t, user: 0);
+        }
+        await bench.clientSinks['dma']!.waitFor(toDma.length);
+        await bench.clientSinks['host']!.waitFor(toHost.length);
+        await bench.idle(50);
+        expect(_dwords(bench.clientSinks['dma']!.received), _dwords(toDma));
+        expect(_dwords(bench.clientSinks['host']!.received), _dwords(toHost));
+        expect(bench.router.cplUnclaimed.value.toInt(), 0);
         await bench.finish();
       });
 
@@ -633,13 +879,17 @@ void main() {
   }
 
   group('constructor checks', () {
-    HarborPcieRouter build(List<(String, int, bool)> clients) {
+    HarborPcieRouter build(
+      List<(String, int, bool)> clients, {
+      Map<String, ({int first, int count})> tags = const {},
+    }) {
       final streams = [
         for (final (name, mask, takes) in clients)
           HarborPcieRouterClient(
             name: name,
             barMask: mask,
             takesCompletions: takes,
+            completionTags: tags[name],
             rx: HarborPcieStream(width: 64, name: '${name}_rx'),
             tx: HarborPcieStream(width: 64, name: '${name}_tx'),
           ),
@@ -667,6 +917,57 @@ void main() {
         () => build([('a', _bar0, true), ('b', _bar2, true)]),
         throwsArgumentError,
       );
+    });
+
+    test('rejects two completion takers without a tag range', () {
+      expect(
+        () => build(
+          [('a', _bar0, true), ('b', _bar2, true), ('c', _rom, true)],
+          tags: {'a': (first: 0, count: 32)},
+        ),
+        throwsArgumentError,
+      );
+    });
+
+    test('rejects overlapping tag ranges', () {
+      expect(
+        () => build(
+          [('a', _bar0, true), ('b', _bar2, true)],
+          tags: {'a': (first: 0, count: 32), 'b': (first: 31, count: 4)},
+        ),
+        throwsArgumentError,
+      );
+    });
+
+    test(
+      'rejects a tag range outside the tag space or without completions',
+      () {
+        for (final range in [
+          (first: 250, count: 7),
+          (first: -1, count: 2),
+          (first: 0, count: 0),
+        ]) {
+          expect(
+            () => build([('a', _bar0, true)], tags: {'a': range}),
+            throwsArgumentError,
+            reason: '$range',
+          );
+        }
+        expect(
+          () => build([('a', _bar0, false)], tags: {'a': (first: 0, count: 4)}),
+          throwsArgumentError,
+        );
+      },
+    );
+
+    test('accepts split ranges and one default client', () {
+      final router = build(
+        _allClients.map((c) => (c.$1, c.$2, true)).toList(),
+        tags: {'dma': (first: 0, count: 32), 'mem': (first: 224, count: 32)},
+      );
+      expect(router.definitionName, contains('dma_4ct0_32'));
+      expect(router.definitionName, contains('mem_10ct224_32'));
+      expect(router.definitionName, contains('rom_100c'));
     });
 
     test('rejects a mask outside the BAR bits', () {

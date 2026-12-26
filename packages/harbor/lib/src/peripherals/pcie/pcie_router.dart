@@ -14,6 +14,11 @@ class HarborPcieRouterClient {
   /// True when this client receives completions.
   final bool takesCompletions;
 
+  /// The completion tags of this client, `first` to `first + count - 1`.
+  /// Null with [takesCompletions] makes this client the default. It then gets
+  /// each completion whose tag is in no range of another client.
+  final ({int first, int count})? completionTags;
+
   /// Packets the router sends to the client.
   final HarborPcieStream rx;
 
@@ -26,16 +31,23 @@ class HarborPcieRouterClient {
     required this.rx,
     required this.tx,
     this.takesCompletions = false,
+    this.completionTags,
   });
 }
 
 /// Routes the packets of a PCIe endpoint stream to clients.
 ///
 /// The router decides on the first beat of each packet. A completion goes to
-/// the client with `takesCompletions`. Other packets go to the client whose
-/// `barMask` matches `rx_user`. A non-posted request that no client claims
-/// gets an Unsupported Request completion from the router. Other unclaimed
-/// packets are dropped. A packet is never split between clients.
+/// the client whose `completionTags` hold its tag, else to the default
+/// completion client. Other packets go to the client whose `barMask` matches
+/// `rx_user`. A non-posted request that no client claims gets an Unsupported
+/// Request completion from the router. Other unclaimed packets are dropped.
+/// `cpl_unclaimed` counts the dropped completions. A packet is never split
+/// between clients.
+///
+/// At width 64 the completion tag is in the second beat. When a client has
+/// `completionTags`, the router holds the first beat of a completion until
+/// the second beat is valid. This adds one cycle to each completion.
 ///
 /// Packets from the clients and from the router go to the upstream TX with a
 /// round robin arbiter. The arbiter keeps a grant until the last beat.
@@ -45,6 +57,9 @@ class HarborPcieRouter extends Module {
 
   /// The clients of this router.
   final List<HarborPcieRouterClient> clients;
+
+  /// Count of the completions that no client takes. It stops at its maximum.
+  Logic get cplUnclaimed => output('cpl_unclaimed');
 
   /// Creates a router. [upstreamRx] carries packets from the endpoint and
   /// [upstreamTx] carries packets to the endpoint.
@@ -81,7 +96,12 @@ class HarborPcieRouter extends Module {
   static String _definitionName(int width, List<HarborPcieRouterClient> cs) =>
       'HarborPcieRouter_W${width}_'
       '${cs.map((c) => '${c.name}_${c.barMask.toRadixString(16)}'
-          '${c.takesCompletions ? 'c' : 'n'}').join('_')}';
+          '${c.takesCompletions ? 'c' : 'n'}${_tagsName(c)}').join('_')}';
+
+  static String _tagsName(HarborPcieRouterClient c) {
+    final tags = c.completionTags;
+    return tags == null ? '' : 't${tags.first}_${tags.count}';
+  }
 
   static void _validate(
     int width,
@@ -91,7 +111,8 @@ class HarborPcieRouter extends Module {
   ) {
     final names = <String>{};
     var claimed = 0;
-    var completionClients = 0;
+    var defaultClients = 0;
+    final tagOwner = List<String?>.filled(256, null);
     for (final c in clients) {
       if (!names.add(c.name)) {
         throw ArgumentError('duplicate client name ${c.name}');
@@ -108,10 +129,31 @@ class HarborPcieRouter extends Module {
         throw ArgumentError('barMask of ${c.name} overlaps another client');
       }
       claimed |= c.barMask;
-      if (c.takesCompletions) completionClients++;
+      final tags = c.completionTags;
+      if (tags == null) {
+        if (c.takesCompletions) defaultClients++;
+        continue;
+      }
+      if (!c.takesCompletions) {
+        throw ArgumentError(
+          'completionTags of ${c.name} need takesCompletions',
+        );
+      }
+      if (tags.count < 1 || tags.first < 0 || tags.first + tags.count > 256) {
+        throw ArgumentError('completionTags of ${c.name} are outside 0 to 255');
+      }
+      for (var t = tags.first; t < tags.first + tags.count; t++) {
+        final owner = tagOwner[t];
+        if (owner != null) {
+          throw ArgumentError('completionTags of ${c.name} overlap $owner');
+        }
+        tagOwner[t] = c.name;
+      }
     }
-    if (completionClients > 1) {
-      throw ArgumentError('more than one client takes completions');
+    if (defaultClients > 1) {
+      throw ArgumentError(
+        'more than one client takes completions without completionTags',
+      );
     }
   }
 
@@ -127,6 +169,9 @@ class HarborPcieRouter extends Module {
     List<HarborPcieStream> toClient,
   ) {
     final n = clients.length;
+    final ranged = clients.any((c) => c.completionTags != null);
+    // At width 64 the tag is in beat 1, so the router holds beat 0.
+    final lookahead = width == 64 && ranged;
     final inPacket = Logic(name: 'rx_in_packet');
     final selReg = Logic(name: 'rx_sel_reg', width: n + 2);
     final urPending = Logic(name: 'ur_pending');
@@ -134,11 +179,19 @@ class HarborPcieRouter extends Module {
     final urTag = Logic(name: 'ur_tag', width: 8);
     final urTc = Logic(name: 'ur_tc', width: 3);
     final urAttr = Logic(name: 'ur_attr', width: 2);
+    final unclaimed = Logic(name: 'cpl_unclaimed_count', width: 16);
+    addOutput('cpl_unclaimed', width: 16) <= unclaimed;
+    final holding = Logic(name: 'rx_holding');
+    final heldData = Logic(name: 'rx_held_data', width: width);
+    final heldUser = Logic(name: 'rx_held_user', width: rx.user.width);
 
     final first = ~inPacket;
     final fmt = rx.data.slice(31, 29);
     final type = rx.data.slice(28, 24);
-    final isCpl = type.eq(0x0a) & ~fmt[2] & ~fmt[0];
+    final isCplIn = type.eq(0x0a) & ~fmt[2] & ~fmt[0];
+    final isCpl = lookahead ? holding : isCplIn;
+    final capture = lookahead ? first & isCplIn : Const(0);
+    final decide = lookahead ? holding | first & ~isCplIn : first;
     final hasData = fmt[1];
     final nonPosted =
         (type.eq(0) | type.eq(1)) & ~hasData |
@@ -147,14 +200,32 @@ class HarborPcieRouter extends Module {
         type.eq(5) |
         (type.eq(0x0c) | type.eq(0x0d) | type.eq(0x0e)) & hasData;
 
+    final tag = width == 128 ? rx.data.slice(79, 72) : rx.data.slice(15, 8);
+    Logic inRange(({int first, int count}) tags) {
+      final last = tags.first + tags.count - 1;
+      final low = tags.first == 0
+          ? Const(1)
+          : tag.gte(Const(tags.first, width: 8));
+      final high = last == 255 ? Const(1) : tag.lte(Const(last, width: 8));
+      return low & high;
+    }
+
+    final rangeHits = [
+      for (final c in clients)
+        c.completionTags == null ? null : inRange(c.completionTags!),
+    ];
+    final anyRange = _or(rangeHits.nonNulls);
     final hits = <Logic>[];
     Logic earlier = Const(0);
-    for (final c in clients) {
+    for (var i = 0; i < n; i++) {
+      final c = clients[i];
       final barHit = c.barMask == 0
           ? Const(0)
           : (rx.user & Const(c.barMask, width: HarborPcieStream.userWidth))
                 .or();
-      final raw = mux(isCpl, Const(c.takesCompletions ? 1 : 0), barHit);
+      final cplHit =
+          rangeHits[i] ?? (c.takesCompletions ? ~anyRange : Const(0));
+      final raw = mux(isCpl, cplHit, barHit);
       hits.add(raw & ~earlier);
       earlier = earlier | raw;
     }
@@ -162,38 +233,62 @@ class HarborPcieRouter extends Module {
     final ur = ~anyHit & nonPosted & ~isCpl;
     final drop = ~anyHit & ~ur;
     final decoded = [...hits, ur, drop].rconcat();
-    final sel = mux(first, decoded, selReg);
+    final sel = mux(decide, decoded, selReg);
     final selUr = sel[n];
     final selDrop = sel[n + 1];
 
-    final readyTerms = <Logic>[
+    final taken = _or([
       for (var i = 0; i < n; i++) sel[i] & toClient[i].ready,
-      selUr & (~first | ~urPending),
       selDrop,
-    ];
-    rx.ready <= _or(readyTerms);
+    ]);
+    final readyTerms = <Logic>[taken, selUr & (~first | ~urPending)];
+    if (lookahead) {
+      rx.ready <= capture | ~holding & _or(readyTerms);
+    } else {
+      rx.ready <= _or(readyTerms);
+    }
 
     for (var i = 0; i < n; i++) {
-      toClient[i].data <= rx.data;
-      toClient[i].keep <= rx.keep;
-      toClient[i].last <= rx.last;
-      toClient[i].user <= rx.user;
-      toClient[i].valid <= rx.valid & sel[i];
+      if (lookahead) {
+        toClient[i].data <= mux(holding, heldData, rx.data);
+        toClient[i].keep <=
+            mux(holding, ~Const(0, width: rx.keep.width), rx.keep);
+        toClient[i].last <= ~holding & rx.last;
+        toClient[i].user <= mux(holding, heldUser, rx.user);
+      } else {
+        toClient[i].data <= rx.data;
+        toClient[i].keep <= rx.keep;
+        toClient[i].last <= rx.last;
+        toClient[i].user <= rx.user;
+      }
+      toClient[i].valid <= rx.valid & sel[i] & ~capture;
     }
 
     final fire = rx.valid & rx.ready;
+    final heldFire = lookahead ? holding & rx.valid & taken : Const(0);
+    // The capture cycle of a completion has no decision, so sel is stale.
+    final decideFirst = lookahead ? first & ~capture : first;
+    final cplDropped = lookahead
+        ? heldFire & selDrop
+        : fire & first & isCplIn & selDrop;
     Sequential(clk, [
       If(
         reset,
-        then: [inPacket < 0, selReg < 0, urPending < 0],
+        then: [
+          inPacket < 0,
+          selReg < 0,
+          urPending < 0,
+          unclaimed < 0,
+          if (lookahead) holding < 0,
+        ],
         orElse: [
           If(
             fire,
             then: [
               If(rx.last, then: [inPacket < 0], orElse: [inPacket < 1]),
-              If(first, then: [selReg < decoded]),
+              If(decideFirst, then: [selReg < decoded]),
               If(
-                first & selUr,
+                decideFirst & selUr,
                 then: [
                   urPending < 1,
                   urRequester < rx.data.slice(63, 48),
@@ -204,6 +299,14 @@ class HarborPcieRouter extends Module {
               ),
             ],
           ),
+          if (lookahead) ...[
+            If(
+              capture & fire,
+              then: [holding < 1, heldData < rx.data, heldUser < rx.user],
+            ),
+            If(heldFire, then: [holding < 0, selReg < decoded]),
+          ],
+          If(cplDropped & ~unclaimed.and(), then: [unclaimed < unclaimed + 1]),
           If(_urDone, then: [urPending < 0]),
         ],
       ),
