@@ -8,7 +8,8 @@
   pure-darwin,
   arch,
   # The PCI nexus is for x86_64 and aarch64 hosts. A riscv64 SoC gets its
-  # nubs from the device tree, and only there the SD host has a DMA path.
+  # nubs from the device tree, and only there the SD host and the Ethernet
+  # MAC have a DMA path.
   kexts ? [
     "HarborGPIO"
     "HarborI2C"
@@ -17,7 +18,10 @@
     "HarborWatchdog"
   ]
   ++ lib.optional (arch != "riscv64") "HarborNexus"
-  ++ lib.optional (arch == "riscv64") "HarborSdio",
+  ++ lib.optionals (arch == "riscv64") [
+    "HarborEthernet"
+    "HarborSdio"
+  ],
 }:
 let
   fs = lib.fileset;
@@ -42,6 +46,7 @@ let
       (pdRoot + "/src/Kernel/Extensions/Platform/IOPCIFamily/include")
       (pdRoot + "/src/Kernel/Extensions/Storage/IOStorageFamily/CMakeLists.txt")
       (pdRoot + "/src/Kernel/Extensions/Storage/IOStorageFamily/include")
+      (pdRoot + "/src/Kernel/Extensions/Network/IONetworkingFamily/include")
       (pdRoot + "/src/Kernel/Extensions/Bus/PDI2CFamily/CMakeLists.txt")
       (pdRoot + "/src/Kernel/Extensions/Bus/PDI2CFamily/include")
       (pdRoot + "/src/Kernel/Extensions/Bus/PDSPIFamily/CMakeLists.txt")

@@ -27,8 +27,10 @@ if(PUREDARWIN_ARCH STREQUAL "x86_64" OR PUREDARWIN_ARM64 OR PUREDARWIN_RISCV64)
     if(NOT PUREDARWIN_RISCV64)
         add_subdirectory(HarborNexus)
     endif()
-    # The SD host needs a DMA path to memory, which the PCI nexus does not give.
+    # The SD host and the Ethernet MAC need a DMA path to memory, which the
+    # PCI nexus does not give.
     if(PUREDARWIN_RISCV64)
+        add_subdirectory(HarborEthernet)
         add_subdirectory(HarborSdio)
     endif()
     add_subdirectory(HarborSPI)
