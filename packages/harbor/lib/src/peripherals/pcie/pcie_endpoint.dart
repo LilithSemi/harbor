@@ -206,6 +206,7 @@ class HarborPcieEndpoint extends Module
     required Logic txValid,
     Logic? txUser,
     Logic? irqPending,
+    Logic? irqRequest,
     Logic? freeClk,
     this.config = const HarborPcieEndpointConfig(),
     this.pipeStages = 1,
@@ -277,6 +278,11 @@ class HarborPcieEndpoint extends Module
     irqPending = addInput(
       'irq_pending',
       irqPending ?? Const(0, width: 8),
+      width: 8,
+    );
+    irqRequest = addInput(
+      'irq_request',
+      irqRequest ?? Const(0, width: 8),
       width: 8,
     );
 
@@ -456,6 +462,7 @@ class HarborPcieEndpoint extends Module
       clk: phy.userClk2,
       reset: reset | ~linkQ,
       irqPending: irqPending,
+      irqRequest: irqRequest,
       txBusy: txValid | ~stream.txIdle,
       msiEnable: hardBlock.output('CFGINTERRUPTMSIENABLE'),
       mmEnable: hardBlock.output('CFGINTERRUPTMMENABLE'),
