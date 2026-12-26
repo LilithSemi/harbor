@@ -39,12 +39,35 @@ import 'pcie_stream.dart';
 /// then stays out of use until a completion that ends its read comes, or
 /// for 8 more OUT_TIMEOUT periods.
 ///
+/// The ECAM window is a third slave port of 1 MiB with bus 0, 32 devices and
+/// 8 functions. A trapped sub-window and the ECAM window go through the host
+/// mailbox. Each access writes a 32 byte record to a ring in host memory and
+/// sends the host MSI vector of MBOX_CTRL. A config read, a config write and
+/// a trapped read wait for the host to write MBOX_ANSWER with the sequence
+/// number of the record. A trapped write is posted, and its fabric response
+/// goes out when the record has left `tx`. One access at a time uses the
+/// mailbox, and the other accesses wait on the fabric. A trapped access is a
+/// single beat of 1 to 8 bytes in one 8 byte slot. Any other shape gets a
+/// fabric error with OUT_STATUS bit 6, because a host register read can have
+/// side effects and a split access would change how many register accesses
+/// the host sees.
+///
 /// These accesses get a fabric error and send no packet: no enabled
-/// sub-window, a trapped sub-window, a FIXED burst of more than one beat, a
+/// sub-window, a FIXED burst of more than one beat, a
 /// bad WRAP burst, a burst across 4 KiB, a write burst of beats narrower
 /// than a DW, and bus master enable off. A completion timeout, UR, CA or
 /// poisoned data also gives a fabric error. Each error sets a bit in
 /// OUT_STATUS and adds one to OUT_ERR_COUNT.
+///
+/// A stalled mailbox access also holds the MEM and PREF direct accesses behind
+/// it for up to MBOX_TIMEOUT. A Wishbone read gives no byte enables to the
+/// bridge, so a trapped or ECAM read on Wishbone always asks for the whole bus
+/// word, 4 or 8 bytes. A Wishbone bridge with a 128 bit data width does not
+/// build.
+///
+/// The host MSI is a request on the 8 bit `irq_request` output, one cycle for
+/// each record. A vector at or above the granted MSI count goes out as
+/// vector 0.
 ///
 /// A BAR4 read of up to 2 DWs gets data. A longer read gets status CA, and
 /// other non-posted requests get status UR.
@@ -78,6 +101,41 @@ class HarborPcieHostBridge extends BridgeModule {
 
   /// The router `cpl_unclaimed` count, read only.
   static const registerCplUnclaimed = 0x03c;
+  static const registerMboxRingLow = 0x040;
+  static const registerMboxRingHigh = 0x044;
+  static const registerMboxRingSize = 0x048;
+  static const registerMboxProd = 0x04c;
+  static const registerMboxCons = 0x050;
+  static const registerMboxCtrl = 0x054;
+  static const registerMboxAnswerLow = 0x058;
+  static const registerMboxAnswerHigh = 0x05c;
+  static const registerMboxAnswer = 0x060;
+  static const registerMboxStatus = 0x064;
+  static const registerMboxTimeout = 0x068;
+
+  static const ctrlEnable = 1 << 0;
+  static const ctrlReset = 1 << 1;
+
+  static const mboxStatusTimeout = 1 << 0;
+  static const mboxStatusStale = 1 << 1;
+  static const mboxStatusBusy = 1 << 2;
+
+  static const kindConfigRead = 0;
+  static const kindConfigWrite = 1;
+  static const kindMmioRead = 2;
+  static const kindMmioWrite = 3;
+
+  /// Bytes in a mailbox record.
+  static const recordBytes = 32;
+
+  /// Version in DW0 of a record.
+  static const recordVersion = 1;
+
+  /// Reset value of MBOX_TIMEOUT in microseconds.
+  static const mboxTimeoutReset = 200000;
+
+  /// Size of the ECAM window in bytes.
+  static const ecamBytes = 1 << 20;
 
   /// Sub-window `n` starts at this offset plus [subWindowStride] times `n`.
   static const registerSubWindow = 0x100;
@@ -160,12 +218,16 @@ class HarborPcieHostBridge extends BridgeModule {
   /// The PREF window port, or null when [prefBytes] is 0.
   late final HarborMemorySlavePort? pref;
 
+  /// The ECAM window port.
+  late final HarborMemorySlavePort ecam;
+
   /// The router completion tags of the bridge.
   ({int first, int count}) get completionTags =>
       (first: firstTag, count: readTags);
 
   /// The CAPS register value.
-  int get caps => readTags | subWindows << 16 | (dramBytes > 0 ? 1 : 0) << 22;
+  int get caps =>
+      readTags | subWindows << 16 | 1 << 20 | (dramBytes > 0 ? 1 : 0) << 22;
 
   /// The OUT_STATUS bits.
   Logic get outStatus => output('out_status');
@@ -240,12 +302,13 @@ class HarborPcieHostBridge extends BridgeModule {
           ),
           clk: clk,
           reset: reset,
-          wishboneBurstBeats: n == 'mem' ? 1 : wishboneBurstBeats,
+          wishboneBurstBeats: n == 'pref' ? wishboneBurstBeats : 1,
           fabricClock: fabricClock,
         );
     mem = port('mem', memBytes);
     pref = prefBytes == 0 ? null : port('pref', prefBytes);
-    final core = pref == null ? mem.reset : (mem.reset | pref!.reset);
+    ecam = port('ecam', ecamBytes);
+    final core = [mem.reset, ?pref?.reset, ecam.reset].reduce((a, b) => a | b);
 
     // A register stage on RX keeps the decode away from the router.
     final rxIn = HarborPcieStream.addSink(this, rx);
@@ -304,6 +367,14 @@ class HarborPcieHostBridge extends BridgeModule {
       throw ArgumentError.value(dataWidth, 'dataWidth', 'must be 32/64/128');
     }
     if (idWidth < 1) throw RangeError.value(idWidth, 'idWidth', 'must be >= 1');
+    if (fabricKind == HarborFabricKind.wishbone && dataWidth == 128) {
+      throw ArgumentError.value(
+        dataWidth,
+        'dataWidth',
+        'a Wishbone bridge needs 32 or 64: a 128 bit word is wider than the 8 '
+            'byte slot of a trapped or ECAM access',
+      );
+    }
     if (!_pow2(memBytes) || memBytes < 0x10000 || memBytes > 1 << 31) {
       throw ArgumentError.value(
         memBytes,
@@ -460,6 +531,21 @@ class HarborPcieHostBridge extends BridgeModule {
     ];
     final swTrap = [for (var i = 0; i < w; i++) Logic(name: 'sw_trap_$i')];
     final swEn = [for (var i = 0; i < w; i++) Logic(name: 'sw_en_$i')];
+    // Mailbox registers. The mailbox block drives them.
+    final mRingLow = Logic(name: 'mbox_ring_low', width: 32);
+    final mRingHigh = Logic(name: 'mbox_ring_high', width: 32);
+    final mRingSize = Logic(name: 'mbox_ring_size', width: 13);
+    final mProd = Logic(name: 'mbox_prod', width: 32);
+    final mCons = Logic(name: 'mbox_cons', width: 32);
+    final mEnable = Logic(name: 'mbox_enable_reg');
+    final mVector = Logic(name: 'mbox_vector', width: 3);
+    final mAnsLow = Logic(name: 'mbox_answer_low', width: 32);
+    final mAnsHigh = Logic(name: 'mbox_answer_high', width: 32);
+    final mAnsSeq = Logic(name: 'mbox_answer_seq', width: 16);
+    final mStatTimeout = Logic(name: 'mbox_stat_timeout');
+    final mStatStale = Logic(name: 'mbox_stat_stale');
+    final mTimeoutReg = Logic(name: 'mbox_timeout_reg', width: 32);
+    final mBusy = Logic(name: 'mbox_busy_reg');
     addOutput('out_status', width: 7) <= outStatusReg;
     addOutput('out_err_count', width: 32) <= errCount;
     final dropCount = Logic(name: 'cpl_dropped_reg', width: 16);
@@ -588,6 +674,27 @@ class HarborPcieHostBridge extends BridgeModule {
         registerOutErrCount: errCount,
         registerOutTimeout: outTimeout,
         registerCplUnclaimed: cplUnclaimed.zeroExtend(32),
+        registerMboxRingLow: mRingLow,
+        registerMboxRingHigh: mRingHigh,
+        registerMboxRingSize: mRingSize.zeroExtend(32),
+        registerMboxProd: mProd,
+        registerMboxCons: mCons,
+        registerMboxCtrl: [
+          Const(0, width: 21),
+          mVector,
+          Const(0, width: 7),
+          mEnable,
+        ].concat(),
+        registerMboxAnswerLow: mAnsLow,
+        registerMboxAnswerHigh: mAnsHigh,
+        registerMboxAnswer: mAnsSeq.zeroExtend(32),
+        registerMboxStatus: [
+          Const(0, width: 29),
+          mBusy,
+          mStatStale,
+          mStatTimeout,
+        ].concat(),
+        registerMboxTimeout: mTimeoutReg,
         for (var i = 0; i < w; i++) ...{
           for (final (o, f) in [
             (subOffsetLow, swOffset[i]),
@@ -1061,38 +1168,64 @@ class HarborPcieHostBridge extends BridgeModule {
     const sWrWait = 9;
     const sWrResp = 10;
     const sWrDrop = 11;
+    const sMbox = 12;
     final state = Logic(name: 'state', width: 4);
     Logic inState(int s) => state.eq(s);
 
     final mw = mem.waist;
     final pw = pref?.waist;
+    final ew = ecam.waist;
     final mValid = mw.reqValid;
     final pValid = pw?.reqValid ?? Const(0);
-    final lastMem = Logic(name: 'last_mem');
-    final pickPref = (pValid & (~mValid | lastMem)).named('pick_pref');
-    final accept = inState(sIdle) & (mValid | pValid);
-    mw.reqReady <= inState(sIdle) & ~pickPref;
+    final xValid = ew.reqValid;
+    // The port that was served last: 0 MEM, 1 PREF, 2 ECAM. The next port in
+    // that order with a request goes first.
+    final lastPort = Logic(name: 'last_port', width: 2);
+    final valids = [mValid, pValid, xValid];
+    final picks = <Logic>[Const(0), Const(0), Const(0)];
+    for (var last = 0; last < 3; last++) {
+      Logic taken = Const(0);
+      for (var step = 1; step <= 3; step++) {
+        final port = (last + step) % 3;
+        final chosen = valids[port] & ~taken;
+        picks[port] = picks[port] | lastPort.eq(last) & chosen;
+        taken = taken | valids[port];
+      }
+    }
+    final pickMem = picks[0].named('pick_mem');
+    final pickPref = picks[1].named('pick_pref');
+    final pickEcam = picks[2].named('pick_ecam');
+    final accept = inState(sIdle) & (mValid | pValid | xValid);
+    mw.reqReady <= inState(sIdle) & pickMem;
     if (pw != null) pw.reqReady <= inState(sIdle) & pickPref;
+    ew.reqReady <= inState(sIdle) & pickEcam;
 
     final ePort = Logic(name: 'e_port');
+    final eEcam = Logic(name: 'e_ecam');
     final eId = Logic(name: 'e_id', width: idWidth);
     final eWrite = Logic(name: 'e_write');
-    final eSpace = Logic(name: 'e_space', width: sb);
+    final eSpaceBits = max(sb, 20);
+    final eSpace = Logic(name: 'e_space', width: eSpaceBits);
     final eLen = Logic(name: 'e_len', width: 8);
     final eSize = Logic(name: 'e_size', width: 3);
     final eBurst = Logic(name: 'e_burst', width: 2);
     final eLow = eSpace.slice(11, 0);
     final pageNum = eSpace.slice(sb - 1, 12);
 
-    final reqSpace = pw == null
+    final memSpace = pw == null
         ? _fit(mw.reqAddr, sb)
         : mux(
             pickPref,
             _fit(pw.reqAddr, sb) + _c(memBytes, sb),
             _fit(mw.reqAddr, sb),
           );
+    final reqSpace = mux(
+      pickEcam,
+      _fit(ew.reqAddr, eSpaceBits),
+      _fit(memSpace, eSpaceBits),
+    );
     Logic reqField(Logic Function(HarborMemoryWaist) f) =>
-        pw == null ? f(mw) : mux(pickPref, f(pw), f(mw));
+        mux(pickEcam, f(ew), pw == null ? f(mw) : mux(pickPref, f(pw), f(mw)));
 
     // Decode stage.
     final eTotal = Logic(name: 'e_total', width: 13);
@@ -1131,6 +1264,8 @@ class HarborPcieHostBridge extends BridgeModule {
     final eSelOffset = Logic(name: 'e_sel_offset', width: ow);
     final eSelHost = Logic(name: 'e_sel_host', width: 52);
     final eHostPage = Logic(name: 'e_host_page', width: 52);
+    final eSubPage = Logic(name: 'e_sub_page', width: ow);
+    final eSelIdx = Logic(name: 'e_sel_idx', width: 3);
     final first = <Logic>[];
     Logic before = Const(0);
     for (var i = 0; i < w; i++) {
@@ -1140,6 +1275,13 @@ class HarborPcieHostBridge extends BridgeModule {
     final selOffset = _pick(first, swOffset);
     final selHost = _pick(first, swHost);
     final selTrap = _pick(first, swTrap);
+    final selIdx = [
+      for (var b = 2; b >= 0; b--)
+        _or([
+          for (var i = 0; i < w; i++)
+            if (i & (1 << b) != 0) first[i],
+        ]),
+    ].concat();
 
     // Chunks.
     final cur = Logic(name: 'cur', width: 13);
@@ -1200,8 +1342,9 @@ class HarborPcieHostBridge extends BridgeModule {
     // Drain queue.
     final drainPush = Logic(name: 'drain_push');
     final drainPop = Logic(name: 'drain_pop');
-    final entryWidths = [1, idWidth, 1, 12, 3, 8, 2, 3];
+    final entryWidths = [1, 1, 1, idWidth, 1, 12, 3, 8, 2, 3];
     final immErr = Logic(name: 'imm_err');
+    final goMb = Logic(name: 'go_mbox');
     final drainQ = HarborRegFifo(
       name: 'drain_q',
       clk: clk,
@@ -1210,6 +1353,8 @@ class HarborPcieHostBridge extends BridgeModule {
       pushValid: drainPush,
       pushData: harborPack([
         ePort,
+        eEcam,
+        goMb,
         eId,
         immErr,
         eLow,
@@ -1220,8 +1365,16 @@ class HarborPcieHostBridge extends BridgeModule {
       ]),
       popReady: drainPop,
     );
-    final immNoWin = (eUnsup | ~eAnyHit | eTrap).named('imm_no_window');
-    immErr <= immNoWin | ~bme;
+    // A trapped access and an ECAM access are one beat of at most 8 bytes.
+    final mbAccess = (eEcam | eAnyHit & eTrap).named('mbox_access');
+    final shapeBad = mux(
+      mbAccess,
+      eUnsup | ~eLen.eq(0) | eSize.gt(3),
+      eUnsup,
+    ).named('shape_bad');
+    final immNoWin = (shapeBad | ~eEcam & ~eAnyHit).named('imm_no_window');
+    immErr <= immNoWin | ~bme & ~mbAccess;
+    goMb <= mbAccess & ~immNoWin;
     drainPush <= inState(sCheck) & ~eWrite & drainQ.pushReady;
 
     // Write collect.
@@ -1239,21 +1392,98 @@ class HarborPcieHostBridge extends BridgeModule {
     final tBad = Logic(name: 't_bad');
     final sIdx = Logic(name: 's_idx', width: mpsBits);
 
-    final wValid = pw == null
-        ? mw.wdataValid
-        : mux(ePort, pw.wdataValid, mw.wdataValid);
-    final wData = pw == null
-        ? mw.wdataData
-        : mux(ePort, pw.wdataData, mw.wdataData);
-    final wStrbRaw = pw == null
-        ? mw.wdataStrb
-        : mux(ePort, pw.wdataStrb, mw.wdataStrb);
-    final wLastIn = pw == null
-        ? mw.wdataLast
-        : mux(ePort, pw.wdataLast, mw.wdataLast);
-    final wTake = inState(sWrCollect) | inState(sWrDrop);
-    mw.wdataReady <= wTake & ~ePort;
-    if (pw != null) pw.wdataReady <= wTake & ePort;
+    // Mailbox states.
+    const mIdle = 0;
+    const mWData = 1;
+    const mDecide = 2;
+    const mWait = 3;
+    const mRec = 4;
+    const mSend = 5;
+    const mLeave = 6;
+    const mAnswer = 7;
+    const mFin = 8;
+    final mState = Logic(name: 'm_state', width: 4);
+    Logic inM(int s) => mState.eq(s);
+
+    // The record the mailbox sends, one DW per cycle into the write buffer.
+    final mSeq = Logic(name: 'mbox_seq', width: 16);
+    final mCurSeq = Logic(name: 'mbox_cur_seq', width: 16);
+    final mBe = Logic(name: 'mbox_be', width: 8);
+    final mWd = Logic(name: 'mbox_wdata', width: 64);
+    final mDw = Logic(name: 'mbox_dw', width: 3);
+    final mBusData = Logic(name: 'mbox_bus_data', width: dataWidth);
+    final mResErr = Logic(name: 'mbox_res_err');
+    final mTaken = Logic(name: 'mbox_taken');
+    final mFinish = Logic(name: 'mbox_finish');
+    final mReset = (writes(registerMboxCtrl) & regBe[0] & regData[1]).named(
+      'mbox_reset',
+    );
+    final mOff = (~mEnable | mRingSize.eq(0)).named('mbox_off');
+    final mCancel = (mOff | mReset).named('mbox_cancel');
+    final mStart = (inState(sCheck) & goMb & (eWrite | drainQ.pushReady)).named(
+      'mbox_start',
+    );
+    final mCmdSet = (inM(mSend) & ~mCancel & bme & ~cmdValid).named(
+      'mbox_cmd_set',
+    );
+    final ringIdx = mProd.slice(11, 0) & (mRingSize - 1).slice(11, 0);
+    final ringAddr =
+        ([mRingHigh, mRingLow].concat() +
+                [Const(0, width: 47), ringIdx, Const(0, width: 5)].concat())
+            .named('mbox_ring_addr');
+    final mKind = [~eEcam, eWrite].concat();
+    final recWrEn = inM(mRec);
+    final mOffset = mux(
+      eEcam,
+      [
+        Const(0, width: 52 - 12),
+        eLow.slice(11, 3),
+        Const(0, width: 3),
+      ].concat(),
+      [
+        eSubPage.zeroExtend(52 - 12),
+        eLow.slice(11, 3),
+        Const(0, width: 3),
+      ].concat(),
+    ).named('mbox_offset');
+    final recDws = [
+      [
+        Const(recordVersion, width: 8),
+        Const(0, width: 1),
+        mux(eEcam, Const(0, width: 3), eSelIdx),
+        Const(0, width: 2),
+        mKind,
+        mCurSeq,
+      ].concat(),
+      mBe.zeroExtend(32),
+      mux(
+        eEcam,
+        [
+          Const(0, width: 16),
+          eSpace.slice(19, 15),
+          eSpace.slice(14, 12),
+          Const(0, width: 8),
+        ].concat(),
+        Const(0, width: 32),
+      ),
+      mOffset.slice(31, 0),
+      mOffset.zeroExtend(64).slice(63, 32),
+      mux(eWrite, mWd.slice(31, 0), Const(0, width: 32)),
+      mux(eWrite, mWd.slice(63, 32), Const(0, width: 32)),
+      Const(0, width: 32),
+    ];
+    final recDw = mDw.selectFrom(recDws).named('mbox_record_dw');
+
+    Logic portField(Logic Function(HarborMemoryWaist) f) =>
+        mux(eEcam, f(ew), pw == null ? f(mw) : mux(ePort, f(pw), f(mw)));
+    final wValid = portField((x) => x.wdataValid);
+    final wData = portField((x) => x.wdataData);
+    final wStrbRaw = portField((x) => x.wdataStrb);
+    final wLastIn = portField((x) => x.wdataLast);
+    final wTake = inState(sWrCollect) | inState(sWrDrop) | inM(mWData);
+    mw.wdataReady <= wTake & ~ePort & ~eEcam;
+    if (pw != null) pw.wdataReady <= wTake & ePort & ~eEcam;
+    ew.wdataReady <= wTake & eEcam;
     final wFire = (wTake & wValid).named('w_fire');
     final collectFire = (wFire & inState(sWrCollect)).named('collect_fire');
     final wStrb = wStrbRaw & harborLaneMask(ba, eSize, busBytes);
@@ -1302,10 +1532,10 @@ class HarborPcieHostBridge extends BridgeModule {
       clk,
       entries: mpsDw,
       banks: banks,
-      wrEn: collectFire,
-      wrStart: wbWrStart,
-      wrCount: beatCnt,
-      wrLanes: beatLanes,
+      wrEn: collectFire | recWrEn,
+      wrStart: mux(recWrEn, _fit(mDw, wIdxW), wbWrStart),
+      wrCount: mux(recWrEn, _c(1, 3), beatCnt),
+      wrLanes: [mux(recWrEn, recDw, beatLanes[0]), ...beatLanes.skip(1)],
       rdStart: wbRdStart,
       name: 'wbuf',
     );
@@ -1328,14 +1558,13 @@ class HarborPcieHostBridge extends BridgeModule {
     final wDone = (outCount.eq(0) & ~cmdValid).named('w_done');
 
     final wrespValid = inState(sWrResp);
-    final wrespFire =
-        (wrespValid &
-                (pw == null
-                    ? mw.wrespReady
-                    : mux(ePort, pw.wrespReady, mw.wrespReady)))
-            .named('wresp_fire');
-    for (final (p, waist) in [(0, mw), if (pw != null) (1, pw)]) {
-      waist.wrespValid <= wrespValid & (p == 1 ? ePort : ~ePort);
+    final wrespFire = (wrespValid & portField((x) => x.wrespReady)).named(
+      'wresp_fire',
+    );
+    for (final (p, waist) in [(0, mw), if (pw != null) (1, pw), (2, ew)]) {
+      waist.wrespValid <=
+          wrespValid &
+              (p == 2 ? eEcam : (p == 1 ? ePort & ~eEcam : ~ePort & ~eEcam));
       waist.wrespId <= eId;
       waist.wrespErr <= wErr;
       waist.wrespExOkay <= Const(0);
@@ -1346,7 +1575,7 @@ class HarborPcieHostBridge extends BridgeModule {
     final checkErrBits = mux(
       immNoWin,
       mux(
-        eUnsup & eAnyHit & ~eTrap,
+        shapeBad & (eEcam | eAnyHit),
         _c(statusBadShape, 7),
         _c(statusNoWindow, 7),
       ),
@@ -1357,10 +1586,12 @@ class HarborPcieHostBridge extends BridgeModule {
         issue & ~bme |
         inState(sWrSend) & tSeen & ~bme |
         inState(sWrScan) & ~scanBe.eq(0) & ~bme;
+    final mEvent = Logic(name: 'mbox_event');
+    final mEventBits = Logic(name: 'mbox_event_bits', width: 7);
     engEventNow <= checkEvent | bmeEvent;
     engBitsNow <= mux(checkEvent, checkErrBits, _c(statusBusMasterOff, 7));
-    engEvent <= engEventNow;
-    engBits <= engBitsNow;
+    engEvent <= engEventNow | mEvent;
+    engBits <= mux(mEvent, mEventBits, engBitsNow);
 
     final sendDone = Logic(name: 'send_done');
     final cmdSet = Logic(name: 'cmd_set');
@@ -1394,7 +1625,7 @@ class HarborPcieHostBridge extends BridgeModule {
     Sequential(clk, [
       If(
         reset,
-        then: [state < sIdle, lastMem < 0, cmdValid < 0, tSeen < 0, wErr < 0],
+        then: [state < sIdle, lastPort < 0, cmdValid < 0, tSeen < 0, wErr < 0],
         orElse: [
           If(pLoad, then: [cmdValid < 0]),
           Case(state, [
@@ -1403,7 +1634,13 @@ class HarborPcieHostBridge extends BridgeModule {
                 accept,
                 then: [
                   ePort < pickPref,
-                  lastMem < ~pickPref,
+                  eEcam < pickEcam,
+                  lastPort <
+                      mux(
+                        pickEcam,
+                        _c(2, 2),
+                        mux(pickPref, _c(1, 2), _c(0, 2)),
+                      ),
                   eId < reqField((x) => x.reqId),
                   eWrite < reqField((x) => x.reqWrite),
                   eSpace < reqSpace,
@@ -1416,10 +1653,11 @@ class HarborPcieHostBridge extends BridgeModule {
               ),
             ]),
             CaseItem(_c(sDec, 4), [
-              eAnyHit < _or(winHit),
+              eAnyHit < _or(winHit) & ~eEcam,
               eSelOffset < selOffset,
               eSelHost < selHost,
               eTrap < selTrap,
+              eSelIdx < selIdx,
               eUnsup < unsup,
               eWrap < isWrap,
               eTotal < mux(isWrap, span, aligned + span - eLow.zeroExtend(13)),
@@ -1431,6 +1669,7 @@ class HarborPcieHostBridge extends BridgeModule {
               eHostPage <
                   eSelHost +
                       (pageNum.zeroExtend(52) - eSelOffset.zeroExtend(52)),
+              eSubPage < pageNum.zeroExtend(ow) - eSelOffset,
               state < sCheck,
             ]),
             CaseItem(_c(sCheck, 4), [
@@ -1442,8 +1681,10 @@ class HarborPcieHostBridge extends BridgeModule {
               tBad < 0,
               If.block([
                 Iff(eWrite & immErr, [wErr < 1, state < sWrDrop]),
+                ElseIf(eWrite & goMb, [state < sMbox]),
                 ElseIf(eWrite, [state < sWrCollect]),
                 ElseIf(drainQ.pushReady & immErr, [state < sIdle]),
+                ElseIf(drainQ.pushReady & goMb, [state < sMbox]),
                 ElseIf(drainQ.pushReady, [state < sRdIssue]),
               ]),
             ]),
@@ -1564,10 +1805,283 @@ class HarborPcieHostBridge extends BridgeModule {
             CaseItem(_c(sWrDrop, 4), [
               If(wFire & wLastIn, then: [state < sWrResp]),
             ]),
+            CaseItem(_c(sMbox, 4), [
+              If(
+                mFinish,
+                then: [
+                  If(
+                    eWrite,
+                    then: [wErr < mResErr, state < sWrResp],
+                    orElse: [state < sIdle],
+                  ),
+                ],
+              ),
+            ]),
           ]),
+          If(
+            mCmdSet,
+            then: [
+              cmdValid < 1,
+              cmdWrite < 1,
+              cmdAddr < ringAddr.slice(63, 2),
+              cmdLen < _c(recordBytes ~/ 4, 11),
+              cmdFbe < _c(0xf, 4),
+              cmdLbe < _c(0xf, 4),
+              cmdTag < 0,
+              cmdBuf < 0,
+            ],
+          ),
         ],
       ),
     ]);
+
+    // ------------------------------------------------------------------
+    // Host mailbox.
+    final mTimer = Logic(name: 'mbox_timer', width: 32);
+    final mAbort = Logic(name: 'mbox_abort');
+    final mMsi = Logic(name: 'mbox_msi');
+    final mTimeoutPulse = Logic(name: 'mbox_timeout_pulse');
+    final isMmio = ~eEcam;
+    final used = mProd - mCons;
+    final ringOk =
+        (~mRingSize.eq(0) &
+                mux(
+                  eWrite | eEcam,
+                  used.lt(mRingSize.zeroExtend(32)),
+                  used.eq(0),
+                ))
+            .named('mbox_ring_ok');
+    final timedOut = mTimer.gte(mTimeoutReg).named('mbox_timed_out');
+    final ansWrite = writes(registerMboxAnswer);
+    final ansValue = merge(mAnsSeq.zeroExtend(32)).slice(15, 0);
+    final ansMatch = (ansWrite & inM(mAnswer) & ansValue.eq(mCurSeq)).named(
+      'mbox_answer_match',
+    );
+    final prodInc = (inM(mLeave) & wDone & ~mAbort & ~mReset).named(
+      'mbox_prod_inc',
+    );
+    mFinish <= inM(mFin) & (eWrite | mTaken);
+    mBusy <= ~inM(mIdle);
+
+    Logic slotOf(Logic bus) => switch (dataWidth) {
+      32 => mux(
+        eLow[2],
+        [bus, Const(0, width: 32)].concat(),
+        bus.zeroExtend(64),
+      ),
+      64 => bus,
+      _ => mux(eLow[3], bus.slice(127, 64), bus.slice(63, 0)),
+    };
+    Logic slotBeOf(Logic be) => switch (dataWidth) {
+      32 => mux(eLow[2], [be, Const(0, width: 4)].concat(), be.zeroExtend(8)),
+      64 => be,
+      _ => mux(eLow[3], be.slice(15, 8), be.slice(7, 0)),
+    };
+    Logic busOf(Logic slot) => switch (dataWidth) {
+      32 => mux(eLow[2], slot.slice(63, 32), slot.slice(31, 0)),
+      64 => slot,
+      _ => mux(
+        eLow[3],
+        [slot, Const(0, width: 64)].concat(),
+        slot.zeroExtend(128),
+      ),
+    };
+    final readLanes = harborLaneMask(eLow, eSize, busBytes);
+    final writeLanes = wStrbRaw & readLanes;
+    final sizeNew = merge(mRingSize.zeroExtend(32));
+    final sizeLegal =
+        sizeNew.gte(2) & sizeNew.lte(4096) & (sizeNew & (sizeNew - 1)).eq(0);
+    final allOnes = ~Const(0, width: dataWidth);
+
+    // The access ends without an answer. A mmio access gets a fabric error.
+    List<Conditional> failEnd({bool bmeOff = false, bool timeout = false}) => [
+      mState < mFin,
+      mBusData < allOnes,
+      mResErr < isMmio,
+      mEvent < (bmeOff ? Const(1) : isMmio),
+      mEventBits < (bmeOff ? _c(statusBusMasterOff, 7) : _c(0, 7)),
+      if (timeout) mTimeoutPulse < 1,
+    ];
+
+    Sequential(clk, [
+      If(
+        reset,
+        then: [
+          mState < mIdle,
+          mTimer < 0,
+          mAbort < 0,
+          mMsi < 0,
+          mTimeoutPulse < 0,
+          mEvent < 0,
+          mEventBits < 0,
+          mResErr < 0,
+          mBusData < 0,
+          mBe < 0,
+          mWd < 0,
+          mDw < 0,
+          mCurSeq < 0,
+          mSeq < 0,
+          mProd < 0,
+          mCons < 0,
+          mRingLow < 0,
+          mRingHigh < 0,
+          mRingSize < 0,
+          mEnable < 0,
+          mVector < 0,
+          mAnsLow < 0,
+          mAnsHigh < 0,
+          mAnsSeq < 0,
+          mStatTimeout < 0,
+          mStatStale < 0,
+          mTimeoutReg < mboxTimeoutReset,
+        ],
+        orElse: [
+          mEvent < 0,
+          mEventBits < 0,
+          mTimeoutPulse < 0,
+          mMsi < prodInc,
+          If(tick & ~inM(mIdle), then: [mTimer < mTimer + 1]),
+          Case(mState, [
+            CaseItem(_c(mIdle, 4), [
+              If(
+                mStart,
+                then: [
+                  mAbort < 0,
+                  mBe < slotBeOf(readLanes),
+                  mState < mux(eWrite, _c(mWData, 4), _c(mDecide, 4)),
+                ],
+              ),
+            ]),
+            CaseItem(_c(mWData, 4), [
+              If(
+                wFire,
+                then: [
+                  mBe < slotBeOf(writeLanes),
+                  mWd <
+                      slotOf(wData) &
+                          [
+                            for (var b = 7; b >= 0; b--)
+                              slotBeOf(writeLanes)[b].replicate(8),
+                          ].concat(),
+                  mState < mDecide,
+                ],
+              ),
+            ]),
+            CaseItem(_c(mDecide, 4), [
+              If.block([
+                Iff(mCancel, failEnd()),
+                ElseIf(~bme, failEnd(bmeOff: true)),
+                Else([mTimer < 0, mCurSeq < mSeq, mState < mWait]),
+              ]),
+            ]),
+            CaseItem(_c(mWait, 4), [
+              If.block([
+                Iff(mCancel, failEnd()),
+                ElseIf(timedOut, failEnd(timeout: true)),
+                ElseIf(ringOk, [mDw < 0, mState < mRec]),
+              ]),
+            ]),
+            CaseItem(_c(mRec, 4), [
+              If.block([
+                Iff(mCancel, failEnd()),
+                Else([
+                  mDw < mDw + 1,
+                  If(mDw.eq(7), then: [mState < mSend]),
+                ]),
+              ]),
+            ]),
+            CaseItem(_c(mSend, 4), [
+              If.block([
+                Iff(mCancel, failEnd()),
+                ElseIf(~bme, failEnd(bmeOff: true)),
+                ElseIf(~cmdValid, [mState < mLeave]),
+              ]),
+            ]),
+            CaseItem(_c(mLeave, 4), [
+              If(mReset, then: [mAbort < 1]),
+              If(
+                wDone,
+                then: [
+                  If.block([
+                    Iff(mAbort | mReset, failEnd()),
+                    Else([
+                      If(
+                        eWrite & isMmio,
+                        then: [mState < mFin, mResErr < 0, mBusData < allOnes],
+                        orElse: [mState < mAnswer],
+                      ),
+                    ]),
+                  ]),
+                ],
+              ),
+            ]),
+            CaseItem(_c(mAnswer, 4), [
+              If.block([
+                Iff(ansMatch, [
+                  mState < mFin,
+                  mResErr < 0,
+                  mBusData < busOf([mAnsHigh, mAnsLow].concat()),
+                ]),
+                ElseIf(mCancel, failEnd()),
+                ElseIf(timedOut, failEnd(timeout: true)),
+              ]),
+            ]),
+            CaseItem(_c(mFin, 4), [
+              If(mFinish, then: [mState < mIdle]),
+            ]),
+          ]),
+          If(prodInc, then: [mProd < mProd + 1, mSeq < mSeq + 1]),
+          If(
+            writes(registerMboxRingLow),
+            then: [mRingLow < (merge(mRingLow) & _c(0xffffffe0, 32))],
+          ),
+          If(
+            writes(registerMboxRingHigh),
+            then: [mRingHigh < merge(mRingHigh)],
+          ),
+          If(
+            writes(registerMboxRingSize) & sizeLegal,
+            then: [mRingSize < sizeNew.slice(12, 0)],
+          ),
+          If(writes(registerMboxCons), then: [mCons < merge(mCons)]),
+          If(
+            writes(registerMboxCtrl),
+            then: [
+              If(regBe[0], then: [mEnable < regData[0]]),
+              If(regBe[1], then: [mVector < regData.slice(10, 8)]),
+            ],
+          ),
+          If(writes(registerMboxAnswerLow), then: [mAnsLow < merge(mAnsLow)]),
+          If(
+            writes(registerMboxAnswerHigh),
+            then: [mAnsHigh < merge(mAnsHigh)],
+          ),
+          If(writes(registerMboxAnswer), then: [mAnsSeq < ansValue]),
+          If(
+            writes(registerMboxTimeout),
+            then: [mTimeoutReg < merge(mTimeoutReg)],
+          ),
+          mStatTimeout <
+              (mStatTimeout &
+                      ~(writes(registerMboxStatus) & regBe[0] & regData[0])) |
+                  mTimeoutPulse,
+          mStatStale <
+              (mStatStale &
+                      ~(writes(registerMboxStatus) & regBe[0] & regData[1])) |
+                  (ansWrite & ~ansMatch),
+          If(mTimeoutPulse, then: [mEnable < 0]),
+          If(mReset, then: [mProd < 0, mCons < 0, mSeq < 0]),
+        ],
+      ),
+    ]);
+
+    addOutput('irq_request', width: 8) <=
+        [for (var i = 7; i >= 0; i--) mMsi & mVector.eq(i)].concat();
+    addOutput('mbox_enable') <= mEnable;
+    addOutput('mbox_busy') <= mBusy;
+    addOutput('mbox_timeout', width: 32) <= mTimeoutReg;
+    addOutput('mbox_status', width: 3) <=
+        [mBusy, mStatStale, mStatTimeout].concat();
 
     // Write enables of the write buffer.
     Sequential(clk, [
@@ -1679,12 +2193,12 @@ class HarborPcieHostBridge extends BridgeModule {
 
     // ------------------------------------------------------------------
     // Drain: read data back in request order.
-    final [qPort, qId, qErr, qLow, qSize, qLen, qBurst, qCode] = harborUnpack(
-      drainQ.popData,
-      entryWidths,
-    );
+    final [qPort, qEcam, qMbox, qId, qErr, qLow, qSize, qLen, qBurst, qCode] =
+        harborUnpack(drainQ.popData, entryWidths);
     final dActive = Logic(name: 'd_active');
     final dPort = Logic(name: 'd_port');
+    final dEcam = Logic(name: 'd_ecam');
+    final dMbox = Logic(name: 'd_mbox');
     final dId = Logic(name: 'd_id', width: idWidth);
     final dErr = Logic(name: 'd_err');
     final dBa = Logic(name: 'd_ba', width: 13);
@@ -1704,6 +2218,8 @@ class HarborPcieHostBridge extends BridgeModule {
     final rdataPop = Logic(name: 'rdata_pop');
     final bValid = Logic(name: 'b_valid');
     final bPort = Logic(name: 'b_port');
+    final bEcam = Logic(name: 'b_ecam');
+    final bMbox = Logic(name: 'b_mbox');
     final bId = Logic(name: 'b_id', width: idWidth);
     final bErr = Logic(name: 'b_err');
     final bLast = Logic(name: 'b_last');
@@ -1717,18 +2233,22 @@ class HarborPcieHostBridge extends BridgeModule {
       pushValid: bValid,
       pushData: harborPack([
         bPort,
+        bEcam,
         bId,
         bErr,
         bLast,
-        mux(bZero, Const(0, width: dataWidth), window),
+        mux(bMbox, mBusData, mux(bZero, Const(0, width: dataWidth), window)),
       ]),
       popReady: rdataPop,
     );
     final credit = (outQ.count.zeroExtend(4) + bValid.zeroExtend(4)).lt(
       outDepth,
     );
-    final slotReady =
-        slotQ.popValid & dPtr.selectFrom(busy) & dPtr.selectFrom(done);
+    final slotReady = mux(
+      dMbox,
+      inM(mFin),
+      slotQ.popValid & dPtr.selectFrom(busy) & dPtr.selectFrom(done),
+    );
     final slotErr = ~dPtr.selectFrom(err).eq(errNone);
     final dIssue = (dActive & credit & (dErr | slotReady)).named('d_issue');
     final dBeatBytes = _c(1, 13) << dSize;
@@ -1741,7 +2261,8 @@ class HarborPcieHostBridge extends BridgeModule {
     final dWrapHit = dWrap & dRawNext.eq(dLimit);
     final dLastBeat = dLeft.eq(0);
     final dEndChunk = dLastBeat | blockEdge | dWrapHit;
-    drainFree <= dIssue & ~dErr & dEndChunk;
+    drainFree <= dIssue & ~dErr & ~dMbox & dEndChunk;
+    mTaken <= dIssue & dMbox;
     final dOffset = dBa.slice(slotLog - 1, 2);
     rbRdStart <=
         slotIndex(
@@ -1760,8 +2281,10 @@ class HarborPcieHostBridge extends BridgeModule {
             dIssue,
             then: [
               bPort < dPort,
+              bEcam < dEcam,
+              bMbox < dMbox,
               bId < dId,
-              bErr < dErr | slotErr,
+              bErr < dErr | mux(dMbox, mResErr, slotErr),
               bLast < dLastBeat,
               bZero < dErr,
             ],
@@ -1771,6 +2294,8 @@ class HarborPcieHostBridge extends BridgeModule {
             then: [
               dActive < 1,
               dPort < qPort,
+              dEcam < qEcam,
+              dMbox < qMbox,
               dId < qId,
               dErr < qErr,
               dBa < qLow.zeroExtend(13),
@@ -1795,19 +2320,24 @@ class HarborPcieHostBridge extends BridgeModule {
         ],
       ),
     ]);
-    final [oPort, oId, oErr, oLast, oData] = harborUnpack(outQ.popData, [
+    final [oPort, oEcam, oId, oErr, oLast, oData] = harborUnpack(outQ.popData, [
+      1,
       1,
       idWidth,
       1,
       1,
       dataWidth,
     ]);
-    final rReady = pw == null
-        ? mw.rdataReady
-        : mux(oPort, pw.rdataReady, mw.rdataReady);
+    final rReady = mux(
+      oEcam,
+      ew.rdataReady,
+      pw == null ? mw.rdataReady : mux(oPort, pw.rdataReady, mw.rdataReady),
+    );
     rdataPop <= outQ.popValid & rReady;
-    for (final (p, waist) in [(0, mw), if (pw != null) (1, pw)]) {
-      waist.rdataValid <= outQ.popValid & (p == 1 ? oPort : ~oPort);
+    for (final (p, waist) in [(0, mw), if (pw != null) (1, pw), (2, ew)]) {
+      waist.rdataValid <=
+          outQ.popValid &
+              (p == 2 ? oEcam : (p == 1 ? oPort & ~oEcam : ~oPort & ~oEcam));
       waist.rdataId <= oId;
       waist.rdataData <= oData;
       waist.rdataErr <= oErr;

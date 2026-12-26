@@ -16,8 +16,11 @@ void main() {
     await b.start();
     expect(await b.readReg(_Bridge.registerId), _Bridge.identifier);
     expect(await b.readReg(_Bridge.registerVersion), 1);
-    expect(await b.readReg(_Bridge.registerCaps), 4 | 8 << 16 | 1 << 22);
-    expect(b.dut.caps, 4 | 8 << 16 | 1 << 22);
+    expect(
+      await b.readReg(_Bridge.registerCaps),
+      4 | 8 << 16 | 1 << 20 | 1 << 22,
+    );
+    expect(b.dut.caps, 4 | 8 << 16 | 1 << 20 | 1 << 22);
     expect(await b.readReg(_Bridge.registerInbBaseLow), 0x80000000);
     expect(await b.readReg(_Bridge.registerInbBaseHigh), 0);
     expect(await b.readReg(_Bridge.registerInbSizeLow), 1 << 30);
@@ -33,8 +36,8 @@ void main() {
     for (var o = 0x040; o <= 0x068; o += 4) {
       expect(
         await b.readReg(o),
-        0,
-        reason: 'reserved 0x${o.toRadixString(16)}',
+        o == _Bridge.registerMboxTimeout ? _Bridge.mboxTimeoutReset : 0,
+        reason: 'mailbox 0x${o.toRadixString(16)}',
       );
     }
     expect(await b.readReg(0x800), 0);

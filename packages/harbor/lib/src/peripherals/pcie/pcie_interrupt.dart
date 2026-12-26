@@ -5,6 +5,11 @@ import 'package:rohd/rohd.dart';
 /// With MSI on, each rising edge of a pending bit sends one MSI. A bit at or
 /// above the granted vector count goes out as vector 0. With MSI off, INTA
 /// stays asserted while any bit is set.
+/// [irqRequest] is a second set of eight inputs. A high cycle of a bit is one
+/// request that does not merge with the level of [irqPending]. With MSI on,
+/// it latches like a rising edge. With MSI off, it stays latched until INTA is
+/// asserted.
+///
 /// [minMsiCycles] sets the minimum gap after each accepted MSI. Edges during
 /// the gap stay pending, with repeated edges of one vector combined.
 class HarborPcieInterrupt extends Module {
@@ -25,6 +30,7 @@ class HarborPcieInterrupt extends Module {
     required Logic busMasterEnable,
     required Logic interruptDisable,
     required Logic interruptRdyN,
+    Logic? irqRequest,
     int minMsiCycles = 0,
     super.name = 'pcie_interrupt',
   }) : super(definitionName: 'HarborPcieInterrupt') {
@@ -44,6 +50,12 @@ class HarborPcieInterrupt extends Module {
     busMasterEnable = addInput('bus_master_enable', busMasterEnable);
     interruptDisable = addInput('interrupt_disable', interruptDisable);
     interruptRdyN = addInput('interrupt_rdy_n', interruptRdyN);
+    final request = addInput(
+      'irq_request',
+      irqRequest ?? Const(0, width: 8),
+      width: 8,
+    );
+    final requestLatch = Logic(name: 'request_latch', width: 8);
 
     final previous = Logic(name: 'previous', width: 8);
     final latched = Logic(name: 'latched', width: 8);
@@ -90,7 +102,7 @@ class HarborPcieInterrupt extends Module {
     );
 
     final accepted = (active & ~interruptRdyN).named('accepted');
-    final level = irqPending.or().named('level');
+    final level = (irqPending.or() | requestLatch.or()).named('level');
     final startMsi =
         (~active &
                 msiEnable &
@@ -121,6 +133,7 @@ class HarborPcieInterrupt extends Module {
         then: [
           previous < 0,
           latched < 0,
+          requestLatch < 0,
           active < 0,
           activeMsi < 0,
           vector < 0,
@@ -139,8 +152,23 @@ class HarborPcieInterrupt extends Module {
             ),
           If(
             msiEnable,
-            then: [previous < irqPending, latched < (taken | edges)],
-            orElse: [previous < 0, latched < 0],
+            then: [
+              previous < irqPending,
+              latched < (taken | edges | request),
+              requestLatch < 0,
+            ],
+            orElse: [
+              previous < 0,
+              latched < 0,
+              requestLatch <
+                  mux(
+                        intxAsserted & ~active |
+                            accepted & ~activeMsi & assertMessage,
+                        Const(0, width: 8),
+                        requestLatch,
+                      ) |
+                      request,
+            ],
           ),
           If.block([
             Iff(accepted, [

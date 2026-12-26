@@ -90,8 +90,13 @@ class HostBridgeTop extends BridgeModule {
     for (final (prefix, iface) in [
       ('m_', 'mem'),
       if (dut.pref != null) ('p_', 'pref'),
+      ('e_', 'ecam'),
     ]) {
-      final port = iface == 'mem' ? dut.mem : dut.pref!;
+      final port = switch (iface) {
+        'mem' => dut.mem,
+        'pref' => dut.pref!,
+        _ => dut.ecam,
+      };
       final shell = addSubModule(
         _MasterShell(dut.fabricKind, port.waist.config),
       );
@@ -375,6 +380,7 @@ class BridgeBench {
   final PcieHostModel host;
   final FabricMaster memPort;
   final FabricMaster? prefPort;
+  final FabricMaster ecamPort;
   final HarborPcieStream tx;
   final HarborPcieStream rx;
   int cycle = 0;
@@ -406,6 +412,13 @@ class BridgeBench {
   /// Cycles of the write responses that leave the bridge MEM waist.
   final List<int> waistWrespCycles = [];
 
+  /// Rising edges of the host MSI request: the cycle and the vector bit.
+  final List<(int, int)> irqPulses = [];
+
+  /// Ring base and entries set by [mboxSetup].
+  int mboxRing = 0;
+  int mboxSize = 0;
+
   BridgeBench._(
     this.config,
     this.dut,
@@ -421,6 +434,7 @@ class BridgeBench {
     this.host,
     this.memPort,
     this.prefPort,
+    this.ecamPort,
     this.tx,
     this.rx,
   );
@@ -505,11 +519,13 @@ class BridgeBench {
       host,
       FabricMaster(top, clk, 'm_'),
       dut.pref == null ? null : FabricMaster(top, clk, 'p_'),
+      FabricMaster(top, clk, 'e_'),
       tx,
       rx,
     );
     b.memPort.cycle = () => b.cycle;
     b.prefPort?.cycle = () => b.cycle;
+    b.ecamPort.cycle = () => b.cycle;
     return b;
   }
 
@@ -553,13 +569,25 @@ class BridgeBench {
         waistWrespCycles.add(cycle);
       }
     });
+    var irqPrev = 0;
+    clk.negedge.listen((_) {
+      final v = top.output('irq_request').value;
+      if (!v.isValid) return;
+      final now = v.toInt();
+      for (var i = 0; i < 8; i++) {
+        if (now >> i & 1 == 1 && irqPrev >> i & 1 == 0) {
+          irqPulses.add((cycle, i));
+        }
+      }
+      irqPrev = now;
+    });
     for (var i = 0; i < 4; i++) {
       await clk.nextPosedge;
     }
     reset.inject(0);
     await clk.nextPosedge;
     sink.start();
-    for (final p in [memPort, if (prefPort != null) prefPort!]) {
+    for (final p in [memPort, if (prefPort != null) prefPort!, ecamPort]) {
       p.start();
     }
     _pumping = true;
@@ -588,7 +616,7 @@ class BridgeBench {
   Future<void> finish() async {
     _pumping = false;
     sink.stop();
-    for (final p in [memPort, if (prefPort != null) prefPort!]) {
+    for (final p in [memPort, if (prefPort != null) prefPort!, ecamPort]) {
       p.stop();
     }
     await clk.nextPosedge;
@@ -780,4 +808,85 @@ class BridgeBench {
       data: host.memory.read(dwStart, stop - dwStart),
     );
   }
+}
+
+/// A mailbox record, 8 DWs.
+class MboxRecord {
+  final List<int> dw;
+  MboxRecord(this.dw);
+
+  int get seq => dw[0] & 0xffff;
+  int get kind => dw[0] >> 16 & 0xf;
+  int get sub => dw[0] >> 20 & 7;
+  int get offset => dw[3] | dw[4] << 32;
+  int get data => dw[5] | dw[6] << 32;
+
+  /// The DWs of a record with the given fields. Reserved fields are 0.
+  static List<int> expected({
+    required int seq,
+    required int kind,
+    int sub = 0,
+    required int be,
+    int cfgDevice = 0,
+    int cfgFunction = 0,
+    required int offset,
+    int data = 0,
+    int version = 1,
+  }) => [
+    version << 24 | sub << 20 | kind << 16 | seq,
+    be,
+    kind < 2 ? cfgDevice << 11 | cfgFunction << 8 : 0,
+    offset & 0xffffffff,
+    offset >>> 32 & 0xffffffff,
+    data & 0xffffffff,
+    data >>> 32 & 0xffffffff,
+    0,
+  ];
+}
+
+/// Host side of the mailbox on a [BridgeBench].
+extension MailboxHost on BridgeBench {
+  /// Sets the ring and MBOX_CTRL.
+  Future<void> mboxSetup({
+    int ring = 0x50000000,
+    int size = 8,
+    int vector = 3,
+    bool enable = true,
+  }) async {
+    mboxRing = ring;
+    mboxSize = size;
+    await writeReg(HarborPcieHostBridge.registerMboxRingLow, ring);
+    await writeReg(HarborPcieHostBridge.registerMboxRingHigh, ring >> 32);
+    await writeReg(HarborPcieHostBridge.registerMboxRingSize, size);
+    await writeReg(
+      HarborPcieHostBridge.registerMboxCtrl,
+      vector << 8 | (enable ? 1 : 0),
+    );
+  }
+
+  /// The record at ring position [index] as the host reads it.
+  MboxRecord record(int index) {
+    final base = mboxRing + (index % mboxSize) * 32;
+    final bytes = host.memory.read(base, 32);
+    return MboxRecord([
+      for (var i = 0; i < 8; i++)
+        bytes[4 * i] |
+            bytes[4 * i + 1] << 8 |
+            bytes[4 * i + 2] << 16 |
+            bytes[4 * i + 3] << 24,
+    ]);
+  }
+
+  /// Waits for the host MSI of the [count]th record.
+  Future<void> waitRecord(int count) =>
+      waitUntil(() => irqPulses.length >= count, what: 'host MSI $count');
+
+  /// The answer to a stalled access: the two data DWs and the sequence.
+  Future<void> mboxAnswer(int seq, int low, int high) async {
+    await writeReg(HarborPcieHostBridge.registerMboxAnswerLow, low);
+    await writeReg(HarborPcieHostBridge.registerMboxAnswerHigh, high);
+    await writeReg(HarborPcieHostBridge.registerMboxAnswer, seq);
+  }
+
+  Future<int> mboxStatus() => readReg(HarborPcieHostBridge.registerMboxStatus);
 }

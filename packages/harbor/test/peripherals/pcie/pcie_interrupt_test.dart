@@ -20,6 +20,7 @@ class _HardBlockStub {
   final violations = <String>[];
   var requestCycles = 0;
   var _running = true;
+  var hold = false;
 
   _HardBlockStub(
     this.clk,
@@ -47,6 +48,7 @@ class _HardBlockStub {
         delay = null;
         continue;
       }
+      if (hold) continue;
       requestCycles++;
       final di = dut.interruptDi.value.toInt();
       final assertMessage = dut.interruptAssertN.value.toInt() == 0;
@@ -86,6 +88,7 @@ class _Bench {
   final clk = SimpleClockGenerator(10).clk;
   final reset = Logic(name: 'reset');
   final irq = Logic(name: 'irq', width: 8);
+  final req = Logic(name: 'req', width: 8);
   final txBusy = Logic(name: 'tx_busy');
   final msiEnable = Logic(name: 'msi_enable');
   final mmEnable = Logic(name: 'mm_enable', width: 3);
@@ -107,6 +110,7 @@ class _Bench {
       clk: clk,
       reset: reset,
       irqPending: irq,
+      irqRequest: req,
       txBusy: txBusy,
       msiEnable: msiEnable,
       mmEnable: mmEnable,
@@ -118,6 +122,7 @@ class _Bench {
     await dut.build();
     reset.inject(1);
     irq.inject(0);
+    req.inject(0);
     txBusy.inject(0);
     msiEnable.inject(msi ? 1 : 0);
     mmEnable.inject(mm);
@@ -332,6 +337,62 @@ void main() {
     expect(bench.stub.msis, [1, 1]);
     await bench.finish();
   });
+
+  test(
+    'a bridge request is an edge beside a DMA level on its vector',
+    () async {
+      final bench = _Bench();
+      await bench.start(seed: 6);
+      await bench.set(bench.irq, 0x01);
+      await bench.idle(60);
+      expect(bench.stub.msis, [0]);
+      await bench.set(bench.req, 0x01);
+      await bench.set(bench.req, 0);
+      await bench.idle(60);
+      expect(bench.stub.msis, [0, 0]);
+      await bench.set(bench.req, 0x01);
+      await bench.set(bench.req, 0);
+      await bench.idle(60);
+      expect(bench.stub.msis, [0, 0, 0]);
+      await bench.finish();
+    },
+  );
+
+  test('a bridge request during a Deassert starts a new Assert', () async {
+    final bench = _Bench();
+    await bench.start(msi: false, seed: 8);
+    await bench.set(bench.irq, 0x01);
+    await bench.idle(30);
+    expect(bench.stub.intx, [true]);
+    bench.stub.hold = true;
+    await bench.set(bench.irq, 0);
+    await bench.idle(10);
+    await bench.set(bench.req, 0x04);
+    await bench.set(bench.req, 0);
+    await bench.idle(10);
+    expect(bench.stub.intx, [true]);
+    bench.stub.hold = false;
+    await bench.idle(80);
+    expect(bench.stub.intx, [true, false, true, false]);
+    await bench.finish();
+  });
+
+  test(
+    'a one cycle bridge request is kept with INTx while TX is busy',
+    () async {
+      final bench = _Bench();
+      await bench.start(msi: false, seed: 7);
+      await bench.set(bench.txBusy, 1);
+      await bench.set(bench.req, 0x04);
+      await bench.set(bench.req, 0);
+      await bench.idle(30);
+      expect(bench.stub.intx, isEmpty);
+      await bench.set(bench.txBusy, 0);
+      await bench.idle(40);
+      expect(bench.stub.intx, [true, false]);
+      await bench.finish();
+    },
+  );
 
   test('keeps an edge that comes while its vector is in flight', () async {
     final bench = _Bench();

@@ -73,12 +73,15 @@ void main() {
       b.busMaster.inject(1);
       expect(await _status(b), _Bridge.statusBusMasterOff);
       await b.writeReg(_Bridge.registerOutStatus, 0x7f);
-      for (final offset in [0x30000, 0x20000]) {
-        final r = await b.within(b.memPort.read(offset, len: 2));
+      for (final (offset, len, bit) in [
+        (0x30000, 2, _Bridge.statusNoWindow),
+        (0x20000, 0, 0),
+      ]) {
+        final r = await b.within(b.memPort.read(offset, len: len));
         expect(r.errs, everyElement(isTrue));
         final w = await b.within(b.memPort.write(offset, [BigInt.one]));
         expect(w.err, isTrue);
-        expect(await _status(b), _Bridge.statusNoWindow);
+        expect(await _status(b), bit);
         await b.writeReg(_Bridge.registerOutStatus, 0x7f);
       }
       expect(b.reads.length + b.writes.length, sent);
