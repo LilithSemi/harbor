@@ -659,8 +659,17 @@ class PcieStreamDriver {
     stream.user.inject(0);
   }
 
-  /// Sends [tlp]. Call it just after a rising edge.
-  Future<void> send(PcieTlp tlp, {int user = HarborPcieStream.userBar0}) async {
+  /// Sends [tlp]. It throws when a beat does not move in [timeoutCycles]
+  /// cycles.
+  Future<void> send(
+    PcieTlp tlp, {
+    int user = HarborPcieStream.userBar0,
+    int timeoutCycles = 200000,
+  }) async {
+    // A beat that starts in the low phase of the clock gets the next rising
+    // edge before the falling edge that samples ready. The rising edge after
+    // that would take the same beat again.
+    if (!clk.value.toBool()) await clk.nextPosedge;
     for (final beat in tlp.toBeats(stream.width)) {
       while (_random.nextDouble() < gapChance) {
         stream.valid.inject(0);
@@ -672,7 +681,10 @@ class PcieStreamDriver {
       stream.user.inject(user);
       stream.valid.inject(1);
       var moved = false;
-      while (!moved) {
+      for (var i = 0; !moved; i++) {
+        if (i >= timeoutCycles) {
+          throw TimeoutException('a TLP beat did not move');
+        }
         await clk.nextNegedge;
         moved = stream.ready.value.toBool();
         await clk.nextPosedge;
@@ -701,6 +713,9 @@ class PcieStreamSink {
   /// The `user` value of the first beat of each received TLP.
   final List<int> receivedUsers = [];
 
+  /// The error that stopped the pull loop, or null.
+  Object? error;
+
   final List<PcieBeat> _beats = [];
   int _firstUser = 0;
   bool _running = false;
@@ -718,7 +733,13 @@ class PcieStreamSink {
   /// Starts pulling. Call it just after a rising edge.
   void start() {
     _running = true;
-    unawaited(_run());
+    unawaited(
+      _run().catchError((Object e) {
+        error = e;
+        _running = false;
+        stream.ready.inject(0);
+      }),
+    );
   }
 
   void stop() => _running = false;
@@ -726,6 +747,7 @@ class PcieStreamSink {
   /// Waits until [count] TLPs have arrived.
   Future<void> waitFor(int count, {int timeoutCycles = 200000}) async {
     for (var i = 0; received.length < count; i++) {
+      if (error != null) throw StateError('the sink stopped: $error');
       if (i >= timeoutCycles) {
         throw TimeoutException('only ${received.length} of $count TLPs');
       }

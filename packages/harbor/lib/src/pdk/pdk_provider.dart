@@ -1,4 +1,5 @@
 import 'analog_block.dart';
+import 'pad_library.dart';
 import 'standard_cell_library.dart';
 
 /// Abstract interface for PDK-specific configuration.
@@ -41,6 +42,14 @@ abstract class PdkProvider {
   /// Returns a power pad cell descriptor.
   AnalogBlock? powerPad({required String net}) => null;
 
+  /// Pad cells for a generated pad ring. Null when the PDK has no
+  /// verified pad cells.
+  HarborPadLibrary? get padLibrary => null;
+
+  /// Core power ring for a generated pad ring. Null when [padLibrary] is
+  /// null.
+  HarborCoreRing? get coreRing => null;
+
   /// Returns an eFuse macro descriptor for OTP storage.
   ///
   /// [bits] is the number of fuse bits requested. Returns `null`
@@ -72,6 +81,46 @@ abstract class PdkProvider {
   /// Whether this PDK provides SRAM macros.
   bool get hasSramMacro => false;
 
+  /// The [sramMacro] shapes that the PDK ships. Empty when the PDK does not
+  /// list them.
+  List<HarborSramMacroShape> get sramMacroShapes => const [];
+
+  /// Library of the [sramMacro] cells. A cell name is the library name,
+  /// `__` and the macro name. Null when the cell names have no library
+  /// prefix.
+  String? get sramLibName => null;
+
+  /// The [sramMacro] cell names of [sramMacroShapes].
+  List<String> get sramMacroCells => [
+    for (final s in sramMacroShapes)
+      sramMacro(words: s.words, width: s.width)!.properties['name']!,
+  ];
+
+  /// Supply pins of the [sramMacro] cells on the core power net.
+  List<String> get sramPowerPins => const [];
+
+  /// Supply pins of the [sramMacro] cells on the core ground net.
+  List<String> get sramGroundPins => const [];
+
+  /// The two layers that connect the [sramMacro] supply pins to the core
+  /// power grid.
+  List<String> get sramPdnLayers => const [];
+
+  /// Halo around an [sramMacro] cell (um). The `MACRO_HALO` env var
+  /// overrides it.
+  double get sramHaloUm => 10;
+
+  /// Space between two [sramMacro] cells (um). The core flow also keeps this
+  /// space between the core edge and a macro.
+  double get sramChannelUm => 20;
+
+  /// The [sramMacro] liberty corner for each `LIB_CORNER` of the standard
+  /// cells. Null when the SRAM liberty files use the `LIB_CORNER` name.
+  Map<String, String>? get sramLibCorners => null;
+
+  /// The liberty file name of the [sramMacro] [cell] at [corner].
+  String sramLibertyFile(String cell, String corner) => '${cell}__$corner.lib';
+
   /// Number of metal layers available for routing.
   int get metalLayers;
 
@@ -83,4 +132,25 @@ abstract class PdkProvider {
     standardCellLibrary,
     ...additionalLibraries,
   ];
+}
+
+/// The shape of one SRAM macro of a PDK.
+class HarborSramMacroShape {
+  /// Number of words.
+  final int words;
+
+  /// Data width in bits.
+  final int width;
+
+  /// The macro has a second port that only reads, on a clock of its own.
+  final bool readPort;
+
+  const HarborSramMacroShape({
+    required this.words,
+    required this.width,
+    this.readPort = false,
+  });
+
+  @override
+  String toString() => '${width}x$words ${readPort ? '1rw1r' : '1rw'}';
 }

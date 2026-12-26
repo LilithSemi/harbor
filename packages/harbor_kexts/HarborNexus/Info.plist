@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Copyright (c) 2026 Lilith Semiconductor, SPDX-License-Identifier: BSD-2-Clause -->
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>en</string>
+    <key>CFBundleExecutable</key>
+    <string>HarborNexus</string>
+    <key>CFBundleIdentifier</key>
+    <string>com.lilithsemi.driver.HarborNexus</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleName</key>
+    <string>HarborNexus</string>
+    <key>CFBundlePackageType</key>
+    <string>KEXT</string>
+    <key>CFBundleShortVersionString</key>
+    <string>1.0.0</string>
+    <key>CFBundleSignature</key>
+    <string>????</string>
+    <key>CFBundleVersion</key>
+    <string>1.0.0</string>
+    <key>IOKitPersonalities</key>
+    <dict>
+        <key>HarborNexus</key>
+        <dict>
+            <key>CFBundleIdentifier</key>
+            <string>com.lilithsemi.driver.HarborNexus</string>
+            <key>IOClass</key>
+            <string>HarborNexus</string>
+            <key>IOPCIMatch</key>
+            <string>0x720310ee</string>
+            <key>IOProbeScore</key>
+            <integer>5000</integer>
+            <key>IOProviderClass</key>
+            <string>IOPCIDevice</string>
+        </dict>
+    </dict>
+    <key>OSBundleLibraries</key>
+    <dict>
+        <key>com.apple.iokit.IOPCIFamily</key>
+        <string>2.9</string>
+        <key>com.apple.kpi.iokit</key>
+        <string>8.0.0</string>
+        <key>com.apple.kpi.libkern</key>
+        <string>8.0.0</string>
+        <key>com.apple.kpi.mach</key>
+        <string>8.0.0</string>
+    </dict>
+    <key>OSBundleCompatibleVersion</key>
+    <string>1.0.0</string>
+    <key>OSBundleRequired</key>
+    <string>Root</string>
+</dict>
+</plist>

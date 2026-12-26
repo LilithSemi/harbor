@@ -1,0 +1,15 @@
+# Copyright (c) 2026 Lilith Semiconductor, SPDX-License-Identifier: BSD-2-Clause
+BasedOnStyle: WebKit
+AlwaysBreakAfterReturnType: TopLevelDefinitions
+BreakBeforeBraces: Custom
+BraceWrapping:
+  AfterClass: true
+  AfterFunction: true
+ColumnLimit: 110
+ContinuationIndentWidth: 4
+IndentWidth: 4
+PointerAlignment: Right
+AlignConsecutiveMacros: true
+StatementMacros:
+  - OSDeclareDefaultStructors
+  - OSDefineMetaClassAndStructors

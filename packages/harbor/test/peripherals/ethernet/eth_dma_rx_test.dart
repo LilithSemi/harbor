@@ -279,7 +279,7 @@ class _Src {
   final Sim s;
   final Random rng;
   double gap;
-  final Queue<(List<int>, int)> _frames = Queue();
+  final Queue<(List<int>, int, int)> _frames = Queue();
   int _word = 0;
   bool _shown = false;
   bool _abort = false;
@@ -301,7 +301,7 @@ class _Src {
     });
     s.onFall(() {
       if (!_shown && _frames.isNotEmpty && rng.nextDouble() >= gap) {
-        final (data, status) = _frames.first;
+        final (data, status, every) = _frames.first;
         final lo = _word * 4;
         final n = min(4, data.length - lo);
         final last = _abort || lo + 4 >= data.length;
@@ -313,14 +313,16 @@ class _Src {
           ..set('r_data', v)
           ..set('r_bytes', last && !_abort ? n & 3 : 0)
           ..set('r_last', last ? 1 : 0)
-          ..set('r_status', _abort ? _cut : (last ? status : 0));
+          ..set('r_status', _abort ? _cut : (last ? status : 0) | every);
         _shown = true;
       }
       s.set('r_valid', _shown ? 1 : 0);
     });
   }
 
-  void push(List<int> data, int status) => _frames.add((data, status));
+  /// [every] goes into the status of each word, such as the pad bit.
+  void push(List<int> data, int status, {int every = 0}) =>
+      _frames.add((data, status, every));
 
   /// Models an RX side reset of the FIFO. Call it after a falling edge. A
   /// frame not yet started is lost. A started frame ends with one abort
@@ -1204,6 +1206,28 @@ void main() {
       b.untouched(buf.addr + 4, 8, 'abort word');
       expect(b.out('head'), 1);
       expect(b.mem.writeBusy, isFalse);
+      expect(b.errors, isEmpty);
+      await b.s.stop();
+    });
+
+    test('a padded frame cut with keep_bad keeps the pad bit', () async {
+      final cfg = HarborEthernetConfig(
+        phy: HarborEthPhy.rgmii,
+        outstanding: 4,
+        burstBeats: 16,
+        rxHeadPad: true,
+      );
+      final b = await _Bench.make(cfg, latency: 40, seed: 28, gap: 0);
+      b.s.set('keep_bad', 1);
+      final buf = b.alloc(1600);
+      b.give([buf]);
+      final f = [0, 0, ...b.data(600)];
+      b.src.push(f, 0, every: harborEthRxStatusPad);
+      await b.until(() => b.out('busy') == 1 && b.mem.reads.length == 1);
+      b.src.vanish();
+      await b.until(() => b.out('busy') == 0, limit: 2000);
+      expect(b.word3(0), _w3(4, 0, HarborEthDmaRx.errCut) | 1 << 28);
+      expect(b.read(buf.addr, 4), f.sublist(0, 4));
       expect(b.errors, isEmpty);
       await b.s.stop();
     });

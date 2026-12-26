@@ -1,5 +1,27 @@
 import 'package:harbor/src/peripherals/sim_dram.dart';
+import 'package:rohd/rohd.dart';
+import 'package:rohd_bridge/rohd_bridge.dart';
 import 'package:test/test.dart';
+
+import '../bus/port/port_harness.dart';
+import '../bus/port/memory_harness.dart' show waitUntil;
+
+/// A [HarborSimDram] under a module whose ports a [Sim] can drive.
+class _Wrap extends BridgeModule {
+  _Wrap() : super('SimDramWrap', name: 'wrap') {
+    final dram = addSubModule(_dram());
+    for (final p in ['clk', 'reset', 'stb', 'we']) {
+      createPort(p, PortDirection.input);
+      dram.input(p).srcConnection! <= input(p);
+    }
+    for (final (p, w) in [('adr', 12), ('dat_w', 32), ('sel', 4), ('cti', 3)]) {
+      createPort(p, PortDirection.input, width: w);
+      dram.input(p).srcConnection! <= input(p);
+    }
+    addOutput('ack') <= dram.output('ack');
+    addOutput('dat_r', width: 32) <= dram.output('dat_r');
+  }
+}
 
 HarborSimDram _dram({int read = 1, int write = 1}) => HarborSimDram(
   addrWidth: 12,
@@ -11,6 +33,8 @@ HarborSimDram _dram({int read = 1, int write = 1}) => HarborSimDram(
 );
 
 void main() {
+  tearDown(Simulator.reset);
+
   test('the default keeps the single-cycle model and its name', () {
     final d = _dram();
     expect(d.definitionName, equals('harbor_sim_dram_12a32d1024w'));
@@ -117,5 +141,29 @@ void main() {
     );
     expect(() => make(-1), throwsArgumentError);
     expect(() => make(2), throwsArgumentError);
+  });
+
+  test('the ROHD body still acks after Simulator.reset and a build', () async {
+    final top = _Wrap();
+    await Simulator.reset();
+    final s = Sim(top);
+    await s.start();
+    var acks = 0;
+    s.onRise(() {
+      if (s.pre('ack') == 1) acks++;
+    });
+    s.set('adr', 8);
+    s.set('dat_w', 0x12345678);
+    s.set('sel', 0xf);
+    s.set('we', 1);
+    s.set('stb', 1);
+    await waitUntil(s, () => acks == 1, limit: 20);
+    s.set('stb', 0);
+    s.set('we', 0);
+    await s.cycles(2);
+    s.set('stb', 1);
+    await waitUntil(s, () => acks == 2, limit: 20);
+    expect(s.pre('dat_r'), 0x12345678);
+    await s.stop();
   });
 }

@@ -11,6 +11,15 @@ import 'wishbone/wishbone_interface.dart';
 
 export 'port/fabric_kind.dart';
 
+/// Marks a device whose register ports a fabric may adapt when they are
+/// narrower than the fabric.
+///
+/// Only a device that software reaches with register sized accesses may have
+/// it. A memory window, such as a flash XIP window, is read with wide loads
+/// and fetches, so it must be built at the fabric width and must not have it.
+/// A device without it throws on a fabric of another width.
+mixin HarborNarrowSlaveOk {}
+
 /// The register slave waist of a device, with the native port for one fabric
 /// kind built in front of it.
 ///
@@ -89,6 +98,22 @@ class BusSlavePort {
     this.cdcDepth = 0,
   });
 
+  BusSlavePort._inner(
+    BusSlavePort port, {
+    required String name,
+    required this.addr,
+    required this.dataIn,
+    required this.stb,
+    required this.we,
+    required this.sel,
+  }) : dataOut = Logic(name: '${name}_dat_out', width: port.dataIn.width),
+       ack = Logic(name: '${name}_ack_out'),
+       err = port.err == null ? null : Logic(name: '${name}_err_out'),
+       kind = port.kind,
+       interfaceRef = port.interfaceRef,
+       reset = port.reset,
+       cdcDepth = port.cdcDepth;
+
   /// Entries in each FIFO of a register port crossing.
   static const crossingDepth = 2;
 
@@ -143,6 +168,12 @@ class BusSlavePort {
   /// [HarborWishboneCdcFifoBridge] crosses the waist to the device. An access
   /// that waits while the device side resets ends with all-ones data and an
   /// error: SLVERR, denied, or Wishbone ERR when [useErr] is set.
+  ///
+  /// With [registerRequest], a crossed port presents each access from flops
+  /// loaded one device clock after the crossing, so the crossing head drives
+  /// only those flops. Each access takes one more device clock. The device
+  /// must end each access with an [ack] of one cycle, because the flop [stb]
+  /// drops on [ack]. Without a crossing the flag has no effect.
   static BusSlavePort create({
     required BridgeModule module,
     required String name,
@@ -153,8 +184,10 @@ class BusSlavePort {
     required Logic reset,
     bool useErr = false,
     HarborFabricClock? fabricClock,
+    bool registerRequest = false,
   }) {
     if (fabricClock != null && fabricClock.crossesFrom(clk)) {
+      harborMarkCrossed(module, name, fabricClock.clk);
       return _crossed(
         module,
         name,
@@ -165,6 +198,7 @@ class BusSlavePort {
         reset,
         useErr,
         fabricClock,
+        registerRequest,
       );
     }
     final dataOut = Logic(name: '${name}_dat_out', width: dataWidth);
@@ -207,7 +241,8 @@ class BusSlavePort {
   }
 
   // The native port runs on the fabric clock and a registered FIFO bridge
-  // carries one access at a time to the device clock.
+  // carries one access at a time to the device clock. The response comes one
+  // device clock later than without the register stage.
   static BusSlavePort _crossed(
     BridgeModule module,
     String name,
@@ -218,6 +253,7 @@ class BusSlavePort {
     Logic reset,
     bool useErr,
     HarborFabricClock fabric,
+    bool registerRequest,
   ) {
     const depth = crossingDepth;
     // A device reset fails the waiting access, so AXI4 and TileLink always
@@ -239,6 +275,9 @@ class BusSlavePort {
         depth: depth,
         respDepth: depth,
         useErr: true,
+        // The device sees only flops of the bridge, so no path goes from the
+        // request FIFO storage into the register decode.
+        registerMaster: true,
         name: '${name}_cdc',
       ),
     );
@@ -264,19 +303,33 @@ class BusSlavePort {
     drive('m_ack', ack);
     drive('m_dat_r', dataOut);
     drive('m_err', err ?? Const(0));
-    final stb = cdc.output('m_cyc');
+    final joined = cdc.output('m_reset_joined');
+    var stb = cdc.output('m_cyc');
+    var addr = cdc.output('m_adr');
+    var dataIn = cdc.output('m_dat_w');
+    var we = cdc.output('m_we');
+    var sel = cdc.output('m_sel');
+    if (registerRequest) {
+      // The crossing drops m_cyc one clock after ACK, so the flop stb drops
+      // on ACK to present the access once.
+      stb = flop(clk, stb & ~ack, reset: joined).named('${name}_stb_r');
+      addr = flop(clk, addr).named('${name}_adr_r');
+      dataIn = flop(clk, dataIn).named('${name}_dat_w_r');
+      we = flop(clk, we).named('${name}_we_r');
+      sel = flop(clk, sel).named('${name}_sel_r');
+    }
     return BusSlavePort._(
-      addr: cdc.output('m_adr'),
-      dataIn: cdc.output('m_dat_w'),
+      addr: addr,
+      dataIn: dataIn,
       dataOut: dataOut,
       stb: stb,
-      we: (cdc.output('m_we') & stb).named('${name}_we'),
-      sel: cdc.output('m_sel'),
+      we: (we & stb).named('${name}_we'),
+      sel: sel,
       ack: ack,
       err: err,
       kind: kind,
       interfaceRef: inner.interfaceRef,
-      reset: cdc.output('m_reset_joined'),
+      reset: joined,
       cdcDepth: depth,
     );
   }
@@ -332,17 +385,19 @@ class BusSlavePort {
     final idx = addr.getRange(2, 2 + (words - 1).bitLength);
     return [
       for (var i = words - 1; i >= 0; i--)
-        mux(
+        mux<Logic>(
           idx.eq(Const(i, width: idx.width)),
           Const(0xf, width: 4),
           Const(0, width: 4),
         ),
-    ].swizzle();
+    ].concat();
   }
 
   // AW, W and AR each go into a holding register. A write runs once both AW
   // and W are held, a read once AR is held. When both are ready they take
-  // turns. The response is registered and held until BREADY or RREADY.
+  // turns. The chosen access loads flops that drive the device on the next
+  // clock, so each access takes one more clock. The response is registered
+  // and held until BREADY or RREADY.
   static BusSlavePort _axi4Lite(
     BridgeModule module,
     String name,
@@ -374,21 +429,22 @@ class BusSlavePort {
     final rValid = Logic(name: '${name}_r_valid');
     final rData = Logic(name: '${name}_r_data', width: dataWidth);
     final rErr = Logic(name: '${name}_r_err');
-    // The access in front of the device keeps its direction until ACK, even
-    // if the other direction becomes ready in the meantime.
+    // The access in front of the device. It keeps its direction, address
+    // and lanes until ACK, even if the other direction becomes ready.
     final locked = Logic(name: '${name}_locked');
     final lockedWrite = Logic(name: '${name}_locked_write');
+    final lockedAddr = Logic(name: '${name}_locked_addr', width: addressWidth);
+    final lockedSel = Logic(name: '${name}_locked_sel', width: strbWidth);
     final lastWrite = Logic(name: '${name}_last_write');
 
     final writeReady = (awHeld & wHeld & ~bValid).named('${name}_write_ready');
     final readReady = (arHeld & ~rValid).named('${name}_read_ready');
-    final isWrite = mux(
-      locked,
-      lockedWrite,
-      mux(writeReady & readReady, ~lastWrite, writeReady),
-    ).named('${name}_is_write');
-    final stb = (locked | writeReady | readReady).named('${name}_stb');
-    final done = stb & ack;
+    final pickWrite = mux(
+      writeReady & readReady,
+      ~lastWrite,
+      writeReady,
+    ).named('${name}_pick_write');
+    final done = locked & ack;
     final errNow = err ?? Const(0);
 
     Sequential(clk, reset: reset, [
@@ -404,9 +460,9 @@ class BusSlavePort {
         done,
         then: [
           locked < Const(0),
-          lastWrite < isWrite,
+          lastWrite < lockedWrite,
           If(
-            isWrite,
+            lockedWrite,
             then: [
               awHeld < Const(0),
               wHeld < Const(0),
@@ -422,13 +478,25 @@ class BusSlavePort {
           ),
         ],
         orElse: [
-          If(stb, then: [locked < Const(1), lockedWrite < isWrite]),
+          If(
+            ~locked & (writeReady | readReady),
+            then: [
+              locked < Const(1),
+              lockedWrite < pickWrite,
+              lockedAddr < mux(pickWrite, awAddr, arAddr),
+              lockedSel < mux(
+                pickWrite,
+                wStrb,
+                _liteReadLanes(arAddr, strbWidth),
+              ),
+            ],
+          ),
         ],
       ),
     ]);
 
     // SLVERR is 0b10, OKAY is 0b00.
-    Logic resp(Logic e) => [e, Const(0)].swizzle();
+    Logic resp(Logic e) => [e, Const(0)].concat();
 
     axi.awReady <= ~awHeld;
     axi.wReady <= ~wHeld;
@@ -440,15 +508,12 @@ class BusSlavePort {
     axi.rResp <= resp(rErr);
 
     return BusSlavePort._(
-      addr: harborWordAddress(
-        mux(isWrite, awAddr, arAddr),
-        dataWidth,
-      ).named('${name}_addr'),
+      addr: harborWordAddress(lockedAddr, dataWidth).named('${name}_addr'),
       dataIn: wData,
       dataOut: dataOut,
-      stb: stb,
-      we: isWrite & stb,
-      sel: mux(isWrite, wStrb, _liteReadLanes(arAddr, strbWidth)),
+      stb: locked,
+      we: (lockedWrite & locked).named('${name}_we'),
+      sel: lockedSel,
       ack: ack,
       err: err,
       kind: HarborFabricKind.axi4,
@@ -561,7 +626,7 @@ class BusSlavePort {
     final respOpcode = mux(
       withData,
       Const(TileLinkDOpcode.accessAckData.value, width: 3),
-      mux(
+      mux<Logic>(
         aOpcode.eq(Const(5, width: 3)),
         Const(2, width: 3),
         Const(TileLinkDOpcode.accessAck.value, width: 3),
@@ -596,8 +661,6 @@ class BusSlavePort {
           aSize < tl.aSize,
           aSource < tl.aSource,
           aAddress < tl.aAddress,
-          aMask < tl.aMask,
-          aData < tl.aData,
           aDrainLeft < drainBeats,
         ]),
         ElseIf(tl.aValid & draining, [
@@ -623,11 +686,20 @@ class BusSlavePort {
           dOpcode < respOpcode,
           dSize < aSize,
           dSource < aSource,
-          dData < mux(stb, dataOut, Const(0, width: dataWidth)),
           dDenied < denied,
           // A denied response with data must also be corrupt.
           dCorrupt < (denied & withData),
         ],
+      ),
+    ]);
+
+    // The write data, the mask and the response data are read only with
+    // their valid, so they take no reset.
+    Sequential(clk, [
+      If(tl.aValid & ~aHeld, then: [aMask < tl.aMask, aData < tl.aData]),
+      If(
+        respond,
+        then: [dData < mux(stb, dataOut, Const(0, width: dataWidth))],
       ),
     ]);
 
@@ -657,6 +729,30 @@ class BusSlavePort {
     );
   }
 }
+
+/// A waist for device logic behind an arbiter between [port] and a second
+/// master. The arbiter drives [addr], [dataIn], [stb], [we] and [sel]. The
+/// device logic drives `ack`, `dataOut` and, when [port] has one, `err`.
+/// The new signals have names that start with [name]. The waist has the
+/// kind, interface, reset and crossing of [port]. Only the arbiters in this
+/// package use it.
+BusSlavePort harborInnerSlavePort(
+  BusSlavePort port, {
+  required String name,
+  required Logic addr,
+  required Logic dataIn,
+  required Logic stb,
+  required Logic we,
+  required Logic sel,
+}) => BusSlavePort._inner(
+  port,
+  name: name,
+  addr: addr,
+  dataIn: dataIn,
+  stb: stb,
+  we: we,
+  sel: sel,
+);
 
 /// Byte-lane write helpers for a [BusSlavePort].
 ///
@@ -701,7 +797,7 @@ extension BusSlavePortByteLane on BusSlavePort {
           oldValue.getRange(b * 8, b * 8 + _byteBits(width, b)),
         ),
     ];
-    return bytes.rswizzle();
+    return bytes.rconcat();
   }
 
   /// [BusSlavePort.dataIn] at byte address [offset], with every byte [sel]
@@ -721,7 +817,7 @@ extension BusSlavePortByteLane on BusSlavePort {
           Const(0, width: _byteBits(width, b)),
         ),
     ];
-    return bytes.rswizzle();
+    return bytes.rconcat();
   }
 
   /// Width of byte [b] of a [width]-bit register: 8, except the last byte of

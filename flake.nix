@@ -2,6 +2,8 @@
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs";
     flakever.url = "github:numinit/flakever";
+    # git with submodules, the PureDarwin toolchain needs external/corecrypto
+    pure-darwin.url = "git+https://github.com/PureDarwin/PureDarwin?shallow=1&submodules=1";
     treefmt-nix = {
       url = "github:numtide/treefmt-nix";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -14,6 +16,7 @@
       nixpkgs,
       flakever,
       treefmt-nix,
+      pure-darwin,
       ...
     }@inputs:
     let
@@ -125,6 +128,9 @@
             };
 
             pubspecLock = lib.importJSON ./pubspec.lock.json;
+            gitHashes = {
+              rohd_hcl = "sha256-scU9PpBkBrc8qJ/SZpvWCzrp3iDpcChXlS4GcGm7Q0k=";
+            };
             dartEntryPoints = { };
 
             dontBuild = true;
@@ -147,12 +153,43 @@
       );
 
       packages = forAllSystems (
-        { pkgs, ... }:
+        { system, pkgs }:
         {
           inherit (pkgs) testfloat;
         }
         // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
           inherit (pkgs.linuxPackages_latest) harbor-kmod;
+        }
+        // lib.optionalAttrs (pure-darwin.legacyPackages ? ${system}) {
+          harbor-kexts-x86_64 = pkgs.callPackage ./nix/harbor-kexts.nix {
+            inherit system pure-darwin;
+            arch = "x86_64";
+          };
+          harbor-kexts-aarch64 = pkgs.callPackage ./nix/harbor-kexts.nix {
+            inherit system pure-darwin;
+            arch = "aarch64";
+          };
+          harbor-kexts-riscv64 = pkgs.callPackage ./nix/harbor-kexts.nix {
+            inherit system pure-darwin;
+            arch = "riscv64";
+          };
+          harborctl-x86_64 =
+            pure-darwin.legacyPackages.${system}.pd.x86_64.callPackage ./nix/harborctl.nix
+              { };
+          harborctl-aarch64 =
+            pure-darwin.legacyPackages.${system}.pd.arm64.callPackage ./nix/harborctl.nix
+              { };
+          # The riscv64 set has no callPackage. It uses the arm64 SDK and linker.
+          harborctl-riscv64 =
+            let
+              pdRiscv64 = pure-darwin.legacyPackages.${system}.pd.riscv64;
+            in
+            pure-darwin.legacyPackages.${system}.pd.arm64.callPackage ./nix/harborctl.nix {
+              darwinCrossToolchain = pdRiscv64.riscv64-cross-toolchain;
+              libSystem = pdRiscv64.libsystem;
+              inherit (pdRiscv64) iokit;
+              targetTriple = "riscv64-apple-darwin20.4";
+            };
         }
       );
 

@@ -51,19 +51,23 @@ int _hashIndex(List<int> addr) {
 
 /// A register master whose native port pins are plain `p_<PORT>` ports.
 class _Cpu extends BridgeModule {
-  _Cpu(HarborFabricKind kind) : super('EthSocCpu_${kind.name}', name: 'cpu') {
+  _Cpu(HarborFabricKind kind, {int dataWidth = 32})
+    : super(
+        'EthSocCpu_${kind.name}${dataWidth == 32 ? '' : '_d$dataWidth'}',
+        name: 'cpu',
+      ) {
     createPort('clk', PortDirection.input);
     createPort('reset', PortDirection.input);
     final PairInterface intf = switch (kind) {
       HarborFabricKind.wishbone => WishboneInterface(
-        const WishboneConfig(addressWidth: 32, dataWidth: 32, useErr: true),
+        WishboneConfig(addressWidth: 32, dataWidth: dataWidth, useErr: true),
       ),
       HarborFabricKind.axi4 => Axi4LiteInterface(
         addressWidth: 32,
-        dataWidth: 32,
+        dataWidth: dataWidth,
       ),
       HarborFabricKind.tilelink => TileLinkInterface(
-        const TileLinkConfig(addressWidth: 32, dataWidth: 32),
+        TileLinkConfig(addressWidth: 32, dataWidth: dataWidth),
       ),
     };
     final i = addInterface(
@@ -142,6 +146,8 @@ Future<void> _driverFlow(HarborFabricKind kind) async {
     fabricKind: kind,
     target: const HarborSimTarget(),
     busAddressWidth: 32,
+    // The PHY model has no reset pin.
+    phyResetHoldMs: 0,
   );
   soc.addPeripheral(mac);
   soc.addMaster(
@@ -437,7 +443,88 @@ Future<void> _driverFlow(HarborFabricKind kind) async {
   await Simulator.endSimulation();
 }
 
+/// Builds a SoC on a 64-bit fabric of [kind] with the MAC from
+/// `addEthernetMac`. [dmaDataWidth] null takes the fabric width.
+Future<void> _wideBuild(HarborFabricKind kind, {int? dmaDataWidth}) async {
+  final soc = HarborSoC(
+    name: 'eth_wide_${kind.name}',
+    compatible: 'test,eth-wide',
+    fabricKind: kind,
+    target: const HarborSimTarget(frequency: 100000000),
+    clocks: [
+      HarborClockConfig.fixed(
+        name: 'sys',
+        frequency: 100000000,
+        sourceFrequency: 100000000,
+        isPrimary: true,
+      ),
+    ],
+  );
+  final cpu = soc.addMaster(_Cpu(kind, dataWidth: 64));
+  final mac = soc.addEthernetMac(
+    baseAddress: _eth,
+    config: HarborEthernetConfig.ax7203(),
+    busAddressWidth: 32,
+    dmaDataWidth: dmaDataWidth,
+    name: 'eth0',
+  );
+  soc.addPeripheral(
+    HarborSram(
+      baseAddress: _sram,
+      size: _sramSize,
+      dataWidth: 64,
+      busAddressWidth: 32,
+      protocol: kind,
+    ),
+  );
+  cpu.pullUp(soc);
+  for (final p in [..._macIn, ..._macOut, 'phy_rst_n']) {
+    soc.exposePin(mac, p, externalName: 'eth_$p');
+  }
+  check(mac.dmaDataWidth, dmaDataWidth ?? 64);
+  check(mac.dma.waist.config.dataWidth, dmaDataWidth ?? 64);
+  soc.buildFabric();
+  await soc.build();
+  check(mac.clockFrequency, 100000000);
+  check(mac.phyResetHoldCycles, 2000000);
+}
+
 void main() {
+  for (final kind in HarborFabricKind.values) {
+    test(
+      '${kind.name}: a SoC on a 64-bit fabric builds with the MAC',
+      () => Isolate.run(() => _wideBuild(kind)),
+      timeout: const Timeout(Duration(minutes: 10)),
+    );
+  }
+  test('addEthernetMac with no master and no widths throws', () {
+    final soc = HarborSoC(
+      name: 'eth_no_master',
+      compatible: 'test,eth-no-master',
+      fabricKind: HarborFabricKind.axi4,
+    );
+    expect(
+      () => soc.addEthernetMac(
+        baseAddress: _eth,
+        config: HarborEthernetConfig.ax7203(),
+        dmaDataWidth: 64,
+      ),
+      throwsA(
+        isA<StateError>().having(
+          (e) => e.message,
+          'message',
+          contains('Add the CPU master first'),
+        ),
+      ),
+    );
+  });
+  test('axi4: a 32-bit MAC DMA on a 64-bit fabric throws', () async {
+    await expectLater(
+      Isolate.run(() => _wideBuild(HarborFabricKind.axi4, dmaDataWidth: 32)),
+      throwsA(predicate((e) => '$e'.contains('differ from'))),
+    );
+  });
+
   // Each case runs in its own isolate. ROHD keeps a listener for every wire
   // it ever made, so the design of the first case would slow the second.
   for (final kind in [HarborFabricKind.wishbone, HarborFabricKind.axi4]) {

@@ -98,7 +98,6 @@ void main() {
       expect(dtm.dmiReqAddr.width, equals(7));
       expect(dtm.dmiReqData.width, equals(32));
       expect(dtm.dmiReqOp.width, equals(2));
-      expect(dtm.dmiRspReady.width, equals(1));
     });
   });
 }

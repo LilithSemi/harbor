@@ -63,6 +63,7 @@ const _openXc7 = HarborFpgaTarget.spartan7(
   frequency: 100000000,
   pinMap: {'clk': 'F14'},
   useOpenXc7: true,
+  useHimbaechel: false,
 );
 
 const _himbaechel = HarborFpgaTarget.artix7(
@@ -229,7 +230,7 @@ void main() {
         mk,
         contains(
           'PREPACK := \$(if \$(wildcard support/nextpnr/clocks.py),'
-          '--pre-pack support/nextpnr/clocks.py --timing-allow-fail,)',
+          '--pre-pack support/nextpnr/clocks.py,)',
         ),
       );
       expect(
@@ -261,11 +262,12 @@ void main() {
         contains(
           '\tnextpnr-himbaechel --device \$(PART) -o xdc=\$(TOP).xdc '
           '--json \$(TOP).json --write \$(TOP)_routed.json '
-          '-o fasm=\$(TOP).fasm \$(PREPACK) --placer \$(PLACER) '
+          '-o fasm=\$(TOP).fasm --placer \$(PLACER) '
           '--router \$(ROUTER) --threads \$(THREADS) --seed \$(SEED)',
         ),
       );
       expect(mk, isNot(contains('nextpnr-xilinx')));
+      expect(mk, isNot(contains('PREPACK')));
       expect(mk, isNot(contains('PREPLACE')));
       expect(mk, isNot(contains('PREROUTE')));
       expect(mk, isNot(contains('CHIPDB')));

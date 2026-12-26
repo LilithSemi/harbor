@@ -1,4 +1,5 @@
 import '../../util/pretty_string.dart';
+import 'eth_rx_csum.dart' show HarborEthRxCsum;
 
 /// Ethernet PHY interface a MAC is built for.
 enum HarborEthPhy {
@@ -10,6 +11,12 @@ enum HarborEthPhy {
 
   /// Reduced gigabit media independent interface.
   rgmii,
+
+  /// Gigabit media independent interface. It is MII at 10 and 100 Mbps.
+  gmii;
+
+  /// True when the interface can do 1000 Mbps.
+  bool get gigabit => this == rgmii || this == gmii;
 }
 
 /// Ethernet link speed.
@@ -46,8 +53,13 @@ class HarborEthernetConfig with HarborPrettyString {
   /// Pause frames. Not built yet, so it must be false.
   final bool pause;
 
-  /// Checksum offload. Not built yet, so it must be false.
-  final bool checksumOffload;
+  /// TX checksum offload. Not built yet, so it must be false. HW_CAPS bit 23
+  /// is kept for it.
+  final bool txChecksum;
+
+  /// RX checksum check of the IPv4 header and of TCP or UDP over IPv4 and
+  /// IPv6. RX word 3 gives the results. See [HarborEthRxCsum].
+  final bool rxChecksum;
 
   /// PTP timestamping. Descriptors grow to 32 bytes. Not built yet, so it
   /// must be false.
@@ -55,6 +67,11 @@ class HarborEthernetConfig with HarborPrettyString {
 
   /// MDIO clause 45 access.
   final bool mdioC45;
+
+  /// RX head pad. The RX FIFO can put 2 bytes of 0 before each frame, so the
+  /// IP header and the TCP or UDP payload in the RX buffer start on a 4-byte
+  /// boundary. CTRL rx_pad turns it on.
+  final bool rxHeadPad;
 
   /// TX FIFO size in bytes.
   final int txFifoBytes;
@@ -99,23 +116,35 @@ class HarborEthernetConfig with HarborPrettyString {
   /// edge at the pins, or null. See [rgmiiRxSetupNs].
   final double? rgmiiRxHoldNs;
 
+  /// GMII only. Fixed input delay taps on RXD, RX_DV and RX_ER, 0 to 31. On
+  /// Xilinx a tap is 78 ps at a 200 MHz reference, so the default of 25
+  /// taps is about 2.0 ns. 0 builds no delay line. A simulation target has
+  /// no delay line and ignores it.
+  final int gmiiRxDelayTaps;
+
+  /// Default of [gmiiRxDelayTaps].
+  static const gmiiRxDelayTapsDefault = 25;
+
   /// Creates a configuration and checks it.
   ///
-  /// Throws [ArgumentError] when [pause], [checksumOffload] or [ptp] is
-  /// true, when gigabit is used without RGMII, when a FIFO size is not a
-  /// power of two of at least 2048, when [burstBeats] is not in 1 to 256,
+  /// Throws [ArgumentError] when [pause], [txChecksum] or [ptp] is
+  /// true, when gigabit is used without RGMII or GMII, when a FIFO size is
+  /// not a power of two of at least 2048, when [burstBeats] is not in 1 to 256,
   /// when [outstanding] is less than 1, when [rgmiiRxDelayTaps] is less
-  /// than 0, when [phyAddress] is not in 0 to 31, or when only one of
-  /// [rgmiiRxSetupNs] and [rgmiiRxHoldNs] is given.
+  /// than 0, when [gmiiRxDelayTaps] is not in 0 to 31, when [phyAddress] is
+  /// not in 0 to 31, or when only one of [rgmiiRxSetupNs] and
+  /// [rgmiiRxHoldNs] is given.
   HarborEthernetConfig({
     required this.phy,
     this.maxSpeed = HarborEthSpeed.mbps100,
     this.multicastHash = false,
     this.promiscuous = false,
     this.pause = false,
-    this.checksumOffload = false,
+    this.txChecksum = false,
+    this.rxChecksum = false,
     this.ptp = false,
     this.mdioC45 = false,
+    this.rxHeadPad = false,
     this.txFifoBytes = 2048,
     this.rxFifoBytes = 2048,
     this.outstanding = 1,
@@ -127,10 +156,11 @@ class HarborEthernetConfig with HarborPrettyString {
     this.phyDtProperties = const {},
     this.rgmiiRxSetupNs,
     this.rgmiiRxHoldNs,
+    this.gmiiRxDelayTaps = gmiiRxDelayTapsDefault,
   }) {
     for (final (on, name) in [
       (pause, 'pause'),
-      (checksumOffload, 'checksumOffload'),
+      (txChecksum, 'txChecksum'),
       (ptp, 'ptp'),
     ]) {
       if (on) {
@@ -143,8 +173,8 @@ class HarborEthernetConfig with HarborPrettyString {
     if (phyAddress != null && (phyAddress! < 0 || phyAddress! > 31)) {
       throw ArgumentError.value(phyAddress, 'phyAddress', 'must be 0 to 31');
     }
-    if (maxSpeed == HarborEthSpeed.mbps1000 && phy != HarborEthPhy.rgmii) {
-      throw ArgumentError('1000 Mbps needs the rgmii phy');
+    if (maxSpeed == HarborEthSpeed.mbps1000 && !phy.gigabit) {
+      throw ArgumentError('1000 Mbps needs the rgmii or gmii phy');
     }
     _checkFifo('txFifoBytes', txFifoBytes);
     _checkFifo('rxFifoBytes', rxFifoBytes);
@@ -156,6 +186,13 @@ class HarborEthernetConfig with HarborPrettyString {
         rgmiiRxDelayTaps,
         'rgmiiRxDelayTaps',
         'must be 0 or more',
+      );
+    }
+    if (gmiiRxDelayTaps < 0 || gmiiRxDelayTaps > 31) {
+      throw ArgumentError.value(
+        gmiiRxDelayTaps,
+        'gmiiRxDelayTaps',
+        'must be 0 to 31',
       );
     }
     if (outstanding < 1) {
@@ -171,11 +208,11 @@ class HarborEthernetConfig with HarborPrettyString {
   factory HarborEthernetConfig.basic({required HarborEthPhy phy}) =>
       HarborEthernetConfig(phy: phy);
 
-  /// Full MAC. Pause, checksum offload and PTP stay off until they exist.
+  /// Full MAC. Pause, TX checksum offload and PTP stay off until they exist.
   factory HarborEthernetConfig.full({required HarborEthPhy phy}) =>
       HarborEthernetConfig(
         phy: phy,
-        maxSpeed: phy == HarborEthPhy.rgmii
+        maxSpeed: phy.gigabit
             ? HarborEthSpeed.mbps1000
             : HarborEthSpeed.mbps100,
         multicastHash: true,
@@ -216,6 +253,22 @@ class HarborEthernetConfig with HarborPrettyString {
     rgmiiRxHoldNs: 1.86,
   );
 
+  /// MAC for the Marvell 88E1111 GMII PHY of the Xilinx KC705, with the
+  /// options of [HarborEthernetConfig.full]. The PHY has the MDIO address 7
+  /// from its straps (UG810). The MAC has no half duplex, so the driver must
+  /// not let the PHY advertise it.
+  factory HarborEthernetConfig.kc705() => HarborEthernetConfig(
+    phy: HarborEthPhy.gmii,
+    maxSpeed: HarborEthSpeed.mbps1000,
+    multicastHash: true,
+    promiscuous: true,
+    txFifoBytes: 4096,
+    rxFifoBytes: 4096,
+    outstanding: 4,
+    burstBeats: 16,
+    phyAddress: 7,
+  );
+
   static void _checkFifo(String name, int bytes) {
     if (bytes < 2048 || (bytes & (bytes - 1)) != 0) {
       throw ArgumentError.value(
@@ -229,8 +282,10 @@ class HarborEthernetConfig with HarborPrettyString {
   /// Descriptor size in bytes.
   int get descBytes => ptp ? 32 : 16;
 
-  /// Value of the HW_CAPS register. Bits 6 to 8 (pause, checksum offload
-  /// and PTP) read 0, since these blocks are not built.
+  /// Value of the HW_CAPS register. Bits 6 and 8 (pause and PTP) read 0,
+  /// since these blocks are not built. Bit 7 is [rxChecksum], bit 10 is GMII
+  /// and bit 11 is [rxHeadPad]. The TX FIFO field is bits 22 to 16, and bit
+  /// 23 is kept for [txChecksum]. It reads 0 until TX checksum is built.
   int get hwCaps {
     int log2(int v) => v.bitLength - 1;
     return (phy == HarborEthPhy.mii ? 1 : 0) |
@@ -239,7 +294,10 @@ class HarborEthernetConfig with HarborPrettyString {
         (maxSpeed == HarborEthSpeed.mbps1000 ? 1 << 3 : 0) |
         (multicastHash ? 1 << 4 : 0) |
         (promiscuous ? 1 << 5 : 0) |
+        (rxChecksum ? 1 << 7 : 0) |
         (mdioC45 ? 1 << 9 : 0) |
+        (phy == HarborEthPhy.gmii ? 1 << 10 : 0) |
+        (rxHeadPad ? 1 << 11 : 0) |
         (log2(descBytes) << 12) |
         (log2(txFifoBytes) << 16) |
         (log2(rxFifoBytes) << 24);
@@ -263,6 +321,8 @@ class HarborEthernetConfig with HarborPrettyString {
       if (multicastHash) 'multicastHash',
       if (promiscuous) 'promiscuous',
       if (mdioC45) 'mdioC45',
+      if (rxHeadPad) 'rxHeadPad',
+      if (rxChecksum) 'rxChecksum',
     ];
     buf.writeln('${c}options: ${on.join(', ')},');
     buf.write('$p)');

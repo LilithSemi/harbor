@@ -37,9 +37,9 @@ List<int> usbStringDescriptor(String s) {
 /// STRING index 0: supported LANGID list (English-US 0x0409).
 const List<int> usbStringLangIdEnUs = [4, 0x03, 0x09, 0x04];
 
-/// Combinational ROM of USB descriptors.
+/// ROM of USB descriptors.
 ///
-/// This is pure data: no clock, no reset, no state. Given a descriptor key
+/// By default this is pure data: no clock, no reset, no state. Given a descriptor key
 /// (`desc_type`, `desc_index`) and a byte `offset`, it returns:
 ///   - `present` : 1 if the (type, index) pair is a known descriptor, else 0.
 ///   - `length`  : the total byte count of the selected descriptor (0 if not
@@ -52,8 +52,21 @@ class UsbDescriptorRom extends BridgeModule {
   /// The descriptors this ROM serves.
   final List<UsbDescriptorEntry> descriptors;
 
-  UsbDescriptorRom({required this.descriptors, String? name})
-    : super('UsbDescriptorRom', name: name ?? 'usb_desc_rom') {
+  /// When true, a `clk` input exists and the key match goes through a
+  /// register. `present`, `length` and `data` then follow a key change
+  /// one cycle later. A change of `offset` shows on `data` in the same
+  /// cycle. The `length_next` output then gives `length` of the next cycle.
+  final bool registerKey;
+
+  UsbDescriptorRom({
+    required this.descriptors,
+    this.registerKey = false,
+    String? name,
+  }) : super('UsbDescriptorRom', name: name ?? 'usb_desc_rom') {
+    if (registerKey) {
+      createPort('clk', PortDirection.input);
+      addOutput('length_next', width: 16);
+    }
     createPort('desc_type', PortDirection.input, width: 8);
     createPort('desc_index', PortDirection.input, width: 8);
     createPort('offset', PortDirection.input, width: 8);
@@ -117,12 +130,22 @@ class UsbDescriptorRom extends BridgeModule {
     final offset = input('offset');
 
     // Per-descriptor key match.
-    final matches = <Logic>[
+    final matchesComb = <Logic>[
       for (final d in descs)
         (descType.eq(Const(d.type, width: 8)) &
                 descIndex.eq(Const(d.index, width: 8)))
             .named('match_t${d.type}_i${d.index}'),
     ];
+    var matches = matchesComb;
+    if (registerKey) {
+      final matchesQ = [
+        for (final d in descs) Logic(name: 'match_t${d.type}_i${d.index}_q'),
+      ];
+      Sequential(input('clk'), [
+        for (var i = 0; i < descs.length; i++) matchesQ[i] < matchesComb[i],
+      ]);
+      matches = matchesQ;
+    }
 
     // present = logical or of all key matches.
     Logic presentLocal = Const(0);
@@ -133,15 +156,16 @@ class UsbDescriptorRom extends BridgeModule {
 
     // length = the matched descriptor's byte count (0 if no match). Built as a
     // priority-free or-mux: keys are mutually exclusive by construction.
-    Logic lengthLocal = Const(0, width: 16);
-    for (var i = 0; i < descs.length; i++) {
-      lengthLocal = mux(
-        matches[i],
-        Const(descs[i].bytes.length, width: 16),
-        lengthLocal,
-      );
+    Logic lengthOf(List<Logic> keys) {
+      Logic out = Const(0, width: 16);
+      for (var i = 0; i < descs.length; i++) {
+        out = mux(keys[i], Const(descs[i].bytes.length, width: 16), out);
+      }
+      return out;
     }
-    output('length') <= lengthLocal;
+
+    output('length') <= lengthOf(matches);
+    if (registerKey) output('length_next') <= lengthOf(matchesComb);
 
     // data = byte at `offset` within the matched descriptor, else 0. For each
     // descriptor build an indexed mux over its bytes (offset out of range -> 0),

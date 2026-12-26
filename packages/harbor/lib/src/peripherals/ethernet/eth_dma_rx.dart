@@ -5,6 +5,8 @@ import 'package:rohd/rohd.dart';
 import '../../arith/fpu_config.dart' show harborStableDefinitionName;
 import '../../bus/port/memory_waist.dart';
 import 'eth_config.dart';
+import 'eth_frame_fifo.dart' show harborEthRxStatusPad;
+import 'eth_rx_csum.dart';
 
 /// RX descriptor DMA on the sys clock.
 ///
@@ -51,6 +53,15 @@ import 'eth_config.dart';
 ///
 /// The low bits of `ring_base` below the descriptor size are ignored. The
 /// write to word 2 sets bits 31 to 24 to 0.
+///
+/// Word 3 has [15:0] the length, [16] SOP and [17] EOP (both 1), [18]
+/// mcast, [19] bcast, [21:20] l4_csum, [24:22] the error code, [27:26]
+/// ip_csum and [28] pad. Pad is 1 when the buffer starts with 2 pad bytes,
+/// see [harborEthRxStatusPad]. Then the length counts them. With
+/// [HarborEthernetConfig.rxChecksum], l4_csum and ip_csum are the results
+/// of [HarborEthRxCsum] (0 not checked, 1 ok, 2 bad), and they are 0 when
+/// the error code is not 0. The word 3 write waits for the results. The
+/// other bits are 0.
 class HarborEthDmaRx extends Module {
   /// Configuration of the MAC that contains this DMA.
   final HarborEthernetConfig config;
@@ -130,6 +141,8 @@ class HarborEthDmaRx extends Module {
            'd${config.descBytes}',
            'o${config.outstanding}',
            'b${config.burstBeats}',
+           if (config.rxHeadPad) 'p',
+           if (config.rxChecksum) 'k',
          ]),
        ) {
     final aw = waist.config.addressWidth;
@@ -173,6 +186,20 @@ class HarborEthDmaRx extends Module {
     final m = waist.clone()
       ..pairConnectIO(this, waist, PairRole.provider, uniquify: (n) => 'm_$n');
 
+    // The checksum check reads each word that the DMA takes from the FIFO.
+    final csum = config.rxChecksum
+        ? HarborEthRxCsum(
+            clk,
+            reset,
+            fire: rValid & rReadyOut,
+            data: rData,
+            bytes: rBytes,
+            last: rLast,
+            status: rStatus,
+            pad: config.rxHeadPad,
+          )
+        : null;
+
     final state = Logic(name: 'state', width: 4);
     Logic inState(int s) => state.eq(Const(s, width: 4));
     final headReg = Logic(name: 'head_reg', width: iw);
@@ -208,12 +235,14 @@ class HarborEthDmaRx extends Module {
     final hBytes = Logic(name: 'hold_bytes', width: 2);
     final hLast = Logic(name: 'hold_last');
     final hStatus = Logic(name: 'hold_status', width: 8);
+    // The pad bit of word 0. The abort word of a cut frame does not have it.
+    final padR = config.rxHeadPad ? Logic(name: 'frame_pad') : null;
 
     Logic minOf(Logic a, Logic b) => mux(a.lt(b), a, b);
 
     final mask = [
       for (var i = iw - 1; i >= 0; i--) ringSize.gt(Const(i, width: 4)),
-    ].swizzle().named('ring_mask');
+    ].concat().named('ring_mask');
     final base = (ringBase & ~Const(config.descBytes - 1, width: aw)).named(
       'ring_base_aligned',
     );
@@ -225,8 +254,8 @@ class HarborEthDmaRx extends Module {
 
     final own = dw2[31];
     final size = dw2.getRange(0, 16);
-    final dAddr = [dw1, dw0].swizzle().getRange(0, aw).named('d_addr');
-    final fits = aw < 64 ? ~[dw1, dw0].swizzle().getRange(aw).or() : Const(1);
+    final dAddr = [dw1, dw0].concat().getRange(0, aw).named('d_addr');
+    final fits = aw < 64 ? ~[dw1, dw0].concat().getRange(aw).or() : Const(1);
     final aligned = (dAddr.getRange(0, 2).eq(0) & fits).named('d_aligned');
     // The buffer checks are flops, set when word 2 of the descriptor comes,
     // so the evaluation starts from flops.
@@ -265,10 +294,10 @@ class HarborEthDmaRx extends Module {
                 wordsLeft.neq(0) &
                 room)
             .named('data_req_valid');
-    final wbReqValid =
-        (inState(_writeBack) & ~wbReqDone & ~wbData & inflight.eq(0)).named(
-          'wb_req_valid',
-        );
+    var wbGo = inState(_writeBack) & ~wbReqDone & ~wbData & inflight.eq(0);
+    // Word 3 waits for the checksum results.
+    if (csum != null) wbGo = wbGo & ~csum.busy;
+    final wbReqValid = wbGo.named('wb_req_valid');
     m.reqValid <= inState(_descReq) | dataReqValid | wbReqValid;
     m.reqId <= Const(0, width: waist.config.idWidth);
     m.reqWrite <= ~inState(_descReq);
@@ -278,7 +307,8 @@ class HarborEthDmaRx extends Module {
           bufAddr,
           mux(
             inState(_writeBack),
-            descAddr + mux(wbBeat, Const(8, width: aw), Const(12, width: aw)),
+            descAddr +
+                mux<Logic>(wbBeat, Const(8, width: aw), Const(12, width: aw)),
             descAddr,
           ),
         );
@@ -286,7 +316,7 @@ class HarborEthDmaRx extends Module {
         mux(
           inState(_data),
           (beats - 1).getRange(0, lenW),
-          mux(
+          mux<Logic>(
             inState(_writeBack),
             Const(0, width: lenW),
             Const(2, width: lenW),
@@ -339,18 +369,25 @@ class HarborEthDmaRx extends Module {
             .named('word_over');
     final strb = [
       for (var i = 3; i >= 0; i--) put.gt(Const(i, width: 3)),
-    ].swizzle().named('word_strb');
+    ].concat().named('word_strb');
 
+    // The checksum results read 0 for a frame with an error.
+    Logic csumField(Logic Function(HarborEthRxCsum) f) => csum == null
+        ? Const(0, width: 2)
+        : mux(code.eq(errOk), f(csum), Const(0, width: 2));
     final word3 = [
-      Const(0, width: 7),
+      Const(0, width: 3),
+      padR ?? Const(0),
+      csumField((c) => c.ipStatus),
+      Const(0),
       code,
-      Const(0, width: 2),
+      csumField((c) => c.l4Status),
       status[5],
       status[4],
       Const(1),
       Const(1),
       count,
-    ].swizzle().named('word3');
+    ].concat().named('word3');
     m.wdataValid <= beatValid | (inState(_writeBack) & wbData);
     m.wdataData <=
         mux(
@@ -361,7 +398,7 @@ class HarborEthDmaRx extends Module {
     m.wdataStrb <=
         mux(
           inState(_writeBack),
-          mux(wbBeat, Const(0x8, width: 4), Const(0xf, width: 4)),
+          mux<Logic>(wbBeat, Const(0x8, width: 4), Const(0xf, width: 4)),
           mux(pad | stopW, Const(0, width: 4), strb),
         );
     m.wdataLast <= ~inState(_data) | beatsLeft.eq(1);
@@ -390,7 +427,11 @@ class HarborEthDmaRx extends Module {
           mux(
             bigErr,
             Const(errOversize, width: 3),
-            mux(status[1], Const(errRunt, width: 3), Const(errOk, width: 3)),
+            mux<Logic>(
+              status[1],
+              Const(errRunt, width: 3),
+              Const(errOk, width: 3),
+            ),
           ),
         ),
       ),
@@ -414,7 +455,7 @@ class HarborEthDmaRx extends Module {
     errCodeOut <= errCodeReg;
     busyOut <= ~inState(_idle);
 
-    Sequential(clk, reset: reset, [
+    Sequential(clk, [
       rxDoneReg < Const(0),
       rxErrReg < Const(0),
       rxMissedReg < Const(0),
@@ -448,6 +489,7 @@ class HarborEthDmaRx extends Module {
               hBytes < rBytes,
               hLast < rLast,
               hStatus < rStatus,
+              if (padR != null) padR < rStatus[7],
               If(
                 headReg.eq(tail),
                 then: [missed < Const(1), state < Const(_drain, width: 4)],
@@ -613,6 +655,45 @@ class HarborEthDmaRx extends Module {
         ]),
       ]),
       If(ringReset, then: [ringPend < Const(1)]),
+      // Only the control flops reset.
+      If(
+        reset,
+        then: [
+          for (final f in [
+            rxDoneReg,
+            rxErrReg,
+            rxMissedReg,
+            inflight,
+            beatsReady,
+            wErr,
+            ringPend,
+            ringErrReg,
+            headReg,
+            ended,
+            bufOver,
+            descFail,
+            count,
+            beatsLeft,
+            wordsLeft,
+            status,
+            hValid,
+            hLast,
+            missed,
+            state,
+            dBeat,
+            dErr,
+            alignedR,
+            sizeZero,
+            rem,
+            errCodeReg,
+            code,
+            wbReqDone,
+            wbData,
+            wbBeat,
+          ])
+            f < 0,
+        ],
+      ),
     ]);
   }
 }

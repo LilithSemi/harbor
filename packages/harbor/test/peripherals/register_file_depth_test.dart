@@ -24,15 +24,26 @@ void main() {
             );
             expect(rf.readLatency, 1);
             await rf.build();
-            final sv = rf.generateSynth();
-            expect(
-              RegExp(r'RAMB36E1 #').allMatches(sv).length,
-              ((entries + 1023) ~/ 1024) * ((width + 31) ~/ 32) * ports,
+            final sv = rf.dumpSystemVerilog();
+            final plan = xilinxBramPlan(
+              depth: entries,
+              width: width,
+              readPorts: ports,
             );
-            if (entries > 1024) {
-              for (var port = 0; port < ports; port++) {
-                expect(sv, contains('rfBramDepthQ_$port'));
-              }
+            final cell = plan.shape.cell == XilinxBramCell.ramb36
+                ? 'RAMB36E1'
+                : 'RAMB18E1';
+            expect(RegExp('$cell #').allMatches(sv).length, plan.blocks);
+            expect(
+              RegExp(r'RAMB(18|36)E1 #').allMatches(sv).length,
+              plan.blocks,
+            );
+            for (var port = 0; port < ports; port++) {
+              expect(
+                sv.contains('rfBramDepthQ_$port'),
+                plan.depthTiles > 1,
+                reason: '$plan',
+              );
             }
           },
         );
@@ -53,7 +64,7 @@ void main() {
         target: ecp5,
       );
       await rf.build();
-      final sv = rf.generateSynth();
+      final sv = rf.dumpSystemVerilog();
       expect(
         RegExp(r'DP16KD #').allMatches(sv).length,
         ((entries + 2047) ~/ 2048) * 4 * 2,
@@ -71,7 +82,7 @@ void main() {
         target: ice40,
       );
       await rf.build();
-      final sv = rf.generateSynth();
+      final sv = rf.dumpSystemVerilog();
       expect(
         RegExp(r'SB_RAM40_4KNR ').allMatches(sv).length,
         ((entries + 255) ~/ 256) * 2,
@@ -126,7 +137,7 @@ void main() {
     expect(names['flop'], isNot(names['ebr']));
     expect(names['flop'], endsWith('_flop'));
     expect(names['ebr'], endsWith('_ecp5'));
-    expect(top.generateSynth(), contains(names['ebr']));
+    expect(top.dumpSystemVerilog(), contains(names['ebr']));
   });
 }
 

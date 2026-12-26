@@ -44,6 +44,7 @@ void _laneTest(HarborFabricKind kind) {
     final miso = Logic(name: 'miso');
 
     final flash = HarborSpiFlashController(
+      clockHz: 100000000,
       config: const HarborSpiFlashConfig(
         size: 1024 * 1024,
         mode: HarborSpiFlashMode.standard,
@@ -61,11 +62,6 @@ void _laneTest(HarborFabricKind kind) {
     flash.input('clk').srcConnection! <= clk;
     flash.input('reset').srcConnection! <= reset;
     flash.input('spi_miso').srcConnection! <= miso;
-    flash.input('wr_req').srcConnection! <= Const(0);
-    flash.input('wr_op').srcConnection! <= Const(0);
-    flash.input('wr_addr').srcConnection! <= Const(0, width: 24);
-    flash.input('wr_len').srcConnection! <= Const(0, width: 9);
-    flash.input('wr_data').srcConnection! <= Const(0, width: 8);
     final bus = RegBus.attach(flash, clk);
 
     await flash.build();
@@ -118,13 +114,13 @@ void _laneTest(HarborFabricKind kind) {
       }
     }());
 
-    final data = await bus.read(0);
+    final wide = await bus.accessWide(0, write: false);
     done = true;
 
     final mask32 = (BigInt.one << 32) - BigInt.one;
-    // RegBus.read gives back a signed 64-bit int (the high bit is set for
-    // this word), so recover the unsigned bit pattern before comparing.
-    final bigData = BigInt.from(data).toUnsigned(64);
+    // accessWide returns the data as a BigInt, so the high bit of the word
+    // is not clamped. Read it as unsigned.
+    final bigData = wide.data.toUnsigned(64);
     // Full 64-bit little-endian word.
     expect(
       bigData,

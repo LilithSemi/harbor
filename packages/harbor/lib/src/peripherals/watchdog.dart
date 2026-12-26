@@ -7,6 +7,7 @@ import '../bus/bus_slave_port.dart';
 import '../soc/acpi.dart';
 import '../soc/device_tree.dart';
 import '../soc/svd.dart';
+import 'pcie/device_table.dart';
 
 /// HarborWatchdog timer peripheral.
 ///
@@ -29,9 +30,17 @@ class HarborWatchdog extends BridgeModule
     with
         HarborDeviceTreeNodeProvider,
         HarborAcpiDeviceProvider,
-        HarborSvdPeripheralProvider {
+        HarborSvdPeripheralProvider,
+        HarborNarrowSlaveOk,
+        HarborInputClockConsumer,
+        HarborDeviceTableProvider {
   /// Base address in the SoC memory map.
   final int baseAddress;
+
+  /// Rate in Hz of the clock the counter runs on. Emitted as
+  /// `clock-frequency`, because the driver turns a timeout in seconds into
+  /// cycles with it. The SoC fills it in from the clock domain when it is 0.
+  int clockFrequency;
 
   /// Counter width in bits.
   final int counterWidth;
@@ -51,6 +60,7 @@ class HarborWatchdog extends BridgeModule
   HarborWatchdog({
     required this.baseAddress,
     this.counterWidth = 32,
+    this.clockFrequency = 0,
     HarborFabricKind fabricKind = HarborFabricKind.wishbone,
     bool crossFabricClock = false,
     String? name,
@@ -223,9 +233,27 @@ class HarborWatchdog extends BridgeModule
   }
 
   @override
+  int get inputClockHz => clockFrequency;
+
+  @override
+  void provideInputClockHz(int hz) {
+    if (clockFrequency == 0) clockFrequency = hz;
+  }
+
+  @override
+  int get deviceTableType => HarborDeviceTable.fourccWdt;
+
+  @override
+  int get deviceTableParam => clockFrequency;
+
+  @override
   HarborDeviceTreeNode get dtNode => HarborDeviceTreeNode(
     compatible: ['harbor,watchdog'],
     reg: BusAddressRange(baseAddress, 0x1000),
+    properties: {
+      if (clockFrequency > 0) 'clock-frequency': clockFrequency,
+      'harbor,counter-width': counterWidth,
+    },
   );
 
   @override
@@ -235,6 +263,8 @@ class HarborWatchdog extends BridgeModule
     memory: [BusAddressRange(baseAddress, 0x1000)],
     properties: {
       'compatible': ['harbor,watchdog'],
+      if (clockFrequency > 0) 'clock-frequency': clockFrequency,
+      'harbor,counter-width': counterWidth,
     },
   );
 

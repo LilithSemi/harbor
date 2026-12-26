@@ -44,8 +44,15 @@ void main() {
       );
       expect(line(mk, 'fasm2frames'), contains('--part \$(PART)'));
       // The chipdb is per device and package, not per grade.
+      final legacy = const HarborFpgaTarget.artix7(
+        device: 'xc7a200t',
+        package: 'fbg484',
+        speedGrade: '2',
+        useOpenXc7: true,
+        useHimbaechel: false,
+      ).generateMakefile('Top');
       expect(
-        line(mk, 'CHIPDB ?='),
+        line(legacy, 'CHIPDB ?='),
         'CHIPDB ?= \$(NEXTPNR_XILINX_CHIPDB)/\$(DEVICE)\$(PACKAGE).bin',
       );
     });
@@ -67,7 +74,7 @@ void main() {
       s.addPeripheral(HarborUart(baseAddress: 0x10000000));
       await s.build();
       expect(s.inputs.keys, containsAll(['clk', 'clk_n']));
-      final sv = s.generateSynth();
+      final sv = s.dumpSystemVerilog();
       expect(sv, contains(RegExp(r'IBUFDS\s+sysclk_ibufds')));
       expect(s.boardClk.name, HarborFpgaTarget.differentialClockNet);
     });
@@ -78,7 +85,7 @@ void main() {
       await s.build();
       expect(s.inputs.keys, isNot(contains('clk_n')));
       expect(s.boardClk, same(s.input('clk')));
-      expect(s.generateSynth(), isNot(contains('IBUFDS')));
+      expect(s.dumpSystemVerilog(), isNot(contains('IBUFDS')));
     });
 
     test('a non-Xilinx target refuses it', () {

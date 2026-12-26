@@ -291,7 +291,7 @@ void main() {
       expect(soc.fabric!.foldError, isNull);
 
       final clk = SimpleClockGenerator(10).clk;
-      final periphClk = SimpleClockGenerator(17).clk;
+      final periphClk = SimpleClockGenerator(18).clk;
       final reset = Logic(name: 'reset')..inject(1);
       soc.input('clk').srcConnection! <= clk;
       soc.input('periph_clk').srcConnection! <= periphClk;
@@ -396,8 +396,11 @@ void main() {
     await Simulator.endSimulation();
   });
 
-  for (final kind in HarborFabricKind.values) {
-    test('${kind.name}: two channels meet at a shared slave', () async {
+  for (final (kind, slice) in [
+    for (final k in HarborFabricKind.values) ...[(k, false), (k, true)],
+  ]) {
+    final on = slice ? ', link slice on' : '';
+    test('${kind.name}: two channels meet at a shared slave$on', () async {
       final soc = _soc(kind);
       final cpu = soc.addMaster(_Cpu(kind));
       final dma = soc.addMaster(_Cpu(kind, name: 'dma'), channel: 'dma');
@@ -410,6 +413,7 @@ void main() {
           'primary': {'gpio_a', 'gpio_b'},
           'dma': {'gpio_b'},
         },
+        convergeSlice: slice,
       );
       expect(soc.fabrics.map((f) => f.name), [
         'fabric_primary',
@@ -428,6 +432,33 @@ void main() {
       final cBus = RegBus.attach(soc, clk, name: 'cpu', kind: kind);
       final dBus = RegBus.attach(soc, clk, name: 'dma', kind: kind);
       await soc.build();
+      expect(
+        [
+          for (final m in soc.subModules)
+            if (m is HarborAxi4LinkSlice) m.name,
+        ],
+        slice && kind == HarborFabricKind.axi4
+            ? unorderedEquals([
+                'converge_gpio_b_primary_slice',
+                'converge_gpio_b_dma_slice',
+              ])
+            : isEmpty,
+      );
+      if (slice && kind == HarborFabricKind.axi4) {
+        // The nets of each leg carry the name of their slice.
+        final sv = [
+          for (final f in SynthBuilder(
+            soc,
+            SystemVerilogSynthesizer(),
+          ).getSynthFileContents())
+            f.contents,
+        ].join();
+        for (final c in ['primary', 'dma']) {
+          final p = 'converge_gpio_b_${c}_slice';
+          expect(sv, contains('.m_RDATA(${p}_m_RDATA)'));
+          expect(sv, contains('.s_ARADDR(${p}_s_ARADDR)'));
+        }
+      }
       cBus.idle();
       dBus.idle();
       Simulator.setMaxSimTime(2000000);
@@ -544,10 +575,10 @@ void main() {
       final slave = _slavesOf(soc.fabric!).single;
       expect(slave.memory, isTrue);
       expect(slave.outstanding, sdram.outstanding);
-      expect(sdram.outstanding, kind == HarborFabricKind.wishbone ? 1 : 8);
+      expect(sdram.outstanding, kind == HarborFabricKind.wishbone ? 1 : 2);
       await soc.build();
       expect(
-        soc.generateSynth(),
+        soc.dumpSystemVerilog(),
         contains(
           kind == HarborFabricKind.wishbone
               ? 'SdramWishbonePort'
@@ -739,6 +770,30 @@ void main() {
       soc.addMaster(_Cpu(HarborFabricKind.axi4), pipeline: true);
       soc.addPeripheral(_gpio(HarborFabricKind.axi4, 0x10001000, 'gpio_a'));
       expect(soc.buildFabric, returnsNormally);
+    });
+
+    test('convergeSlice on AXI4 with no converge fabric throws', () {
+      final soc = _soc(HarborFabricKind.axi4);
+      soc.addMaster(_Cpu(HarborFabricKind.axi4));
+      soc.addMaster(_Cpu(HarborFabricKind.axi4, name: 'dma'), channel: 'dma');
+      soc.addPeripheral(_gpio(HarborFabricKind.axi4, 0x10001000, 'gpio_a'));
+      soc.addPeripheral(_gpio(HarborFabricKind.axi4, 0x10002000, 'gpio_b'));
+      expect(
+        () => soc.buildFabric(
+          channelSlaves: {
+            'primary': {'gpio_a'},
+            'dma': {'gpio_b'},
+          },
+          convergeSlice: true,
+        ),
+        throwsA(
+          isA<StateError>().having(
+            (e) => e.message,
+            'message',
+            contains('no slave sits behind a converge fabric'),
+          ),
+        ),
+      );
     });
   });
 }

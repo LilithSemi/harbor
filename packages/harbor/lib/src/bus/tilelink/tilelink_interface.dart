@@ -1,6 +1,6 @@
 import 'package:rohd/rohd.dart';
 
-import '../../../harbor.dart';
+import '../../util/pretty_string.dart';
 
 /// TileLink operation opcodes for Channel A (master → slave).
 enum TileLinkAOpcode {

@@ -10,6 +10,7 @@ import '../bus/port/port_cdc.dart';
 import '../soc/acpi.dart';
 import '../soc/device_tree.dart';
 import '../soc/svd.dart';
+import 'pcie/device_table.dart';
 
 /// SPI master/slave controller.
 ///
@@ -17,10 +18,17 @@ import '../soc/svd.dart';
 /// access lands in the low word on both a 32-bit and a 64-bit fabric, and the
 /// byte-address decode needs no high/low-half selection):
 /// - 0x00: CTRL    (control: enable, CPOL, CPHA, master/slave, loopback)
-/// - 0x08: STATUS  (read-only: busy, tx_empty, rx_ready, overrun)
+/// - 0x08: STATUS  (bit 0 busy, bit 1 tx_empty, bit 2 rx_ready, and on a
+///   DMA build bit 3 dma_busy, bit 4 dma_done. tx_empty is 1 when DATA can
+///   take a new byte, that is while no transfer runs.)
 /// - 0x10: DATA    (write=TX, read=RX)
 /// - 0x18: DIVIDER (clock divider for baud rate)
 /// - 0x20: CS      (chip select output value)
+/// - 0x40: IRQ_EN  (interrupt enable, same bit positions as STATUS: bit 1
+///   tx_empty, bit 2 rx_ready, bit 4 dma_done on a DMA build. Other bits
+///   read 0. Reset is 0x04, or 0x14 on a DMA build, which gives the
+///   interrupt of a controller without IRQ_EN. The interrupt is high while
+///   a STATUS bit and its IRQ_EN bit are both 1.)
 ///
 /// Supports both master and slave mode. CPOL/CPHA configurable.
 class HarborSpiController extends BridgeModule
@@ -28,7 +36,8 @@ class HarborSpiController extends BridgeModule
         HarborDeviceTreeNodeProvider,
         HarborAcpiDeviceProvider,
         HarborSvdPeripheralProvider,
-        HarborInputClockConsumer {
+        HarborInputClockConsumer,
+        HarborDeviceTableProvider {
   /// Outstanding requests the DMA master memory port carries. Fixed at 1:
   /// the engine never has more than one write beat in flight.
   static const int masterOutstanding = 1;
@@ -58,6 +67,10 @@ class HarborSpiController extends BridgeModule
   /// in-tree `mmc_spi` driver on top of this controller (`harbor_spi`), giving
   /// a block device the kernel can mount as root.
   final bool sdCard;
+
+  /// Device tree child nodes after the SD slot, one per device on a chip
+  /// select. A child names its chip select in `reg`.
+  final List<HarborDeviceTreeChild> children;
 
   /// SD-over-SPI maximum clock. Conservative default for a first bring-up.
   final int sdMaxFrequency;
@@ -95,6 +108,7 @@ class HarborSpiController extends BridgeModule
     this.busDataWidth = 32,
     this.sdCard = false,
     this.sdMaxFrequency = 12000000,
+    this.children = const [],
     this.dma = false,
     this.dmaAddressWidth = 32,
     this.clockFrequency = 0,
@@ -118,6 +132,24 @@ class HarborSpiController extends BridgeModule
          ]),
          name: name ?? 'spi',
        ) {
+    for (final child in children) {
+      final reg = child.properties['reg'];
+      if (reg is! int) continue;
+      if (reg < 0 || reg >= csCount) {
+        throw ArgumentError.value(
+          reg,
+          'children',
+          '${child.name} uses a chip select that csCount ($csCount) lacks',
+        );
+      }
+      if (sdCard && (reg == 0 || child.name == 'mmc@0')) {
+        throw ArgumentError.value(
+          child.name,
+          'children',
+          'chip select 0 belongs to the SD card slot',
+        );
+      }
+    }
     createPort('clk', PortDirection.input);
     createPort('reset', PortDirection.input);
 
@@ -192,14 +224,32 @@ class HarborSpiController extends BridgeModule
     final txEmpty = Logic(name: 'tx_empty');
     final rxReady = Logic(name: 'rx_ready');
     final spiClkReg = Logic(name: 'spi_clk_reg');
-    // MISO is latched mid-bit (during the stable active half-period) rather than
+    // For CPHA 0, MISO is latched mid-bit (in the stable active half) rather than
     // on a clock edge, which is what keeps the async return path clean at these
     // rates. (An input synchronizer flop can be added for very high SCK, but it
     // is not needed here and previously mis-registered the pin.)
     final misoSample = Logic(name: 'miso_sample');
+    // MOSI comes from one flop. CPHA 0 loads the next MSB at the DATA write
+    // and at each trailing edge. CPHA 1 loads it at each leading edge.
+    final mosi = Logic(name: 'mosi_reg');
+    // CPHA 1 takes MISO on the trailing toggle cycle, a full half period
+    // after the slave changes it. DIVIDER 0 has no cycle between two edges,
+    // so CPHA 0 also takes it there. Other CPHA 0 cases use the bit latched
+    // during the active half.
+    final rxBit = Logic(name: 'rx_bit');
+    rxBit <=
+        mux(
+          divider.eq(Const(0, width: 16)) | cpha,
+          mux(loopback, mosi, miso),
+          misoSample,
+        );
+    final shifted = Logic(name: 'shifted', width: spiDataWidth);
+    shifted <=
+        (shiftReg << Const(1, width: spiDataWidth)) |
+            rxBit.zeroExtend(spiDataWidth);
 
     output('spi_clk') <= spiClkReg ^ cpol;
-    output('spi_mosi') <= shiftReg[spiDataWidth - 1];
+    output('spi_mosi') <= mosi;
     output('spi_cs_n') <= ~csReg;
 
     // DMA FSM states (3-bit dmaState).
@@ -273,6 +323,10 @@ class HarborSpiController extends BridgeModule
     // Status register: busy | tx_empty<<1 | rx_ready<<2, plus dma_busy<<3 |
     // dma_done<<4 only on a DMA build (identical bit pattern otherwise).
     final status = Logic(name: 'status', width: dw);
+    final irqMask = dma ? 0x16 : 0x06;
+    final irqReset = dma ? 0x14 : 0x04;
+    final irqEn = Logic(name: 'irq_en', width: 5);
+    txEmpty <= ~busy;
     if (dma) {
       status <=
           busy.zeroExtend(dw) |
@@ -280,13 +334,14 @@ class HarborSpiController extends BridgeModule
               (rxReady.zeroExtend(dw) << Const(2, width: dw)) |
               (dmaBusy.zeroExtend(dw) << Const(3, width: dw)) |
               (dmaDone.zeroExtend(dw) << Const(4, width: dw));
-      interrupt <= rxReady | dmaDone;
+      interrupt <=
+          (txEmpty & irqEn[1]) | (rxReady & irqEn[2]) | (dmaDone & irqEn[4]);
     } else {
       status <=
           busy.zeroExtend(dw) |
               (txEmpty.zeroExtend(dw) << Const(1, width: dw)) |
               (rxReady.zeroExtend(dw) << Const(2, width: dw));
-      interrupt <= rxReady;
+      interrupt <= (txEmpty & irqEn[1]) | (rxReady & irqEn[2]);
     }
 
     Sequential(clk, [
@@ -303,10 +358,11 @@ class HarborSpiController extends BridgeModule
           rxData < Const(0, width: spiDataWidth),
           shiftReg < Const(0, width: spiDataWidth),
           misoSample < Const(0),
+          mosi < Const(0),
           bitCount < Const(0, width: 4),
           divCount < Const(0, width: 16),
           busy < Const(0),
-          txEmpty < Const(1),
+          irqEn < Const(irqReset, width: 5),
           rxReady < Const(0),
           spiClkReg < Const(0),
           bus.ack < Const(0),
@@ -339,26 +395,27 @@ class HarborSpiController extends BridgeModule
                   divCount < divider,
                   spiClkReg < ~spiClkReg,
 
-                  // `spiClkReg` still holds the pre-toggle level here, so
-                  // `spiClkReg ^ cpha` is true on the TRAILING edge (falling for
-                  // mode 0). Shift on the trailing edge, inserting the bit
-                  // latched during the preceding stable active phase.
+                  // `spiClkReg` still holds the pre-toggle level here, so it
+                  // is 1 on the trailing edge and 0 on the leading edge. All
+                  // modes shift on the trailing edge, inserting the bit
+                  // latched during the active half before it. CPHA 1 also
+                  // puts the next bit on MOSI at the leading edge.
                   If(
-                    spiClkReg ^ cpha,
+                    ~spiClkReg & cpha,
+                    then: [mosi < shiftReg[spiDataWidth - 1]],
+                  ),
+                  If(
+                    spiClkReg,
                     then: [
-                      shiftReg <
-                          (shiftReg << Const(1, width: spiDataWidth)) |
-                              misoSample.zeroExtend(spiDataWidth),
+                      shiftReg < shifted,
+                      If(~cpha, then: [mosi < shifted[spiDataWidth - 1]]),
                       bitCount < (bitCount + Const(1, width: 4)),
                       If(
                         bitCount.eq(Const(spiDataWidth - 1, width: 4)),
                         then: [
                           busy < Const(0),
-                          // Capture the byte INCLUDING this final (8th) shift.
-                          // shiftReg still holds the pre-shift value here.
-                          rxData <
-                              (shiftReg << Const(1, width: spiDataWidth)) |
-                                  misoSample.zeroExtend(spiDataWidth),
+                          // Capture the byte with this final (8th) shift.
+                          rxData < shifted,
                           rxReady < Const(1),
                           spiClkReg < Const(0),
                         ],
@@ -369,18 +426,12 @@ class HarborSpiController extends BridgeModule
                 orElse: [
                   divCount < (divCount - Const(1, width: 16)),
                   // Between edges, continuously latch MISO throughout the ACTIVE
-                  // half-period (SCLK high for mode 0, i.e. spiClkReg high after
-                  // the leading edge). The last value held before the trailing
-                  // edge is the stable mid-bit sample the shift consumes. Latching
-                  // across the whole phase (not on the toggle cycle) avoids the
-                  // registered-clock skew that reads MISO mid-transition.
-                  If(
-                    spiClkReg ^ cpha,
-                    then: [
-                      misoSample <
-                          mux(loopback, shiftReg[spiDataWidth - 1], miso),
-                    ],
-                  ),
+                  // half-period (spiClkReg high, after the leading edge). The
+                  // last value held before the trailing edge is the stable
+                  // mid-bit sample the shift consumes. Latching across the whole
+                  // phase (not on the toggle cycle) avoids the registered-clock
+                  // skew that reads MISO mid-transition.
+                  If(spiClkReg, then: [misoSample < mux(loopback, mosi, miso)]),
                 ],
               ),
             ],
@@ -444,8 +495,8 @@ class HarborSpiController extends BridgeModule
                         bus.selAny(0x10, 1),
                         then: [
                           shiftReg < bus.selMerge(shiftReg, 0x10),
+                          mosi < bus.selMerge(shiftReg, 0x10)[spiDataWidth - 1],
                           busy < Const(1),
-                          txEmpty < Const(0),
                           bitCount < Const(0, width: 4),
                           divCount < divider,
                         ],
@@ -471,6 +522,18 @@ class HarborSpiController extends BridgeModule
                     bus.we,
                     then: [csReg < bus.selMerge(csReg, 0x20)],
                     orElse: [bus.dataOut < csReg.zeroExtend(dw)],
+                  ),
+                ]),
+                // 0x40: IRQ_EN
+                CaseItem(Const(0x40, width: 12), [
+                  If(
+                    bus.we,
+                    then: [
+                      irqEn <
+                          (bus.selMerge(irqEn, 0x40) &
+                              Const(irqMask, width: 5)),
+                    ],
+                    orElse: [bus.dataOut < irqEn.zeroExtend(dw)],
                   ),
                 ]),
                 // The DMA register block exists only on a DMA-capable build.
@@ -542,10 +605,10 @@ class HarborSpiController extends BridgeModule
               // dmaKick: launch one SPI byte. 0xFF on MOSI clocks a read byte in.
               CaseItem(Const(dmaKick, width: 3), [
                 shiftReg < Const(0xff, width: spiDataWidth),
+                mosi < Const(1),
                 busy < Const(1),
                 bitCount < Const(0, width: 4),
                 divCount < divider,
-                txEmpty < Const(0),
                 dmaState < Const(dmaWait, width: 3),
               ]),
               // dmaWait: the shift engine sets rxReady when the byte lands.
@@ -568,7 +631,7 @@ class HarborSpiController extends BridgeModule
                                 dmaWord.getRange((b + 1) * 8, busDataWidth),
                               rxData,
                               if (b > 0) dmaWord.getRange(0, b * 8),
-                            ].swizzle(),
+                            ].concat(),
                         }, defaultValue: dmaWord),
                     dmaByteIdx < (dmaByteIdx + Const(1, width: byteIdxWidth)),
                     dmaLen < (dmaLen - Const(1, width: 32)),
@@ -646,6 +709,12 @@ class HarborSpiController extends BridgeModule
   }
 
   @override
+  int get deviceTableType => HarborDeviceTable.fourccSpi;
+
+  @override
+  int get deviceTableParam => clockFrequency;
+
+  @override
   HarborDeviceTreeNode get dtNode => HarborDeviceTreeNode(
     compatible: ['harbor,spi', 'opencores,spi-oc'],
     reg: BusAddressRange(baseAddress, 0x1000),
@@ -662,19 +731,19 @@ class HarborSpiController extends BridgeModule
     // An SD card on CS0: describe it so the in-tree `mmc_spi` driver binds and
     // exposes a block device (root can then live on the card). `voltage-ranges`
     // is a single 3.3 V min-max pair in mV.
-    children: sdCard
-        ? [
-            HarborDeviceTreeChild(
-              name: 'mmc@0',
-              properties: {
-                'compatible': 'mmc-spi-slot',
-                'reg': 0,
-                'spi-max-frequency': sdMaxFrequency,
-                'voltage-ranges': [3300, 3300],
-              },
-            ),
-          ]
-        : const [],
+    children: [
+      if (sdCard)
+        HarborDeviceTreeChild(
+          name: 'mmc@0',
+          properties: {
+            'compatible': 'mmc-spi-slot',
+            'reg': 0,
+            'spi-max-frequency': sdMaxFrequency,
+            'voltage-ranges': [3300, 3300],
+          },
+        ),
+      ...children,
+    ],
   );
 
   @override

@@ -367,6 +367,31 @@ void main() {
       await Simulator.endSimulation();
     });
 
+    test('IRQ_EN resets to rx_ready and dma_done on a DMA build', () async {
+      final spi = HarborSpiController(baseAddress: 0x5000, dma: true);
+
+      final tb = _DmaSpiBench(spi);
+      tb.memTop.input('spi_miso').srcConnection! <= Const(1);
+      await tb.init();
+
+      expect(await tb.read(0x40), equals(0x14));
+      await tb.write(0x00, 0x01); // CTRL enable
+      await tb.write(0x18, 1); // DIVIDER fast
+      await tb.write(0x28, 0x100); // DMA_ADDR
+      await tb.write(0x30, 8); // DMA_LEN
+      await tb.write(0x38, 0x01); // START
+      await tb.waitCycles(800);
+
+      expect((await tb.read(0x08) >> 4) & 0x1, equals(1));
+      expect(spi.interrupt.value.toInt(), equals(1), reason: 'dma_done');
+      await tb.write(0x40, 0x4); // rx_ready only
+      expect(spi.interrupt.value.toInt(), equals(0), reason: 'masked');
+      await tb.write(0x40, 0xffffffff);
+      expect(await tb.read(0x40), equals(0x16));
+
+      await Simulator.endSimulation();
+    });
+
     test('DMA read packs a full 64-bit beat (RV64 fabric)', () async {
       // On the real delta SoC the fabric is 64-bit, so the engine must pack 8
       // bytes per aligned beat (sel all-ones). 16 bytes = two 64-bit words.

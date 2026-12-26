@@ -1,8 +1,11 @@
 library;
 
+import 'dart:async';
+
 import 'package:rohd/rohd.dart';
 
 import '../soc/target.dart';
+import 'register_file.dart' show HarborReadDuringWrite;
 
 /// Balanced mux-tree select: `entries[index]`.
 Logic _sel(Logic index, List<Logic> entries) {
@@ -36,23 +39,31 @@ Logic _sel(Logic index, List<Logic> entries) {
 ///     block RAM does. The emitted SV is vendor-neutral, so this primitive is
 ///     multitarget without a per-vendor branch.
 ///
-/// Read/write share one clock. On a same-address, same-cycle read+write the read
-/// returns the OLD value in both the sim model and the emitted always_ff, so the
-/// two stay consistent. EXCEPT that an inferred block RAM returns UNDEFINED on
-/// that collision on real silicon. A read-modify-write bank whose ports can hit
-/// the same address in one cycle (e.g. a fp32 accumulator when a slow memory read
-/// stalls the pipeline) must set [useFlops] to keep the deterministic flop body.
+/// Read/write share one clock. [readDuringWrite] sets what a same-address,
+/// same-cycle read gives, in the sim model and in the emitted always_ff: the
+/// old value (the default), the new value, or X in sim. A read-modify-write
+/// bank whose ports can hit the same address in one cycle (e.g. a fp32
+/// accumulator when a slow memory read stalls the pipeline) can set
+/// [useFlops] to keep the flop body.
 class HarborBram extends Module with SystemVerilog {
   final int width;
   final int depth;
   final int addrWidth;
 
-  /// When true, DO NOT emit the inferrable [definitionVerilog]. Keep the flop-
-  /// array body so synth maps this to fabric FLOPS. Needed for a read-modify-
-  /// write bank whose read and write ports can hit the SAME address in one cycle:
-  /// an inferred block RAM returns UNDEFINED on that collision while the flop
-  /// model (and the required silicon behavior) is deterministic.
+  /// When true, do not emit the inferrable [definitionVerilog]. Keep the
+  /// flop-array body, so synthesis maps this to fabric flops and not to a
+  /// block RAM. A same-address read and write give the [readDuringWrite]
+  /// result in both bodies.
   final bool useFlops;
+
+  /// When true, every entry reads 0 until it is written, in simulation and
+  /// through an `initial` block in the emitted SystemVerilog. A flow that has
+  /// no memory initial value needs the entries written before they are read.
+  final bool zeroInit;
+
+  /// What a read gives when a write to the same address occurs in the same
+  /// cycle. The default is [HarborReadDuringWrite.readFirst].
+  final HarborReadDuringWrite readDuringWrite;
 
   /// Registered read data, one cycle behind [rd_addr] (readLatency == 1).
   Logic get rdData => output('rd_data');
@@ -67,15 +78,26 @@ class HarborBram extends Module with SystemVerilog {
     required Logic rdAddr,
     String? name,
     this.useFlops = false,
+    this.zeroInit = false,
+    this.readDuringWrite = HarborReadDuringWrite.readFirst,
   }) : addrWidth = (depth - 1).bitLength.clamp(1, 32),
        super(
          name: name ?? 'harbor_bram',
          // Distinct stable definition name per shape so the emitted SV file name
          // and the instantiation agree (two different-shaped RAMs are different
          // modules, same-shape RAMs dedupe to one).
-         definitionName: 'HarborBram_${width}x$depth',
+         definitionName:
+             'HarborBram_${width}x$depth${zeroInit ? '_z' : ''}'
+             '${switch (readDuringWrite) {
+               HarborReadDuringWrite.readFirst => '',
+               HarborReadDuringWrite.writeFirst => '_wf',
+               HarborReadDuringWrite.dontCare => '_dc',
+             }}',
          reserveDefinitionName: true,
        ) {
+    if (zeroInit && useFlops) {
+      throw ArgumentError('HarborBram: zeroInit and useFlops are exclusive.');
+    }
     final aw = addrWidth;
     clk = addInput('clk', clk);
     wrEn = addInput('wr_en', wrEn);
@@ -83,6 +105,37 @@ class HarborBram extends Module with SystemVerilog {
     wrData = addInput('wr_data', wrData, width: width);
     rdAddr = addInput('rd_addr', rdAddr, width: aw);
     final rd = addOutput('rd_data', width: width);
+
+    if (zeroInit) {
+      // A behavioral memory that starts at 0, with a registered read.
+      final zero = LogicValue.filled(width, LogicValue.zero);
+      final unknown = LogicValue.filled(width, LogicValue.x);
+      final mem = List<LogicValue>.filled(depth, zero);
+      rd.put(zero);
+      clk.posedge.listen((_) {
+        final ra = rdAddr.previousValue ?? rdAddr.value;
+        var next = ra.isValid && ra.toInt() < depth ? mem[ra.toInt()] : unknown;
+        final we = wrEn.previousValue ?? wrEn.value;
+        final wa = wrAddr.previousValue ?? wrAddr.value;
+        if (we == LogicValue.one && wa.isValid && wa.toInt() < depth) {
+          final wd = wrData.previousValue ?? wrData.value;
+          mem[wa.toInt()] = wd;
+          if (wa == ra) {
+            next = switch (readDuringWrite) {
+              HarborReadDuringWrite.readFirst => next,
+              HarborReadDuringWrite.writeFirst => wd,
+              HarborReadDuringWrite.dontCare => unknown,
+            };
+          }
+        }
+        unawaited(
+          Simulator.clkStable.first
+              .then((_) => rd.put(next))
+              .catchError((_) {}, test: (e) => e is StateError),
+        );
+      });
+      return;
+    }
 
     // Replaced wholesale by [definitionVerilog] in synth, so these flops never
     // reach the netlist. They only give the Simulator a correct 1-cycle-latency
@@ -92,8 +145,18 @@ class HarborBram extends Module with SystemVerilog {
     ];
     final rdReg = Logic(name: 'rd_reg', width: width);
     final rdSel = _sel(rdAddr, cells);
+    Logic hit() => wrEn & wrAddr.eq(rdAddr);
     Sequential(clk, [
-      rdReg < rdSel,
+      rdReg <
+          switch (readDuringWrite) {
+            HarborReadDuringWrite.readFirst => rdSel,
+            HarborReadDuringWrite.writeFirst => mux(hit(), wrData, rdSel),
+            HarborReadDuringWrite.dontCare => mux(
+              hit(),
+              Const(LogicValue.filled(width, LogicValue.x), width: width),
+              rdSel,
+            ),
+          },
       for (var i = 0; i < depth; i++)
         If(wrEn & wrAddr.eq(Const(i, width: aw)), then: [cells[i] < wrData]),
     ]);
@@ -116,11 +179,20 @@ module $definitionType (
   // (readLatency == 1). yosys infers this as a block RAM (DP16KD on ECP5,
   // RAMB on Xilinx).
   logic [${width - 1}:0] mem [0:${depth - 1}];
-  always_ff @(posedge clk) begin
+${zeroInit ? "  initial for (int i = 0; i < $depth; i++) mem[i] = '0;\n" : ''}  always_ff @(posedge clk) begin
     if (wr_en) mem[wr_addr] <= wr_data;
-    rd_data <= mem[rd_addr];
+    ${_readStatement}
   end
 endmodule''';
+
+  String get _readStatement => switch (readDuringWrite) {
+    // Don't-care hardware can give the old word, so it uses the read-first
+    // template. Only the sim body gives X.
+    HarborReadDuringWrite.readFirst ||
+    HarborReadDuringWrite.dontCare => 'rd_data <= mem[rd_addr];',
+    HarborReadDuringWrite.writeFirst =>
+      'rd_data <= (wr_en && wr_addr == rd_addr) ? wr_data : mem[rd_addr];',
+  };
 }
 
 /// A dual-clock, simple dual-port block RAM: one synchronous write port on
@@ -269,5 +341,6 @@ endmodule''';
     HarborBlockRam.dp16kd => 'a Lattice ECP5 DP16KD',
     HarborBlockRam.sbRam40_4k => 'a Lattice iCE40 SB_RAM40_4K',
     HarborBlockRam.ramb => 'a Xilinx RAMB',
+    HarborBlockRam.m9k => 'a Cyclone IV M9K',
   };
 }

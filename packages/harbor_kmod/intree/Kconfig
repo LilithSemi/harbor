@@ -1,0 +1,145 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+
+menuconfig HARBOR
+	bool "Harbor SoC devices"
+	depends on HAS_IOMEM
+	depends on OF || ACPI || COMPILE_TEST
+	help
+	  Drivers for the peripherals of a Harbor SoC. The devices come from
+	  the device tree or from ACPI.
+
+if HARBOR
+
+config HARBOR_GPIO
+	tristate "Harbor GPIO controller"
+	depends on GPIOLIB
+	select GPIOLIB_IRQCHIP
+	help
+	  Driver for the "harbor,gpio" controller. The module is harbor_gpio.
+
+config HARBOR_SPI
+	tristate "Harbor SPI controller"
+	depends on SPI_MASTER
+	help
+	  Driver for the "harbor,spi" host controller. The module is
+	  harbor_spi.
+
+config HARBOR_SPI_FLASH
+	tristate "Harbor SPI flash write port"
+	depends on MTD
+	help
+	  MTD driver for the "harbor,spi-flash-port" write port. The module
+	  is harbor_spi_flash.
+
+config HARBOR_I2C
+	tristate "Harbor I2C controller"
+	depends on I2C
+	help
+	  Driver for the "harbor,i2c" host controller. The module is
+	  harbor_i2c.
+
+config HARBOR_SDIO
+	tristate "Harbor SD, SDIO and eMMC host"
+	depends on MMC && HAS_DMA
+	help
+	  Driver for the "harbor,sdio", "harbor,sdhci" and "harbor,sdhci-emmc"
+	  hosts. The module is harbor_sdio.
+
+config HARBOR_DMA
+	tristate "Harbor DMA controller"
+	depends on DMADEVICES
+	help
+	  Driver for the "harbor,dma" controller. The module is harbor_dma.
+
+config HARBOR_PWM
+	tristate "Harbor PWM and timer"
+	depends on PWM
+	help
+	  Driver for the "harbor,pwm-timer" controller. The module is
+	  harbor_pwm.
+
+config HARBOR_WATCHDOG
+	tristate "Harbor watchdog timer"
+	depends on WATCHDOG
+	select WATCHDOG_CORE
+	help
+	  Driver for the "harbor,watchdog" timer. The module is harbor_wdt.
+
+config HARBOR_ETHERNET
+	tristate "Harbor Ethernet MAC"
+	depends on NET && PHYLIB && HAS_DMA
+	select CRC32
+	help
+	  Driver for the Harbor Ethernet MAC and its MDIO bus. The module is
+	  harbor_eth.
+
+config HARBOR_USB
+	tristate "Harbor USB device controller"
+	depends on USB_GADGET
+	help
+	  Gadget driver for the Harbor full speed USB device controller. The
+	  module is harbor_usb.
+
+config HARBOR_DISPLAY
+	tristate "Harbor display"
+	depends on DRM && HAS_DMA
+	select APERTURE_HELPERS
+	select DRM_CLIENT_SELECTION
+	select DRM_GEM_DMA_HELPER
+	select DRM_KMS_HELPER
+	help
+	  DRM driver for the "harbor,display" scanout controller. The module
+	  is harbor_display.
+
+config HARBOR_PMU
+	tristate "Harbor power management unit"
+	depends on PM && OF
+	select PM_GENERIC_DOMAINS
+	help
+	  Power domain driver for the Harbor PMU. The module is harbor_pmu.
+
+config HARBOR_PCIE
+	tristate "Harbor PCIe host controller"
+	depends on PCI && OF
+	help
+	  Driver for the "harbor,pcie-host" controller. The module is
+	  harbor_pcie.
+
+config HARBOR_HWMON
+	tristate "Harbor temperature sensor"
+	depends on HWMON
+	help
+	  Hwmon driver for the Harbor temperature sensor. The module is
+	  harbor_temp.
+
+config HARBOR_MEDIA
+	tristate "Harbor media engine"
+	depends on VIDEO_DEV || !VIDEO_DEV
+	depends on V4L2_MEM2MEM_DEV || !V4L2_MEM2MEM_DEV
+	help
+	  Driver for the Harbor media engine. It uses V4L2 mem2mem when the
+	  kernel has it, and a misc device when the kernel does not. The
+	  module is harbor_media.
+
+config HARBOR_AUDIO
+	tristate "Harbor audio controller"
+	depends on SND_SOC
+	help
+	  ASoC driver for the Harbor audio controller. The module is
+	  harbor_audio.
+
+config HARBOR_EFUSE
+	tristate "Harbor eFuse controller"
+	depends on NVMEM
+	help
+	  NVMEM driver for the Harbor eFuse (OTP) controller. The module is
+	  harbor_efuse.
+
+config HARBOR_POWER
+	tristate "Harbor power controller"
+	depends on INPUT
+	help
+	  Driver for the Harbor power controller. It gives the power key and
+	  the reset cause. The module is harbor_power.
+
+endif # HARBOR

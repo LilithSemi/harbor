@@ -3,7 +3,8 @@
 /// Each run checks the order and count of the words, and that the flags never
 /// lie: a push the FIFO takes never overruns it, and a word the FIFO shows is
 /// always a word the writer committed. Other runs gate the writer on
-/// `wr_almost_full` only, or release the two resets at different times.
+/// `wr_almost_full` only, or release the two resets at different times, or push
+/// during the reset.
 library;
 
 import 'dart:async';
@@ -26,6 +27,7 @@ Future<void> _run({
   bool almostFullGated = false,
   int wrResetDelay = 0,
   int rdResetDelay = 0,
+  bool pushInReset = false,
 }) async {
   const dw = 16;
   final fifo = HarborCdcFifo(
@@ -35,8 +37,8 @@ Future<void> _run({
     blockRam: blockRam,
     name: 'fifo_rand',
   );
-  final wrClk = SimpleClockGenerator(wrPeriod).clk;
-  final rdClk = SimpleClockGenerator(rdPeriod).clk;
+  final wrClk = SimpleClockGenerator(wrPeriod + (wrPeriod & 1)).clk;
+  final rdClk = SimpleClockGenerator(rdPeriod + (rdPeriod & 1)).clk;
   final wrReset = Logic(name: 'wr_reset_in');
   final rdReset = Logic(name: 'rd_reset_in');
   final wrData = Logic(name: 'wr_data_in', width: dw);
@@ -56,8 +58,8 @@ Future<void> _run({
 
   wrReset.inject(1);
   rdReset.inject(1);
-  wrData.inject(0);
-  wrEn.inject(0);
+  wrData.inject(pushInReset ? 0xdead : 0);
+  wrEn.inject(pushInReset ? 1 : 0);
   rdEn.inject(0);
   for (var i = 0; i < 4; i++) {
     await wrClk.nextPosedge;
@@ -85,6 +87,7 @@ Future<void> _run({
   // edge. The flags are flops of their own domain, so they are stable there.
   Future<void> writer() async {
     await release(wrReset, wrClk, wrResetDelay);
+    wrEn.inject(0);
     final pushRate = 0.5 + rng.nextDouble() * 0.5;
     while (pushed < items && errors.isEmpty) {
       await wrClk.nextNegedge;
@@ -215,13 +218,27 @@ void main() {
           rdResetDelay: rdDelay,
         );
       });
+      // The storage has no reset, so the writes during the reset must not
+      // show as words.
+      test('wr after $wrDelay, rd after $rdDelay, push in reset', () async {
+        await _run(
+          wrPeriod: 10,
+          rdPeriod: 14,
+          depth: 4,
+          items: 1000,
+          seed: wrDelay + rdDelay + 1,
+          wrResetDelay: wrDelay,
+          rdResetDelay: rdDelay,
+          pushInReset: true,
+        );
+      });
     }
   });
 
   test('gray pointers that cross domains are flops', () async {
     final fifo = HarborCdcFifo(dataWidth: 8, depth: 4, name: 'fifo_gray');
     await fifo.build();
-    final sv = fifo.generateSynth();
+    final sv = fifo.dumpSystemVerilog();
     // A gray pointer made from logic can glitch through codes that are more
     // than one step away while the other domain samples it.
     for (final name in ['wr_ptr_gray', 'rd_ptr_gray']) {
@@ -247,7 +264,7 @@ void main() {
       postedWrites: true,
     );
     await fifo.build();
-    final sv = gray.generateSynth() + fifo.generateSynth();
+    final sv = gray.dumpSystemVerilog() + fifo.dumpSystemVerilog();
     for (final name in ['req_gray', 'done_gray', 'head_we']) {
       expect(sv, contains(name));
       expect(

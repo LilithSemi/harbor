@@ -38,6 +38,7 @@ class TmdsSerializer extends Module {
     HarborSimTarget() => 'sim',
     HarborFpgaTarget(vendor: HarborFpgaVendor.ecp5) => 'ecp5',
     HarborFpgaTarget(vendor: HarborFpgaVendor.ice40) => 'ice40',
+    HarborFpgaTarget(vendor: HarborFpgaVendor.cyclone4) => 'cyclone4',
     HarborFpgaTarget() => 'xilinx',
     HarborAsicTarget() => 'asic',
   };
@@ -140,6 +141,10 @@ class TmdsSerializer extends Module {
           HarborFpgaTarget(
             vendor: HarborFpgaVendor.openXc7,
           ) => XilinxOddr(c: shiftClk, d1: out0, d2: out1, r: Const(0)).q,
+          HarborFpgaTarget(vendor: HarborFpgaVendor.cyclone4) =>
+            throw UnsupportedError(
+              'TmdsSerializer has no output register for Cyclone IV yet.',
+            ),
           HarborFpgaTarget(vendor: HarborFpgaVendor.ice40) => throw UnsupportedError(
             'TmdsSerializer has no output register for iCE40: the family has no '
             'DDR output primitive in this catalog, and TMDS needs one to reach 10x '

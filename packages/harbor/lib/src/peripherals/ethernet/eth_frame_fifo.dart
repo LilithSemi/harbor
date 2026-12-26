@@ -10,6 +10,9 @@ const harborEthClkLostCycles = 1 << 12;
 /// Status bit on a last RX word: a clock loss cut the frame.
 const harborEthRxStatusCut = 1 << 6;
 
+/// Status bit on each RX word of a frame with 2 pad bytes at its start.
+const harborEthRxStatusPad = 1 << 7;
+
 Logic _gray(Logic b) => b ^ (b >>> 1);
 
 Logic _grayToBin(Logic g) {
@@ -19,7 +22,7 @@ Logic _grayToBin(Logic g) {
   for (var i = n - 2; i >= 0; i--) {
     bits[i] = bits[i + 1]! ^ g[i];
   }
-  return bits.reversed.map((b) => b!).toList().swizzle();
+  return bits.reversed.map((b) => b!).toList().concat();
 }
 
 Logic _byteOf(Logic word, Logic idx) => mux(
@@ -379,7 +382,7 @@ class HarborEthTxFrameFifo extends Module {
         fBin < _grayToBin(fGrayS1),
         full < usedNow.gte(words - 1),
         freeR <
-            mux(
+            mux<Logic>(
               usedNow.gte(words - 1),
               Const(0, width: pw),
               Const(words - 1, width: pw) - usedNow,
@@ -434,7 +437,7 @@ class HarborEthTxFrameFifo extends Module {
       wrClk: sysClk,
       wrEn: store,
       wrAddr: wPtr.getRange(0, aw),
-      wrData: [wLast, mux(wLast, wBytes, Const(0, width: 2)), wData].swizzle(),
+      wrData: [wLast, mux(wLast, wBytes, Const(0, width: 2)), wData].concat(),
       rdClk: txClk,
       rdReset: txRst,
       rdEn: fetch,
@@ -475,7 +478,6 @@ class HarborEthTxFrameFifo extends Module {
       If(
         load,
         then: [
-          cur < ram,
           curValid < Const(1),
           bi < Const(0, width: 2),
           If(ramLast, then: [doneFrames < doneFrames + 1]),
@@ -491,6 +493,9 @@ class HarborEthTxFrameFifo extends Module {
         ],
       ),
     ], reset: txRst);
+    Sequential(txClk, [
+      If(load, then: [cur < ram]),
+    ]);
 
     inValid <= curValid;
     outBusy <= availR | ramValid | curValid;
@@ -519,6 +524,11 @@ class HarborEthTxFrameFifo extends Module {
 /// lost. If the reader has taken part of a frame, the read side gives one
 /// more word with `r_last` and [harborEthRxStatusCut] in `r_status`. On the RX
 /// side, the rest of a frame that the loss cut is dropped.
+///
+/// With `head_pad` on the RX clock, the FIFO puts 2 bytes of 0 before each
+/// frame while `head_pad` is high. It reads `head_pad` between frames. Each
+/// word of such a frame has [harborEthRxStatusPad] in `r_status`, and the
+/// frame length counts the pad.
 class HarborEthRxFrameFifo extends Module {
   /// Size of the storage in bytes.
   final int bytes;
@@ -553,12 +563,14 @@ class HarborEthRxFrameFifo extends Module {
     required Logic inStatus,
     required Logic rReady,
     Logic? clkLostClear,
+    Logic? headPad,
     this.target,
     super.name = 'eth_rx_frame_fifo',
   }) : super(
          definitionName:
              'HarborEthRxFrameFifo_$bytes'
-             '${target?.blockRam == null ? '' : '_${target!.blockRam!.name}'}',
+             '${target?.blockRam == null ? '' : '_${target!.blockRam!.name}'}'
+             '${headPad == null ? '' : '_p'}',
        ) {
     _checkBytes(bytes);
     rxClk = addInput('rx_clk', rxClk);
@@ -571,6 +583,7 @@ class HarborEthRxFrameFifo extends Module {
     inStatus = addInput('in_status', inStatus, width: 8);
     rReady = addInput('r_ready', rReady);
     final clear = addInput('clk_lost_clear', clkLostClear ?? Const(0));
+    if (headPad != null) headPad = addInput('head_pad', headPad);
 
     final rValid = addOutput('r_valid');
     final rData = addOutput('r_data', width: 32);
@@ -612,12 +625,8 @@ class HarborEthRxFrameFifo extends Module {
     final inDataR = Logic(name: 'in_data_r', width: 8);
     final inLastR = Logic(name: 'in_last_r');
     final inStatusR = Logic(name: 'in_status_r', width: 8);
-    Sequential(rxClk, [
-      inValidR < inValid,
-      inDataR < inData,
-      inLastR < inLast,
-      inStatusR < inStatus,
-    ], reset: rxReset);
+    Sequential(rxClk, [inValidR < inValid, inLastR < inLast], reset: rxReset);
+    Sequential(rxClk, [inDataR < inData, inStatusR < inStatus]);
     inValid = inValidR;
     inData = inDataR;
     inLast = inLastR;
@@ -664,12 +673,21 @@ class HarborEthRxFrameFifo extends Module {
           k < 3 ? acc.getRange(8 * k, 8 * k + 8) : Const(0, width: 8),
         ),
     ];
+    // A padded frame starts at byte index 2, with 0 in the bytes below it.
+    final inFrame = headPad != null ? Logic(name: 'w_in_frame') : null;
+    final padF = headPad != null ? Logic(name: 'w_pad') : null;
+    final wStatus = padF == null
+        ? mux(inLast, inStatus, Const(0, width: 8))
+        : [
+            padF,
+            mux(inLast, inStatus.getRange(0, 7), Const(0, width: 7)),
+          ].concat();
     final wWord = [
-      mux(inLast, inStatus, Const(0, width: 8)),
+      wStatus,
       inLast,
       mux(inLast, bi + 1, Const(0, width: 2)),
-      lanes.reversed.toList().swizzle(),
-    ].swizzle().named('w_word');
+      lanes.reversed.toList().concat(),
+    ].concat().named('w_word');
     final wPtrNext = mux(
       overflow,
       wStart,
@@ -689,7 +707,7 @@ class HarborEthRxFrameFifo extends Module {
           If(
             take,
             then: [
-              acc < lanes.sublist(0, 3).reversed.toList().swizzle(),
+              acc < lanes.sublist(0, 3).reversed.toList().concat(),
               bi < bi + 1,
             ],
           ),
@@ -705,6 +723,17 @@ class HarborEthRxFrameFifo extends Module {
       ),
       If(inValid & inLast, then: [ovfDrop < Const(0)]),
       If(overflow, then: [ovfDrop < ~inLast]),
+      if (headPad != null) ...[
+        If(inValid, then: [inFrame! < ~inLast]),
+        If(
+          (~inFrame & ~inValid) | (inValid & inLast),
+          then: [
+            acc < Const(0, width: 24),
+            bi < [headPad, Const(0)].concat(),
+            padF! < headPad,
+          ],
+        ),
+      ],
     ], reset: rxRst);
 
     // A frame that a reset cut is dropped up to its last byte.
@@ -785,15 +814,17 @@ class HarborEthRxFrameFifo extends Module {
           then: [doneFrames < doneNext, doneNext < doneNext + 1],
         ),
         qN < qN + move.zeroExtend(2) - pop.zeroExtend(2),
-        If.block([
-          Iff(pop, [q0 < mux(qN[1], q1, ram)]),
-          ElseIf(qN.eq(0), [q0 < ram]),
-        ]),
-        If(move & ~pop & qN.eq(1), then: [q1 < ram]),
       ],
       reset: sysRst,
       resetValues: {doneNext: Const(1, width: pw)},
     );
+    Sequential(sysClk, [
+      If.block([
+        Iff(pop, [q0 < mux(qN[1], q1, ram)]),
+        ElseIf(qN.eq(0), [q0 < ram]),
+      ]),
+      If(move & ~pop & qN.eq(1), then: [q1 < ram]),
+    ]);
 
     final xValid = (rAbort | headValid).named('x_valid');
     final xLast = (rAbort | q0[34]).named('x_last');
@@ -802,7 +833,7 @@ class HarborEthRxFrameFifo extends Module {
       xLast,
       mux(rAbort, Const(0, width: 2), q0.getRange(32, 34)),
       mux(rAbort, Const(0, width: 32), q0.getRange(0, 32)),
-    ].swizzle().named('x_word');
+    ].concat().named('x_word');
     final xTake = (xValid & sReady).named('x_take');
 
     Sequential(sysClk, [
@@ -825,15 +856,24 @@ class HarborEthRxFrameFifo extends Module {
         then: [
           If(
             skValid,
-            then: [oWord < skWord, oValid < Const(1), skValid < Const(0)],
-            orElse: [oWord < xWord, oValid < xValid],
+            then: [oValid < Const(1), skValid < Const(0)],
+            orElse: [oValid < xValid],
           ),
         ],
         orElse: [
-          If(xTake, then: [skWord < xWord, skValid < Const(1)]),
+          If(xTake, then: [skValid < Const(1)]),
         ],
       ),
     ], reset: sysReset);
+    Sequential(sysClk, [
+      If(
+        ~oValid | rReady,
+        then: [oWord < mux(skValid, skWord, xWord)],
+        orElse: [
+          If(xTake, then: [skWord < xWord]),
+        ],
+      ),
+    ]);
     rValid <= oValid;
     rData <= oWord.getRange(0, 32);
     rBytes <= oWord.getRange(32, 34);

@@ -7,13 +7,19 @@
  * every other Harbor peripheral. 4-byte spacing aliases every register onto its
  * neighbour.
  *
- *   0x00: CTRL     (RW) - enable, interrupt enable
+ *   0x00: CTRL     (RW) - enable, interrupt enable, hold (arbiter only)
  *   0x08: STATUS   (RW) - busy, ack, arb_lost, rx_ready, cmd_done,
  *                  cmd_rejected
  *   0x10: DATA     (RW) - write=TX, read=RX
  *   0x18: ADDR     (RW) - own address, slave mode only
  *   0x20: PRESCALE (RW) - clock prescaler
  *   0x28: CMD      (WO) - start/stop/read/write/nack triggers
+ *   0x30: ARB_STATUS (RO) - arbiter status, arbiter only
+ *
+ * With an arbiter the controller shares the bus with hardware masters. CTRL
+ * hold keeps the grant between transactions. The driver sets hold while it
+ * owns the adapter lock, so a mux select and the transfer behind it stay
+ * together. Hold reads back as 0 when there is no arbiter.
  *
  * The slave address rides DATA as the first byte of the frame
  * (address << 1 | read), which is what the shift engine sends.
@@ -48,6 +54,7 @@
 #include <linux/property.h>
 #include <linux/i2c.h>
 #include <linux/io.h>
+#include <linux/iopoll.h>
 #include <linux/of.h>
 #include <linux/clk.h>
 #include <linux/math64.h>
@@ -59,9 +66,11 @@
 #define HARBOR_I2C_ADDR	    0x18
 #define HARBOR_I2C_PRESCALE 0x20
 #define HARBOR_I2C_CMD	    0x28
+#define HARBOR_I2C_ARB_STATUS 0x30
 
 #define HARBOR_I2C_CTRL_ENABLE BIT(0)
 #define HARBOR_I2C_CTRL_IRQ_EN BIT(1)
+#define HARBOR_I2C_CTRL_HOLD   BIT(2)
 
 #define HARBOR_I2C_ST_BUSY	   BIT(0)
 #define HARBOR_I2C_ST_ACK	   BIT(1)
@@ -69,6 +78,9 @@
 #define HARBOR_I2C_ST_RX_READY	   BIT(4)
 #define HARBOR_I2C_ST_CMD_DONE	   BIT(5)
 #define HARBOR_I2C_ST_CMD_REJECTED BIT(6)
+#define HARBOR_I2C_ST_GRANTED	   BIT(10)
+
+#define HARBOR_I2C_GRANT_TIMEOUT_US 500000
 
 #define HARBOR_I2C_CMD_START BIT(0)
 #define HARBOR_I2C_CMD_STOP  BIT(1)
@@ -80,6 +92,66 @@ struct harbor_i2c {
 	void __iomem *base;
 	struct i2c_adapter adap;
 	unsigned int freq;
+	bool arbitrated;
+};
+
+static void harbor_i2c_set_hold(struct harbor_i2c *hi, bool hold)
+{
+	u32 ctrl = HARBOR_I2C_CTRL_ENABLE;
+
+	if (hold)
+		ctrl |= HARBOR_I2C_CTRL_HOLD;
+	writel(ctrl, hi->base + HARBOR_I2C_CTRL);
+}
+
+static int harbor_i2c_wait_grant(struct harbor_i2c *hi)
+{
+	u32 st;
+	int ret;
+
+	ret = readl_poll_timeout(hi->base + HARBOR_I2C_STATUS, st,
+				 st & HARBOR_I2C_ST_GRANTED, 10,
+				 HARBOR_I2C_GRANT_TIMEOUT_US);
+	if (ret)
+		dev_warn_ratelimited(&hi->adap.dev,
+				     "bus grant timeout, arb status 0x%x\n",
+				     readl(hi->base + HARBOR_I2C_ARB_STATUS));
+	return ret;
+}
+
+static void harbor_i2c_lock_bus(struct i2c_adapter *adap, unsigned int flags)
+{
+	struct harbor_i2c *hi = i2c_get_adapdata(adap);
+
+	rt_mutex_lock_nested(&adap->bus_lock, i2c_adapter_depth(adap));
+	if (hi->arbitrated)
+		harbor_i2c_set_hold(hi, true);
+}
+
+static int harbor_i2c_trylock_bus(struct i2c_adapter *adap, unsigned int flags)
+{
+	struct harbor_i2c *hi = i2c_get_adapdata(adap);
+
+	if (!rt_mutex_trylock(&adap->bus_lock))
+		return 0;
+	if (hi->arbitrated)
+		harbor_i2c_set_hold(hi, true);
+	return 1;
+}
+
+static void harbor_i2c_unlock_bus(struct i2c_adapter *adap, unsigned int flags)
+{
+	struct harbor_i2c *hi = i2c_get_adapdata(adap);
+
+	if (hi->arbitrated)
+		harbor_i2c_set_hold(hi, false);
+	rt_mutex_unlock(&adap->bus_lock);
+}
+
+static const struct i2c_lock_operations harbor_i2c_lock_ops = {
+    .lock_bus = harbor_i2c_lock_bus,
+    .trylock_bus = harbor_i2c_trylock_bus,
+    .unlock_bus = harbor_i2c_unlock_bus,
 };
 
 static int harbor_i2c_wait_done(struct harbor_i2c *hi)
@@ -161,6 +233,12 @@ static int harbor_i2c_xfer(struct i2c_adapter *adap, struct i2c_msg *msgs,
 {
 	struct harbor_i2c *hi = i2c_get_adapdata(adap);
 	int i, j, ret, stop_ret;
+
+	if (hi->arbitrated) {
+		ret = harbor_i2c_wait_grant(hi);
+		if (ret)
+			return ret;
+	}
 
 	for (i = 0; i < num; i++) {
 		struct i2c_msg *msg = &msgs[i];
@@ -283,11 +361,15 @@ static int harbor_i2c_probe(struct platform_device *pdev)
 		writel(harbor_i2c_prescale(hi->freq, bus_freq),
 		       hi->base + HARBOR_I2C_PRESCALE);
 
-	/* Enable controller */
-	writel(HARBOR_I2C_CTRL_ENABLE, hi->base + HARBOR_I2C_CTRL);
+	/* Hold reads back as 1 only when an arbiter is built in. */
+	harbor_i2c_set_hold(hi, true);
+	hi->arbitrated =
+	    readl(hi->base + HARBOR_I2C_CTRL) & HARBOR_I2C_CTRL_HOLD;
+	harbor_i2c_set_hold(hi, false);
 
 	hi->adap.owner = THIS_MODULE;
 	hi->adap.algo = &harbor_i2c_algo;
+	hi->adap.lock_ops = &harbor_i2c_lock_ops;
 	hi->adap.dev.parent = &pdev->dev;
 	/* Child enumeration follows this node, DT or ACPI alike. */
 	device_set_node(&hi->adap.dev, dev_fwnode(&pdev->dev));

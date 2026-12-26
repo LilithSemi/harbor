@@ -21,11 +21,13 @@ import '../soc/svd.dart';
 /// Connects to the Debug Transport Module (DTM) via the DMI interface
 /// and to each hart via halt/resume request/acknowledge signals.
 ///
+/// This is a stub that OpenOCD cannot examine.
+///
 /// Register map (DMI address space):
-/// - 0x04: dmstatus     0x10: dmcontrol    0x11: hartinfo
-/// - 0x12: haltsum1     0x16: abstracts    0x17: command
-/// - 0x18: abstractauto 0x20-0x2F: progbuf  0x38: sbcs
-/// - 0x39: sbaddress0   0x3C: sbdata0
+/// - 0x10: dmcontrol    0x11: dmstatus     0x16: abstractcs
+/// - 0x17: command      0x38: sbcs         0x39: sbaddress0
+/// - 0x3C: sbdata0
+/// Reads of any other address return 0.
 class HarborDebugModule extends BridgeModule
     with
         HarborDeviceTreeNodeProvider,
@@ -199,7 +201,7 @@ class HarborDebugModule extends BridgeModule
       // byte offset [lane] (the low 2 bits of the address) within the word.
       Logic selFor(Logic size, Logic lane) {
         final byteSel = Const(1, width: 4) << lane;
-        final halfSel = mux(
+        final halfSel = mux<Logic>(
           lane[1],
           Const(0xc, width: 4),
           Const(0x3, width: 4),
@@ -216,8 +218,8 @@ class HarborDebugModule extends BridgeModule
       Logic replicateFor(Logic size, Logic data) {
         final byteVal = data.getRange(0, 8);
         final halfVal = data.getRange(0, 16);
-        final byteRep = [byteVal, byteVal, byteVal, byteVal].swizzle();
-        final halfRep = [halfVal, halfVal].swizzle();
+        final byteRep = [byteVal, byteVal, byteVal, byteVal].concat();
+        final halfRep = [halfVal, halfVal].concat();
         return mux(
           size.eq(Const(2, width: 2)),
           data,
@@ -259,7 +261,7 @@ class HarborDebugModule extends BridgeModule
       Logic sizeBytesFor(Logic size) => mux(
         size.eq(Const(2, width: 2)),
         Const(4, width: 32),
-        mux(
+        mux<Logic>(
           size.eq(Const(1, width: 2)),
           Const(2, width: 32),
           Const(1, width: 32),
@@ -276,7 +278,7 @@ class HarborDebugModule extends BridgeModule
         required Logic data,
       }) {
         final lane = addr.getRange(0, 2);
-        final wordAddr = [addr.getRange(2), Const(0, width: 2)].swizzle();
+        final wordAddr = [addr.getRange(2), Const(0, width: 2)].concat();
         final size2 = sbAccess.getRange(0, 2);
         final sizeValid = sbAccess.lt(Const(3, width: 3));
         final misaligned = mux(
@@ -327,7 +329,7 @@ class HarborDebugModule extends BridgeModule
         Const(1), // sbaccess32
         Const(1), // sbaccess16
         Const(1), // sbaccess8
-      ].swizzle();
+      ].concat();
 
       sbResetAssigns.addAll([
         sbBusy < Const(0),
@@ -482,18 +484,22 @@ class HarborDebugModule extends BridgeModule
               Case(input('dmi_op'), [
                 // Read
                 CaseItem(Const(1, width: 2), [
-                  Case(input('dmi_addr'), [
-                    CaseItem(Const(0x04, width: 7), [
-                      output('dmi_data_out') < dmstatus,
-                    ]),
-                    CaseItem(Const(0x10, width: 7), [
-                      output('dmi_data_out') < dmcontrol,
-                    ]),
-                    CaseItem(Const(0x16, width: 7), [
-                      output('dmi_data_out') < abstractcs,
-                    ]),
-                    ...sbReadCases,
-                  ]),
+                  Case(
+                    input('dmi_addr'),
+                    [
+                      CaseItem(Const(0x11, width: 7), [
+                        output('dmi_data_out') < dmstatus,
+                      ]),
+                      CaseItem(Const(0x10, width: 7), [
+                        output('dmi_data_out') < dmcontrol,
+                      ]),
+                      CaseItem(Const(0x16, width: 7), [
+                        output('dmi_data_out') < abstractcs,
+                      ]),
+                      ...sbReadCases,
+                    ],
+                    defaultItem: [output('dmi_data_out') < Const(0, width: 32)],
+                  ),
                 ]),
                 // Write
                 CaseItem(Const(2, width: 2), [
@@ -562,7 +568,7 @@ class HarborDebugModule extends BridgeModule
           Const(1), // [5] hasresethaltreq
           Const(0), // [4] confstrptrvalid
           Const(3, width: 4), // [3:0] version = 3
-        ].swizzle();
+        ].concat();
 
     // Hart control defaults
     for (var i = 0; i < numHarts; i++) {

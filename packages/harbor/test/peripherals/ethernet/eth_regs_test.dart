@@ -19,6 +19,7 @@ EthLink _link(HarborEthPhy p) => switch (p) {
   HarborEthPhy.mii => EthLink.mii100,
   HarborEthPhy.rmii => EthLink.rmii100,
   HarborEthPhy.rgmii => EthLink.rgmii1000,
+  HarborEthPhy.gmii => EthLink.gmii1000,
 };
 
 Future<void> _resetValues(HarborEthernetConfig config) async {
@@ -31,7 +32,7 @@ Future<void> _resetValues(HarborEthernetConfig config) async {
     R.id: R.idValue,
     R.hwCaps: config.hwCaps,
     R.ctrl: 0x40,
-    R.status: 0,
+    R.status: config.phy == HarborEthPhy.gmii ? 0x800 : 0,
     R.intStatus: 0,
     R.intEnable: 0,
     R.macLo: 0,
@@ -629,6 +630,148 @@ Future<void> _softResetBusy() async {
   await b.finish();
 }
 
+/// GMII: CTRL speed applies only while TX and RX are stopped, and STATUS
+/// [9:8] shows the speed that the TX side uses.
+Future<void> _gmiiSpeed() async {
+  final b = await EthMacBench.start(
+    config: _full(HarborEthPhy.gmii),
+    link: EthLink.gmii1000,
+    loopback: false,
+  );
+  Future<int> txSpeed() async => (await b.read(R.status) >> 8) & 3;
+  Future<void> waitSpeed(int want) async {
+    for (var i = 0; i < 200 && await txSpeed() != want; i++) {
+      await b.cycles(10);
+    }
+  }
+
+  await b.write(R.ctrl, 0x20);
+  await waitSpeed(2);
+  check(await txSpeed(), 2, reason: 'stopped, so the write applies');
+  // tx_en and a new speed in one write: the MAC was stopped, so it applies.
+  await b.write(R.ctrl, 0x11);
+  await waitSpeed(1);
+  check(await txSpeed(), 1);
+  // A write while TX runs waits, and CTRL reads the written value.
+  await b.write(R.ctrl, 0x21);
+  await b.cycles(200);
+  check(await txSpeed(), 1, reason: 'TX runs, so the write waits');
+  check((await b.read(R.ctrl) >> 4) & 3, 2);
+  await b.write(R.ctrl, 0x20);
+  await waitSpeed(2);
+  check(await txSpeed(), 2, reason: 'TX stopped, so the write applies');
+  await b.finish();
+}
+
+/// GMII: a PHY that stops TX_CLK in a 10/100 frame sets STATUS tx_stall,
+/// and a speed write then applies and ends the frame.
+Future<void> _gmiiStall() async {
+  final b = await EthMacBench.start(
+    config: _full(HarborEthPhy.gmii),
+    link: EthLink.gmii100,
+    loopback: false,
+  );
+  final m = b.phy! as EthGmiiModel;
+  Future<int> status() => b.read(R.status);
+  await b.write(R.ctrl, 0x10);
+  await _waitFor(b, () async => (await status() >> 8) & 3 == 1, '100 Mbps');
+  final d = EthDriver(b);
+  await d.init(ctrl: 0x1 | 0x10);
+  final r = Random(21);
+  d.send(_frame(r, 1514));
+  await d.kickTx();
+  await _waitFor(b, () async => await status() & 1 == 1, 'frame starts');
+  await b.cycles(300);
+  m.txClkStopSlow = true;
+  await _waitFor(b, () async => (await status() >> 10) & 1 == 1, 'tx_stall');
+  check(await status() & 1, 1, reason: 'tx_running stays high');
+  check((await status() >> 11) & 1, 1, reason: 'idelay_rdy');
+  check(b.top.output('gmii_tx_stall').value.toInt(), 1, reason: 'port');
+  check(await status() & 0x30, 0, reason: 'no clk_lost');
+  // The speed write applies through the stall bit, with rx_en low.
+  await b.write(R.ctrl, 0x21);
+  m.mbps = 1000;
+  await _waitFor(b, () async => (await status() >> 8) & 3 == 2, 'tx_speed');
+  await _waitFor(
+    b,
+    () async => (await status() >> 10) & 1 == 0,
+    'tx_stall falls',
+  );
+  final stuck = <EthTxDone>[];
+  await _waitFor(
+    b,
+    () async => (stuck..addAll(d.reclaimTx())).isNotEmpty,
+    'the frame ends',
+  );
+  check(b.top.output('gmii_tx_stall').value.toInt(), 0, reason: 'port');
+  final next = _frame(r, 200);
+  d.send(next);
+  await d.kickTx();
+  await _waitFor(b, () async => d.reclaimTx().isNotEmpty, 'next frame');
+  await b.cycles(2000);
+  check(m.txFrames.last.bytes, ethWireFrame(next));
+  check(b.mem.errors, isEmpty);
+  await b.finish();
+}
+
+/// The PHY reset hold after reset and after CTRL phy_reset. [holdMs] 1 at a
+/// stated 1 MHz is 1000 cycles. With 0 there is no hold.
+Future<void> _phyReset(int holdMs) async {
+  final b = await EthMacBench.start(
+    config: _basic(HarborEthPhy.mii),
+    link: EthLink.mii100,
+    phyResetHoldMs: holdMs,
+    clockFrequency: 1000000,
+    loopback: false,
+  );
+  final pin = b.top.output('phy_rst_n');
+  bool low() => !pin.value.toBool();
+  const cycles = 1000;
+  // The bench gives about 200 cycles after reset before it returns.
+  if (holdMs == 0) {
+    check(low(), isFalse, reason: 'no hold after reset');
+  } else {
+    check(low(), isTrue, reason: 'hold after reset');
+    check(await b.read(R.status) >> 12 & 1, 1, reason: 'STATUS phy_reset');
+    check(await b.read(R.ctrl) >> 8 & 1, 1, reason: 'CTRL phy_reset');
+    var n = 0;
+    while (low() && n < 2 * cycles) {
+      await b.clk.nextPosedge;
+      n++;
+    }
+    check(low(), isFalse, reason: 'the hold after reset ends');
+    check(n, lessThan(cycles), reason: 'hold after reset');
+  }
+  check(await b.read(R.status) >> 12 & 1, 0, reason: 'STATUS after hold');
+  check(await b.read(R.ctrl) & 0x1FF, 0x40, reason: 'CTRL after hold');
+
+  // A CTRL phy_reset write starts a new hold. The other CTRL bits keep
+  // their values.
+  await b.write(R.ctrl, 0x40 | 0x10);
+  var lowCycles = 0;
+  final sub = b.clk.posedge.listen((_) {
+    if (low()) lowCycles++;
+  });
+  await b.write(R.ctrl, 0x40 | 0x10 | 0x100);
+  await b.cycles(20);
+  check(
+    await b.read(R.status) >> 12 & 1,
+    holdMs == 0 ? 0 : 1,
+    reason: 'STATUS phy_reset in the hold',
+  );
+  await b.cycles(2 * cycles);
+  await sub.cancel();
+  if (holdMs == 0) {
+    check(lowCycles, 0, reason: 'CTRL phy_reset has no effect');
+  } else {
+    check(lowCycles, inInclusiveRange(cycles, cycles + 3));
+  }
+  check(low(), isFalse);
+  check(await b.read(R.status) >> 12 & 1, 0);
+  check(await b.read(R.ctrl) & 0x1FF, 0x50, reason: 'bit 8 reads 0 again');
+  await b.finish();
+}
+
 void _iso(String name, Future<void> Function() body) =>
     test(name, () => Isolate.run(body));
 
@@ -670,11 +813,18 @@ void main() {
     );
   }
   _iso('clock loss: STATUS bits and TX err 4', _clockLoss);
+  _iso('PHY reset hold after reset and CTRL phy_reset', () => _phyReset(1));
+  _iso('phyResetHoldMs 0 gives no hold', () => _phyReset(0));
   _iso('soft reset', _softReset);
   _iso('soft reset while both DMAs are busy', _softResetBusy);
   _iso('STATUS running covers the FIFO and the MACs', _running);
   _iso('rx_running waits for rx_en on the RX clock', _rxEnTail);
   _iso('a ring base write waits for the frame in flight', _ringMove);
+  _iso('gmii: CTRL speed waits for stop, STATUS shows it', _gmiiSpeed);
+  _iso(
+    'gmii: tx_clk stops in a 100 Mbps frame, a speed write recovers',
+    _gmiiStall,
+  );
   for (final kind in [HarborFabricKind.wishbone, HarborFabricKind.axi4]) {
     _iso(
       'DMA arbiter diagnostics read 0 after traffic, ${kind.name}',
@@ -701,6 +851,7 @@ void main() {
       final dt = m.dtNode;
       expect(dt.compatible, ['harbor,ethernet-1']);
       expect(dt.reg.start, 0x40000000);
+      expect(dt.nodeName, 'ethernet@40000000');
       expect(dt.properties['phy-mode'], 'rmii');
       expect(dt.properties['max-speed'], 100);
       expect(dt.children.single.name, 'mdio');
@@ -718,6 +869,40 @@ void main() {
         ).dtNode.properties['phy-mode'],
         'rgmii-id',
       );
+    });
+
+    test('ACPI device carries the PHY properties of the device tree', () {
+      String asl(HarborEthernetConfig c) => HarborAcpiGenerator(
+        oemId: 'HARBOR',
+        oemTableId: 'ETHTEST',
+        peripherals: [mac(c)],
+      ).generate();
+
+      final with7 = asl(
+        HarborEthernetConfig(
+          phy: HarborEthPhy.rgmii,
+          maxSpeed: HarborEthSpeed.mbps1000,
+          phyAddress: 7,
+          phyDtProperties: const {'rxc-skew-ps': 240},
+        ),
+      );
+      expect(with7, contains('Name (_HID, "PRP0001")'));
+      expect(
+        with7,
+        contains('"compatible", Package () { "harbor,ethernet-1" }'),
+      );
+      expect(with7, contains('"phy-mode", "rgmii-rxid"'));
+      expect(with7, contains('"max-speed", 0x3E8'));
+      expect(with7, contains(r'"phy-handle", \_SB.D000.MDIO.PH07 }'));
+      expect(with7, contains('Device (MDIO)'));
+      expect(with7, contains('Device (PH07)'));
+      expect(with7, contains('Name (_ADR, 0x7)'));
+      expect(with7, contains('"rxc-skew-ps", 0xF0'));
+
+      final none = asl(HarborEthernetConfig(phy: HarborEthPhy.rmii));
+      expect(none, contains('"phy-mode", "rmii"'));
+      expect(none, isNot(contains('phy-handle')));
+      expect(none, isNot(contains('Device (PH')));
     });
 
     test('pins follow the front end', () {
@@ -775,6 +960,75 @@ void main() {
           fabricKind: HarborFabricKind.wishbone,
           target: const HarborSimTarget(),
           dmaAddressWidth: 8,
+        ),
+        throwsArgumentError,
+      );
+    });
+
+    test('a DMA data width other than 32, 64 or 128 throws', () {
+      for (final w in [16, 48, 256]) {
+        expect(
+          () => HarborEthernetMac(
+            baseAddress: 0,
+            config: _basic(HarborEthPhy.mii),
+            fabricKind: HarborFabricKind.wishbone,
+            target: const HarborSimTarget(),
+            dmaDataWidth: w,
+          ),
+          throwsArgumentError,
+          reason: '$w',
+        );
+      }
+      expect(
+        mac(_basic(HarborEthPhy.mii)).definitionName,
+        isNot(
+          HarborEthernetMac(
+            baseAddress: 0x40000000,
+            config: _basic(HarborEthPhy.mii),
+            fabricKind: HarborFabricKind.wishbone,
+            target: const HarborSimTarget(),
+            dmaDataWidth: 64,
+          ).definitionName,
+        ),
+      );
+    });
+
+    test('the PHY reset hold needs the clock frequency', () async {
+      HarborEthernetMac m({int hz = 0, int ms = 20}) => HarborEthernetMac(
+        baseAddress: 0,
+        config: _basic(HarborEthPhy.mii),
+        fabricKind: HarborFabricKind.wishbone,
+        target: const HarborSimTarget(),
+        clockFrequency: hz,
+        phyResetHoldMs: ms,
+      );
+      await expectLater(
+        m().build(),
+        throwsA(
+          isA<StateError>().having(
+            (e) => e.message,
+            'message',
+            contains('phyResetHoldMs 20'),
+          ),
+        ),
+      );
+      expect(m(hz: 125000000).phyResetHoldCycles, 2500000);
+      expect(m(hz: 100000000, ms: 10).phyResetHoldCycles, 1000000);
+      expect(m(ms: 0).phyResetHoldCycles, 0);
+      // A different hold counter is a different module.
+      expect({
+        m(hz: 100000000).definitionName,
+        m(hz: 125000000).definitionName,
+        m(hz: 100000000, ms: 10).definitionName,
+        m(ms: 0).definitionName,
+      }, hasLength(4));
+      expect(
+        () => HarborEthernetMac(
+          baseAddress: 0,
+          config: _basic(HarborEthPhy.mii),
+          fabricKind: HarborFabricKind.wishbone,
+          target: const HarborSimTarget(),
+          phyResetHoldMs: -1,
         ),
         throwsArgumentError,
       );

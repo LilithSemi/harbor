@@ -7,6 +7,8 @@
  * clears OWN, so OWN clear means that the data and the status are in memory.
  */
 
+#include <linux/acpi.h>
+#include <linux/acpi_mdio.h>
 #include <linux/bitfield.h>
 #include <linux/clk.h>
 #include <linux/crc32.h>
@@ -21,9 +23,9 @@
 #include <linux/netdevice.h>
 #include <linux/of.h>
 #include <linux/of_mdio.h>
-#include <linux/of_net.h>
 #include <linux/phy.h>
 #include <linux/platform_device.h>
+#include <linux/property.h>
 #include <linux/rtnetlink.h>
 #include <linux/skbuff.h>
 #include <linux/spinlock.h>
@@ -61,6 +63,7 @@
 #define HETH_CAPS_PROMISC   BIT(5)
 #define HETH_CAPS_PAUSE	    BIT(6)
 #define HETH_CAPS_MDIO_C45  BIT(9)
+#define HETH_CAPS_GMII	    BIT(10)
 #define HETH_CAPS_DESC_LOG2 GENMASK(15, 12)
 
 #define HETH_CTRL_TX_EN	      BIT(0)
@@ -70,6 +73,7 @@
 #define HETH_CTRL_SPEED	      GENMASK(5, 4)
 #define HETH_CTRL_FULL_DUPLEX BIT(6)
 #define HETH_CTRL_SOFT_RESET  BIT(7)
+#define HETH_CTRL_PHY_RESET   BIT(8)
 
 #define HETH_SPEED_10	0
 #define HETH_SPEED_100	1
@@ -83,6 +87,10 @@
 #define HETH_ST_TX_CLK_LOST BIT(5)
 #define HETH_ST_BUS_BAD_ID  BIT(6)
 #define HETH_ST_BUS_W_LAST  BIT(7)
+#define HETH_ST_TX_SPEED    GENMASK(9, 8)
+#define HETH_ST_TX_STALL    BIT(10)
+#define HETH_ST_IDELAY_RDY  BIT(11)
+#define HETH_ST_PHY_RESET   BIT(12)
 
 #define HETH_INT_TX_DONE   BIT(0)
 #define HETH_INT_RX_DONE   BIT(1)
@@ -132,6 +140,8 @@
 #define HETH_RX_BUF_SIZE     2048
 #define HETH_MAX_FRAME	     1518
 #define HETH_STOP_TIMEOUT_US 50000
+#define HETH_SPEED_TIMEOUT_US 1000
+#define HETH_PHY_RESET_TIMEOUT_US 1000000
 
 static const char *const heth_counter_names[] = {
     "hw_tx_frames",   "hw_rx_frames",	"hw_rx_fcs_err",
@@ -256,8 +266,8 @@ static void heth_write_ctrl(struct heth_priv *p, u32 set, u32 clear)
 	spin_lock_irqsave(&p->ctrl_lock, flags);
 	p->ctrl = (p->ctrl & ~clear) | set;
 	heth_wr(p, HETH_CTRL, p->ctrl);
-	/* soft_reset clears itself in the hardware. */
-	p->ctrl &= ~HETH_CTRL_SOFT_RESET;
+	/* soft_reset and phy_reset clear themselves in the hardware. */
+	p->ctrl &= ~(HETH_CTRL_SOFT_RESET | HETH_CTRL_PHY_RESET);
 	spin_unlock_irqrestore(&p->ctrl_lock, flags);
 }
 
@@ -265,7 +275,8 @@ static void heth_write_ctrl(struct heth_priv *p, u32 set, u32 clear)
  * Wait until the TX and RX paths stop. A side whose PHY clock is lost
  * keeps its running bit, so its clk_lost bit counts as stopped. A stale
  * clk_lost is cleared first. The clock watch sets it again if the clock is
- * still lost.
+ * still lost. On GMII a TX side in tx_stall cannot end its frame, so it
+ * counts as stopped too.
  */
 static int heth_wait_stopped(struct heth_priv *p, u32 mask)
 {
@@ -275,7 +286,7 @@ static int heth_wait_stopped(struct heth_priv *p, u32 mask)
 	return readl_poll_timeout(
 	    p->base + HETH_STATUS, st,
 	    (!(mask & HETH_ST_TX_RUNNING) || !(st & HETH_ST_TX_RUNNING) ||
-	     (st & HETH_ST_TX_CLK_LOST)) &&
+	     (st & (HETH_ST_TX_CLK_LOST | HETH_ST_TX_STALL))) &&
 		(!(mask & HETH_ST_RX_RUNNING) || !(st & HETH_ST_RX_RUNNING) ||
 		 (st & HETH_ST_RX_CLK_LOST)),
 	    10, HETH_STOP_TIMEOUT_US);
@@ -345,9 +356,14 @@ static int heth_mdio_write_c45(struct mii_bus *bus, int addr, int devad,
 			      FIELD_PREP(HETH_MDIO_DATA_ADDR, reg) | val);
 }
 
+static void heth_mdio_unregister(void *data)
+{
+	mdiobus_unregister(data);
+}
+
 static int heth_mdio_init(struct heth_priv *p, struct clk *clk)
 {
-	struct device_node *np;
+	struct fwnode_handle *np;
 	struct mii_bus *bus;
 	unsigned long rate = 0;
 	u32 freq;
@@ -378,14 +394,28 @@ static int heth_mdio_init(struct heth_priv *p, struct clk *clk)
 		bus->write_c45 = heth_mdio_write_c45;
 	}
 
-	/* With no PHY child node, a NULL node makes the bus scan all addresses. */
-	np = of_get_child_by_name(p->dev->of_node, "mdio");
-	if (np && !of_get_available_child_count(np)) {
-		of_node_put(np);
+	/*
+	 * ACPI names are upper case, so the PHY container is "MDIO" there. With
+	 * no PHY child node, the bus scans all addresses.
+	 */
+	if (is_acpi_node(dev_fwnode(p->dev)))
+		np = device_get_named_child_node(p->dev, "MDIO");
+	else
+		np = device_get_named_child_node(p->dev, "mdio");
+	if (np && !fwnode_get_child_node_count(np)) {
+		fwnode_handle_put(np);
 		np = NULL;
 	}
-	ret = devm_of_mdiobus_register(p->dev, bus, np);
-	of_node_put(np);
+	if (!np)
+		ret = mdiobus_register(bus);
+	else if (is_acpi_node(np))
+		ret = acpi_mdiobus_register(bus, np);
+	else
+		ret = of_mdiobus_register(bus, to_of_node(np));
+	fwnode_handle_put(np);
+	if (ret)
+		return ret;
+	ret = devm_add_action_or_reset(p->dev, heth_mdio_unregister, bus);
 	if (ret)
 		return ret;
 	p->mii = bus;
@@ -920,6 +950,53 @@ static u32 heth_speed_bits(int speed)
 	}
 }
 
+/*
+ * Write the CTRL speed. A GMII MAC applies it when TX and RX are stopped, so
+ * wait until STATUS tx_speed shows it.
+ */
+static int heth_set_speed(struct heth_priv *p, int speed)
+{
+	u32 bits = heth_speed_bits(speed);
+	u32 st;
+
+	heth_write_ctrl(p, bits, HETH_CTRL_SPEED);
+	if (!(p->caps & HETH_CAPS_GMII))
+		return 0;
+	return readl_poll_timeout(p->base + HETH_STATUS, st,
+				  FIELD_GET(HETH_ST_TX_SPEED, st) ==
+				      FIELD_GET(HETH_CTRL_SPEED, bits),
+				  10, HETH_SPEED_TIMEOUT_US);
+}
+
+/*
+ * A TX_CLK that stopped at 10 or 100 Mbps holds a frame in the MAC. Speed
+ * 1000 Mbps makes the MAC run from its own clock, so the frame ends.
+ */
+static void heth_gmii_unstall(struct heth_priv *p)
+{
+	u32 st;
+
+	netdev_err(p->ndev, "PHY TX clock stopped, ending the frame\n");
+	heth_write_ctrl(p, 0, HETH_CTRL_TX_EN | HETH_CTRL_RX_EN);
+	if (heth_set_speed(p, SPEED_1000) ||
+	    readl_poll_timeout(p->base + HETH_STATUS, st,
+			       !(st & HETH_ST_TX_STALL), 10,
+			       HETH_SPEED_TIMEOUT_US))
+		netdev_err(p->ndev, "MAC TX stall did not end\n");
+}
+
+/* IDELAYCTRL calibrates the RX input taps. */
+static int heth_idelay_check(struct heth_priv *p)
+{
+	u32 st;
+
+	if (!(p->caps & HETH_CAPS_GMII))
+		return 0;
+	return readl_poll_timeout(p->base + HETH_STATUS, st,
+				  st & HETH_ST_IDELAY_RDY, 10,
+				  HETH_SPEED_TIMEOUT_US);
+}
+
 /* Soft reset clears both rings, INT_STATUS and the ring errors. */
 static int heth_soft_reset(struct heth_priv *p)
 {
@@ -930,6 +1007,20 @@ static int heth_soft_reset(struct heth_priv *p)
 	return readl_poll_timeout(p->base + HETH_CTRL, v,
 				  !(v & HETH_CTRL_SOFT_RESET), 10,
 				  HETH_STOP_TIMEOUT_US);
+}
+
+/*
+ * Hold the PHY in reset again for the hold time of the MAC, so that it
+ * starts from its strap values. A MAC with no hold reads 0 at once.
+ */
+static int heth_phy_reset(struct heth_priv *p)
+{
+	u32 st;
+
+	heth_write_ctrl(p, HETH_CTRL_PHY_RESET, 0);
+	return readl_poll_timeout(p->base + HETH_STATUS, st,
+				  !(st & HETH_ST_PHY_RESET), 100,
+				  HETH_PHY_RESET_TIMEOUT_US);
 }
 
 static void heth_hw_stop(struct heth_priv *p)
@@ -960,6 +1051,19 @@ static void heth_hw_start(struct heth_priv *p)
 		       p->rx_count - 1);
 
 	heth_wr(p, HETH_INT_ENABLE, HETH_INT_ALL);
+	if (p->caps & HETH_CAPS_GMII) {
+		/* The speed goes in while TX and RX are off. */
+		heth_write_ctrl(
+		    p,
+		    HETH_CTRL_FULL_DUPLEX |
+			((ndev->features & NETIF_F_RXALL) ? HETH_CTRL_KEEP_BAD
+							  : 0),
+		    HETH_CTRL_KEEP_BAD);
+		if (heth_set_speed(p, p->speed))
+			netdev_err(ndev, "MAC did not take the speed\n");
+		heth_write_ctrl(p, HETH_CTRL_TX_EN | HETH_CTRL_RX_EN, 0);
+		return;
+	}
 	heth_write_ctrl(
 	    p,
 	    HETH_CTRL_TX_EN | HETH_CTRL_RX_EN | HETH_CTRL_FULL_DUPLEX |
@@ -991,8 +1095,13 @@ static void heth_adjust_link(struct net_device *ndev)
 		schedule_work(&p->reset_work);
 		return;
 	}
+	if (heth_set_speed(p, phy->speed)) {
+		netdev_err(ndev, "MAC did not take the speed %d\n",
+			   phy->speed);
+		schedule_work(&p->reset_work);
+		return;
+	}
 	p->speed = phy->speed;
-	heth_write_ctrl(p, heth_speed_bits(p->speed), HETH_CTRL_SPEED);
 	/* The PHY clocks changed, so a clk_lost from the change is stale. */
 	heth_wr(p, HETH_STATUS, HETH_ST_TX_CLK_LOST | HETH_ST_RX_CLK_LOST);
 	heth_write_ctrl(p, en, 0);
@@ -1002,14 +1111,21 @@ static void heth_adjust_link(struct net_device *ndev)
 static int heth_phy_connect(struct heth_priv *p)
 {
 	struct net_device *ndev = p->ndev;
-	struct device_node *np;
+	struct fwnode_handle *np;
 	struct phy_device *phy;
 
-	np = of_parse_phandle(p->dev->of_node, "phy-handle", 0);
-	if (np) {
-		phy =
-		    of_phy_connect(ndev, np, heth_adjust_link, 0, p->phy_iface);
-		of_node_put(np);
+	np = fwnode_find_reference(dev_fwnode(p->dev), "phy-handle", 0);
+	if (!IS_ERR(np)) {
+		phy = fwnode_phy_find_device(np);
+		fwnode_handle_put(np);
+		if (phy) {
+			int err = phy_connect_direct(ndev, phy, heth_adjust_link,
+						     p->phy_iface);
+
+			put_device(&phy->mdio.dev);
+			if (err)
+				phy = NULL;
+		}
 	} else {
 		phy = phy_find_first(p->mii);
 		if (phy && phy_connect_direct(ndev, phy, heth_adjust_link,
@@ -1035,6 +1151,11 @@ static int heth_open(struct net_device *ndev)
 {
 	struct heth_priv *p = netdev_priv(ndev);
 	int ret;
+
+	if (heth_idelay_check(p)) {
+		netdev_err(ndev, "RX input delay is not calibrated\n");
+		return -EIO;
+	}
 
 	ret = heth_alloc_rings(p);
 	if (ret)
@@ -1091,6 +1212,8 @@ static void heth_reset_work(struct work_struct *work)
 	heth_wr(p, HETH_INT_ENABLE, 0);
 	napi_disable(&p->napi);
 	st = heth_rd(p, HETH_STATUS);
+	if (st & HETH_ST_TX_STALL)
+		heth_gmii_unstall(p);
 	heth_hw_stop(p);
 	heth_tx_clean(p);
 	/* The frame that stopped the ring counts once. */
@@ -1287,15 +1410,31 @@ static int heth_probe(struct platform_device *pdev)
 	if (IS_ERR(clk))
 		return PTR_ERR(clk);
 
-	ret = of_get_phy_mode(dev->of_node, &p->phy_iface);
-	if (ret) {
-		if (p->caps & HETH_CAPS_RGMII)
+	ret = device_get_phy_mode(dev);
+	if (ret >= 0) {
+		p->phy_iface = ret;
+	} else {
+		if (p->caps & HETH_CAPS_GMII)
+			p->phy_iface = PHY_INTERFACE_MODE_GMII;
+		else if (p->caps & HETH_CAPS_RGMII)
 			p->phy_iface = PHY_INTERFACE_MODE_RGMII;
 		else if (p->caps & HETH_CAPS_RMII)
 			p->phy_iface = PHY_INTERFACE_MODE_RMII;
 		else
 			p->phy_iface = PHY_INTERFACE_MODE_MII;
 	}
+
+	if (!!(p->caps & HETH_CAPS_GMII) !=
+	    (p->phy_iface == PHY_INTERFACE_MODE_GMII))
+		return dev_err_probe(dev, -EINVAL,
+				     "phy-mode does not match HW_CAPS %#x\n",
+				     p->caps);
+	if (heth_idelay_check(p))
+		return dev_err_probe(dev, -EIO,
+				     "RX input delay is not calibrated\n");
+
+	if (heth_phy_reset(p))
+		return dev_err_probe(dev, -ETIMEDOUT, "PHY reset did not end\n");
 
 	ret = heth_mdio_init(p, clk);
 	if (ret)

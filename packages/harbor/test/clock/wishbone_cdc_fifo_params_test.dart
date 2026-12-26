@@ -66,5 +66,33 @@ void main() {
       expect(req.usesBlockRam, isTrue);
       expect(resp.usesBlockRam, isFalse);
     });
+
+    test('the request FIFO takes sramClock on a single port PDK', () {
+      final gf180 = HarborAsicTarget(
+        provider: Gf180mcuProvider(pdkRoot: '/pdk/gf180mcuD'),
+        topCell: 'top',
+      );
+      HarborWishboneCdcFifoBridge make(HarborCdcSramClock? clock) =>
+          HarborWishboneCdcFifoBridge(
+            addressWidth: 32,
+            dataWidth: 32,
+            depth: 64,
+            target: gf180,
+            blockRam: true,
+            sramClock: clock,
+          );
+      expect(() => make(null), throwsArgumentError);
+      final b = make(HarborCdcSramClock.read);
+      final req = b.subModules.whereType<HarborCdcFifo>().singleWhere(
+        (f) => f.name == 'req_fifo',
+      );
+      expect(req.sramClock, HarborCdcSramClock.read);
+      expect(req.sramMacroCount, greaterThan(0));
+      expect(b.definitionName, endsWith('_1rw_read'));
+      expect(
+        make(HarborCdcSramClock.write).definitionName,
+        isNot(b.definitionName),
+      );
+    });
   });
 }

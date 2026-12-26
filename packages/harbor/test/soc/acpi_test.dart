@@ -171,6 +171,74 @@ void main() {
       expect(asl, contains('Package () { "ngpios", 0x20 }'));
       expect(asl, contains('Package () { "gpio-controller", One }'));
     });
+
+    test('a nested I2C client gets a _HID and an I2cSerialBusV2', () {
+      final dev = _MockAcpiDevice(
+        const HarborAcpiDevice(
+          hid: 'PRP0001',
+          children: [
+            HarborAcpiChild(
+              name: 'I074',
+              hid: 'PRP0001',
+              i2c: HarborAcpiI2cSerialBus(address: 0x74, speed: 100000),
+              children: [
+                HarborAcpiChild(
+                  name: 'CH02',
+                  adr: 2,
+                  children: [
+                    HarborAcpiChild(
+                      name: 'I250',
+                      hid: 'PRP0001',
+                      i2c: HarborAcpiI2cSerialBus(
+                        address: 0x250,
+                        speed: 400000,
+                        tenBit: true,
+                        source: ['I074', 'CH02'],
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ],
+        ),
+      );
+
+      final asl = HarborAcpiGenerator(
+        oemId: 'MDSTLL',
+        oemTableId: 'CREEKV1',
+        peripherals: [dev],
+      ).generate();
+
+      expect(
+        asl,
+        contains(
+          'I2cSerialBusV2 (0x0074, ControllerInitiated, 0x000186A0, '
+          'AddressingMode7Bit, "\\\\_SB.D000", 0x00, ResourceConsumer, , '
+          'Exclusive, )',
+        ),
+      );
+      expect(
+        asl,
+        contains(
+          'I2cSerialBusV2 (0x0250, ControllerInitiated, 0x00061A80, '
+          'AddressingMode10Bit, "\\\\_SB.D000.I074.CH02", 0x00, '
+          'ResourceConsumer, , Exclusive, )',
+        ),
+      );
+      final mux = asl.substring(asl.indexOf('Device (I074)'));
+      expect(
+        mux,
+        startsWith(
+          'Device (I074)\n            {\n'
+          '                Name (_HID, "PRP0001")',
+        ),
+      );
+      expect(
+        asl.substring(asl.indexOf('Device (CH02)')),
+        contains('Name (_ADR, 0x2)'),
+      );
+    });
   });
 
   group('HarborAcpiDeviceProvider peripherals', () {
@@ -180,9 +248,22 @@ void main() {
         clockFrequency: 48000000,
       );
       final dev = uart.acpiDevice;
-      expect(dev.hid, equals('PNP0501'));
-      expect(dev.cid, contains('PNP0501'));
+      expect(dev.hid, equals('RSCV0003'));
+      expect(dev.cid, isEmpty);
       expect(dev.memory.single.start, equals(0x10000000));
+    });
+
+    test('UART ASL binds by _HID RSCV0003 with no _CID', () {
+      final asl = HarborAcpiGenerator(
+        oemId: 'MDSTLL',
+        oemTableId: 'CREEKV1',
+        peripherals: [
+          HarborUart(baseAddress: 0x10000000, clockFrequency: 48000000),
+        ],
+      ).generate();
+      expect(asl, contains('Name (_HID, "RSCV0003")'));
+      expect(asl, isNot(contains('_CID')));
+      expect(asl, isNot(contains('PNP0501')));
     });
 
     test('SRAM flows through the generator', () {

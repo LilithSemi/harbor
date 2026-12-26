@@ -71,6 +71,11 @@ class HarborWishboneCdcFifoBridge extends BridgeModule {
   /// Back the request FIFO storage with block RAM where [target] supports it.
   final bool blockRam;
 
+  /// The clock of single port SRAM macros in the request FIFO, see
+  /// [HarborCdcFifo.sramClock]. The write side of the request FIFO is
+  /// `s_clk` and the read side is `m_clk`.
+  final HarborCdcSramClock? sramClock;
+
   /// ACK a write as soon as the request FIFO captures it, and drop its
   /// response. Lets the slave side stream writes instead of paying a crossing
   /// round trip per word.
@@ -95,6 +100,7 @@ class HarborWishboneCdcFifoBridge extends BridgeModule {
     this.respDepth = 2,
     this.target,
     this.blockRam = false,
+    this.sramClock,
     this.postedWrites = false,
     this.useErr = false,
     this.registerMaster = false,
@@ -113,6 +119,10 @@ class HarborWishboneCdcFifoBridge extends BridgeModule {
            useErr: useErr,
            registerMaster: registerMaster,
            resetCopy: masterResetCopy != null,
+           sram:
+               HarborCdcFifo.singlePortSram(blockRam: blockRam, target: target)
+               ? sramClock
+               : null,
          ),
        ) {
     final sw = this.selWidth;
@@ -187,6 +197,7 @@ class HarborWishboneCdcFifoBridge extends BridgeModule {
       depth: depth,
       target: target,
       blockRam: blockRam,
+      sramClock: sramClock,
       name: 'req_fifo',
     );
     // The response FIFO is small, so it always uses flops. With useErr the
@@ -229,7 +240,7 @@ class HarborWishboneCdcFifoBridge extends BridgeModule {
           input('s_adr'),
           input('s_dat_w'),
           input('s_sel'),
-        ].swizzle();
+        ].concat();
 
     final respEmpty = respFifo.output('rd_empty');
     final respPop = (pending & ~respEmpty).named('resp_pop');
@@ -323,6 +334,10 @@ class HarborWishboneCdcFifoBridge extends BridgeModule {
       // The head stays in the FIFO until completion, so a copy taken at the
       // start of service stays correct and cuts the path from the read port.
       final headWe = Logic(name: 'head_we');
+      // The FIFO read port can change on the slave clock while the FIFO is
+      // empty. The bus outputs come from this copy, so they change only on
+      // the master clock.
+      final head = Logic(name: 'master_head', width: reqW);
       // A posted write was already ACKed on the slave side. Pushing a response
       // for it would desynchronize the response FIFO from the pending read.
       final respPush = postedWrites
@@ -331,8 +346,7 @@ class HarborWishboneCdcFifoBridge extends BridgeModule {
 
       reqFifo.input('rd_clk').srcConnection! <= mClk;
       reqFifo.input('rd_reset').srcConnection! <= reqRdReset;
-      // Keep the head in the FIFO while serving (drives m_adr etc. directly).
-      // Pop it only on completion.
+      // Keep the head in the FIFO while serving. Pop it only on completion.
       reqFifo.input('rd_en').srcConnection! <= complete;
 
       respFifo.input('wr_clk').srcConnection! <= mClk;
@@ -340,13 +354,18 @@ class HarborWishboneCdcFifoBridge extends BridgeModule {
       respFifo.input('wr_en').srcConnection! <= respPush;
       respFifo.input('wr_data').srcConnection! <=
           (useErr
-              ? [input('m_err'), input('m_dat_r')].swizzle()
+              ? [input('m_err'), input('m_dat_r')].concat()
               : input('m_dat_r'));
 
       Sequential(mClk, [
         If(
           mReset,
-          then: [serving < Const(0), mCycReg < Const(0), headWe < Const(0)],
+          then: [
+            serving < Const(0),
+            mCycReg < Const(0),
+            headWe < Const(0),
+            head < Const(0, width: reqW),
+          ],
           orElse: [
             If(
               startServe,
@@ -354,6 +373,7 @@ class HarborWishboneCdcFifoBridge extends BridgeModule {
                 serving < Const(1),
                 mCycReg < Const(1),
                 headWe < reqFifo.output('rd_data').slice(reqW - 1, reqW - 1),
+                head < reqFifo.output('rd_data'),
               ],
               orElse: [
                 If(complete, then: [serving < Const(0), mCycReg < Const(0)]),
@@ -363,10 +383,7 @@ class HarborWishboneCdcFifoBridge extends BridgeModule {
         ),
       ]);
 
-      // Unpack the FIFO head { we, adr, dat_w, sel } onto the master bus.
-      // Stable while serving because the head is not popped until
-      // completion.
-      final head = reqFifo.output('rd_data');
+      // Unpack the captured request { we, adr, dat_w, sel }.
       output('m_cyc') <= mCycReg;
       output('m_stb') <= mCycReg;
       output('m_we') <= head.slice(reqW - 1, reqW - 1);
@@ -393,7 +410,7 @@ class HarborWishboneCdcFifoBridge extends BridgeModule {
           serving,
           ackReg,
           pending,
-        ].swizzle();
+        ].concat();
   }
 
   /// The master side of [registerMaster]. The bus outputs are flops loaded
@@ -451,7 +468,7 @@ class HarborWishboneCdcFifoBridge extends BridgeModule {
             then: [
               respReg <
                   (useErr
-                      ? [input('m_err'), input('m_dat_r')].swizzle()
+                      ? [input('m_err'), input('m_dat_r')].concat()
                       : input('m_dat_r')),
             ],
           ),
@@ -507,6 +524,7 @@ class HarborWishboneCdcFifoBridge extends BridgeModule {
     required bool useErr,
     required bool registerMaster,
     bool resetCopy = false,
+    HarborCdcSramClock? sram,
   }) {
     _checkDepth(depth, 'depth');
     _checkDepth(respDepth, 'respDepth');
@@ -527,6 +545,6 @@ class HarborWishboneCdcFifoBridge extends BridgeModule {
     return '${base}_${addressWidth}a${dataWidth}d${selWidth}s'
         '${depth}q${respDepth}r${blockRam ? '_bram' : ''}'
         '${useErr ? '_err' : ''}${registerMaster ? '_mreg' : ''}'
-        '${resetCopy ? '_rc' : ''}';
+        '${resetCopy ? '_rc' : ''}${sram == null ? '' : '_1rw_${sram.name}'}';
   }
 }

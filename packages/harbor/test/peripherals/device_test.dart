@@ -152,6 +152,7 @@ void main() {
         size: 128 * 1024 * 1024,
         dataWidth: 16,
         frequency: 400000000,
+        speedBin: Ddr3SpeedBin.s1600k,
       );
       // 800 MT/s * 2 bytes = 1600 MB/s
       expect(config.bandwidthMBs, closeTo(1600, 1));

@@ -47,6 +47,80 @@ void main() {
   for (final kind in HarborFabricKind.values) {
     _registerTests(kind);
   }
+  _holdTests();
+}
+
+// SDA must not change for one quarter bit after the controller drives SCL
+// low (data hold, SMBus tHD;DAT). The bus is a self loopback.
+void _holdTests() {
+  group('HarborI2cController SDA hold', () {
+    tearDown(() async => Simulator.reset());
+
+    for (final prescale in [1, 4]) {
+      for (final (name, cmds) in [
+        ('START|WRITE|STOP', [0x1 | 0x4 | 0x2]),
+        ('START|READ|NACK|STOP', [0x1 | 0x8 | 0x10 | 0x2]),
+      ]) {
+        test('$name, PRESCALE $prescale', () async {
+          final dut = HarborI2cController(baseAddress: 0x10003000);
+          final clk = SimpleClockGenerator(10).clk;
+          final reset = Logic(name: 'reset');
+          dut.input('clk').srcConnection! <= clk;
+          dut.input('reset').srcConnection! <= reset;
+          dut.input('scl_in').srcConnection! <= ~dut.output('scl_oe');
+          dut.input('sda_in').srcConnection! <= ~dut.output('sda_oe');
+          final bus = RegBus.attach(dut, clk);
+          await dut.build();
+
+          reset.inject(1);
+          bus.idle();
+          Simulator.setMaxSimTime(1000000);
+          unawaited(Simulator.run());
+          await clk.nextPosedge;
+          await clk.nextPosedge;
+          reset.inject(0);
+          await clk.nextPosedge;
+          await bus.write(_ctrl, 0x1);
+          await bus.write(_prescale, prescale);
+          await bus.write(_data, 0x5a);
+
+          final sclOe = dut.output('scl_oe');
+          final sdaOe = dut.output('sda_oe');
+          final scl = <int>[];
+          final sda = <int>[];
+          final sub = clk.negedge.listen((_) {
+            scl.add(sclOe.value.toInt());
+            sda.add(sdaOe.value.toInt());
+          });
+          for (final c in cmds) {
+            await bus.write(_cmd, c);
+            var st = await bus.read(_status);
+            for (var i = 0; i < 2000 && st & 0x1 != 0; i++) {
+              st = await bus.read(_status);
+            }
+            expect(st & 0x1, equals(0));
+          }
+          await sub.cancel();
+
+          var lastFall = -1;
+          var checked = 0;
+          for (var i = 1; i < scl.length; i++) {
+            if (scl[i] == 1 && scl[i - 1] == 0) lastFall = i;
+            if (sda[i] != sda[i - 1] && scl[i] == 1 && lastFall >= 0) {
+              checked++;
+              expect(
+                i - lastFall,
+                greaterThanOrEqualTo(prescale + 1),
+                reason: 'SDA changed ${i - lastFall} cycles after SCL fell',
+              );
+            }
+          }
+          expect(checked, greaterThan(0));
+          await Simulator.endSimulation();
+        });
+      }
+    }
+  });
 }
 
 void _registerTests(HarborFabricKind kind) {

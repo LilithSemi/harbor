@@ -493,6 +493,223 @@ class EthRgmiiModel extends EthPhyModel {
   }
 }
 
+/// GMII PHY. One simulation time unit is 1 ns.
+///
+/// The receive clock runs at 125, 25 or 2.5 MHz from [mbps], and the
+/// receive pins change at each fall of it. At 1000 Mbps the model samples
+/// the transmit pins at each rise of `gtx_clk`, and `tx_clk` runs at 25 MHz
+/// unless [txClkStopLevel] stops it. At 10 and 100 Mbps `tx_clk` runs at
+/// 2.5 or 25 MHz, [txClkPhase] after the start, and the model samples
+/// TXD[3:0] at each rise of it. A sample takes the values from before the
+/// edge, the same as the PHY input registers. [txClkStopSlow] stops `tx_clk`
+/// at 10 and 100 Mbps.
+class EthGmiiModel extends EthPhyModel {
+  /// Link speed in Mbps. Change it only while the link is idle.
+  int mbps;
+
+  /// Clocks into the front end.
+  final Logic txClk = Logic(name: 'g_tx_clk');
+  final Logic rxClk = Logic(name: 'g_rx_clk');
+
+  /// Pins into the front end.
+  final Logic rxd = Logic(name: 'g_rxd', width: 8);
+  final Logic rxDv = Logic(name: 'g_rx_dv');
+  final Logic rxEr = Logic(name: 'g_rx_er');
+  final Logic crs = Logic(name: 'g_crs');
+  final Logic col = Logic(name: 'g_col');
+
+  /// Pins from the front end.
+  late final Logic gtxClk;
+  late final Logic txd;
+  late final Logic txEn;
+  late final Logic txEr;
+
+  /// When set, `tx_clk` stays at this level at 1000 Mbps.
+  int? txClkStopLevel;
+
+  /// When true, `tx_clk` stays low at 10 and 100 Mbps.
+  bool txClkStopSlow = false;
+
+  /// Delay of the first `tx_clk` rise in time units.
+  final int txClkPhase;
+
+  /// One receive clock: data, `rx_dv` and `rx_er`.
+  final Queue<(int, bool, bool)> _rxQueue = Queue();
+
+  EthGmiiModel({this.mbps = 1000, this.txClkStopLevel, this.txClkPhase = 3}) {
+    for (final l in [txClk, rxClk, rxd, rxDv, rxEr, crs, col]) {
+      l.inject(0);
+    }
+  }
+
+  /// Connects the front end outputs.
+  void attach(Logic gtxClk, Logic txd, Logic txEn, Logic txEr) {
+    this.gtxClk = gtxClk;
+    this.txd = txd;
+    this.txEn = txEn;
+    this.txEr = txEr;
+  }
+
+  /// Receive clock period in time units.
+  int get period => switch (mbps) {
+    1000 => 8,
+    100 => 40,
+    _ => 400,
+  };
+
+  Future<void> _clock(
+    Logic clk,
+    int Function() period, [
+    void Function()? fall,
+  ]) async {
+    while (_running) {
+      final p = period();
+      clk.put(1);
+      await ethSimDelay(p ~/ 2);
+      clk.put(0);
+      fall?.call();
+      await ethSimDelay(p - p ~/ 2);
+    }
+  }
+
+  @override
+  Future<void> _monitor() async {
+    unawaited(_txClock());
+    unawaited(
+      _clock(rxClk, () => period, () {
+        final (d, v, e) = _rxQueue.isEmpty
+            ? (0, false, false)
+            : _rxQueue.removeFirst();
+        rxd.put(d);
+        rxDv.put(v);
+        rxEr.put(e);
+        crs.put(v);
+      }),
+    );
+    final bytes = <int>[];
+    final nibbles = <int>[];
+    final erAt = <int>[];
+    var er = false;
+
+    final pins = [txd, txEn, txEr].map(_PreEdge.new).toList();
+
+    void sample(bool gig) {
+      if (!_running || gig != (mbps == 1000)) return;
+      final [vd, ven, ve] = [for (final p in pins) p.value];
+      if (!vd.isValid || !ven.isValid || !ve.isValid) return;
+      final d = vd.toInt();
+      final en = ven.toBool();
+      final e = ve.toBool();
+      if (loopback) _rxQueue.add((d, en, e));
+      if (en) {
+        if (e) erAt.add(gig ? bytes.length : nibbles.length ~/ 2);
+        er |= e;
+        if (gig) {
+          bytes.add(d);
+        } else {
+          nibbles.add(d & 0xF);
+        }
+      } else if (bytes.isNotEmpty || nibbles.isNotEmpty) {
+        txFrames.add(
+          EthPhyTxFrame(
+            gig
+                ? List.of(bytes)
+                : [
+                    for (var i = 0; i + 1 < nibbles.length; i += 2)
+                      nibbles[i] | (nibbles[i + 1] << 4),
+                  ],
+            er: er,
+            malformed: nibbles.length.isOdd,
+            erBytes: erAt.toSet().toList(),
+          ),
+        );
+        bytes.clear();
+        nibbles.clear();
+        erAt.clear();
+        er = false;
+      }
+    }
+
+    gtxClk.posedge.listen((_) => sample(true));
+    txClk.posedge.listen((_) => sample(false));
+  }
+
+  Future<void> _txClock() async {
+    await ethSimDelay(txClkPhase);
+    while (_running) {
+      final stop = txClkStopLevel;
+      if (mbps != 1000 && txClkStopSlow) {
+        txClk.put(0);
+        await ethSimDelay(8);
+        continue;
+      }
+      if (mbps == 1000 && stop != null) {
+        txClk.put(stop);
+        await ethSimDelay(8);
+        continue;
+      }
+      final p = mbps == 10 ? 400 : 40;
+      txClk.put(1);
+      await ethSimDelay(p ~/ 2);
+      txClk.put(0);
+      await ethSimDelay(p - p ~/ 2);
+    }
+  }
+
+  /// Sends [wire] on the receive pins, with [idleClocks] idle clocks before
+  /// and [idleBytes] idle byte times after. [erAtByte] sets `rx_er` on one
+  /// byte. At 10 and 100 Mbps [skipNibbles] removes nibbles from the start
+  /// of the preamble and [dribble] adds a half byte.
+  Future<void> sendFrame(
+    List<int> wire, {
+    int idleClocks = 8,
+    int idleBytes = 14,
+    int? erAtByte,
+    int skipNibbles = 0,
+    bool dribble = false,
+  }) async {
+    final gig = mbps == 1000;
+    const idle = (0, false, false);
+    final data = <(int, bool, bool)>[
+      for (var i = 0; i < wire.length; i++)
+        if (gig)
+          (wire[i], true, erAtByte == i)
+        else ...[
+          (wire[i] & 0xF, true, erAtByte == i),
+          (wire[i] >> 4, true, erAtByte == i),
+        ],
+    ];
+    _rxQueue.addAll([
+      for (var i = 0; i < idleClocks; i++) idle,
+      ...data.skip(skipNibbles),
+      if (dribble && !gig) (0x5, true, false),
+      for (var i = 0; i < idleBytes * (gig ? 1 : 2); i++) idle,
+    ]);
+    while (_rxQueue.isNotEmpty) {
+      await rxClk.nextNegedge;
+    }
+  }
+}
+
+/// The value of a pin before any change in the current time step.
+class _PreEdge {
+  int _at = -1;
+  LogicValue _cur;
+  LogicValue _before = LogicValue.x;
+
+  _PreEdge(Logic pin) : _cur = pin.value {
+    pin.changed.listen((e) {
+      if (Simulator.time != _at) {
+        _at = Simulator.time;
+        _before = _cur;
+      }
+      _cur = e.newValue;
+    });
+  }
+
+  LogicValue get value => Simulator.time == _at ? _before : _cur;
+}
+
 /// Drives the MAC transmit input and reads the MAC receive output.
 class EthCoreProbe {
   final Logic inValid;

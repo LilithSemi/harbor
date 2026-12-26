@@ -66,7 +66,7 @@ void main() {
       freeClk: bit(),
     );
     await dut.build();
-    final sv = dut.generateSynth();
+    final sv = dut.dumpSystemVerilog();
     expect(dut.definitionName, endsWith('_Free'));
     expect(sv, contains('HarborPcieResetCounters_F'));
     expect(dut.resetStatus.width, 64);
@@ -173,6 +173,80 @@ void main() {
     });
   }
 
+  test(
+    'message data next to a message does not change the completer ID',
+    () async {
+      final dut = HarborPcieEndpoint(
+        target: const HarborFpgaTarget.artix7(
+          device: 'xc7a200t',
+          package: 'fbg484',
+          useOpenXc7: true,
+        ),
+        refClkP: bit(),
+        refClkN: bit(),
+        perstN: Const(1),
+        rxP: bit(),
+        rxN: bit(),
+        rxReady: Const(1),
+        txData: Const(0, width: 64),
+        txKeep: Const(0, width: 8),
+        txLast: Const(0),
+        txValid: Const(0),
+      );
+      await dut.build();
+      final mmcm = _find(dut, 'pipe_mmcm');
+      final hard = _find(dut, 'pcie_hard_block');
+      final clk = mmcm.output('CLKOUT2');
+      final msgData = hard.output('CFGMSGDATA');
+      final msgReceived = hard.output('CFGMSGRECEIVED');
+      void edge(int t, int v) => Simulator.registerAction(t, () {
+        clk.put(v);
+        edge(t + 5, v ^ 1);
+      });
+      edge(1, 0);
+      for (final (l, v) in [
+        (mmcm.output('LOCKED'), 1),
+        (hard.output('USERRSTN'), 1),
+        (hard.output('TRNLNKUP'), 1),
+        (hard.output('PLRECEIVEDHOTRST'), 0),
+        (msgReceived, 0),
+        (msgData, 0x0100),
+      ]) {
+        l.inject(v);
+      }
+      Simulator.setMaxSimTime(100000);
+      unawaited(Simulator.run());
+
+      final seen = <int>{};
+      Future<void> cycles(int n) async {
+        for (var i = 0; i < n; i++) {
+          await clk.nextNegedge;
+          final v = dut.completerId.value;
+          if (v.isValid) seen.add(v.toInt());
+        }
+      }
+
+      await cycles(4);
+      expect(dut.completerId.value.toInt(), 0x0100);
+      // Message data one cycle before and after the CFGMSGRECEIVED pulse.
+      msgData.inject(0x8100);
+      await cycles(1);
+      msgReceived.inject(1);
+      await cycles(1);
+      msgReceived.inject(0);
+      msgData.inject(0x8155);
+      await cycles(1);
+      msgData.inject(0x0100);
+      await cycles(4);
+      expect(seen, {0x0100});
+      // A new bus number is taken.
+      msgData.inject(0x0208);
+      await cycles(4);
+      expect(dut.completerId.value.toInt(), 0x0208);
+      await Simulator.endSimulation();
+    },
+  );
+
   test('rejects targets without an Artix-7 PCIe hard block', () {
     expect(
       () => endpoint(
@@ -193,7 +267,7 @@ void main() {
         ),
       );
       await dut.build();
-      final sv = dut.generateSynth();
+      final sv = dut.dumpSystemVerilog();
       expect(sv, contains('PCIE_2_1'));
       expect(sv, contains('GTPE2_COMMON'));
       expect(sv, contains('GTPE2_CHANNEL'));
@@ -223,7 +297,7 @@ void main() {
         config: const HarborPcieEndpointConfig(packetMemoryEntries: 1024),
       );
       await dut.build();
-      final sv = dut.generateSynth();
+      final sv = dut.dumpSystemVerilog();
       expect(sv, contains('HarborBram_68x1024'));
       expect(sv, contains('HarborBram_69x1024'));
       expect(sv, contains(".VC0_RX_RAM_LIMIT(13'h3FF)"));
@@ -266,17 +340,16 @@ void main() {
         expect(phyOut.map((l) => l.name), [e.key], reason: e.key);
       }
 
-      // The watchdog looks at the link up that the endpoint gives out, and
-      // at the physical link up and the LTSSM state of the hard block.
+      // The watchdog looks at the link up, the physical link up and the LTSSM
+      // state of the hard block. The endpoint gives out the link up from the
+      // TRN capture flop.
       final phy = dut.subModules
           .expand((m) => m.subModules)
           .whereType<HarborGtpPciePhy>()
           .single;
       final hard = dut.subModules.whereType<HarborXilinxPcie21>().single;
-      expect(
-        path(phy.input('hard_link_up')),
-        contains(dut.linkUp.srcConnection),
-      );
+      final stream = dut.subModules.whereType<HarborPcieTrnAxi>().single;
+      expect(path(dut.linkUp), contains(stream.linkUpQ));
       expect(
         path(phy.input('hard_link_up')),
         contains(hard.output('TRNLNKUP')),
@@ -308,7 +381,7 @@ void main() {
         ),
       );
       await dut.build();
-      final sv = dut.generateSynth();
+      final sv = dut.dumpSystemVerilog();
       expect(sv, contains(".BAR2(32'hff00000c)"));
       expect(sv, contains(".BAR3(32'hffffffff)"));
       expect(sv, contains('.MSI_CAP_MULTIMSGCAP(3)'));
@@ -337,11 +410,77 @@ void main() {
       ),
     );
     await dut.build();
-    final sv = dut.generateSynth();
+    final sv = dut.dumpSystemVerilog();
     expect(sv, contains(".BAR2(32'h00000000)"));
     expect(sv, contains(".BAR3(32'h00000000)"));
     expect(sv, contains('.MSI_CAP_MULTIMSGCAP(0)'));
+    expect(sv, contains(".BAR0(32'hffff0000)"));
   }, timeout: const Timeout(Duration(minutes: 3)));
+
+  group('BAR4', () {
+    const target = HarborFpgaTarget.artix7(
+      device: 'xc7a200t',
+      package: 'fbg484',
+      useOpenXc7: true,
+    );
+
+    test('is absent by default', () async {
+      final dut = endpoint(target);
+      await dut.build();
+      final sv = dut.dumpSystemVerilog();
+      expect(sv, contains(".BAR4(32'h00000000)"));
+      expect(sv, contains(".BAR5(32'h00000000)"));
+      expect(dut.definitionName, isNot(contains('Bar4')));
+    }, timeout: const Timeout(Duration(minutes: 3)));
+
+    test(
+      'is a 32-bit memory BAR that is not prefetchable',
+      () async {
+        final dut = endpoint(
+          target,
+          config: const HarborPcieEndpointConfig(bar4Bytes: 1 << 20),
+        );
+        await dut.build();
+        final sv = dut.dumpSystemVerilog();
+        expect(sv, contains(".BAR4(32'hfff00000)"));
+        expect(sv, contains(".BAR5(32'h00000000)"));
+        expect(sv, contains(".BAR0(32'hffff0000)"));
+        expect(sv, contains(".BAR2(32'h00000000)"));
+        expect(sv, contains(".BAR3(32'h00000000)"));
+        expect(dut.definitionName, contains('_Bar4x100000'));
+      },
+      timeout: const Timeout(Duration(minutes: 3)),
+    );
+
+    test('keeps the BAR2 and BAR3 pair', () async {
+      final dut = endpoint(
+        target,
+        config: const HarborPcieEndpointConfig(
+          bar2Bytes: 16 << 20,
+          bar4Bytes: 1 << 20,
+        ),
+      );
+      await dut.build();
+      final sv = dut.dumpSystemVerilog();
+      expect(sv, contains(".BAR2(32'hff00000c)"));
+      expect(sv, contains(".BAR3(32'hffffffff)"));
+      expect(sv, contains(".BAR4(32'hfff00000)"));
+      expect(sv, contains(".BAR5(32'h00000000)"));
+      expect(dut.definitionName, contains('_Bar2x1000000_Bar4x100000'));
+    }, timeout: const Timeout(Duration(minutes: 3)));
+
+    test('rejects bad sizes', () {
+      for (final bytes in [3000, 2048, (1 << 20) + 1]) {
+        expect(
+          () => endpoint(
+            target,
+            config: HarborPcieEndpointConfig(bar4Bytes: bytes),
+          ),
+          throwsArgumentError,
+        );
+      }
+    });
+  });
 
   test('rejects bad BAR2 sizes and MSI vector counts', () {
     const target = HarborFpgaTarget.artix7(
@@ -375,7 +514,7 @@ void main() {
       pipeStages: 2,
     );
     await dut.build();
-    final sv = dut.generateSynth();
+    final sv = dut.dumpSystemVerilog();
     expect(dut.pipeStages, 2);
     expect(dut.definitionName, 'HarborPcieEndpoint_Xilinx7_X1_Pipe2_LinkWd');
     expect(sv, contains('HarborGtpPciePhy_X1_Pipe2_LinkWd'));
@@ -427,7 +566,7 @@ void main() {
         timeouts: const HarborGtpPcieTimeouts(linkWait: 0),
       );
       await off.build();
-      final sv = off.generateSynth();
+      final sv = off.dumpSystemVerilog();
       expect(off.definitionName, 'HarborPcieEndpoint_Xilinx7_X1_Pipe1');
       expect(sv, contains('HarborArtix7PciePhy_X1_Pipe1 '));
       expect(sv, contains('HarborGtpPciePhy_X1_Pipe1 '));

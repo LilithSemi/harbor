@@ -40,6 +40,7 @@ void main() {
 
       // 4-word (16-byte) read-ahead line.
       final flash = HarborSpiFlashController(
+        clockHz: 100000000,
         config: const HarborSpiFlashConfig(
           size: 1024 * 1024,
           mode: HarborSpiFlashMode.standard,
@@ -62,11 +63,6 @@ void main() {
       flash.input('bus_SEL').srcConnection! <=
           Const(0xF, width: flash.input('bus_SEL').width);
       flash.input('spi_miso').srcConnection! <= miso;
-      flash.input('wr_req').srcConnection! <= Const(0);
-      flash.input('wr_op').srcConnection! <= Const(0);
-      flash.input('wr_addr').srcConnection! <= Const(0, width: 24);
-      flash.input('wr_len').srcConnection! <= Const(0, width: 9);
-      flash.input('wr_data').srcConnection! <= Const(0, width: 8);
 
       await flash.build();
 
@@ -177,6 +173,7 @@ void main() {
     final addr = Logic(name: 'addr', width: 32);
 
     final flash = HarborSpiFlashController(
+      clockHz: 100000000,
       config: const HarborSpiFlashConfig(
         size: 1024 * 1024,
         mode: HarborSpiFlashMode.standard,
@@ -198,11 +195,6 @@ void main() {
     flash.input('bus_SEL').srcConnection! <=
         Const(0xF, width: flash.input('bus_SEL').width);
     flash.input('spi_miso').srcConnection! <= Const(0);
-    flash.input('wr_req').srcConnection! <= Const(0);
-    flash.input('wr_op').srcConnection! <= Const(0);
-    flash.input('wr_addr').srcConnection! <= Const(0, width: 24);
-    flash.input('wr_len').srcConnection! <= Const(0, width: 9);
-    flash.input('wr_data').srcConnection! <= Const(0, width: 8);
     await flash.build();
 
     final spiClk = flash.output('spi_clk');
@@ -276,6 +268,7 @@ void _singleReadTest(HarborFabricKind kind) {
     final miso = Logic(name: 'miso');
 
     final flash = HarborSpiFlashController(
+      clockHz: 100000000,
       config: const HarborSpiFlashConfig(
         size: 1024 * 1024,
         mode: HarborSpiFlashMode.standard,
@@ -294,11 +287,6 @@ void _singleReadTest(HarborFabricKind kind) {
     flash.input('spi_miso').srcConnection! <= miso;
     // Tie off the write/erase command interface (idle) so the write engine
     // stays in its idle state and the read FSM owns the SPI pins.
-    flash.input('wr_req').srcConnection! <= Const(0);
-    flash.input('wr_op').srcConnection! <= Const(0);
-    flash.input('wr_addr').srcConnection! <= Const(0, width: 24);
-    flash.input('wr_len').srcConnection! <= Const(0, width: 9);
-    flash.input('wr_data').srcConnection! <= Const(0, width: 8);
     final bus = RegBus.attach(flash, clk);
 
     await flash.build();

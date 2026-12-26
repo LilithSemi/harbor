@@ -48,6 +48,49 @@ Future<void> _waitHigh(DmaBench b, String name, {Logic? and}) async {
 void main() {
   tearDown(Simulator.reset);
 
+  for (final granted in [3, 0]) {
+    test('unmasking a pending line sends an MSI, granted=$granted', () async {
+      final b = await DmaBench.create(const DmaConfig(irqLines: 2));
+      await b.start();
+      await b.setupRing(dmaCplBase, 4);
+      await b.enable();
+      b.msiEnable.inject(1);
+      b.granted.inject(granted);
+      final vector = granted == 0 ? 0 : 1;
+      var requests = 0;
+      var prev = 0;
+      var run = true;
+      Future<void> watch() async {
+        while (run) {
+          await b.clk.nextNegedge;
+          final now = (b.irqPending >> vector) & 1;
+          if (now == 1 && prev == 0) {
+            requests++;
+          }
+          prev = now;
+        }
+      }
+
+      final watcher = watch();
+      b.lines!.inject(1);
+      await b.cycles(20);
+      expect(requests, 0, reason: 'line 0 is masked');
+      await b.writeReg(HarborPcieDma.registerIrqMask, _line);
+      await b.cycles(20);
+      expect(requests, 1);
+      await b.writeReg(HarborPcieDma.registerIrqMask, 0);
+      await b.cycles(10);
+      await b.writeReg(HarborPcieDma.registerIrqMask, _line);
+      await b.cycles(20);
+      expect(requests, 2);
+      run = false;
+      await b.clk.nextNegedge;
+      await watcher;
+      b.lines!.inject(0);
+      await b.finish();
+    });
+  }
+
   test('a line event in the IRQ_CAUSE read cycle stays fresh', () async {
     final b = await _start();
     // The read is sent, and the line pulses in its gather cycle.

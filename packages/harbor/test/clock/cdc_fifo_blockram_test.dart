@@ -76,8 +76,8 @@ Future<_Harness> _build({
     blockRam: blockRam,
     name: 'fifo_bram',
   );
-  final wrClk = SimpleClockGenerator(wrPeriod).clk;
-  final rdClkFree = SimpleClockGenerator(rdPeriod).clk;
+  final wrClk = SimpleClockGenerator(wrPeriod + (wrPeriod & 1)).clk;
+  final rdClkFree = SimpleClockGenerator(rdPeriod + (rdPeriod & 1)).clk;
   final rdRun = Logic(name: 'rd_run');
   // Gated read clock. The gate only ever changes while the free clock is low
   // (see [_stopReadClock]), so stopping or starting it makes no runt pulse.
@@ -179,7 +179,7 @@ Future<String> _emit(_Harness h) async {
   h.wrEn.inject(0);
   h.rdEn.inject(0);
   await h.wrClk.nextPosedge;
-  final sv = h.fifo.generateSynth();
+  final sv = h.fifo.dumpSystemVerilog();
   await Simulator.endSimulation();
   return sv;
 }
@@ -226,6 +226,19 @@ void main() {
         blockRam: true,
       );
       expect(fifo.usesBlockRam, isFalse);
+    });
+
+    test('Cyclone IV builds the array in M9K', () {
+      const cyclone = HarborFpgaTarget.cyclone4e();
+      expect(cyclone.blockRam, HarborBlockRam.m9k);
+      final fifo = HarborCdcFifo(
+        dataWidth: 32,
+        depth: 128,
+        target: cyclone,
+        blockRam: true,
+      );
+      expect(fifo.usesBlockRam, isTrue);
+      expect(fifo.definitionName, equals('HarborCdcFifo_32w128d_bram'));
     });
 
     test('every FPGA vendor names a block RAM primitive', () {

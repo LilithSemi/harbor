@@ -7,6 +7,8 @@ import '../bus/bus_slave_port.dart';
 import '../soc/acpi.dart';
 import '../soc/device_tree.dart';
 import '../soc/svd.dart';
+import 'i2c_arbiter.dart' show HarborI2cArbiter;
+import 'pcie/device_table.dart';
 
 /// I2C master controller (slave mode is not implemented: ADDR is reserved
 /// for it and otherwise unused).
@@ -14,11 +16,17 @@ import '../soc/svd.dart';
 /// Register map (each register in its own 64-bit-aligned slot, so a 32-bit
 /// access lands in the low word on both a 32-bit and a 64-bit fabric, and the
 /// byte-address decode needs no high/low-half selection):
-/// - 0x00: CTRL     (bit 0 enable, bit 1 interrupt enable)
+/// - 0x00: CTRL     (bit 0 enable, bit 1 interrupt enable). enable 0
+///   stops the current command or abort, clears busy and releases SCL and
+///   SDA. It does not set cmd_done or abort_done. A command does not
+///   continue when enable goes back to 1.
 /// - 0x08: STATUS   (bit 0 busy, bit 1 ack_received, bit 2 arb_lost,
-///   bit 4 rx_ready, bit 5 cmd_done, bit 6 cmd_rejected. Write any value
-///   to clear cmd_done and cmd_rejected. cmd_rejected is set when CMD is
-///   written while busy or while CTRL enable is 0, and that write is ignored.
+///   bit 4 rx_ready, bit 5 cmd_done, bit 6 cmd_rejected, bit 7 abort_done,
+///   bit 8 bus_stuck. Any write to the low byte clears cmd_done and
+///   cmd_rejected. abort_done and bus_stuck are write-1-to-clear.
+///   cmd_rejected is set when CMD is written while busy (ABORT excepted)
+///   or while CTRL enable is 0, and that write is ignored. The interrupt
+///   is interrupt enable and (cmd_done or abort_done).
 ///   ack_received is the 9th-bit ACK of the last byte sent, address byte
 ///   included, so a driver checks it right after a START|WRITE to tell an
 ///   address NACK from a real slave.
@@ -38,6 +46,29 @@ import '../soc/svd.dart';
 ///   - bit 2: WRITE, send the byte in DATA
 ///   - bit 3: READ, receive a byte into DATA
 ///   - bit 4: NACK, read only. 0 sends ACK after the byte, 1 sends NACK
+///   - bit 5: ABORT. Accepted while busy, and the other bits are ignored.
+///     It stops the current command, drives SCL low and releases SDA.
+///     Then it gives SCL pulses and reads SDA in each SCL high half. When
+///     SDA reads high, it makes a STOP and reads both lines one quarter bit
+///     later. A free bus ends the abort. A STOP that did not free SDA
+///     counts as a pulse and the pulses continue. At the end busy clears
+///     and abort_done sets. bus_stuck also sets if SDA reads low 9 times,
+///     if SCL is low after the STOP, or if SCL stays low for 1024 quarter
+///     bits (2.56 ms at 100 kHz, 640 us at 400 kHz, 256 us at 1 MHz). A
+///     slave that stretches longer than that gives bus_stuck, and software
+///     can abort again. The abort does not do arbitration. Do not use it
+///     while a different master can use the bus.
+///
+/// With [arbitrated], the controller shares the bus through a
+/// [HarborI2cArbiter]. It sets `i2c_request` from a START command until
+/// its STOP ends, and while CTRL bit 2 (hold) is 1. A command does not
+/// start until `i2c_grant` is high, and an ABORT also waits for it. Hold
+/// keeps the bus between two transactions, for example a mux select and
+/// the transfer after it.
+/// STATUS bit 9 (grant_wait) is request without grant, and bit 10
+/// (granted) is request with grant. 0x30 ARB_STATUS (read only) is the
+/// `arb_status` input, the status word of the arbiter. Without
+/// [arbitrated] these bits read 0 and the grant is always on.
 ///
 /// Supports standard (100 kHz), fast (400 kHz), and fast-plus (1 MHz).
 class HarborI2cController extends BridgeModule
@@ -45,7 +76,8 @@ class HarborI2cController extends BridgeModule
         HarborDeviceTreeNodeProvider,
         HarborAcpiDeviceProvider,
         HarborSvdPeripheralProvider,
-        HarborInputClockConsumer {
+        HarborInputClockConsumer,
+        HarborDeviceTableProvider {
   /// Base address in the SoC memory map.
   final int baseAddress;
 
@@ -69,11 +101,26 @@ class HarborI2cController extends BridgeModule
   /// Interrupt output.
   Logic get interrupt => output('interrupt');
 
+  /// The bus is shared through a [HarborI2cArbiter].
+  final bool arbitrated;
+
+  /// Device tree nodes on the bus, such as a mux and its channels.
+  List<HarborDeviceTreeChild> children;
+
+  /// SCL rate in Hz of the devices in [children]. ACPI writes it as the
+  /// connection speed of each device.
+  final int busFrequency;
+
+  static const arbStatusOffset = 0x30;
+
   HarborI2cController({
     required this.baseAddress,
     this.clockFrequency = 0,
+    this.busFrequency = 100000,
     this.busAddressWidth = 12,
     this.busDataWidth = 32,
+    this.arbitrated = false,
+    this.children = const [],
     HarborFabricKind fabricKind = HarborFabricKind.wishbone,
     bool crossFabricClock = false,
     String? name,
@@ -85,6 +132,7 @@ class HarborI2cController extends BridgeModule
              dataWidth: busDataWidth,
              cross: crossFabricClock,
            ),
+           if (arbitrated) 'arb',
          ]),
          name: name ?? 'i2c',
        ) {
@@ -99,6 +147,11 @@ class HarborI2cController extends BridgeModule
     addOutput('sda_out');
     addOutput('sda_oe');
     addOutput('interrupt');
+    if (arbitrated) {
+      createPort('i2c_grant', PortDirection.input);
+      createPort('arb_status', PortDirection.input, width: 16);
+      addOutput('i2c_request');
+    }
 
     // Bus read-data width. The register file is 32-bit; a wider fabric sees the
     // registers zero-extended into the low word.
@@ -176,18 +229,38 @@ class HarborI2cController extends BridgeModule
     // disturbing an in-flight sequence or sticking busy forever.
     final cmdRejected = Logic(name: 'cmd_rejected');
 
+    final abortDone = Logic(name: 'abort_done');
+    final busStuck = Logic(name: 'bus_stuck');
+    final abortPulses = Logic(name: 'abort_pulses', width: 4);
+    final abortStretch = Logic(name: 'abort_stretch', width: 10);
+    final abortSclLow = Logic(name: 'abort_scl_low');
+    final abortSettle = Logic(name: 'abort_settle', width: 2);
+
+    // A transaction is open from its START command to the end of its STOP.
+    final hold = Logic(name: 'hold');
+    final txnOpen = Logic(name: 'txn_open');
+    List<Conditional> arb(List<Conditional> c) => arbitrated ? c : const [];
+    final request = arbitrated
+        ? (busy | txnOpen | hold).named('request')
+        : null;
+    final grant = arbitrated ? input('i2c_grant') : null;
+    if (request != null) output('i2c_request') <= request;
+
     const stIdle = 0;
     const stStart = 1;
     const stData = 2;
     const stAck = 3;
     const stStop = 4;
+    const stAbort = 5;
+    const stAbortStop = 6;
+    const stAbortCheck = 7;
 
     sclOut <= Const(0);
     sdaOut <= Const(0);
     sclOe <= sclOeReg;
     sdaOe <= sdaOeReg;
 
-    interrupt <= irqEn & cmdDone;
+    interrupt <= irqEn & (cmdDone | abortDone);
 
     // Runs on a quarter-bit tick (every PRESCALE cycles), running [actions]
     // and reloading the divider.
@@ -199,17 +272,23 @@ class HarborI2cController extends BridgeModule
 
     // First of a bit's two low quarters: drives SCL low every cycle (so
     // it takes effect at once, even if the previous bit left SCL
-    // released) and applies [setup] (the next bit's SDA value) every
-    // cycle too. Low lasts this quarter plus the next, 2 x PRESCALE
-    // cycles, with no dependence on the bus.
-    List<Conditional> lowQuarter(List<Conditional> setup, int next) => [
+    // released). SDA keeps its value for this quarter, which is the data
+    // hold after the SCL fall. Low lasts 2 x (PRESCALE + 1) cycles, with no
+    // dependence on the bus.
+    List<Conditional> lowQuarter(int next) => [
       sclOeReg < Const(1),
-      ...setup,
       If(
         divCount.eq(Const(0, width: 16)),
         then: [subPhase < Const(next, width: 2), divCount < prescale],
         orElse: [divCount < (divCount - Const(1, width: 16))],
       ),
+    ];
+
+    // Second low quarter: applies [setup] (the next SDA value) on its first
+    // cycle, PRESCALE + 1 cycles after SCL reads low on the pin.
+    List<Conditional> setupQuarter(List<Conditional> setup, int next) => [
+      If(divCount.eq(prescale), then: setup),
+      onTick([subPhase < Const(next, width: 2)]),
     ];
 
     // Releases SCL and waits for it to read high before moving to
@@ -232,13 +311,84 @@ class HarborI2cController extends BridgeModule
       ),
     ];
 
-    final status =
+    List<Conditional> abortEnd({required bool stuck}) => [
+      busy < Const(0),
+      abortDone < Const(1),
+      busStuck < Const(stuck ? 1 : 0),
+      i2cState < Const(stIdle, width: 4),
+      subPhase < Const(0, width: 2),
+      sclOeReg < Const(0),
+      sdaOeReg < Const(0),
+      ...arb([txnOpen < Const(0)]),
+    ];
+
+    // Same as [waitSclHigh], but a stretch longer than 1024 quarter bits
+    // ends the abort with bus_stuck. The divider reloads on the first high
+    // cycle so the high time stays a full quarter.
+    List<Conditional> abortWaitSclHigh(int next) => [
+      sclOeReg < Const(0),
+      If(
+        sclInSync,
+        then: [
+          If(
+            abortSclLow,
+            then: [
+              abortSclLow < Const(0),
+              abortStretch < Const(0, width: 10),
+              divCount < prescale,
+            ],
+            orElse: [
+              If(
+                divCount.eq(Const(0, width: 16)),
+                then: [subPhase < Const(next, width: 2), divCount < prescale],
+                orElse: [divCount < (divCount - Const(1, width: 16))],
+              ),
+            ],
+          ),
+        ],
+        orElse: [
+          abortSclLow < Const(1),
+          If(
+            divCount.eq(Const(0, width: 16)),
+            then: [
+              divCount < prescale,
+              abortStretch < (abortStretch + Const(1, width: 10)),
+              If(
+                abortStretch.eq(Const(1023, width: 10)),
+                then: abortEnd(stuck: true),
+              ),
+            ],
+            orElse: [divCount < (divCount - Const(1, width: 16))],
+          ),
+        ],
+      ),
+    ];
+
+    // SDA read low during an abort. The 9th time ends it with bus_stuck,
+    // otherwise [next] gives one more pulse.
+    List<Conditional> abortLowSample(List<Conditional> next) => [
+      If(
+        abortPulses.eq(Const(8, width: 4)),
+        then: abortEnd(stuck: true),
+        orElse: [abortPulses < (abortPulses + Const(1, width: 4)), ...next],
+      ),
+    ];
+
+    var status =
         busy.zeroExtend(dw) |
         (ackReceived.zeroExtend(dw) << Const(1, width: dw)) |
         (arbLost.zeroExtend(dw) << Const(2, width: dw)) |
         (rxReady.zeroExtend(dw) << Const(4, width: dw)) |
         (cmdDone.zeroExtend(dw) << Const(5, width: dw)) |
-        (cmdRejected.zeroExtend(dw) << Const(6, width: dw));
+        (cmdRejected.zeroExtend(dw) << Const(6, width: dw)) |
+        (abortDone.zeroExtend(dw) << Const(7, width: dw)) |
+        (busStuck.zeroExtend(dw) << Const(8, width: dw));
+    if (request != null && grant != null) {
+      status =
+          status |
+          ((request & ~grant).zeroExtend(dw) << Const(9, width: dw)) |
+          ((request & grant).zeroExtend(dw) << Const(10, width: dw));
+    }
 
     Sequential(clk, [
       If(
@@ -261,6 +411,12 @@ class HarborI2cController extends BridgeModule
           rxReady < Const(0),
           cmdDone < Const(0),
           cmdRejected < Const(0),
+          abortDone < Const(0),
+          busStuck < Const(0),
+          abortPulses < Const(0, width: 4),
+          abortStretch < Const(0, width: 10),
+          abortSclLow < Const(0),
+          abortSettle < Const(0, width: 2),
           i2cState < Const(stIdle, width: 4),
           subPhase < Const(0, width: 2),
           readDir < Const(0),
@@ -272,6 +428,7 @@ class HarborI2cController extends BridgeModule
           sclInSync < Const(1),
           sdaSync0 < Const(1),
           sdaInSync < Const(1),
+          ...arb([hold < Const(0), txnOpen < Const(0)]),
           bus.ack < Const(0),
           bus.dataOut < Const(0, width: dw),
         ],
@@ -291,7 +448,7 @@ class HarborI2cController extends BridgeModule
           // byte one quarter-bit at a time. A CMD write (below) picks the
           // state and loads shiftReg/readDir/nackBit/stopPending for it.
           If(
-            busy & enable,
+            grant == null ? busy & enable : busy & enable & grant,
             then: [
               Case(i2cState, [
                 CaseItem(Const(stIdle, width: 4), []),
@@ -338,19 +495,17 @@ class HarborI2cController extends BridgeModule
                 // PRESCALE, outside of a stretch. See the class doc.
                 CaseItem(Const(stData, width: 4), [
                   Case(subPhase, [
+                    CaseItem(Const(0, width: 2), lowQuarter(1)),
                     CaseItem(
-                      Const(0, width: 2),
-                      lowQuarter([
+                      Const(1, width: 2),
+                      setupQuarter([
                         If(
                           readDir,
                           then: [sdaOeReg < Const(0)],
                           orElse: [sdaOeReg < ~shiftReg[7]],
                         ),
-                      ], 1),
+                      ], 2),
                     ),
-                    CaseItem(Const(1, width: 2), [
-                      onTick([subPhase < Const(2, width: 2)]),
-                    ]),
                     CaseItem(Const(2, width: 2), waitSclHigh(3)),
                     CaseItem(Const(3, width: 2), [
                       onTick([
@@ -378,6 +533,7 @@ class HarborI2cController extends BridgeModule
                               shiftReg[7] & ~sdaInSync,
                               then: [
                                 arbLost < Const(1),
+                                ...arb([txnOpen < Const(0)]),
                                 busy < Const(0),
                                 cmdDone < Const(1),
                                 i2cState < Const(stIdle, width: 4),
@@ -407,19 +563,17 @@ class HarborI2cController extends BridgeModule
                 // quarter-bit shape as a data bit.
                 CaseItem(Const(stAck, width: 4), [
                   Case(subPhase, [
+                    CaseItem(Const(0, width: 2), lowQuarter(1)),
                     CaseItem(
-                      Const(0, width: 2),
-                      lowQuarter([
+                      Const(1, width: 2),
+                      setupQuarter([
                         If(
                           readDir,
                           then: [sdaOeReg < ~nackBit],
                           orElse: [sdaOeReg < Const(0)],
                         ),
-                      ], 1),
+                      ], 2),
                     ),
-                    CaseItem(Const(1, width: 2), [
-                      onTick([subPhase < Const(2, width: 2)]),
-                    ]),
                     CaseItem(Const(2, width: 2), waitSclHigh(3)),
                     CaseItem(Const(3, width: 2), [
                       onTick([
@@ -451,37 +605,149 @@ class HarborI2cController extends BridgeModule
                   ]),
                 ]),
 
-                // STOP: drive SDA low as a known starting point, release
-                // SCL and wait for it high, then release SDA while SCL is
-                // still high (the STOP edge). Both lines end up released,
-                // so the bus reads idle.
+                // STOP: hold SDA for one low quarter, drive SDA low for the
+                // next low quarter, release SCL and wait for it high, then
+                // release SDA while SCL is still high (the STOP edge). Both
+                // lines end up released, so the bus reads idle. A later
+                // START waits two quarters before its SDA edge (tBUF).
                 CaseItem(Const(stStop, width: 4), [
                   Case(subPhase, [
-                    CaseItem(Const(0, width: 2), [
-                      onTick([
-                        sdaOeReg < Const(1),
-                        sclOeReg < Const(1),
-                        subPhase < Const(1, width: 2),
-                      ]),
-                    ]),
-                    CaseItem(Const(1, width: 2), waitSclHigh(2)),
-                    CaseItem(Const(2, width: 2), [
-                      onTick([
-                        sdaOeReg < Const(0),
-                        subPhase < Const(3, width: 2),
-                      ]),
-                    ]),
+                    CaseItem(Const(0, width: 2), lowQuarter(1)),
+                    CaseItem(
+                      Const(1, width: 2),
+                      setupQuarter([sdaOeReg < Const(1)], 2),
+                    ),
+                    CaseItem(Const(2, width: 2), waitSclHigh(3)),
                     CaseItem(Const(3, width: 2), [
                       onTick([
+                        sdaOeReg < Const(0),
                         busy < Const(0),
                         cmdDone < Const(1),
                         i2cState < Const(stIdle, width: 4),
                         stopPending < Const(0),
+                        ...arb([txnOpen < Const(0)]),
                       ]),
                     ]),
                   ]),
                 ]),
+
+                // Bus recovery. SCL goes low first, then SDA is released.
+                // Each SCL pulse reads SDA in its high half, where a slave
+                // keeps it stable. SDA high goes on to the STOP.
+                CaseItem(Const(stAbort, width: 4), [
+                  Case(subPhase, [
+                    CaseItem(Const(0, width: 2), [
+                      sclOeReg < Const(1),
+                      onTick([
+                        sdaOeReg < Const(0),
+                        subPhase < Const(1, width: 2),
+                      ]),
+                    ]),
+                    CaseItem(Const(1, width: 2), [
+                      onTick([
+                        abortSclLow < Const(1),
+                        subPhase < Const(2, width: 2),
+                      ]),
+                    ]),
+                    CaseItem(Const(2, width: 2), abortWaitSclHigh(3)),
+                    CaseItem(Const(3, width: 2), [
+                      onTick([
+                        If(
+                          sdaInSync,
+                          then: [
+                            i2cState < Const(stAbortStop, width: 4),
+                            subPhase < Const(0, width: 2),
+                          ],
+                          orElse: abortLowSample([
+                            subPhase < Const(0, width: 2),
+                          ]),
+                        ),
+                      ]),
+                    ]),
+                  ]),
+                ]),
+
+                // The STOP of an abort. SCL is high on entry. SCL goes low,
+                // then SDA goes low for a full quarter before SCL is
+                // released, then SDA is released while SCL is high.
+                CaseItem(Const(stAbortStop, width: 4), [
+                  Case(subPhase, [
+                    CaseItem(Const(0, width: 2), [
+                      sclOeReg < Const(1),
+                      onTick([subPhase < Const(1, width: 2)]),
+                    ]),
+                    CaseItem(Const(1, width: 2), [
+                      sclOeReg < Const(1),
+                      sdaOeReg < Const(1),
+                      onTick([
+                        abortSclLow < Const(1),
+                        subPhase < Const(2, width: 2),
+                      ]),
+                    ]),
+                    CaseItem(Const(2, width: 2), abortWaitSclHigh(3)),
+                    CaseItem(Const(3, width: 2), [
+                      onTick([
+                        sdaOeReg < Const(0),
+                        abortSettle < Const(2, width: 2),
+                        i2cState < Const(stAbortCheck, width: 4),
+                        subPhase < Const(0, width: 2),
+                      ]),
+                    ]),
+                  ]),
+                ]),
+
+                // One quarter bit after the STOP, and never before the
+                // released SDA has gone through the synchronizer, both
+                // lines must read high.
+                CaseItem(Const(stAbortCheck, width: 4), [
+                  If(
+                    abortSettle.neq(Const(0, width: 2)),
+                    then: [abortSettle < (abortSettle - Const(1, width: 2))],
+                  ),
+                  If(
+                    divCount.eq(Const(0, width: 16)) &
+                        abortSettle.eq(Const(0, width: 2)),
+                    then: [
+                      divCount < prescale,
+                      If(
+                        sclInSync & sdaInSync,
+                        then: abortEnd(stuck: false),
+                        orElse: [
+                          If(
+                            ~sclInSync,
+                            then: abortEnd(stuck: true),
+                            orElse: abortLowSample([
+                              i2cState < Const(stAbort, width: 4),
+                              subPhase < Const(0, width: 2),
+                            ]),
+                          ),
+                        ],
+                      ),
+                    ],
+                    orElse: [
+                      If(
+                        divCount.neq(Const(0, width: 16)),
+                        then: [divCount < (divCount - Const(1, width: 16))],
+                      ),
+                    ],
+                  ),
+                ]),
               ]),
+            ],
+            // Disabled: stop the command and release both lines.
+            orElse: [
+              If(
+                ~enable,
+                then: [
+                  busy < Const(0),
+                  i2cState < Const(stIdle, width: 4),
+                  subPhase < Const(0, width: 2),
+                  stopPending < Const(0),
+                  sclOeReg < Const(0),
+                  sdaOeReg < Const(0),
+                  ...arb([txnOpen < Const(0)]),
+                ],
+              ),
             ],
           ),
 
@@ -500,23 +766,53 @@ class HarborI2cController extends BridgeModule
                 CaseItem(Const(0x00, width: 12), [
                   If(
                     bus.we & bus.selAny(0x00, 1),
-                    then: [enable < bus.dataIn[0], irqEn < bus.dataIn[1]],
+                    then: [
+                      enable < bus.dataIn[0],
+                      irqEn < bus.dataIn[1],
+                      ...arb([hold < bus.dataIn[2]]),
+                    ],
                     orElse: [
-                      bus.dataOut <
-                          enable.zeroExtend(dw) |
-                              (irqEn.zeroExtend(dw) << Const(1, width: dw)),
+                      if (arbitrated)
+                        bus.dataOut <
+                            enable.zeroExtend(dw) |
+                                (irqEn.zeroExtend(dw) << Const(1, width: dw)) |
+                                (hold.zeroExtend(dw) << Const(2, width: dw))
+                      else
+                        bus.dataOut <
+                            enable.zeroExtend(dw) |
+                                (irqEn.zeroExtend(dw) << Const(1, width: dw)),
                     ],
                   ),
                 ]),
+                if (arbitrated)
+                  CaseItem(Const(arbStatusOffset, width: 12), [
+                    If(
+                      ~bus.we,
+                      then: [bus.dataOut < input('arb_status').zeroExtend(dw)],
+                    ),
+                  ]),
                 // 0x08: STATUS
                 CaseItem(Const(0x08, width: 12), [
                   bus.dataOut < status,
-                  // Any write that selects the status byte clears both
-                  // sticky bits (write-1-to-clear; the controller does not
-                  // care what value is written).
+                  // Any write that selects the low byte clears cmd_done and
+                  // cmd_rejected, whatever the value. abort_done and
+                  // bus_stuck are write-1-to-clear.
                   If(
-                    bus.we & bus.selAny(0x08, 1),
-                    then: [cmdDone < Const(0), cmdRejected < Const(0)],
+                    bus.we,
+                    then: [
+                      If(
+                        bus.selAny(0x08, 1),
+                        then: [
+                          cmdDone < Const(0),
+                          cmdRejected < Const(0),
+                          If(bus.dataIn[7], then: [abortDone < Const(0)]),
+                        ],
+                      ),
+                      If(
+                        bus.selAny(0x09, 1) & bus.dataIn[8],
+                        then: [busStuck < Const(0)],
+                      ),
+                    ],
                   ),
                 ]),
                 // 0x10: DATA. A read pops the RX byte, so it only does that
@@ -557,68 +853,89 @@ class HarborI2cController extends BridgeModule
                       // A write while a sequence is in flight, or before
                       // the controller is enabled, is ignored outright
                       // rather than tearing a byte apart mid-flight or
-                      // sticking busy forever with enable still 0.
+                      // sticking busy forever with enable still 0. ABORT
+                      // is the one command accepted while busy.
                       If(
-                        busy | ~enable,
+                        ~enable | (busy & ~bus.dataIn[5]),
                         then: [cmdRejected < Const(1)],
                         orElse: [
                           If(
-                            bus.dataIn[0],
+                            bus.dataIn[5],
                             then: [
-                              // START (or repeated START if already open).
                               busy < Const(1),
-                              arbLost < Const(0),
-                              bitCount < Const(0, width: 4),
+                              i2cState < Const(stAbort, width: 4),
                               subPhase < Const(0, width: 2),
-                              i2cState < Const(stStart, width: 4),
-                              readDir < bus.dataIn[3],
-                              nackBit < bus.dataIn[4],
-                              stopPending < bus.dataIn[1],
-                              If(
-                                bus.dataIn[3],
-                                then: [shiftReg < Const(0xFF, width: 8)],
-                                orElse: [shiftReg < txData],
-                              ),
+                              divCount < prescale,
+                              stopPending < Const(0),
+                              abortDone < Const(0),
+                              busStuck < Const(0),
+                              abortPulses < Const(0, width: 4),
+                              abortStretch < Const(0, width: 10),
+                              abortSclLow < Const(0),
                             ],
                             orElse: [
                               If(
-                                bus.dataIn[3],
+                                bus.dataIn[0],
                                 then: [
-                                  // READ byte, continuing an open transaction.
+                                  // START (or repeated START if already open).
                                   busy < Const(1),
+                                  ...arb([txnOpen < Const(1)]),
                                   arbLost < Const(0),
                                   bitCount < Const(0, width: 4),
                                   subPhase < Const(0, width: 2),
-                                  i2cState < Const(stData, width: 4),
-                                  readDir < Const(1),
+                                  i2cState < Const(stStart, width: 4),
+                                  readDir < bus.dataIn[3],
                                   nackBit < bus.dataIn[4],
                                   stopPending < bus.dataIn[1],
-                                  shiftReg < Const(0xFF, width: 8),
+                                  If(
+                                    bus.dataIn[3],
+                                    then: [shiftReg < Const(0xFF, width: 8)],
+                                    orElse: [shiftReg < txData],
+                                  ),
                                 ],
                                 orElse: [
                                   If(
-                                    bus.dataIn[2],
+                                    bus.dataIn[3],
                                     then: [
-                                      // WRITE byte, continuing an open
+                                      // READ byte, continuing an open
                                       // transaction.
                                       busy < Const(1),
                                       arbLost < Const(0),
                                       bitCount < Const(0, width: 4),
                                       subPhase < Const(0, width: 2),
                                       i2cState < Const(stData, width: 4),
-                                      readDir < Const(0),
-                                      shiftReg < txData,
+                                      readDir < Const(1),
+                                      nackBit < bus.dataIn[4],
                                       stopPending < bus.dataIn[1],
+                                      shiftReg < Const(0xFF, width: 8),
                                     ],
                                     orElse: [
                                       If(
-                                        bus.dataIn[1],
+                                        bus.dataIn[2],
                                         then: [
-                                          // STOP alone, closing an open
+                                          // WRITE byte, continuing an open
                                           // transaction.
                                           busy < Const(1),
+                                          arbLost < Const(0),
+                                          bitCount < Const(0, width: 4),
                                           subPhase < Const(0, width: 2),
-                                          i2cState < Const(stStop, width: 4),
+                                          i2cState < Const(stData, width: 4),
+                                          readDir < Const(0),
+                                          shiftReg < txData,
+                                          stopPending < bus.dataIn[1],
+                                        ],
+                                        orElse: [
+                                          If(
+                                            bus.dataIn[1],
+                                            then: [
+                                              // STOP alone, closing an open
+                                              // transaction.
+                                              busy < Const(1),
+                                              subPhase < Const(0, width: 2),
+                                              i2cState <
+                                                  Const(stStop, width: 4),
+                                            ],
+                                          ),
                                         ],
                                       ),
                                     ],
@@ -649,6 +966,12 @@ class HarborI2cController extends BridgeModule
   }
 
   @override
+  int get deviceTableType => HarborDeviceTable.fourccI2c;
+
+  @override
+  int get deviceTableParam => clockFrequency;
+
+  @override
   HarborDeviceTreeNode get dtNode => HarborDeviceTreeNode(
     compatible: ['harbor,i2c', 'opencores,i2c-ocores'],
     reg: BusAddressRange(baseAddress, 0x1000),
@@ -657,6 +980,7 @@ class HarborI2cController extends BridgeModule
       '#size-cells': 0,
       if (clockFrequency > 0) 'harbor,input-clock-hz': clockFrequency,
     },
+    children: children,
   );
 
   @override
@@ -670,7 +994,74 @@ class HarborI2cController extends BridgeModule
       '#size-cells': 0,
       if (clockFrequency > 0) 'harbor,input-clock-hz': clockFrequency,
     },
+    children: _acpiClients(children, const []),
   );
+
+  /// The ACPI devices for the device tree [nodes] on the bus at [bus], a
+  /// path from this controller. The children of a device are mux channels.
+  /// Each channel gets `_ADR` set to its number, because the Linux mux core
+  /// finds the channel device by `_ADR` under the mux device.
+  List<HarborAcpiChild> _acpiClients(
+    List<HarborDeviceTreeChild> nodes,
+    List<String> bus,
+  ) => [for (final node in nodes) _acpiClient(node, bus)];
+
+  HarborAcpiChild _acpiClient(HarborDeviceTreeChild node, List<String> bus) {
+    final reg = _acpiReg(node);
+    final address = reg & 0x3ff;
+    final name = 'I${_acpiHex(address, 3)}';
+    return HarborAcpiChild(
+      name: name,
+      hid: 'PRP0001',
+      i2c: HarborAcpiI2cSerialBus(
+        address: address,
+        speed: busFrequency,
+        tenBit: reg & 0x80000000 != 0,
+        source: bus,
+      ),
+      properties: _acpiProperties(node),
+      children: [
+        for (final channel in node.children)
+          _acpiChannel(channel, [...bus, name]),
+      ],
+    );
+  }
+
+  HarborAcpiChild _acpiChannel(
+    HarborDeviceTreeChild channel,
+    List<String> mux,
+  ) {
+    final ch = _acpiReg(channel);
+    if (ch > 0xff) throw ArgumentError.value(ch, channel.name, 'channel');
+    final name = 'CH${_acpiHex(ch, 2)}';
+    return HarborAcpiChild(
+      name: name,
+      adr: ch,
+      properties: _acpiProperties(channel),
+      children: _acpiClients(channel.children, [...mux, name]),
+    );
+  }
+
+  static String _acpiHex(int v, int digits) =>
+      v.toRadixString(16).toUpperCase().padLeft(digits, '0');
+
+  static int _acpiReg(HarborDeviceTreeChild node) {
+    final reg = node.properties['reg'];
+    if (reg is List<int> && reg.isNotEmpty) return reg.first;
+    throw ArgumentError.value(node.name, 'node', 'has no reg for ACPI');
+  }
+
+  /// The `_DSD` form of the properties of [node]. ACPI has no `reg` and
+  /// no cell counts, and a property that is present reads as true.
+  static Map<String, Object> _acpiProperties(HarborDeviceTreeChild node) => {
+    for (final MapEntry(:key, :value) in node.properties.entries)
+      if (key != 'reg' && !key.startsWith('#') && value != false)
+        key: switch (value) {
+          HarborDeviceTreeRef() || HarborDeviceTreeCells() =>
+            throw ArgumentError.value(key, node.name, 'has no ACPI form'),
+          _ => value,
+        },
+  };
 
   @override
   HarborSvdPeripheral get svdPeripheral => HarborSvdPeripheral(

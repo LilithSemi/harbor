@@ -67,6 +67,11 @@ class HarborPixelClockForward extends Module {
           HarborFpgaTarget(
             vendor: HarborFpgaVendor.openXc7,
           ) => XilinxOddr(c: clk, d1: hi, d2: lo, r: Const(0)).q,
+          HarborFpgaTarget(vendor: HarborFpgaVendor.cyclone4) =>
+            throw UnsupportedError(
+              'HarborPixelClockForward has no clock-forward primitive for '
+              'Cyclone IV yet.',
+            ),
           HarborFpgaTarget(vendor: HarborFpgaVendor.ice40) =>
             throw UnsupportedError(
               'HarborPixelClockForward has no clock-forward primitive for '

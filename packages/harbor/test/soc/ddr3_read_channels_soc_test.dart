@@ -2,7 +2,7 @@ import 'package:harbor/harbor.dart';
 import 'package:rohd/rohd.dart';
 import 'package:test/test.dart';
 
-import '../peripherals/ddr3_fast_bench.dart' show DisplayMaster;
+import '../peripherals/ddr3/harbor_ddr3_fabric_bench.dart' show DisplayMaster;
 
 HarborSoC _soc() => HarborSoC(
   name: 'ddr_rc',
@@ -44,14 +44,7 @@ void main() {
         m.input(p).srcConnection! <= Const(0, width: m.input(p).width);
       }
     }
-    for (final p in [
-      'ddr_clk',
-      'ddr_reset',
-      'ddr_ck_fast',
-      'ddr_ck90_fast',
-      'ddr_ck_dqs_fast',
-      'ddr_idelay_ref',
-    ]) {
+    for (final p in ['ddr_clk', 'ddr_reset']) {
       ddr.input(p).srcConnection! <= Const(0);
     }
     soc.buildFabric();
@@ -61,7 +54,7 @@ void main() {
     expect(slave.outstanding, 8);
     expect(fabric.masters.map((m) => m.readChannel), [null, null, 0]);
     await soc.build();
-    final sv = soc.generateSynth();
+    final sv = soc.dumpSystemVerilog();
     expect(sv, contains('bus_r1_ARVALID'));
   });
 
