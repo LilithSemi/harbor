@@ -2000,14 +2000,6 @@ class HarborSdioController extends BridgeModule
                         then: [
                           state < Const(sIdle, width: 3),
                           busy < Const(0),
-                          // A PIO card-write word may have been loaded before
-                          // CMD24. If the card never starts a response, the
-                          // data FSM never consumes it; discard it so it
-                          // cannot become the first word of a later transfer.
-                          If(
-                            cmdDataPresent & ~cmdDataDir & ~dmaMode,
-                            then: [dataValid < Const(0)],
-                          ),
                           ...setInt(intCmdTimeout),
                         ],
                       ),
@@ -2057,10 +2049,6 @@ class HarborSdioController extends BridgeModule
                     then: [
                       state < Const(sIdle, width: 3),
                       busy < Const(0),
-                      If(
-                        cmdDataPresent & ~cmdDataDir & ~dmaMode,
-                        then: [dataValid < Const(0)],
-                      ),
                       If(respEndBad, then: [...setInt(intCmdEndErr)]),
                       If(respCrcBad, then: [...setInt(intCmdCrcErr)]),
                       If(respIdxBad, then: [...setInt(intCmdIdxErr)]),
@@ -2908,7 +2896,15 @@ class HarborSdioController extends BridgeModule
           // transfer finds no DMA work left.
           If(
             dmaFault | cmdTimeoutNow | respErrNow,
-            then: [admaState < Const(aIdle, width: 3)],
+            then: [
+              admaState < Const(aIdle, width: 3),
+              // A card-write word loaded before the response, by PIO or by
+              // the walker, is not sent. Drop it, so a retry starts at word 0.
+              If(
+                (cmdTimeoutNow | respErrNow) & cmdDataPresent & ~cmdDataDir,
+                then: [dataValid < Const(0)],
+              ),
+            ],
           ),
           // A parked walker in a DMA card write feeds zero words, so the
           // serializer reaches the end of the block count.
