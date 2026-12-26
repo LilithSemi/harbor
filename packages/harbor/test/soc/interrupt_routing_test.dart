@@ -1,5 +1,6 @@
 import 'package:harbor/harbor.dart';
 import 'package:rohd/rohd.dart';
+import 'package:rohd_bridge/rohd_bridge.dart';
 import 'package:test/test.dart';
 
 HarborImsic aiaImsic(
@@ -245,7 +246,15 @@ void main() {
 
     test('an APLIC in MSI mode gives AIA routing with the SoC IMSIC', () {
       final soc = HarborSoC(name: 'aia_soc', compatible: 'lilith,aia-soc');
-      final imsic = soc.addPeripheral(aiaImsic(2, sBase: 0x28000000));
+      final imsic = soc
+          .addImsic(
+            harts: 2,
+            sBase: 0x28000000,
+            mBase: 0x24000000,
+            levels: HarborImsicLevels.supervisorAndMachine,
+            fabricAddressWidth: 32,
+          )
+          .imsic;
       final aplic = soc.addPeripheral(msiAplic(imsic));
       final routing = HarborInterruptRouting.forSoC(soc)!;
       expect(routing.aplic, same(aplic));
@@ -305,6 +314,15 @@ void main() {
       expect(routing!.plic, isNotNull);
     });
 
+    test('a direct APLIC beside an IMSIC stays wired', () {
+      final soc = HarborSoC(name: 'aia_soc', compatible: 'lilith,aia-soc');
+      final aplic = soc.addPeripheral(HarborAplic(baseAddress: 0x0C000000));
+      soc.addImsic(harts: 1, sBase: 0x28000000, fabricAddressWidth: 32);
+      final routing = HarborInterruptRouting.forSoC(soc)!;
+      expect(routing.aplic, same(aplic));
+      expect(routing.imsic, isNull);
+    });
+
     test('wires the numbers the device tree reports', () {
       final soc = buildSoC();
       final routing = HarborInterruptRouting.forSoC(soc)!;
@@ -362,6 +380,62 @@ void main() {
           plic.input('src_irq_$i').srcConnection!.srcConnection!;
       expect(driver(1), isNot(same(uart.output('interrupt'))));
       expect(driver(2), same(gpio.output('interrupt')));
+    });
+
+    HarborSoC twoDomains() => HarborSoC(
+      name: 'sync_soc',
+      compatible: 'lilith,sync-soc',
+      target: const HarborSimTarget(frequency: 50000000),
+      clocks: [
+        HarborClockConfig.fixed(
+          name: 'sys',
+          frequency: 50000000,
+          sourceFrequency: 50000000,
+          isPrimary: true,
+        ),
+        HarborClockConfig.fixed(
+          name: 'dev',
+          frequency: 30000000,
+          sourceFrequency: 50000000,
+        ),
+      ],
+    );
+
+    for (final cross in [false, true]) {
+      test('interrupt lines to a controller with cross $cross', () {
+        final soc = twoDomains();
+        final gpio = soc.addPeripheral(HarborGpio(baseAddress: 0x10001000));
+        soc.addInterruptLines(gpio, Logic(name: 'lines', width: 2));
+        final plic = soc.addPeripheral(
+          HarborPlic(
+            baseAddress: 0x0C000000,
+            sources: 8,
+            contexts: 1,
+            crossFabricClock: cross,
+          ),
+          clockDomainName: cross ? 'dev' : null,
+        );
+        HarborInterruptRouting.forSoC(soc)!.connectSoCSources(soc);
+        for (final i in [1, 2]) {
+          final driver = plic.input('src_irq_$i').srcConnection!.srcConnection!;
+          expect(
+            driver.name,
+            cross ? 'gpio_line${i - 1}_irq_sync_q' : isNot(contains('sync')),
+          );
+        }
+      });
+    }
+
+    test('the interrupt of an own-clock module gets a sync', () {
+      final soc = twoDomains();
+      final own = soc.addPeripheral(_OwnClockIrq());
+      final plic = soc.addPeripheral(
+        HarborPlic(baseAddress: 0x0C000000, sources: 8, contexts: 1),
+      );
+      HarborInterruptRouting.forSoC(soc)!.connectSoCSources(soc);
+      final driver = plic.input('src_irq_1').srcConnection!.srcConnection!;
+      expect(driver.name, 'own_irq_sync_q');
+      expect(own.ownClock, isTrue);
     });
 
     test('the interrupt controller is not its own source', () {
@@ -526,4 +600,37 @@ void main() {
       expect(dts, isNot(contains('phandle')));
     });
   });
+}
+
+/// A device on its own clock, with an `interrupt` output from that clock.
+class _OwnClockIrq extends BridgeModule
+    with HarborDeviceTreeNodeProvider, HarborOwnClockModule {
+  _OwnClockIrq() : super('RoutingOwnClockIrq', name: 'own') {
+    createPort('clk', PortDirection.input);
+    createPort('reset', PortDirection.input);
+    final bus = BusSlavePort.create(
+      module: this,
+      name: 'bus',
+      kind: HarborFabricKind.wishbone,
+      addressWidth: 32,
+      dataWidth: 32,
+      clk: input('clk'),
+      reset: input('reset'),
+      fabricClock: BusSlavePort.fabricClockInputs(this, cross: true),
+    );
+    Sequential(input('clk'), reset: bus.reset, [
+      bus.ack < (bus.stb & ~bus.ack),
+      bus.dataOut < 0,
+    ]);
+    addOutput('interrupt') <= bus.ack;
+  }
+
+  @override
+  bool get ownClock => true;
+
+  @override
+  HarborDeviceTreeNode get dtNode => HarborDeviceTreeNode(
+    compatible: ['test,own'],
+    reg: BusAddressRange(0x10006000, 0x1000),
+  );
 }

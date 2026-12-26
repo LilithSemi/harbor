@@ -1,16 +1,24 @@
+import 'dart:math';
+
 import 'package:rohd/rohd.dart';
 import 'package:rohd_bridge/rohd_bridge.dart';
 
 import '../bus/bus.dart';
+import '../bus/fabric.dart';
+import '../bus/port/fabric_kind.dart';
 import '../clock/cdc.dart';
+import '../peripherals/aplic.dart';
+import '../peripherals/imsic.dart';
 import '../peripherals/pcie/pcie_dma.dart';
 import '../peripherals/pcie/pcie_endpoint.dart';
+import '../peripherals/pcie/pcie_host_bridge.dart';
 import '../peripherals/pcie/pcie_memory_completer.dart';
 import '../peripherals/pcie/pcie_memory_crossing.dart';
 import '../peripherals/pcie/pcie_router.dart';
 import '../peripherals/pcie/pcie_status.dart';
 import '../peripherals/pcie/pcie_stream.dart';
 import 'harbor_soc.dart';
+import 'interrupt_routing.dart';
 import 'target.dart';
 
 /// The signals of a PCIe link that [HarborSoC.addPcieFunctions] needs. All
@@ -64,6 +72,10 @@ class HarborPcieLink {
   /// The level per MSI vector that the link takes. The builder drives it.
   final Logic irqPending;
 
+  /// One request per high cycle of a bit, for each MSI vector. It does not
+  /// merge with [irqPending]. The builder drives it.
+  final Logic irqRequest;
+
   /// The status words of the link, 32 bits each, from word 0 of the status
   /// registers at 0x10.
   final List<Logic> diagnostics;
@@ -93,11 +105,73 @@ class HarborPcieLink {
     required this.tx,
     required this.config,
     required this.irqPending,
+    Logic? irqRequest,
     this.resetStatus,
     this.diagnostics = const [],
     this.wideDiagnostic,
     this.gen2 = false,
     this.gtx = false,
+  }) : irqRequest = irqRequest ?? Logic(name: 'irq_request', width: 8);
+}
+
+/// The host bridge of [HarborSoC.addPcieEndpoint] and
+/// [HarborSoC.addPcieFunctions]: the outbound windows, the ECAM window, the
+/// BAR4 registers, the MSI forward and the status page.
+///
+/// The SoC must have AIA interrupt routing: a [HarborAplic] and one
+/// [HarborImsic], which takes the MSI forwards. The forwards reach only its
+/// supervisor files.
+///
+/// The config of the endpoint must have `bar4Bytes` of 4096. The bridge takes
+/// the tags `firstTag` to 31 of the link, and the DMA engine takes the tags
+/// below `firstTag`.
+class HarborPcieHostBridgeOptions {
+  /// Address of the 1 MiB ECAM window.
+  final int ecamBase;
+
+  /// Address of the MEM window, a multiple of [memBytes].
+  final int memBase;
+
+  /// Size of the MEM window, a power of two.
+  final int memBytes;
+
+  /// Address of the PREF window, a multiple of [prefBytes]. Ignored when
+  /// [prefBytes] is 0.
+  final int prefBase;
+
+  /// Size of the PREF window, a power of two, or 0 for no PREF window.
+  final int prefBytes;
+
+  /// Address of the 4 KiB status page of the bridge.
+  final int statusBase;
+
+  /// Entries of the MSI forward queue, 1 to 255.
+  final int forwardDepth;
+
+  /// Sub-windows of the bridge, 1 to 8.
+  final int subWindows;
+
+  /// Host reads in flight, 1 to 16.
+  final int readTags;
+
+  /// The first tag of the bridge, or null for `32 - readTags`.
+  final int? firstTag;
+
+  /// True to write the MCFG table and the ACPI device of the bridge.
+  final bool acpiTables;
+
+  const HarborPcieHostBridgeOptions({
+    required this.ecamBase,
+    required this.memBase,
+    required this.statusBase,
+    this.memBytes = 256 << 20,
+    this.prefBase = 0,
+    this.prefBytes = 1 << 30,
+    this.forwardDepth = 8,
+    this.subWindows = 8,
+    this.readTags = 4,
+    this.firstTag,
+    this.acpiTables = true,
   });
 }
 
@@ -128,6 +202,9 @@ class HarborPcieBlock {
   /// key.
   final Map<String, Map<String, Logic>> crossingDebug;
 
+  /// The host bridge, or null when [HarborPcieHostBridgeOptions] was not set.
+  final HarborPcieHostBridge? hostBridge;
+
   const HarborPcieBlock({
     required this.endpoint,
     required this.router,
@@ -136,6 +213,7 @@ class HarborPcieBlock {
     required this.status,
     required this.dataReset,
     this.crossingDebug = const {},
+    this.hostBridge,
   });
 }
 
@@ -202,10 +280,25 @@ extension HarborSoCPcie on HarborSoC {
   /// - Word 10: the same fields for the BAR2 crossing, 0 with no BAR2.
   ///
   /// Words 9 and 10 come from the fabric clock and read with no handshake.
+  ///
+  /// With BAR2 or [hostBridge], two words of the user clock follow them:
+  ///
+  /// - Word 11, MSI forward: [15:0] forwards dropped for the address, [31:16]
+  ///   forwards that the equal write counters released before the BAR2 writes
+  ///   before them had retired. It reads 0 with no host bridge.
+  /// - Word 12: [0] a forward waits for BAR2 writes, [1] the BAR2 completer is
+  ///   wedged, [31:16] BAR2 write stalls on a full buffer.
+  ///
+  /// The status page of the bridge has all the forward counts and the host
+  /// status. The errors and drops of the bridge itself are in the BAR4
+  /// registers.
+  ///
   /// [HarborPcieBlock.crossingDebug] holds the same signals. With
   /// [exposeDebugPins], each one is also a top port named
   /// `<name>_<dma or mem>_debug_<field>`, and an FPGA target needs a pin for
   /// each of them.
+  ///
+  /// [hostBridge] adds the host bridge, see [addPcieFunctions].
   ///
   /// [gen2] and [userClkFreq] go to the endpoint. [msiVectors] replaces
   /// `config.msiVectors` when it is set. Call it before `buildFabric`.
@@ -223,6 +316,7 @@ extension HarborSoCPcie on HarborSoC {
     int dmaOutstanding = 8,
     required List<BusAddressRange> memoryRanges,
     bool exposeDebugPins = false,
+    HarborPcieHostBridgeOptions? hostBridge,
     String name = 'pcie',
   }) {
     final t = target;
@@ -240,6 +334,12 @@ extension HarborSoCPcie on HarborSoC {
       );
     }
     if (msiVectors != null) config = config.withMsiVectors(msiVectors);
+    if (hostBridge != null &&
+        config.classCode == HarborPcieEndpointConfig.defaultClassCode) {
+      config = config.withClassCode(
+        HarborPcieEndpointConfig.hostBridgeClassCode,
+      );
+    }
 
     for (final p in _pins.take(5)) {
       createPort(p, PortDirection.input);
@@ -249,6 +349,7 @@ extension HarborSoCPcie on HarborSoC {
     final up = HarborPcieStream(width: 64, name: '${name}_ep_rx');
     final down = HarborPcieStream(width: 64, name: '${name}_ep_tx');
     final irqPending = Logic(name: '${name}_irq_pending', width: 8);
+    final irqRequest = Logic(name: '${name}_irq_request', width: 8);
     final endpoint = HarborPcieEndpoint(
       target: t,
       refClkP: input('pcie_refclk_p'),
@@ -263,6 +364,7 @@ extension HarborSoCPcie on HarborSoC {
       txValid: down.valid,
       config: config,
       irqPending: irqPending,
+      irqRequest: irqRequest,
       gen2: gen2,
       userClkFreq: userClkFreq,
       freeClk: boardClk,
@@ -329,6 +431,7 @@ extension HarborSoCPcie on HarborSoC {
       tx: down,
       config: config,
       irqPending: irqPending,
+      irqRequest: irqRequest,
       resetStatus: endpoint.resetStatus,
       diagnostics: diagnostics,
       wideDiagnostic: 2,
@@ -346,6 +449,7 @@ extension HarborSoCPcie on HarborSoC {
       dmaOutstanding: dmaOutstanding,
       memoryRanges: memoryRanges,
       exposeDebugPins: exposeDebugPins,
+      hostBridge: hostBridge,
       name: name,
       endpoint: endpoint,
     );
@@ -368,9 +472,27 @@ extension HarborSoCPcie on HarborSoC {
   /// fabric with `addMaster`. [memoryRanges] is passed as the target and burst
   /// ranges of both masters, so a host reaches only these and the DMA issues
   /// bursts in them. The BAR2 window must lie inside one range.
+  /// The masters join the channel `name`, which belongs to the PCIe block. The
+  /// build checks only the masters that this call adds, so do not add another
+  /// master to that channel later.
   ///
   /// The fabric kind is the one of the SoC, and [memoryAddressWidth] and [memoryDataWidth] are the width of the memory
   /// ports. The same data width is the one of the status registers.
+  ///
+  /// [hostBridge] adds a [HarborPcieHostBridge] on BAR4 on the user clock. The
+  /// config must have a BAR4 of 4096 bytes. The windows and the status page
+  /// join the fabric as slaves, and the MSI forward joins it as a master
+  /// through `addMaster`. The ports cross to the fabric clock. The bridge is a
+  /// router client with the tags `firstTag` to 31, and the DMA engine takes the
+  /// tags below `firstTag`. The bridge request output goes to the `irqRequest`
+  /// edge input of the link. The write counters of the BAR2 completer go to the
+  /// forward, so a forward waits for the BAR2 writes before it. The bridge
+  /// ports always cross to the fabric clock, so a link drop ends a CPU access
+  /// with an error also when the user clock is the fabric clock.
+  ///
+  /// The [HarborImsic] of the SoC is the MSI target. A forward reaches only
+  /// its supervisor files, and the ECAM node has its supervisor node as
+  /// `msi-parent`. The SoC needs AIA interrupt routing.
   ///
   /// The functions add no latency to the endpoint paths other than the
   /// register stages that [HarborPcieDma] and [HarborPcieMemoryCompleter] have.
@@ -385,6 +507,7 @@ extension HarborSoCPcie on HarborSoC {
     int dmaOutstanding = 8,
     required List<BusAddressRange> memoryRanges,
     bool exposeDebugPins = false,
+    HarborPcieHostBridgeOptions? hostBridge,
     String name = 'pcie',
     HarborPcieEndpoint? endpoint,
   }) {
@@ -422,6 +545,87 @@ extension HarborSoCPcie on HarborSoC {
         'the MSI lines are a function of the DMA engine',
       );
     }
+    final hb = hostBridge;
+    final hbFirstTag = hb == null ? 32 : hb.firstTag ?? 32 - hb.readTags;
+    if (hb != null) {
+      if (peripherals.any((p) => p is HarborPcieHostBridge)) {
+        throw StateError(
+          'the SoC has a PCIe host bridge already, and the ACPI names '
+          'PCI0 and the MCFG table allow one',
+        );
+      }
+      if (config.bar4Bytes != 0x1000) {
+        throw ArgumentError.value(
+          config.bar4Bytes,
+          'config.bar4Bytes',
+          'the host bridge registers are BAR4, set bar4Bytes to 4096',
+        );
+      }
+      if (config.classCode == HarborPcieEndpointConfig.defaultClassCode) {
+        throw ArgumentError.value(
+          config.classCode,
+          'config.classCode',
+          'a host bridge build is not a VGA controller, set classCode to '
+              '0x${HarborPcieEndpointConfig.hostBridgeClassCode.toRadixString(16)}',
+        );
+      }
+      if (hb.forwardDepth < 1 || hb.forwardDepth > 255) {
+        throw RangeError.range(
+          hb.forwardDepth,
+          1,
+          255,
+          'hostBridge.forwardDepth',
+          'the MSI forward queue needs 1 to 255 entries',
+        );
+      }
+      _msiTarget();
+      if (hbFirstTag < 0 || hbFirstTag + hb.readTags > 32) {
+        throw RangeError(
+          'the host bridge tags $hbFirstTag to ${hbFirstTag + hb.readTags - 1} '
+          'are not in 0 to 31',
+        );
+      }
+      for (final (n, base, bytes) in [
+        ('memBase', hb.memBase, hb.memBytes),
+        if (hb.prefBytes != 0) ('prefBase', hb.prefBase, hb.prefBytes),
+      ]) {
+        if (bytes <= 0 || bytes & (bytes - 1) != 0 || base % bytes != 0) {
+          throw ArgumentError.value(
+            base,
+            n,
+            'a window is a power of two size at an address of that size',
+          );
+        }
+      }
+      final windows = [
+        BusAddressRange(hb.ecamBase, HarborPcieHostBridge.ecamBytes),
+        BusAddressRange(hb.memBase, hb.memBytes),
+        if (hb.prefBytes != 0) BusAddressRange(hb.prefBase, hb.prefBytes),
+      ];
+      if (memoryRanges.any(
+        (r) => windows.any((w) => r.start < w.end && w.start < r.end),
+      )) {
+        throw ArgumentError.value(
+          memoryRanges,
+          'memoryRanges',
+          'must not overlap the ECAM, MEM or PREF window of the host bridge: '
+              'a host access through BAR2 would go out through the bridge',
+        );
+      }
+      // A Wishbone master keeps its grant until the bridge answers, and the
+      // bridge answers a read only after the BAR2 writes retire.
+      if (fabricKind == HarborFabricKind.wishbone &&
+          bar2Memory != null &&
+          fabricTopology == HarborFabricTopology.shared) {
+        throw StateError(
+          'on Wishbone the BAR2 completer must not share a grant with a '
+          'master that reaches the host bridge windows: a CPU read of a '
+          'window waits for the BAR2 writes, and the writes wait for the '
+          'grant. Remove fabricTopology: shared so that the completer gets '
+          'its own channel, or use AXI4.',
+        );
+      }
+    }
     final dataReset = (link.userReset | ~link.linkUp).named(
       '${name}_data_reset',
     );
@@ -432,6 +636,8 @@ extension HarborSoCPcie on HarborSoC {
     final dmaTx = dmaChannels == 1 ? stream('dma_tx') : null;
     final memRx = bar2Memory != null ? stream('mem_rx') : null;
     final memTx = bar2Memory != null ? stream('mem_tx') : null;
+    final hbRx = hb != null ? stream('hb_rx') : null;
+    final hbTx = hb != null ? stream('hb_tx') : null;
 
     HarborPcieDma? dma;
     if (dmaChannels == 1) {
@@ -456,6 +662,7 @@ extension HarborSoCPcie on HarborSoC {
         msiVectorsGranted: link.msiVectorsGranted,
         irqLines: lines,
         irqInputs: syncedLines,
+        tagSpace: hbFirstTag,
         rx: dmaRx!,
         tx: dmaTx!,
         resetStatus: link.resetStatus,
@@ -494,6 +701,26 @@ extension HarborSoCPcie on HarborSoC {
       addSubModule(completer);
     }
 
+    final cplUnclaimed = Logic(name: '${name}_cpl_unclaimed', width: 16);
+    final hostBridgeModule = hb == null
+        ? null
+        : _addHostBridge(
+            hb,
+            link: link,
+            dataReset: dataReset,
+            completer: completer,
+            cplUnclaimed: cplUnclaimed,
+            rx: hbRx!,
+            tx: hbTx!,
+            firstTag: hbFirstTag,
+            memoryRanges: memoryRanges,
+            fabricKind: fabricKind,
+            addressWidth: memoryAddressWidth,
+            dataWidth: memoryDataWidth,
+            name: name,
+          );
+    link.irqRequest <= (hostBridgeModule?.output('irq_request') ?? _zero(8));
+
     final router = HarborPcieRouter(
       clk: link.userClk,
       reset: dataReset,
@@ -509,6 +736,16 @@ extension HarborSoCPcie on HarborSoC {
             rx: dmaRx!,
             tx: dmaTx!,
             takesCompletions: true,
+            completionTags: hb == null ? null : dma.completionTags,
+          ),
+        if (hostBridgeModule != null)
+          HarborPcieRouterClient(
+            name: 'hb',
+            barMask: HarborPcieHostBridge.barMask,
+            rx: hbRx!,
+            tx: hbTx!,
+            takesCompletions: true,
+            completionTags: hostBridgeModule.completionTags,
           ),
         if (completer != null)
           HarborPcieRouterClient(
@@ -520,6 +757,7 @@ extension HarborSoCPcie on HarborSoC {
       ],
       name: '${name}_router',
     );
+    cplUnclaimed <= router.cplUnclaimed;
 
     final crossingDebug = <String, Map<String, Logic>>{};
     for (final (master, deviceReset, outstanding, label, idWidth)
@@ -589,6 +827,22 @@ extension HarborSoCPcie on HarborSoC {
           ? _zero(32)
           : _word([completer.writeErrors, completer.timeoutErrors]),
     ];
+    final trailingWords = [
+      if (hostBridgeModule != null || completer != null) ...[
+        hostBridgeModule == null
+            ? _zero(32)
+            : _word([
+                hostBridgeModule.output('fwd_dropped_range'),
+                hostBridgeModule.output('fwd_forced'),
+              ]),
+        _word([
+          hostBridgeModule?.output('fwd_waiting') ?? Const(0),
+          completer?.memoryWedged ?? Const(0),
+          _zero(14),
+          completer?.writeFullStalls ?? _zero(16),
+        ]),
+      ],
+    ];
     final caps =
         (link.gtx ? 1 : 0) |
         (link.gen2 ? 2 : 0) |
@@ -603,6 +857,7 @@ extension HarborSoCPcie on HarborSoC {
         userClk: link.userClk,
         words: words,
         fabricWords: [debugWord('dma'), debugWord('mem')],
+        trailingWords: trailingWords,
         wideWord: link.wideDiagnostic,
         caps: caps,
         fabricKind: fabricKind,
@@ -625,6 +880,101 @@ extension HarborSoCPcie on HarborSoC {
       status: status,
       dataReset: dataReset,
       crossingDebug: crossingDebug,
+      hostBridge: hostBridgeModule,
     );
+  }
+
+  // The IMSIC that takes the MSI forwards of the host bridge.
+  HarborImsic _msiTarget() {
+    final imsics = peripherals.whereType<HarborImsic>().toList();
+    if (imsics.length != 1) {
+      throw StateError(
+        'a PCIe host bridge needs one HarborImsic in the SoC as its MSI '
+        'target, and the SoC has ${imsics.length}. Add it with addImsic '
+        'before the host bridge.',
+      );
+    }
+    final routing = HarborInterruptRouting.forSoC(this);
+    if (routing?.aplic == null ||
+        routing?.imsic == null ||
+        !routing!.aplic!.hasSupervisor) {
+      throw StateError(
+        'a PCIe host bridge needs AIA interrupt routing: a HarborAplic in MSI '
+        'delivery mode with a supervisor domain on the HarborImsic, and no '
+        'HarborPlic. Give the APLIC HarborAplicMsiConfig.forImsic and add it '
+        'before the host bridge.',
+      );
+    }
+    return imsics.single;
+  }
+
+  // Adds the host bridge on the user clock. It takes its clock from the link
+  // and crosses its SoC ports to the fabric clock.
+  HarborPcieHostBridge _addHostBridge(
+    HarborPcieHostBridgeOptions options, {
+    required HarborPcieLink link,
+    required Logic dataReset,
+    required HarborPcieMemoryCompleter? completer,
+    required Logic cplUnclaimed,
+    required HarborPcieStream rx,
+    required HarborPcieStream tx,
+    required int firstTag,
+    required List<BusAddressRange> memoryRanges,
+    required HarborFabricKind fabricKind,
+    required int addressWidth,
+    required int dataWidth,
+    required String name,
+  }) {
+    final inboundBase = completer?.memoryOffset ?? 0;
+    final dramBytes = completer == null
+        ? 0
+        : min(
+            link.config.bar2Bytes,
+            memoryRanges
+                    .firstWhere(
+                      (r) => r.start <= inboundBase && inboundBase < r.end,
+                    )
+                    .end -
+                inboundBase,
+          );
+    final bridge = HarborPcieHostBridge(
+      clk: link.userClk,
+      reset: dataReset,
+      completerId: link.completerId,
+      maxPayload: link.maxPayload,
+      maxReadRequest: link.maxReadRequest,
+      busMasterEnable: link.busMasterEnable,
+      cplUnclaimed: cplUnclaimed,
+      rx: rx,
+      tx: tx,
+      clockHz: link.userClkHz,
+      fabricKind: fabricKind,
+      addressWidth: addressWidth,
+      dataWidth: dataWidth,
+      memBytes: options.memBytes,
+      prefBytes: options.prefBytes,
+      subWindows: options.subWindows,
+      readTags: options.readTags,
+      firstTag: firstTag,
+      inboundBase: inboundBase,
+      dramBytes: dramBytes,
+      forwardDepth: options.forwardDepth,
+      msiTarget: _msiTarget(),
+      statusBase: options.statusBase,
+      barAccepted: completer?.writesAccepted,
+      barRetired: completer?.writesRetired,
+      barWedged: completer?.memoryWedged,
+      barWriteFullStalls: completer?.writeFullStalls,
+      ecamBase: options.ecamBase,
+      memBase: options.memBase,
+      prefBase: options.prefBase,
+      ownClock: true,
+      acpi: options.acpiTables,
+      crossFabricClock: true,
+      name: '${name}_host_bridge',
+    );
+    addPeripheral(bridge);
+    addMaster(bridge, busInterfaceName: 'forward');
+    return bridge;
   }
 }

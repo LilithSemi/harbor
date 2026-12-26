@@ -2,6 +2,8 @@ import 'package:harbor/harbor.dart';
 import 'package:test/test.dart';
 
 void main() {
+  pciRangesTests();
+  memoryAddressTests();
   interruptSpecifierTests();
   group('HarborDeviceTreeGenerator', () {
     test('an ESP32 child on the SPI node refers to the GPIO node', () {
@@ -423,6 +425,94 @@ class _LabelledController with HarborDeviceTreeNodeProvider {
     interruptController: true,
     label: 'myintc',
   );
+}
+
+class _PciHost with HarborDeviceTreeNodeProvider {
+  final int ecam;
+  final int pref;
+  _PciHost(this.ecam, this.pref);
+
+  @override
+  HarborDeviceTreeNode get dtNode => HarborDeviceTreeNode(
+    compatible: const ['pci-host-ecam-generic'],
+    name: 'pci',
+    reg: BusAddressRange(ecam, 0x100000),
+    properties: {
+      '#address-cells': 3,
+      'ranges': HarborDeviceTreePciRanges([
+        HarborDeviceTreePciRange(
+          flags: 0x43000000,
+          pciAddress: pref,
+          cpuAddress: pref,
+          size: 0x10000000,
+        ),
+      ]),
+    },
+  );
+}
+
+void pciRangesTests() {
+  group('PCI ranges', () {
+    test('a SoC below 4 GiB keeps one address cell', () {
+      final dts = HarborDeviceTreeGenerator(
+        model: 'Test SoC',
+        compatible: 'test,soc-v1',
+        peripherals: [_PciHost(0x30000000, 0x50000000)],
+      ).generate();
+      expect(dts, contains('#address-cells = <1>;'));
+      expect(dts, contains('pci@30000000 {'));
+      expect(dts, contains('reg = <0x30000000 0x100000>;'));
+      expect(
+        dts,
+        contains(
+          'ranges = <0x43000000 0x0 0x50000000 0x50000000 0x0 0x10000000>;',
+        ),
+      );
+    });
+
+    test('a window above 4 GiB gives two address cells', () {
+      final dts = HarborDeviceTreeGenerator(
+        model: 'Test SoC',
+        compatible: 'test,soc-v1',
+        peripherals: [_PciHost(0x30000000, 0x100000000)],
+      ).generate();
+      expect(dts, contains('#address-cells = <2>;'));
+      expect(dts, contains('reg = <0x0 0x30000000 0x100000>;'));
+      expect(
+        dts,
+        contains('ranges = <0x43000000 0x1 0x0 0x1 0x0 0x0 0x10000000>;'),
+      );
+    });
+  });
+}
+
+void memoryAddressTests() {
+  group('memory above 4 GiB', () {
+    String dts({List<BusAddressRange> memories = const []}) =>
+        HarborDeviceTreeGenerator(
+          model: 'Test SoC',
+          compatible: 'test,soc-v1',
+          peripherals: [HarborUart(baseAddress: 0x10000000)],
+          memories: memories,
+        ).generate();
+
+    test('DRAM above 4 GiB gives two address cells', () {
+      final text = dts(
+        memories: const [BusAddressRange(0x100000000, 0x40000000)],
+      );
+      expect(text, contains('#address-cells = <2>;'));
+      expect(text, contains('reg = <0x1 0x0 0x40000000>;'));
+      expect(text, contains('reg = <0x0 0x10000000 0x1000>;'));
+    });
+
+    test('DRAM below 4 GiB keeps one address cell', () {
+      final text = dts(
+        memories: const [BusAddressRange(0x80000000, 0x40000000)],
+      );
+      expect(text, contains('#address-cells = <1>;'));
+      expect(text, contains('reg = <0x80000000 0x40000000>;'));
+    });
+  });
 }
 
 class _Device with HarborDeviceTreeNodeProvider {

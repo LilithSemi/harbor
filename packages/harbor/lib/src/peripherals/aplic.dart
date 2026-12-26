@@ -80,6 +80,10 @@ class HarborAplicMsiConfig {
   /// Width of the MSI master address.
   final int addressWidth;
 
+  /// Width of the MSI master data, 32 or more and a power of two. The EIID
+  /// is in byte lanes 0 to 3, because each MSI address is page aligned.
+  final int dataWidth;
+
   /// The label of the machine IMSIC device tree node, for `msi-parent`.
   final String msiParentLabel;
 
@@ -99,6 +103,7 @@ class HarborAplicMsiConfig {
     this.eiidBits = 11,
     this.locked = true,
     this.addressWidth = 32,
+    this.dataWidth = 32,
     this.resetDelegated = true,
   });
 
@@ -110,6 +115,7 @@ class HarborAplicMsiConfig {
     bool supervisor = true,
     bool locked = true,
     bool resetDelegated = true,
+    int dataWidth = 32,
   }) {
     if (!imsic.hasMachine) {
       throw ArgumentError.value(
@@ -136,6 +142,7 @@ class HarborAplicMsiConfig {
       locked: locked,
       resetDelegated: resetDelegated,
       addressWidth: imsic.fabricAddressWidth,
+      dataWidth: dataWidth,
       msiParentLabel: harborDeviceTreeLabel('${imsic.name}_m'),
       sMsiParentLabel: supervisor
           ? harborDeviceTreeLabel('${imsic.name}_s')
@@ -207,11 +214,19 @@ class HarborAplicMsiConfig {
     if (!locked) 'u',
     if (hasSupervisor && !resetDelegated) 'nd',
     'a$addressWidth',
+    if (dataWidth != 32) 'd$dataWidth',
   ];
 
   void _check(int harts) {
     if (addressWidth < 13 || addressWidth > 56) {
       throw RangeError.range(addressWidth, 13, 56, 'addressWidth');
+    }
+    if (dataWidth < 32 || dataWidth & (dataWidth - 1) != 0) {
+      throw ArgumentError.value(
+        dataWidth,
+        'dataWidth',
+        'must be a power of two and 32 or more',
+      );
     }
     if (eiidBits < 1 || eiidBits > 11) {
       throw RangeError.range(eiidBits, 1, 11, 'eiidBits');
@@ -717,7 +732,7 @@ class HarborAplic extends BridgeModule
       name: 'msi',
       kind: fabricKind,
       addressWidth: aw,
-      dataWidth: 32,
+      dataWidth: cfg.dataWidth,
       clk: clk,
       reset: input('reset'),
       useErr: true,
@@ -1040,10 +1055,10 @@ class HarborAplic extends BridgeModule
     m.addr <=
         (hasS ? mux(mS, msiAddr(sPpn, cfg.sBasePpn!, cfg.sLhxs), mAddr) : mAddr)
             .named('msi_addr');
-    m.dataOut <= mEiid.zeroExtend(32);
+    m.dataOut <= mEiid.zeroExtend(cfg.dataWidth);
     m.stb <= mStb;
     m.we <= Const(1);
-    m.sel <= Const(0xF, width: 4);
+    m.sel <= Const(0xF, width: cfg.dataWidth ~/ 8);
     m.lock <= Const(0);
   }
 
@@ -1146,10 +1161,11 @@ class HarborAplic extends BridgeModule
     // (drivers/irqchip/irq-riscv-aplic-main.c) and enumerates it with
     // `acpi_get_devices("RSCV0002", ...)` in drivers/acpi/riscv/irq.c, taking
     // gsi_base/id/nr_irqs from the MADT rather than from _DSD. The device-tree
-    // form is unaffected, see [dtNode] above.
+    // form is unaffected, see [dtNode] above. The memory is the domain that
+    // the OS owns, the same as the MADT entry.
     hid: 'RSCV0002',
     uid: 0,
-    memory: [BusAddressRange(baseAddress, regionSize)],
+    memory: [dtNode.reg],
   );
 
   @override

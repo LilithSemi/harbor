@@ -193,7 +193,7 @@ void main() {
   });
 
   group('flops', () {
-    for (final (ids, total, rest) in [(63, 1196, 656), (255, 2744, 660)]) {
+    for (final (ids, total, rest) in [(63, 1262, 722), (255, 2810, 726)]) {
       test('harts 2, S and M, $ids identities', () async {
         final imsic = HarborImsic(
           harts: 2,

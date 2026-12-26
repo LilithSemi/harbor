@@ -218,63 +218,71 @@ class HarborInterruptRouting {
   /// Builds the routing for the interrupt controller [soc] contains.
   ///
   /// Returns null when the SoC has no PLIC and no APLIC. An APLIC in MSI mode
-  /// needs an IMSIC in the SoC and gives AIA routing.
+  /// needs an IMSIC in the SoC and gives AIA routing. A SoC with more than
+  /// one IMSIC is an error.
   static HarborInterruptRouting? forSoC(HarborSoC soc) {
     for (final p in soc.peripherals) {
       if (p is HarborPlic) return HarborInterruptRouting.plic(plic: p);
+    }
+    final imsics = soc.peripherals.whereType<HarborImsic>().toList();
+    if (imsics.length > 1) {
+      throw StateError(
+        '${soc.name} has ${imsics.length} IMSICs, the routing takes one',
+      );
     }
     for (final p in soc.peripherals) {
       if (p is! HarborAplic) continue;
       if (p.delivery == HarborAplicDelivery.direct) {
         return HarborInterruptRouting.aplicWired(aplic: p);
       }
-      for (final i in soc.peripherals) {
-        if (i is HarborImsic) {
-          return HarborInterruptRouting.aia(aplic: p, imsic: i);
-        }
+      if (imsics.isEmpty) {
+        throw StateError('${p.name} is in MSI mode, but the SoC has no IMSIC');
       }
-      throw StateError('${p.name} is in MSI mode, but the SoC has no IMSIC');
+      return HarborInterruptRouting.aia(aplic: p, imsic: imsics.single);
     }
     return null;
   }
 
   /// Drives the interrupt controller source inputs from [soc]'s own numbering.
   ///
-  /// [HarborSoC.interruptAssignments] is the ONE place a source number is
+  /// [HarborSoC.interruptLineAssignments] is the ONE place a source number is
   /// chosen. The device tree, the ACPI tables and the SVD read that same map,
   /// so the wires and the tables cannot disagree.
   ///
   /// Each peripheral with an `interrupt` output drives `src_irq_<n>` of the
-  /// controller, where `n` is its assigned number. Every other source input is
-  /// tied low. Source 0 is always tied low because RISC-V reserves it: the
-  /// allocator starts at [HarborSoC.interruptBase], which is 1.
+  /// controller, where `n` is its assigned number. A module of
+  /// [HarborSoC.addInterruptLines] drives one source for each line. Every other
+  /// source input is tied low. Source 0 is always tied low because RISC-V
+  /// reserves it: the allocator starts at [HarborSoC.interruptBase], which is 1.
   ///
   /// Returns the assignment map that was wired.
   Map<BridgeModule, int> connectSoCSources(HarborSoC soc) {
-    final assignments = soc.interruptAssignments();
+    final lines = soc.interruptLineAssignments();
+    final assignments = {for (final e in lines.entries) e.key: e.value.first};
     final controller = _controller;
     final maxSources = plic?.sources ?? aplic?.sources ?? 0;
 
-    final driven = <int, BridgeModule>{};
-    for (final entry in assignments.entries) {
-      final index = entry.value;
-      if (index < 1) {
-        throw StateError(
-          'Interrupt source $index for ${entry.key.name} is not legal: '
-          'RISC-V reserves source 0',
-        );
+    final driven = <int, (BridgeModule, int)>{};
+    for (final entry in lines.entries) {
+      for (final (line, index) in entry.value.indexed) {
+        if (index < 1) {
+          throw StateError(
+            'Interrupt source $index for ${entry.key.name} is not legal: '
+            'RISC-V reserves source 0',
+          );
+        }
+        if (index >= maxSources) {
+          throw StateError(
+            'Interrupt source overflow: ${entry.key.name} needs source '
+            '$index but the controller has only $maxSources sources',
+          );
+        }
+        driven[index] = (entry.key, line);
       }
-      if (index >= maxSources) {
-        throw StateError(
-          'Interrupt source overflow: ${entry.key.name} needs source $index '
-          'but the controller has only $maxSources sources',
-        );
-      }
-      driven[index] = entry.key;
-      _sourceMap[entry.key.name] = index;
+      _sourceMap[entry.key.name] = entry.value.first;
     }
-    if (assignments.isNotEmpty) {
-      _nextSourceIndex = assignments.values.reduce((a, b) => a > b ? a : b) + 1;
+    if (driven.isNotEmpty) {
+      _nextSourceIndex = driven.keys.reduce((a, b) => a > b ? a : b) + 1;
     }
 
     for (var i = 0; i < maxSources; i++) {
@@ -282,7 +290,11 @@ class HarborInterruptRouting {
       controller.input('src_irq_$i').srcConnection! <=
           (source == null
               ? Const(0)
-              : soc.interruptSignal(source, controller: controller));
+              : soc.interruptSignal(
+                  source.$1,
+                  source.$2,
+                  controller: controller,
+                ));
     }
     return assignments;
   }

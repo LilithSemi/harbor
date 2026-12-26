@@ -460,6 +460,22 @@ void main() {
     await b.finish();
   }, timeout: const Timeout(Duration(minutes: 5)));
 
+  test('words 11 and 12 show the completer with no host bridge', () async {
+    final b = await _Bench.create();
+    expect(b.block.hostBridge, isNull);
+    expect(b.block.status.trailingWordCount, 2);
+    expect(await b.status(0x10 + 8 * 11), 0);
+    expect(await b.status(0x10 + 8 * 12), 0);
+    // A put on an output stays until the completer drives a new value.
+    final completer = b.block.completer!;
+    completer.memoryWedged.put(1);
+    completer.writeFullStalls.put(0x1234);
+    expect(await b.status(0x10 + 8 * 12), 0x1234 << 16 | 1 << 1);
+    expect(await b.status(0x10 + 8 * 11), 0);
+    expect(await b.status(0x10 + 8 * 13), 0, reason: 'past the words');
+    await b.finish();
+  }, timeout: const Timeout(Duration(minutes: 5)));
+
   test(
     'a link reset during a DMA transfer recovers and shows in the status words',
     () async {
@@ -493,7 +509,7 @@ void main() {
         reason: 'the crossing shows what the reset aborted',
       );
       expect(dma >> 26, 0, reason: 'unused bits read 0');
-      expect(await b.status(0x10 + 8 * 11), 0, reason: 'past the words');
+      expect(await b.status(0x10 + 8 * 13), 0, reason: 'past the words');
 
       // The DMA works again after the reset.
       await b.enableDma();

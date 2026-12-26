@@ -40,7 +40,43 @@ class HarborAcpiChild {
 class HarborAcpiReference {
   final List<String> path;
 
-  const HarborAcpiReference(this.path);
+  /// True when [path] starts at `\_SB` and not at the owner device.
+  final bool absolute;
+
+  const HarborAcpiReference(this.path) : absolute = false;
+
+  const HarborAcpiReference.absolute(this.path) : absolute = true;
+}
+
+/// A window of a PCI host bridge, in the `_CRS` of the bridge.
+class HarborAcpiPciWindow {
+  /// The span in the CPU address space. PCI addresses are the same.
+  final BusAddressRange range;
+
+  /// True for a prefetchable window.
+  final bool prefetchable;
+
+  const HarborAcpiPciWindow(this.range, {this.prefetchable = false});
+}
+
+/// The PCI host bridge fields of a [HarborAcpiDevice].
+class HarborAcpiPciHost {
+  /// The PCI segment group, written as `_SEG`.
+  final int segment;
+
+  /// The first and the last bus number below the bridge.
+  final int busStart;
+  final int busEnd;
+
+  /// The memory windows of the bridge.
+  final List<HarborAcpiPciWindow> windows;
+
+  const HarborAcpiPciHost({
+    this.segment = 0,
+    this.busStart = 0,
+    this.busEnd = 0,
+    this.windows = const [],
+  });
 }
 
 /// An I2C client connection of a [HarborAcpiChild].
@@ -73,6 +109,13 @@ class HarborAcpiDevice {
   /// Optional compatible IDs
   final List<String> cid;
 
+  /// The 4 character name of the device in the namespace, or null for a
+  /// generated one. A [HarborAcpiReference.absolute] needs this name.
+  final String? name;
+
+  /// The PCI host bridge fields, or null for a device that is not a bridge.
+  final HarborAcpiPciHost? pci;
+
   /// Unique device ID
   final int uid;
 
@@ -101,6 +144,8 @@ class HarborAcpiDevice {
   const HarborAcpiDevice({
     required this.hid,
     this.cid = const [],
+    this.name,
+    this.pci,
     this.uid = 0,
     this.memory = const [],
     this.interrupts = const [],
@@ -270,7 +315,7 @@ class HarborAcpiGenerator {
     List<int> irqs,
     bool isController,
   ) {
-    final name = _nameSeg('D', index);
+    final name = dev.name ?? _nameSeg('D', index);
     buf.writeln('        Device ($name)');
     buf.writeln('        {');
     buf.writeln('            Name (_HID, "${dev.hid}")');
@@ -284,6 +329,10 @@ class HarborAcpiGenerator {
 
     buf.writeln('            Name (_UID, ${_hex(dev.uid)})');
     buf.writeln('            Name (_STA, 0x0F)');
+    if (dev.pci case final pci?) {
+      buf.writeln('            Name (_SEG, ${_hex(pci.segment)})');
+      buf.writeln('            Name (_BBN, ${_hex(pci.busStart)})');
+    }
 
     // _GSB: the first global system interrupt this controller owns. Linux
     // reads it to attach the controller's MADT record to this namespace
@@ -295,9 +344,10 @@ class HarborAcpiGenerator {
       buf.writeln('            }');
     }
 
-    if (dev.memory.isNotEmpty || irqs.isNotEmpty) {
+    if (dev.memory.isNotEmpty || irqs.isNotEmpty || dev.pci != null) {
       buf.writeln('            Name (_CRS, ResourceTemplate ()');
       buf.writeln('            {');
+      if (dev.pci case final pci?) _writePciHost(buf, pci);
       for (final region in dev.memory) {
         _writeMemory(buf, region);
       }
@@ -374,6 +424,55 @@ class HarborAcpiGenerator {
       _writeChild(buf, nested, '$indent    ', owner);
     }
     buf.writeln('$indent}');
+  }
+
+  void _writePciHost(StringBuffer buf, HarborAcpiPciHost pci) {
+    buf.writeln(
+      '                WordBusNumber (ResourceProducer, MinFixed, MaxFixed, '
+      'PosDecode,',
+    );
+    buf.writeln('                    0x0000, // Granularity');
+    buf.writeln(
+      '                    ${_hex16(pci.busStart)}, // Range Minimum',
+    );
+    buf.writeln('                    ${_hex16(pci.busEnd)}, // Range Maximum');
+    buf.writeln('                    0x0000, // Translation Offset');
+    buf.writeln(
+      '                    ${_hex16(pci.busEnd - pci.busStart + 1)}, // Length',
+    );
+    buf.writeln('                    )');
+    for (final w in pci.windows) {
+      final r = w.range;
+      final cache = w.prefetchable ? 'Prefetchable' : 'NonCacheable';
+      if (r.end <= 0x100000000) {
+        buf.writeln(
+          '                DWordMemory (ResourceProducer, PosDecode, '
+          'MinFixed, MaxFixed, $cache, ReadWrite,',
+        );
+        buf.writeln('                    0x00000000, // Granularity');
+        buf.writeln('                    ${_hex32(r.start)}, // Range Minimum');
+        buf.writeln(
+          '                    ${_hex32(r.end - 1)}, // Range Maximum',
+        );
+        buf.writeln('                    0x00000000, // Translation Offset');
+        buf.writeln('                    ${_hex32(r.size)}, // Length');
+      } else {
+        buf.writeln(
+          '                QWordMemory (ResourceProducer, PosDecode, '
+          'MinFixed, MaxFixed, $cache, ReadWrite,',
+        );
+        buf.writeln('                    0x0000000000000000, // Granularity');
+        buf.writeln('                    ${_hex64(r.start)}, // Range Minimum');
+        buf.writeln(
+          '                    ${_hex64(r.end - 1)}, // Range Maximum',
+        );
+        buf.writeln(
+          '                    0x0000000000000000, // Translation Offset',
+        );
+        buf.writeln('                    ${_hex64(r.size)}, // Length');
+      }
+      buf.writeln('                    )');
+    }
   }
 
   void _writeMemory(StringBuffer buf, BusAddressRange region) {
@@ -460,6 +559,7 @@ class HarborAcpiGenerator {
 
   String _formatValue(Object value, [String? owner]) {
     if (value is HarborAcpiReference) {
+      if (value.absolute) return '\\_SB.${value.path.join('.')}';
       return '\\_SB.$owner.${value.path.join('.')}';
     }
     if (value is String) return '"$value"';
@@ -477,4 +577,295 @@ class HarborAcpiGenerator {
     }
     return '"$value"';
   }
+}
+
+/// An ACPI data table other than the DSDT, as iasl data table source.
+class HarborAcpiTable {
+  /// The 4 character signature, such as `MCFG`.
+  final String signature;
+
+  /// The iasl source text.
+  final String text;
+
+  const HarborAcpiTable(this.signature, this.text);
+}
+
+/// A peripheral that has ACPI data tables besides its DSDT device.
+mixin HarborAcpiTableProvider {
+  /// The tables of this peripheral. [oemId] and [oemTableId] are the ones of
+  /// the DSDT.
+  List<HarborAcpiTable> acpiDataTables({
+    required String oemId,
+    required String oemTableId,
+  });
+}
+
+/// One ECAM region of an MCFG table.
+class HarborAcpiMcfgRegion {
+  /// Base address of the ECAM space of [busStart].
+  final int base;
+
+  /// The PCI segment group.
+  final int segment;
+
+  /// The first and the last bus number of the region.
+  final int busStart;
+  final int busEnd;
+
+  const HarborAcpiMcfgRegion({
+    required this.base,
+    this.segment = 0,
+    this.busStart = 0,
+    this.busEnd = 0,
+  });
+}
+
+/// Makes the iasl source of an MCFG table with [regions].
+HarborAcpiTable harborAcpiMcfg({
+  required String oemId,
+  required String oemTableId,
+  required List<HarborAcpiMcfgRegion> regions,
+}) {
+  String hex(int v, int digits) =>
+      v.toRadixString(16).toUpperCase().padLeft(digits, '0');
+  String offset(int o) => '[${hex(o, 3)}h ${o.toString().padLeft(4, '0')}';
+  final length = 44 + 16 * regions.length;
+  final buf = StringBuffer()
+    ..writeln(
+      '${offset(0)}   4]                    Signature : "MCFG"    '
+      '[Memory Mapped Configuration Table]',
+    )
+    ..writeln(
+      '${offset(4)}   4]                 Table Length : ${hex(length, 8)}',
+    )
+    ..writeln('${offset(8)}   1]                     Revision : 01')
+    ..writeln('${offset(9)}   1]                     Checksum : 00')
+    ..writeln('${offset(10)}   6]                       Oem ID : "$oemId"')
+    ..writeln('${offset(16)}   8]                 Oem Table ID : "$oemTableId"')
+    ..writeln('${offset(24)}   4]                 Oem Revision : 00000001')
+    ..writeln('${offset(28)}   4]              Asl Compiler ID : "INTL"')
+    ..writeln('${offset(32)}   4]        Asl Compiler Revision : 20230628')
+    ..writeln()
+    ..writeln(
+      '${offset(36)}   8]                     Reserved : 0000000000000000',
+    );
+  var at = 44;
+  for (final r in regions) {
+    buf
+      ..writeln()
+      ..writeln(
+        '${offset(at)}   8]                 Base Address : ${hex(r.base, 16)}',
+      )
+      ..writeln(
+        '${offset(at + 8)}   2]         Segment Group Number : ${hex(r.segment, 4)}',
+      )
+      ..writeln(
+        '${offset(at + 10)}   1]             Start Bus Number : ${hex(r.busStart, 2)}',
+      )
+      ..writeln(
+        '${offset(at + 11)}   1]               End Bus Number : ${hex(r.busEnd, 2)}',
+      )
+      ..writeln(
+        '${offset(at + 12)}   4]                     Reserved : 00000000',
+      );
+    at += 16;
+  }
+  return HarborAcpiTable('MCFG', buf.toString());
+}
+
+/// One hart in a MADT, as a RISC-V Interrupt Controller (RINTC) structure.
+class HarborAcpiRintc {
+  /// The hart ID. The ACPI processor UID is the same value, as the `_UID` of
+  /// the processor device.
+  final int hartId;
+
+  /// The External Interrupt Controller ID: the PLIC or APLIC ID in bits 31:24
+  /// and the PLIC context or the APLIC IDC of the hart in bits 15:0.
+  final int externalInterruptControllerId;
+
+  /// Address of the supervisor interrupt file of the hart, or 0 with no IMSIC.
+  final int imsicBase;
+
+  /// Size of that interrupt file and its guest files.
+  final int imsicSize;
+
+  const HarborAcpiRintc({
+    required this.hartId,
+    this.externalInterruptControllerId = 0,
+    this.imsicBase = 0,
+    this.imsicSize = 0,
+  });
+}
+
+/// The incoming MSI controller (IMSIC) structure of a MADT.
+class HarborAcpiImsic {
+  final int supervisorIdentities;
+  final int guestIdentities;
+  final int guestIndexBits;
+  final int hartIndexBits;
+  final int groupIndexBits;
+  final int groupIndexShift;
+
+  const HarborAcpiImsic({
+    required this.supervisorIdentities,
+    required this.guestIdentities,
+    required this.guestIndexBits,
+    required this.hartIndexBits,
+    required this.groupIndexBits,
+    required this.groupIndexShift,
+  });
+}
+
+/// The PLIC structure of a MADT.
+class HarborAcpiPlic {
+  final int id;
+  final int sources;
+  final int maxPriority;
+  final int base;
+  final int size;
+
+  /// The GSI of source 0. It is the `_GSB` of the PLIC device in the DSDT.
+  final int gsiBase;
+
+  const HarborAcpiPlic({
+    this.id = 0,
+    required this.sources,
+    required this.maxPriority,
+    required this.base,
+    required this.size,
+    required this.gsiBase,
+  });
+}
+
+/// The APLIC structure of a MADT.
+class HarborAcpiAplic {
+  final int id;
+
+  /// The interrupt delivery controls, or 0 for MSI delivery.
+  final int idcs;
+  final int sources;
+  final int base;
+  final int size;
+
+  /// The GSI of source 0. It is the `_GSB` of the APLIC device in the DSDT.
+  final int gsiBase;
+
+  const HarborAcpiAplic({
+    this.id = 0,
+    required this.idcs,
+    required this.sources,
+    required this.base,
+    required this.size,
+    required this.gsiBase,
+  });
+}
+
+/// Makes the iasl source of a MADT (signature `APIC`) with one RINTC for each
+/// of [harts], then the IMSIC, APLIC and PLIC structures that are set.
+HarborAcpiTable harborAcpiMadt({
+  required String oemId,
+  required String oemTableId,
+  required List<HarborAcpiRintc> harts,
+  HarborAcpiImsic? imsic,
+  HarborAcpiAplic? aplic,
+  HarborAcpiPlic? plic,
+}) {
+  String hex(int v, int digits) =>
+      v.toRadixString(16).toUpperCase().padLeft(digits, '0');
+  String field(int at, int bytes, String name, String value) =>
+      '[${hex(at, 3)}h ${at.toString().padLeft(4, '0')} '
+      '${bytes.toString().padLeft(3)}] ${name.padLeft(32)} : $value';
+  const rintcBytes = 36;
+  const imsicBytes = 16;
+  const plicBytes = 36;
+  const aplicBytes = 36;
+  final length =
+      44 +
+      rintcBytes * harts.length +
+      (imsic == null ? 0 : imsicBytes) +
+      (aplic == null ? 0 : aplicBytes) +
+      (plic == null ? 0 : plicBytes);
+  final buf = StringBuffer()
+    ..writeln(
+      '${field(0, 4, 'Signature', '"APIC"')}    '
+      '[Multiple APIC Description Table (MADT)]',
+    )
+    ..writeln(field(4, 4, 'Table Length', hex(length, 8)))
+    ..writeln(field(8, 1, 'Revision', '06'))
+    ..writeln(field(9, 1, 'Checksum', '00'))
+    ..writeln(field(10, 6, 'Oem ID', '"$oemId"'))
+    ..writeln(field(16, 8, 'Oem Table ID', '"$oemTableId"'))
+    ..writeln(field(24, 4, 'Oem Revision', '00000001'))
+    ..writeln(field(28, 4, 'Asl Compiler ID', '"INTL"'))
+    ..writeln(field(32, 4, 'Asl Compiler Revision', '20230628'))
+    ..writeln()
+    ..writeln(field(36, 4, 'Local Apic Address', '00000000'))
+    ..writeln(field(40, 4, 'Flags (decoded below)', '00000000'))
+    ..writeln('${' ' * 23}PC-AT Compatibility : 0');
+  var at = 44;
+  void head(int type, String what, int bytes) => buf
+    ..writeln()
+    ..writeln('${field(at, 1, 'Subtable Type', hex(type, 2))} [$what]')
+    ..writeln(field(at + 1, 1, 'Length', hex(bytes, 2)))
+    ..writeln(field(at + 2, 1, 'Version', '01'));
+  for (final h in harts) {
+    head(0x18, 'RISC-V Interrupt Controller', rintcBytes);
+    buf
+      ..writeln(field(at + 3, 1, 'Reserved', '00'))
+      ..writeln(field(at + 4, 4, 'Flags', '00000001'))
+      ..writeln(field(at + 8, 8, 'HartId', hex(h.hartId, 16)))
+      ..writeln(field(at + 16, 4, 'Uid', hex(h.hartId, 8)))
+      ..writeln(
+        field(at + 20, 4, 'ExtIntcId', hex(h.externalInterruptControllerId, 8)),
+      )
+      ..writeln(field(at + 24, 8, 'ImsicAddr', hex(h.imsicBase, 16)))
+      ..writeln(field(at + 32, 4, 'ImsicSize', hex(h.imsicSize, 8)));
+    at += rintcBytes;
+  }
+  if (imsic != null) {
+    head(0x19, 'RISC-V Incoming MSI Controller', imsicBytes);
+    buf
+      ..writeln(field(at + 3, 1, 'Reserved', '00'))
+      ..writeln(field(at + 4, 4, 'Flags', '00000000'))
+      ..writeln(field(at + 8, 2, 'NumIds', hex(imsic.supervisorIdentities, 4)))
+      ..writeln(field(at + 10, 2, 'NumGuestIds', hex(imsic.guestIdentities, 4)))
+      ..writeln(
+        field(at + 12, 1, 'GuestIndexBits', hex(imsic.guestIndexBits, 2)),
+      )
+      ..writeln(field(at + 13, 1, 'HartIndexBits', hex(imsic.hartIndexBits, 2)))
+      ..writeln(
+        field(at + 14, 1, 'GroupIndexBits', hex(imsic.groupIndexBits, 2)),
+      )
+      ..writeln(
+        field(at + 15, 1, 'GroupIndexShift', hex(imsic.groupIndexShift, 2)),
+      );
+    at += imsicBytes;
+  }
+  if (aplic != null) {
+    head(0x1A, 'RISC-V APLIC Interrupt Controller', aplicBytes);
+    buf
+      ..writeln(field(at + 3, 1, 'Id', hex(aplic.id, 2)))
+      ..writeln(field(at + 4, 4, 'Flags', '00000000'))
+      ..writeln(field(at + 8, 8, 'HwId', hex(0, 16)))
+      ..writeln(field(at + 16, 2, 'NumIdcs', hex(aplic.idcs, 4)))
+      ..writeln(field(at + 18, 2, 'NumSources', hex(aplic.sources, 4)))
+      ..writeln(field(at + 20, 4, 'GsiBase', hex(aplic.gsiBase, 8)))
+      ..writeln(field(at + 24, 8, 'BaseAddr', hex(aplic.base, 16)))
+      ..writeln(field(at + 32, 4, 'Size', hex(aplic.size, 8)));
+    at += aplicBytes;
+  }
+  if (plic != null) {
+    head(0x1B, 'RISC-V PLIC Interrupt Controller', plicBytes);
+    buf
+      ..writeln(field(at + 3, 1, 'Id', hex(plic.id, 2)))
+      ..writeln(field(at + 4, 8, 'HwId', hex(0, 16)))
+      ..writeln(field(at + 12, 2, 'NumIrqs', hex(plic.sources, 4)))
+      ..writeln(field(at + 14, 2, 'MaxPrio', hex(plic.maxPriority, 4)))
+      ..writeln(field(at + 16, 4, 'Flags', '00000000'))
+      ..writeln(field(at + 20, 4, 'Size', hex(plic.size, 8)))
+      ..writeln(field(at + 24, 8, 'BaseAddr', hex(plic.base, 16)))
+      ..writeln(field(at + 32, 4, 'GsiBase', hex(plic.gsiBase, 8)));
+    at += plicBytes;
+  }
+  return HarborAcpiTable('APIC', buf.toString());
 }

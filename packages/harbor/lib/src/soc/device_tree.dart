@@ -67,6 +67,36 @@ class HarborDeviceTreeRegion {
   const HarborDeviceTreeRegion(this.range);
 }
 
+/// One entry of a PCI `ranges` or `dma-ranges` property.
+class HarborDeviceTreePciRange {
+  /// The PCI space code, in the first cell.
+  final int flags;
+
+  /// The address on the PCI side.
+  final int pciAddress;
+
+  /// The address on the parent bus. It takes the address cells of the root.
+  final int cpuAddress;
+
+  /// The size, always in two cells.
+  final int size;
+
+  const HarborDeviceTreePciRange({
+    required this.flags,
+    required this.pciAddress,
+    required this.cpuAddress,
+    required this.size,
+  });
+}
+
+/// The value of a PCI `ranges` or `dma-ranges` property.
+class HarborDeviceTreePciRanges {
+  /// The entries, in order.
+  final List<HarborDeviceTreePciRange> entries;
+
+  const HarborDeviceTreePciRanges(this.entries);
+}
+
 /// A clock provider node under `/clocks`, one for each SoC clock domain.
 ///
 /// A root clock is a `fixed-clock` at [hz]. A clock made from another
@@ -323,6 +353,16 @@ mixin HarborSecondarySlaveProvider {
   BusAddressRange? get busRange => null;
 }
 
+/// A peripheral that can get its own `clk` and `reset` from the code that builds
+/// it, because its device clock is not a clock domain of the SoC. With
+/// [ownClock] set, the SoC does not drive these two inputs and does not give
+/// the node of the device a `clocks` property. The ports of the device cross
+/// to the fabric clock through the `fabric_clk` and `fabric_reset` inputs,
+/// which the SoC drives.
+mixin HarborOwnClockModule {
+  bool get ownClock;
+}
+
 /// Interface for devices that back usable system RAM (DRAM, etc.).
 ///
 /// Their spans are emitted as root `memory@<addr>` nodes carrying
@@ -471,8 +511,48 @@ class HarborDeviceTreeGenerator {
       .replaceAll('"', r'\"')
       .replaceAll('\n', r'\n');
 
+  // A node that ends above 4 GiB needs two address cells. The root keeps its
+  // own cell count when no node does.
+  bool get _needsWideAddress {
+    if (addressCells >= 2) return false;
+    const limit = 0x100000000;
+    for (final r in [...memories, for (final m in reservedMemories) m.range]) {
+      if (r.size != 0 && r.end > limit) return true;
+    }
+    for (final n in nodes) {
+      for (final r in [n.reg, ...n.extraReg]) {
+        if (r.size != 0 && r.end > limit) return true;
+      }
+      for (final v in n.properties.values) {
+        if (v is HarborDeviceTreePciRanges &&
+            v.entries.any((e) => e.cpuAddress + e.size > limit)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
   /// Generates the DTS source as a string.
+  ///
+  /// A node that ends above 4 GiB makes the root use two address cells.
   String generate() {
+    if (_needsWideAddress) {
+      return HarborDeviceTreeGenerator(
+        model: model,
+        compatible: compatible,
+        addressCells: 2,
+        sizeCells: sizeCells,
+        cpus: cpus,
+        peripherals: peripherals,
+        memories: memories,
+        reservedMemories: reservedMemories,
+        interrupts: interrupts,
+        interruptContexts: interruptContexts,
+        clocks: clocks,
+        deviceClocks: deviceClocks,
+      ).generate();
+    }
     _checkLabels();
     final buf = StringBuffer();
 
@@ -976,6 +1056,20 @@ class HarborDeviceTreeGenerator {
     if (value is HarborDeviceTreeRegion) {
       return '<${_regCells(value.range.start, addressCells)} '
           '${_regCells(value.range.size, sizeCells)}>';
+    }
+    if (value is HarborDeviceTreePciRanges) {
+      String hex(int v) => '0x${v.toRadixString(16)}';
+      final cells = [
+        for (final e in value.entries) ...[
+          hex(e.flags),
+          hex(e.pciAddress >> 32),
+          hex(e.pciAddress & 0xffffffff),
+          _regCells(e.cpuAddress, addressCells),
+          hex(e.size >> 32),
+          hex(e.size & 0xffffffff),
+        ],
+      ];
+      return '<${cells.join(' ')}>';
     }
     if (value is HarborDeviceTreeCells) {
       final cells = [

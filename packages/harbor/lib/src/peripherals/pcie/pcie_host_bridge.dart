@@ -9,6 +9,7 @@ import '../../bus/bus_slave_port.dart';
 import '../../bus/port/memory_port.dart';
 import '../../bus/port/memory_waist.dart';
 import '../../bus/port/reg_fifo.dart';
+import '../../soc/acpi.dart';
 import '../../soc/device_tree.dart';
 import '../imsic.dart';
 import 'pcie_bank_ram.dart';
@@ -121,12 +122,19 @@ import 'pcie_stream.dart';
 /// - 0x020: bit 0 is the completer wedged input `bar_wedged`.
 /// - 0x024: the `bar_write_full_stalls` input.
 ///
-/// All other offsets read 0, and writes have no effect. The outputs
+/// All other offsets read 0, and writes have no effect. The page has the
+/// device tree node `harbor,pcie-host-bridge-status`. The outputs
 /// `fwd_dropped_full`, `fwd_dropped_range`, `fwd_error`, `fwd_forced` and
 /// `fwd_waiting` carry the same values. The `bar_*` signals are in the bridge
 /// `clk` domain.
 class HarborPcieHostBridge extends BridgeModule
-    with HarborSecondarySlaveProvider, HarborNarrowSlaveOk {
+    with
+        HarborDeviceTreeNodeProvider,
+        HarborAcpiDeviceProvider,
+        HarborAcpiTableProvider,
+        HarborSecondarySlaveProvider,
+        HarborNarrowSlaveOk,
+        HarborOwnClockModule {
   /// Value of the ID register, "HPHB".
   static const identifier = 0x48504842;
 
@@ -293,7 +301,8 @@ class HarborPcieHostBridge extends BridgeModule
   /// [msiTarget], this is the span of its supervisor files.
   final List<BusAddressRange>? forwardRanges;
 
-  /// The IMSIC that takes the forwards, or null. It gives [forwardRanges].
+  /// The IMSIC that takes the forwards, or null. It gives [forwardRanges]
+  /// and the `msi-parent` of the node.
   final HarborImsic? msiTarget;
 
   /// Address of the 4 KiB `status` page in the SoC memory map, or null for no
@@ -313,6 +322,14 @@ class HarborPcieHostBridge extends BridgeModule
 
   /// Address of the PREF window in the SoC memory map.
   final int prefBase;
+
+  /// True when the builder drives `clk` and `reset`. See
+  /// [HarborOwnClockModule].
+  @override
+  final bool ownClock;
+
+  /// True when the bridge has ACPI tables.
+  final bool acpi;
 
   /// The MEM window port.
   late final HarborMemorySlavePort mem;
@@ -363,6 +380,89 @@ class HarborPcieHostBridge extends BridgeModule
       (busInterfaceName: 'status', range: BusAddressRange(statusBase!, 0x1000)),
   ];
 
+  // The PCI address of a window is its CPU address. A memory space code of
+  // 32 bits is for a window that ends below 4 GiB.
+  static const _pciMem32 = 0x02000000;
+  static const _pciMem64 = 0x03000000;
+  static const _pciPref64 = 0x43000000;
+
+  HarborDeviceTreePciRange _pciRange(int flags, BusAddressRange r) =>
+      HarborDeviceTreePciRange(
+        flags: flags,
+        pciAddress: r.start,
+        cpuAddress: r.start,
+        size: r.size,
+      );
+
+  /// The label of the node of the status page.
+  String get statusLabel => harborDeviceTreeLabel('${name}_status');
+
+  @override
+  List<HarborDeviceTreeNode> get extraDtNodes => [
+    if (statusBase case final b?)
+      HarborDeviceTreeNode(
+        compatible: const ['harbor,pcie-host-bridge-status'],
+        name: 'bridge-status',
+        label: statusLabel,
+        reg: BusAddressRange(b, 0x1000),
+      ),
+  ];
+
+  @override
+  HarborDeviceTreeNode get dtNode => HarborDeviceTreeNode(
+    compatible: const ['pci-host-ecam-generic'],
+    name: 'pci',
+    reg: BusAddressRange(ecamBase, ecamBytes),
+    properties: {
+      'device_type': 'pci',
+      '#address-cells': 3,
+      '#size-cells': 2,
+      'bus-range': const HarborDeviceTreeCells([0, 0]),
+      'ranges': HarborDeviceTreePciRanges([
+        _pciRange(
+          _memRange.end <= 0x100000000 ? _pciMem32 : _pciMem64,
+          _memRange,
+        ),
+        if (prefBytes != 0) _pciRange(_pciPref64, _prefRange),
+      ]),
+      if (dramBytes > 0)
+        'dma-ranges': HarborDeviceTreePciRanges([
+          _pciRange(_pciPref64, BusAddressRange(inboundBase, dramBytes)),
+        ]),
+      if (msiTarget case final t?)
+        'msi-parent': HarborDeviceTreeRef(t.dtNode.label!),
+    },
+  );
+
+  @override
+  HarborAcpiDevice? get acpiDevice => acpi
+      ? HarborAcpiDevice(
+          hid: 'PNP0A08',
+          cid: const ['PNP0A03'],
+          name: 'PCI0',
+          pci: HarborAcpiPciHost(
+            windows: [
+              HarborAcpiPciWindow(_memRange),
+              if (prefBytes != 0)
+                HarborAcpiPciWindow(_prefRange, prefetchable: true),
+            ],
+          ),
+        )
+      : null;
+
+  @override
+  List<HarborAcpiTable> acpiDataTables({
+    required String oemId,
+    required String oemTableId,
+  }) => [
+    if (acpi)
+      harborAcpiMcfg(
+        oemId: oemId,
+        oemTableId: oemTableId,
+        regions: [HarborAcpiMcfgRegion(base: ecamBase)],
+      ),
+  ];
+
   HarborPcieHostBridge({
     required Logic clk,
     required Logic reset,
@@ -399,6 +499,8 @@ class HarborPcieHostBridge extends BridgeModule
     this.ecamBase = 0,
     this.memBase = 0,
     this.prefBase = 0,
+    this.ownClock = false,
+    this.acpi = false,
     bool crossFabricClock = false,
     String? name,
   }) : width = rx.width,

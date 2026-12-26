@@ -75,6 +75,12 @@ enum HarborImsicCsrOp {
 ///   A claim that ran puts its identity back in eip, so no claim is lost.
 ///   A write that ran keeps its effect.
 ///
+/// The counts have 16 bits and saturate. `ignored_msi_count`,
+/// `illegal_csr_count`, `aborted_csr_count` and `put_back_count` are on `clk`
+/// and reset with `reset`. `csr<h>_dropped_count` counts the requests of hart
+/// `h` that an IMSIC reset dropped. It is on the port clock and resets with
+/// `csr<h>_core_reset`.
+///
 /// `seip` and `meip` have one bit for each hart. A bit is high while
 /// eidelivery is 1 and topei is not 0. With more than 255 identities the
 /// priority encoder has one flop stage, see [topeiLatency].
@@ -217,6 +223,13 @@ class HarborImsic extends BridgeModule
   /// Count of illegal CSR requests, saturating at 65535.
   Logic get illegalCsrCount => output('illegal_csr_count');
 
+  /// Count of CSR requests that a core reset aborted, saturating at 65535.
+  Logic get abortedCsrCount => output('aborted_csr_count');
+
+  /// Count of claims that went back to eip after a core reset, saturating at
+  /// 65535.
+  Logic get putBackCount => output('put_back_count');
+
   void _check() {
     if (harts < 1) {
       throw RangeError.value(harts, 'harts', 'must be 1 or more');
@@ -357,12 +370,10 @@ class HarborImsic extends BridgeModule
     }
 
     final coreClk = sameClock ? clk : _in('core_clk');
-    final illegalPulses = <Logic>[];
-    for (var h = 0; h < harts; h++) {
-      illegalPulses.add(
+    final pulses = [
+      for (var h = 0; h < harts; h++)
         _csrPort(h, files[h], [sPort, ?mPort], clk, reset, coreClk, units),
-      );
-    }
+    ];
 
     final seipOut = addOutput('seip', width: harts);
     final meipOut = hasMachine ? addOutput('meip', width: harts) : null;
@@ -373,12 +384,18 @@ class HarborImsic extends BridgeModule
 
     final ignored = Logic(name: 'ignored_msi_q', width: 16);
     final illegal = Logic(name: 'illegal_csr_q', width: 16);
+    final aborted = Logic(name: 'aborted_csr_q', width: 16);
+    final putBack = Logic(name: 'put_back_q', width: 16);
     Sequential(clk, [
       ignored < _satAdd(ignored, [sPort.ignored, ?mPort?.ignored]),
-      illegal < _satAdd(illegal, illegalPulses),
+      illegal < _satAdd(illegal, [for (final p in pulses) p.illegal]),
+      aborted < _satAdd(aborted, [for (final p in pulses) p.aborted]),
+      putBack < _satAdd(putBack, [for (final p in pulses) p.putBack]),
     ], reset: reset);
     addOutput('ignored_msi_count', width: 16) <= ignored;
     addOutput('illegal_csr_count', width: 16) <= illegal;
+    addOutput('aborted_csr_count', width: 16) <= aborted;
+    addOutput('put_back_count', width: 16) <= putBack;
   }
 
   Logic _in(String port, [int width = 1]) {
@@ -462,7 +479,7 @@ class HarborImsic extends BridgeModule
     );
   }
 
-  // One CSR port and its request engine. Returns the illegal pulse.
+  // One CSR port and its request engine. Returns its event pulses on `clk`.
   //
   // The two sides use a four phase handshake on level flops. The core side
   // holds `req` and the request word until the IMSIC side answers. The IMSIC
@@ -473,7 +490,7 @@ class HarborImsic extends BridgeModule
   // A core reset does not drop an open request. It sets `abort`. The IMSIC
   // side then skips the request, or puts back the pending bit of a claim
   // that ran, and the core side drops `req` after it sees that.
-  Logic _csrPort(
+  ({Logic illegal, Logic aborted, Logic putBack}) _csrPort(
     int h,
     List<_File> hartFiles,
     List<_MsiPort> ports,
@@ -494,6 +511,7 @@ class HarborImsic extends BridgeModule
     final respValid = addOutput('${p}resp_valid');
     final respRdata = addOutput('${p}resp_rdata', width: xlen);
     final respIllegal = addOutput('${p}resp_illegal');
+    final droppedOut = addOutput('${p}dropped_count', width: 16);
 
     final reqPacked = [reqLevel, reqOp, reqIsel, reqWdata].concat();
     final illegal = Logic(name: '${p}illegal');
@@ -577,6 +595,10 @@ class HarborImsic extends BridgeModule
         );
     final take = reqValid & ready;
     reqReady <= ready;
+    // The IMSIC side reset and dropped the request, so the core side answers
+    // it as illegal. The other branches of the core side are all false then.
+    final dropAnswer = (req & ~abort & ~rv & ~doneS & ~aliveS & ~coreReset)
+        .named('${p}drop_answer');
     // These flops have no reset term of their own. In a core reset they
     // finish the open request and then stay idle. `reset` must assert with
     // the core resets at power up, so that they start idle.
@@ -598,8 +620,7 @@ class HarborImsic extends BridgeModule
           rvData < doneWord,
           rvIllegal < doneIllegal,
         ]),
-        // The IMSIC side reset and dropped the request.
-        ElseIf(req & ~abort & ~rv & ~aliveS, [
+        ElseIf(dropAnswer, [
           rv < Const(1),
           rvData < Const(0, width: xlen),
           rvIllegal < Const(1),
@@ -607,6 +628,11 @@ class HarborImsic extends BridgeModule
       ]),
     ]);
     harborSimPowerUp(coreClk, [req, abort, rv]);
+    final dropped = Logic(name: '${p}dropped_q', width: 16);
+    Sequential(coreClk, [
+      dropped < _satAdd(dropped, [dropAnswer]),
+    ], reset: coreReset);
+    droppedOut <= dropped;
     // The request word has no reset, so it cannot change under a request
     // that the IMSIC side still reads.
     Sequential(coreClk, [
@@ -651,6 +677,8 @@ class HarborImsic extends BridgeModule
     ]);
     // A claim of an aborted request runs out: put its pending bit back.
     final restore = (done & abortS & claimed.neq(0)).named('${p}restore');
+    final abortSeen = Logic(name: '${p}abort_seen_q');
+    Sequential(clk, [abortSeen < (done & abortS)], reset: reset);
 
     final isM = hasMachine ? rLevel : Const(0);
     final levelBad = hasMachine ? Const(0) : rLevel;
@@ -764,7 +792,11 @@ class HarborImsic extends BridgeModule
       }
       Sequential(clk, updates, reset: reset);
     }
-    return (exec & illegal).named('${p}illegal_pulse');
+    return (
+      illegal: (exec & illegal).named('${p}illegal_pulse'),
+      aborted: (done & abortS & ~abortSeen).named('${p}aborted_pulse'),
+      putBack: restore,
+    );
   }
 
   // The unit index and the bit in the unit of the identity [id]. The unit is
@@ -840,6 +872,24 @@ class HarborImsic extends BridgeModule
   /// None. Under ACPI the MADT describes the IMSIC.
   @override
   HarborAcpiDevice? get acpiDevice => null;
+
+  /// The address of the supervisor file of hart [h] (AIA 3.6).
+  int supervisorFile(int h) {
+    final mask = (1 << hartIndexBits) - 1;
+    return sBase |
+        ((h >> hartIndexBits) << groupIndexShift) |
+        ((h & mask) << sStrideBits);
+  }
+
+  /// The IMSIC structure of the MADT. ACPI describes no machine files.
+  HarborAcpiImsic get acpiImsic => HarborAcpiImsic(
+    supervisorIdentities: identities,
+    guestIdentities: identities,
+    guestIndexBits: guestIndexBits,
+    hartIndexBits: hartIndexBits,
+    groupIndexBits: groupIndexBits,
+    groupIndexShift: groupIndexShift,
+  );
 
   @override
   HarborSvdPeripheral get svdPeripheral => HarborSvdPeripheral(

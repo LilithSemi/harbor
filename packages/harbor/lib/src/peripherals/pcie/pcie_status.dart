@@ -15,7 +15,8 @@ import '../../soc/device_tree.dart';
 /// - 0x00: ID, [identifier].
 /// - 0x08: CAPS, the value of [caps].
 /// - 0x10 and up: one register for each input word, in the order of `words`,
-///   then one register for each word of `fabricWords`.
+///   then one register for each word of `fabricWords`, then one register for
+///   each word of `trailingWords`.
 ///
 /// The words come from the user clock. A read of a word starts a request and
 /// acknowledge handshake with the user clock. The user clock captures the
@@ -28,6 +29,8 @@ import '../../soc/device_tree.dart';
 /// of one 64-bit value. A read of the low half captures both halves, and a
 /// read of the high half returns the capture of the last low half read.
 /// Software reads the low half first.
+///
+/// The `trailingWords` come from the user clock and read like `words`.
 ///
 /// The `fabricWords` come from the SoC clock. A read returns them in the next
 /// cycle with no handshake.
@@ -48,6 +51,9 @@ class HarborPcieStatus extends BridgeModule
   /// Number of status words from the SoC clock.
   final int fabricWordCount;
 
+  /// Number of status words from the user clock after the SoC clock words.
+  final int trailingWordCount;
+
   /// The value of the CAPS register.
   final int caps;
 
@@ -65,6 +71,7 @@ class HarborPcieStatus extends BridgeModule
     required Logic userClk,
     required List<Logic> words,
     List<Logic> fabricWords = const [],
+    List<Logic> trailingWords = const [],
     required this.caps,
     this.wideWord,
     this.dtProperties = const {},
@@ -73,6 +80,7 @@ class HarborPcieStatus extends BridgeModule
     String? name,
   }) : wordCount = words.length,
        fabricWordCount = fabricWords.length,
+       trailingWordCount = trailingWords.length,
        super(
          harborStableDefinitionName('HarborPcieStatus', [
            ...BusSlavePort.definitionNameParts(
@@ -82,14 +90,16 @@ class HarborPcieStatus extends BridgeModule
            ),
            'w${words.length}',
            if (fabricWords.isNotEmpty) 'f${fabricWords.length}',
+           if (trailingWords.isNotEmpty) 't${trailingWords.length}',
            if (wideWord != null) 'wide$wideWord',
          ]),
          name: name ?? 'pcie',
        ) {
-    if ((words.length + fabricWords.length) * 8 + firstWordOffset > 0x1000) {
+    final slots = words.length + fabricWords.length + trailingWords.length;
+    if (slots * 8 + firstWordOffset > 0x1000) {
       throw ArgumentError.value(words.length, 'words', 'do not fit 4 KB');
     }
-    for (final w in [...words, ...fabricWords]) {
+    for (final w in [...words, ...fabricWords, ...trailingWords]) {
       if (w.width != 32) {
         throw ArgumentError.value(w.width, 'words', 'each word is 32 bits');
       }
@@ -104,6 +114,8 @@ class HarborPcieStatus extends BridgeModule
     final inputs = [
       for (var i = 0; i < words.length; i++)
         addInput('status_$i', words[i], width: 32),
+      for (var i = 0; i < trailingWords.length; i++)
+        addInput('trailing_status_$i', trailingWords[i], width: 32),
     ];
     final fabricInputs = [
       for (var i = 0; i < fabricWords.length; i++)
@@ -122,7 +134,8 @@ class HarborPcieStatus extends BridgeModule
     final clk = input('clk');
     final reset = bus.reset;
     final dw = busDataWidth;
-    final idxWidth = words.length < 2 ? 1 : (words.length - 1).bitLength;
+    final idxWidth = inputs.length < 2 ? 1 : (inputs.length - 1).bitLength;
+    int slotOf(int i) => i < words.length ? i : i + fabricWords.length;
 
     final req = Logic(name: 'snap_req');
     final waiting = Logic(name: 'snap_wait');
@@ -177,7 +190,7 @@ class HarborPcieStatus extends BridgeModule
     final wordHit = snapped.isEmpty
         ? Const(0)
         : snapped
-              .map((i) => at(firstWordOffset + 8 * i))
+              .map((i) => at(firstWordOffset + 8 * slotOf(i)))
               .reduce((a, b) => a | b);
     final inFlight = waiting | (bus.stb & ~bus.ack & wordHit);
     final expired = inFlight & timeout.eq(Const(0x3ff, width: 10));
@@ -214,7 +227,7 @@ class HarborPcieStatus extends BridgeModule
                   bus.dataOut < Const(caps, width: 32).zeroExtend(dw),
                 ]),
                 for (final i in snapped)
-                  CaseItem(Const(firstWordOffset + 8 * i, width: 12), [
+                  CaseItem(Const(firstWordOffset + 8 * slotOf(i), width: 12), [
                     bus.ack < Const(0),
                     If(
                       free,
@@ -227,7 +240,7 @@ class HarborPcieStatus extends BridgeModule
                   ]),
                 for (final (j, w) in fabricInputs.indexed)
                   CaseItem(
-                    Const(firstWordOffset + 8 * (inputs.length + j), width: 12),
+                    Const(firstWordOffset + 8 * (words.length + j), width: 12),
                     [bus.dataOut < w.zeroExtend(dw)],
                   ),
                 if (wide != null)

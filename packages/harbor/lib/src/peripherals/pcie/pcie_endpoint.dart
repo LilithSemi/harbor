@@ -52,7 +52,7 @@ class HarborPcieEndpointConfig {
     this.revisionId = 0,
     this.subsystemVendorId = 0x10ee,
     this.subsystemId = 0x7203,
-    this.classCode = 0x030000,
+    this.classCode = defaultClassCode,
     this.bar0Bytes = 65536,
     this.optionRomBytes = 0,
     this.deviceSerialNumber = 0,
@@ -63,24 +63,39 @@ class HarborPcieEndpointConfig {
     this.minMsiIntervalNs = 0,
   });
 
+  /// The class code of a PCIe host bridge build, a system peripheral.
+  static const hostBridgeClassCode = 0x058000;
+
+  /// The class code of a config that does not set one, a VGA controller.
+  static const defaultClassCode = 0x030000;
+
+  /// This config with [classCode] replaced.
+  HarborPcieEndpointConfig withClassCode(int classCode) =>
+      _copy(msiVectors: msiVectors, classCode: classCode);
+
   /// This config with [msiVectors] replaced.
   HarborPcieEndpointConfig withMsiVectors(int msiVectors) =>
-      HarborPcieEndpointConfig(
-        vendorId: vendorId,
-        deviceId: deviceId,
-        revisionId: revisionId,
-        subsystemVendorId: subsystemVendorId,
-        subsystemId: subsystemId,
-        classCode: classCode,
-        bar0Bytes: bar0Bytes,
-        optionRomBytes: optionRomBytes,
-        deviceSerialNumber: deviceSerialNumber,
-        packetMemoryEntries: packetMemoryEntries,
-        bar2Bytes: bar2Bytes,
-        bar4Bytes: bar4Bytes,
-        msiVectors: msiVectors,
-        minMsiIntervalNs: minMsiIntervalNs,
-      );
+      _copy(msiVectors: msiVectors, classCode: classCode);
+
+  HarborPcieEndpointConfig _copy({
+    required int msiVectors,
+    required int classCode,
+  }) => HarborPcieEndpointConfig(
+    vendorId: vendorId,
+    deviceId: deviceId,
+    revisionId: revisionId,
+    subsystemVendorId: subsystemVendorId,
+    subsystemId: subsystemId,
+    classCode: classCode,
+    bar0Bytes: bar0Bytes,
+    optionRomBytes: optionRomBytes,
+    deviceSerialNumber: deviceSerialNumber,
+    packetMemoryEntries: packetMemoryEntries,
+    bar2Bytes: bar2Bytes,
+    bar4Bytes: bar4Bytes,
+    msiVectors: msiVectors,
+    minMsiIntervalNs: minMsiIntervalNs,
+  );
 
   /// [minMsiIntervalNs] in cycles of a [userClkHz] clock, rounded up.
   /// Throws an [ArgumentError] when it is negative or does not fit the gap

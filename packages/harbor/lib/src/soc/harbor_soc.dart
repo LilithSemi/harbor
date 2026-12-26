@@ -22,16 +22,19 @@ import '../bus/wishbone/wishbone_arbiter.dart';
 import '../bus/wishbone/wishbone_interface.dart';
 import '../bus/wishbone/wishbone_register_stage.dart';
 import '../blackbox/xilinx/xilinx.dart';
+import '../clock/cdc.dart';
 import '../clock/clock_buffer.dart';
 import '../clock/clock_domain.dart';
 import '../pdk/chip_top.dart';
 import '../pdk/klayout.dart';
 import '../pdk/pad_library.dart';
 import '../pdk/pad_plan.dart';
+import '../peripherals/aplic.dart';
 import '../peripherals/clint.dart';
 import '../peripherals/flash.dart';
 import '../peripherals/ddr3/harbor_ddr3.dart';
 import '../peripherals/harbor_sdram.dart';
+import '../peripherals/imsic.dart';
 import '../peripherals/jtag_uart.dart';
 import 'board_led.dart';
 import '../peripherals/maskrom.dart';
@@ -45,8 +48,11 @@ import 'board_zon.dart';
 import 'cpu.dart';
 import 'device_tree.dart';
 import 'graph.dart';
+import 'interrupt_routing.dart';
 import 'svd.dart';
 import 'target.dart';
+
+part 'imsic_soc.dart';
 
 /// The nets and ports that the `create_clock` lines of [xdc] constrain.
 @visibleForTesting
@@ -300,11 +306,16 @@ class HarborSoC extends BridgeModule {
   final Set<BridgeModule> _fabricWired = {};
   final Map<BridgeModule, String?> _boundDomain = {};
 
+  static bool _hasOwnClock(Object module) =>
+      module is HarborOwnClockModule && module.ownClock;
+
   /// Adds [module] as a submodule and wires its clk/reset exactly once, even if
-  /// it is registered as both a master and a peripheral.
+  /// it is registered as both a master and a peripheral. A module with
+  /// [HarborOwnClockModule.ownClock] gets neither.
   void _wireOnce(BridgeModule module, String? clockDomainName) {
     if (!_wired.add(module)) return;
     addSubModule(module);
+    if (module case HarborOwnClockModule(ownClock: true)) return;
     final domain = domainFor(clockDomainName);
     final (clk, reset) = domain != null
         ? (domain.clk, domain.reset)
@@ -1749,6 +1760,12 @@ class HarborSoC extends BridgeModule {
         'HarborDeviceTreeNodeProvider.',
       );
     }
+    if (peripheral is HarborImsic && !identical(peripheral, _addingImsic)) {
+      throw ArgumentError(
+        'Add the IMSIC ${peripheral.name} with addImsic. It connects the SoC '
+        'reset to the core side, the fabric address width and the counts.',
+      );
+    }
 
     _requireDomain(peripheral, clockDomainName);
     if (peripheral is HarborDdr3) {
@@ -1791,13 +1808,23 @@ class HarborSoC extends BridgeModule {
 
   final List<(Logic, int)> _undrivenTies = [];
 
+  // The IMSIC that addImsic adds now. addPeripheral takes no other IMSIC.
+  HarborImsic? _addingImsic;
+
   /// Drives [net] with [value] at [build] when nothing else drives it, for
   /// an input that a later helper can join.
   void tieWhenUndriven(Logic net, int value) => _undrivenTies.add((net, value));
 
+  // The CSR ports of addImsic with internal ports. A core drives them, or
+  // tieOff does.
+  final List<HarborImsicHart> _imsicHarts = [];
+
   @override
   Future<void> build() async {
     _tieDdr3DebugSel();
+    for (final h in _imsicHarts) {
+      h._checkDriven();
+    }
     for (final (net, value) in _undrivenTies) {
       if (net.srcConnection == null) net <= Const(value, width: net.width);
     }
@@ -2397,14 +2424,16 @@ class HarborSoC extends BridgeModule {
 
     // No interrupt number may be assigned twice.
     final seen = <int, String>{};
-    interruptAssignments().forEach((module, irq) {
-      final existing = seen[irq];
-      if (existing != null) {
-        errors.add(
-          'interrupt $irq assigned to both $existing and ${module.name}',
-        );
-      } else {
-        seen[irq] = module.name;
+    interruptLineAssignments().forEach((module, irqs) {
+      for (final irq in irqs) {
+        final existing = seen[irq];
+        if (existing != null) {
+          errors.add(
+            'interrupt $irq assigned to both $existing and ${module.name}',
+          );
+        } else {
+          seen[irq] = module.name;
+        }
       }
     });
 
@@ -2520,6 +2549,27 @@ class HarborSoC extends BridgeModule {
     final errors = validate();
     if (errors.isNotEmpty) {
       throw StateError('Validation errors in $name:\n${errors.join("\n")}');
+    }
+    final fabricAddressWidth = channelWidths()?.addressWidth;
+    for (final imsic in peripherals.whereType<HarborImsic>()) {
+      if (fabricAddressWidth != null &&
+          imsic.fabricAddressWidth != fabricAddressWidth) {
+        throw StateError(
+          '${imsic.name} has a ${imsic.fabricAddressWidth} bit fabric '
+          'address, but the fabric of $name has $fabricAddressWidth bits. '
+          'Give addImsic the fabricAddressWidth $fabricAddressWidth.',
+        );
+      }
+    }
+    for (final aplic in peripherals.whereType<HarborAplic>()) {
+      if (aplic.delivery == HarborAplicDelivery.msi &&
+          !this.masters.contains(aplic)) {
+        throw StateError(
+          '${aplic.name} is in MSI delivery mode, but its MSI master is not '
+          'on the fabric. Call addMsiMaster of the interrupt routing before '
+          'buildFabric.',
+        );
+      }
     }
     if (softReset && _resetController == null) {
       throw StateError('$name has softReset but no reset controller');
@@ -3145,15 +3195,26 @@ class HarborSoC extends BridgeModule {
     }
 
     for (final e in _peripherals) {
+      final own = switch (e.module) {
+        HarborOwnClockModule(ownClock: true) => true,
+        _ => false,
+      };
       final domain = domainFor(e.clockDomainName);
-      if (domain == null || identical(domain.clk, fabricClk)) continue;
+      final ownOffFabric = own && !_drivenBy(e.module.input('clk'), fabricClk);
+      if (!ownOffFabric &&
+          (domain == null || identical(domain.clk, fabricClk))) {
+        continue;
+      }
       final crossed = harborCrossedPorts(e.module);
       final ports = [
         'bus',
         for (final s in _secondarySlaves)
           if (identical(s.module, e.module)) s.busInterfaceName,
       ];
-      if (_phaseAlignedWithFabric(domain)) {
+      final domainName = ownOffFabric
+          ? 'of its own clock'
+          : 'clock domain "${domain!.config.name}"';
+      if (!ownOffFabric && _phaseAlignedWithFabric(domain!)) {
         _refuseAsyncCrossing(
           'peripheral ${e.module.name}',
           domain,
@@ -3166,9 +3227,8 @@ class HarborSoC extends BridgeModule {
       );
       if (open.isNotEmpty) {
         throw StateError(
-          'peripheral ${e.module.name} runs on clock domain '
-          '"${domain.config.name}", not on the fabric clock. Port '
-          '${open.join(', ')} has no crossing to its '
+          'peripheral ${e.module.name} runs on $domainName, not on the '
+          'fabric clock. Port ${open.join(', ')} has no crossing to its '
           '${BusSlavePort.fabricClkPort}. Build it with '
           'crossFabricClock so its port crosses to the fabric clock.',
         );
@@ -3216,6 +3276,18 @@ class HarborSoC extends BridgeModule {
     }
   }
 
+  // True when [signal] is driven from [source] through plain connections.
+  static bool _drivenBy(Logic signal, Logic source) {
+    final seen = <Logic>{};
+    final pending = [signal];
+    while (pending.isNotEmpty) {
+      final s = pending.removeLast();
+      if (identical(s, source)) return true;
+      if (seen.add(s)) pending.addAll(s.srcConnections);
+    }
+    return false;
+  }
+
   void _refuseAsyncCrossing(
     String what,
     HarborClockDomain domain,
@@ -3261,8 +3333,62 @@ class HarborSoC extends BridgeModule {
   /// itself an interrupt controller.
   ///
   /// The returned map is keyed by the peripheral module.
-  Map<BridgeModule, int> interruptAssignments() {
-    final result = <BridgeModule, int>{};
+  Map<BridgeModule, int> interruptAssignments() => {
+    for (final e in interruptLineAssignments().entries) e.key: e.value.first,
+  };
+
+  /// Gives the interrupt lines of [module] to the interrupt controller. [lines]
+  /// is a bus with one bit for each line, on the fabric clock. The module
+  /// takes the place of an `interrupt` output, with consecutive source
+  /// numbers. Call it once for each module, before [buildFabric].
+  void addInterruptLines(BridgeModule module, Logic lines) {
+    if (_interruptLines.containsKey(module)) {
+      throw StateError('${module.name} has interrupt lines already');
+    }
+    _interruptLines[module] = lines;
+  }
+
+  final Map<BridgeModule, Logic> _interruptLines = {};
+
+  /// The signal of line [line] of [module] for the interrupt controller. It is
+  /// the `interrupt` output, or the bus of [addInterruptLines].
+  ///
+  /// With [controller], a line on another clock than the controller goes
+  /// through two flops on the controller clock. This adds 2 controller
+  /// cycles. The `interrupt` output of a module with its own clock always
+  /// goes through the two flops. A crossing line with an edge trigger must
+  /// hold each level for 2 controller clock periods or more.
+  Logic interruptSignal(
+    BridgeModule module,
+    int line, {
+    BridgeModule? controller,
+  }) {
+    final lines = _interruptLines[module];
+    final irq = lines == null ? module.output('interrupt') : lines[line];
+    if (controller == null) return irq;
+    final dest = domainFor(_boundDomain[controller]);
+    final ownClock = lines == null && _hasOwnClock(module);
+    if (!ownClock) {
+      final source = lines == null
+          ? domainFor(_boundDomain[module])
+          : _fabricDomain;
+      if (dest == null || identical(source?.clk, dest.clk)) return irq;
+    }
+    final name = lines == null ? module.name : '${module.name}_line$line';
+    final sync = Logic(name: '${name}_irq_sync', width: 2);
+    Sequential(dest?.clk ?? _boardClk, reset: dest?.reset ?? _systemReset, [
+      sync < [sync[0], irq].concat(),
+    ]);
+    final out = Logic(name: '${name}_irq_sync_q');
+    out <= sync[1];
+    return out;
+  }
+
+  /// Like [interruptAssignments], with every source number of a module. A
+  /// module with an `interrupt` output has one number. A module of
+  /// [addInterruptLines] has one for each line, in line order.
+  Map<BridgeModule, List<int>> interruptLineAssignments() {
+    final result = <BridgeModule, List<int>>{};
     var next = interruptBase;
     for (final entry in _peripherals) {
       final m = entry.module;
@@ -3270,8 +3396,12 @@ class HarborSoC extends BridgeModule {
           (m as HarborDeviceTreeNodeProvider).dtNode.interruptController) {
         continue;
       }
-      if (!_hasInterruptOutput(m)) continue;
-      result[m] = next++;
+      final lines = _interruptLines[m];
+      if (lines != null) {
+        result[m] = [for (var i = 0; i < lines.width; i++) next++];
+      } else if (_hasInterruptOutput(m)) {
+        result[m] = [next++];
+      }
     }
     return result;
   }
@@ -3285,31 +3415,122 @@ class HarborSoC extends BridgeModule {
     }
   }
 
-  /// The `interrupt` output of [module] for the interrupt controller.
-  ///
-  /// With [controller], a line on another clock than the controller goes
-  /// through two flops on the controller clock. This adds 2 controller
-  /// cycles. A crossing line with an edge trigger must hold each level for 2
-  /// controller clock periods or more.
-  Logic interruptSignal(BridgeModule module, {BridgeModule? controller}) {
-    final irq = module.output('interrupt');
-    if (controller == null) return irq;
-    final dest = domainFor(_boundDomain[controller]);
-    final source = domainFor(_boundDomain[module]);
-    if (dest == null || identical(source?.clk, dest.clk)) return irq;
-    final sync = Logic(name: '${module.name}_irq_sync', width: 2);
-    Sequential(dest.clk, reset: dest.reset, [
-      sync < [sync[0], irq].concat(),
-    ]);
-    final out = Logic(name: '${module.name}_irq_sync_q');
-    out <= sync[1];
-    return out;
+  /// Generates the ACPI data tables: the MADT of the SoC when it has CPUs,
+  /// and the tables of the peripherals, such as the MCFG of a PCIe host
+  /// bridge. The key is the table signature. Two tables with one signature
+  /// are an error.
+  Map<String, HarborAcpiTable> generateAcpiTables() {
+    final tables = <String, (HarborAcpiTable, String)>{};
+    void add(HarborAcpiTable t, String owner) {
+      if (tables[t.signature] case (_, final other)) {
+        throw StateError(
+          'both $other and $owner make the ACPI table ${t.signature}',
+        );
+      }
+      tables[t.signature] = (t, owner);
+    }
+
+    if (_madt() case final t?) add(t, name);
+    for (final e in _peripherals) {
+      if (e.module case final HarborAcpiTableProvider p) {
+        for (final t in p.acpiDataTables(
+          oemId: acpiOemId,
+          oemTableId: acpiOemTableId,
+        )) {
+          add(t, e.module.name);
+        }
+      }
+    }
+    return {for (final e in tables.entries) e.key: e.value.$1};
+  }
+
+  // The MADT from the CPUs and the interrupt routing. Each CPU with an
+  // S-level external interrupt has a RINTC with its hart ID as processor UID,
+  // the same value as the DSDT `_UID`. An M-only hart gets no RINTC, because
+  // the ACPI OS cannot run on it. The controllers have the GSI base of the
+  // DSDT. With no RINTC there is no MADT.
+  HarborAcpiTable? _madt() {
+    final routing = HarborInterruptRouting.forSoC(this);
+    final plic = routing?.plic;
+    final aplic = routing?.aplic;
+    final imsics = peripherals.whereType<HarborImsic>().toList();
+    if (imsics.length > 1) {
+      throw StateError('$name has ${imsics.length} IMSICs, the MADT takes one');
+    }
+    final imsic = imsics.firstOrNull;
+    final aplicWired = aplic != null && routing?.imsic == null;
+
+    // The External Interrupt Controller ID of the S-level external interrupt
+    // of a hart, or null when the hart has none.
+    int? externalId(int hart) {
+      if (plic != null) {
+        if (interruptContexts.isEmpty) {
+          return hart < plic.contexts ? hart : null;
+        }
+        final i = interruptContexts.indexWhere(
+          (c) => c.hartId == hart && c.cause == 9,
+        );
+        return i < 0 ? null : i;
+      }
+      if (aplicWired) {
+        return aplic.hasSupervisor && hart < aplic.harts ? hart : null;
+      }
+      if (imsic != null) return hart < imsic.harts ? 0 : null;
+      return null;
+    }
+
+    final harts = <HarborAcpiRintc>[];
+    final seen = <int>{};
+    for (final c in _resolvedCpus()) {
+      final id = externalId(c.hartId);
+      if (id == null) continue;
+      if (!seen.add(c.hartId)) {
+        throw StateError('$name has hart ID ${c.hartId} more than once');
+      }
+      harts.add(
+        HarborAcpiRintc(
+          hartId: c.hartId,
+          externalInterruptControllerId: id,
+          imsicBase: imsic == null || c.hartId >= imsic.harts
+              ? 0
+              : imsic.supervisorFile(c.hartId),
+          imsicSize: imsic == null ? 0 : 1 << imsic.sStrideBits,
+        ),
+      );
+    }
+    if (harts.isEmpty) return null;
+    // The OS owns the S domain of the APLIC, so the entry describes it.
+    final aplicDomain = aplic?.dtNode.reg;
+    return harborAcpiMadt(
+      oemId: acpiOemId,
+      oemTableId: acpiOemTableId,
+      harts: harts,
+      imsic: imsic?.acpiImsic,
+      aplic: aplic == null
+          ? null
+          : HarborAcpiAplic(
+              idcs: aplicWired ? aplic.harts : 0,
+              sources: aplic.sources - 1,
+              base: aplicDomain!.start,
+              size: aplicDomain.size,
+              gsiBase: interruptGsiBase,
+            ),
+      plic: plic == null
+          ? null
+          : HarborAcpiPlic(
+              sources: plic.sources,
+              maxPriority: (1 << plic.priorityBits) - 1,
+              base: plic.baseAddress,
+              size: plic.dtNode.reg.size,
+              gsiBase: interruptGsiBase,
+            ),
+    );
   }
 
   /// Generates a ACPICA compatible `.asl` file.
   String generateAcpi() {
     _ddr3Clocks();
-    final assign = interruptAssignments();
+    final assign = interruptLineAssignments();
     final providers = _peripherals
         .map((e) => e.module)
         .whereType<HarborAcpiDeviceProvider>()
@@ -3321,7 +3542,7 @@ class HarborSoC extends BridgeModule {
       peripherals: providers,
       interrupts: {
         for (final p in providers)
-          if (assign[p] != null) p: [assign[p]!],
+          if (assign[p] != null) p: assign[p]!,
       },
       gsiBase: interruptGsiBase,
     ).generate();
@@ -3330,7 +3551,7 @@ class HarborSoC extends BridgeModule {
   /// Generates a Linux/U-Boot compatible `.dts` file.
   String generateDts() {
     final ddr3 = _ddr3Clocks();
-    final assign = interruptAssignments();
+    final assign = interruptLineAssignments();
     final providers = _peripherals
         .map((e) => e.module)
         .whereType<HarborDeviceTreeNodeProvider>()
@@ -3350,11 +3571,12 @@ class HarborSoC extends BridgeModule {
       deviceClocks: {
         for (final e in _peripherals)
           if (e.module case final HarborDeviceTreeNodeProvider p)
-            if (p is HarborDdr3
-                    ? ddr3.names[p]
-                    : domainFor(e.clockDomainName)?.name
-                case final name?)
-              p: name,
+            if (!_hasOwnClock(e.module))
+              if (p is HarborDdr3
+                      ? ddr3.names[p]
+                      : domainFor(e.clockDomainName)?.name
+                  case final name?)
+                p: name,
       },
       peripherals: providers,
       memories: memories,
@@ -3365,7 +3587,7 @@ class HarborSoC extends BridgeModule {
           .toList(),
       interrupts: {
         for (final p in providers)
-          if (assign[p] != null) p: [assign[p]!],
+          if (assign[p] != null) p: assign[p]!,
       },
       interruptContexts: interruptContexts,
     ).generate();
@@ -3398,7 +3620,7 @@ class HarborSoC extends BridgeModule {
 
   /// Generates a CMSIS-SVD (System View Description) file.
   String generateSvd() {
-    final assign = interruptAssignments();
+    final assign = interruptLineAssignments();
     final providers = _peripherals
         .map((e) => e.module)
         .whereType<HarborSvdPeripheralProvider>()
@@ -3412,7 +3634,7 @@ class HarborSoC extends BridgeModule {
       peripherals: providers,
       interrupts: {
         for (final p in providers)
-          if (assign[p] != null) p: [assign[p]!],
+          if (assign[p] != null) p: assign[p]!,
       },
     ).generate();
   }
@@ -3424,7 +3646,7 @@ class HarborSoC extends BridgeModule {
   String generateDot() => _graphGenerator().dot();
 
   HarborSoCGraphGenerator _graphGenerator() {
-    final assign = interruptAssignments();
+    final assign = interruptLineAssignments();
     final providers = _peripherals
         .map((e) => e.module)
         .whereType<HarborDeviceTreeNodeProvider>()
@@ -3435,7 +3657,7 @@ class HarborSoC extends BridgeModule {
       peripherals: providers,
       interrupts: {
         for (final p in providers)
-          if (assign[p] != null) p: [assign[p]!],
+          if (assign[p] != null) p: assign[p]!,
       },
       hasJtagDebug: masters.whereType<HarborJtagDebug>().isNotEmpty,
     );
@@ -3572,6 +3794,11 @@ class HarborSoC extends BridgeModule {
 
     // ACPI
     File('$path/$name.asl').writeAsStringSync(generateAcpi());
+    for (final t in generateAcpiTables().values) {
+      File(
+        '$path/$name.${t.signature.toLowerCase()}.asl',
+      ).writeAsStringSync(t.text);
+    }
 
     // Device tree
     File('$path/$name.dts').writeAsStringSync(generateDts());

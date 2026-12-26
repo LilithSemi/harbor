@@ -148,18 +148,17 @@ class _Soc {
     );
     final cpu = soc.addMaster(_Cpu(kind));
     // Two harts in each group, and group 1 at address bit 24.
-    final imsic = soc.addPeripheral(
-      HarborImsic(
-        harts: 4,
-        levels: HarborImsicLevels.supervisorAndMachine,
-        sBase: 0x28000000,
-        mBase: 0x24000000,
-        hartIndexBits: 1,
-        groupIndexBits: 1,
-        sameClock: true,
-        fabricKind: kind,
-      ),
+    final hookup = soc.addImsic(
+      harts: 4,
+      levels: HarborImsicLevels.supervisorAndMachine,
+      sBase: 0x28000000,
+      mBase: 0x24000000,
+      hartIndexBits: 1,
+      groupIndexBits: 1,
+      ports: HarborImsicPorts.internal,
+      sameClock: true,
     );
+    final imsic = hookup.imsic;
     final aplic = soc.addPeripheral(
       HarborAplic(
         baseAddress: aplicBase,
@@ -205,12 +204,22 @@ class _Soc {
       soc.input('apl_clk').srcConnection! <= SimpleClockGenerator(12).clk;
     }
     final csr = <String, Logic>{};
-    for (final e in imsic.inputs.entries) {
-      if (!e.key.startsWith('csr')) continue;
-      final l = Logic(name: 'drv_${e.key}', width: e.value.width);
-      imsic.input(e.key).srcConnection! <= l;
-      l.inject(e.key.endsWith('resp_ready') ? 1 : 0);
-      csr[e.key] = l;
+    for (final h in hookup.harts) {
+      for (final (port, net) in [
+        ('req_valid', h.reqValid),
+        ('req_level', h.reqLevel),
+        ('req_op', h.reqOp),
+        ('req_isel', h.reqIsel),
+        ('req_wdata', h.reqWdata),
+        ('resp_ready', h.respReady),
+        ('core_reset', h.coreReset),
+      ]) {
+        final key = 'csr${h.hart}_$port';
+        final l = Logic(name: 'drv_$key', width: net.width);
+        net <= l;
+        l.inject(port == 'resp_ready' ? 1 : 0);
+        csr[key] = l;
+      }
     }
     final src = [for (var i = 0; i < 8; i++) Logic(name: 'drv_src_$i')];
     Logic? fire;

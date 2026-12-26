@@ -230,6 +230,10 @@ void main() {
       // The delays cover both sides of the synchronizer.
       expect(ran, greaterThan(0));
       if (corePeriod == 2) expect(dropped, greaterThan(0));
+      // Each core reset found an open request.
+      expect(b.dut.output('aborted_csr_count').value.toInt(), 20);
+      expect(b.dut.output('put_back_count').value.toInt(), greaterThan(0));
+      expect(b.dut.output('csr0_dropped_count').value.toInt(), 0);
       await b.end();
     }, timeout: const Timeout(Duration(minutes: 4)));
   }
@@ -274,6 +278,7 @@ void main() {
         }
         expect(illegal, greaterThan(0));
         expect(done, greaterThan(0));
+        expect(b.dut.output('csr0_dropped_count').value.toInt(), illegal);
 
         // An idle port is not ready while the IMSIC side is in reset.
         b.reset.inject(1);
@@ -292,5 +297,52 @@ void main() {
       },
       timeout: const Timeout(Duration(minutes: 4)),
     );
+  }
+
+  // Both resets at each delay after the request is taken. Neither side may
+  // wait for ever, and the port works again with an empty file.
+  for (final (same, corePeriod) in [(false, 2), (false, 26), (true, 10)]) {
+    test('both resets in the middle of an op, '
+        '${same ? 'same clock' : 'core period $corePeriod'}', () async {
+      final b = await ImsicBench.start(
+        harts: 1,
+        sameClock: same,
+        corePeriod: corePeriod,
+      );
+      final c = b.csr[0];
+      final eieAll = (BigInt.one << 64) - BigInt.two;
+      for (var d = 0; d < 10; d++) {
+        for (final claim in [false, true]) {
+          if (claim) {
+            await b.op(0, HarborImsicCsrOp.write, isel: isEie, wdata: eieAll);
+            await b.msi(0, 5);
+          }
+          c.respReady.inject(0);
+          await b.send(
+            0,
+            claim ? HarborImsicCsrOp.topeiClaim : HarborImsicCsrOp.write,
+            isel: isEie,
+            wdata: eieAll,
+          );
+          for (var i = 0; i < d; i++) {
+            await b.coreClk.nextPosedge;
+          }
+          b.reset.inject(1);
+          c.coreReset.inject(1);
+          for (var i = 0; i < 4; i++) {
+            await b.clk.nextPosedge;
+            await b.coreClk.nextPosedge;
+          }
+          b.reset.inject(0);
+          c.coreReset.inject(0);
+          c.respReady.inject(1);
+          final r = await b.op(0, HarborImsicCsrOp.read, isel: isEie);
+          expect(r.illegal, isFalse, reason: 'delay $d claim $claim');
+          expect(r.data, BigInt.zero, reason: 'delay $d claim $claim');
+          expect(await b.read(0, isEip), 0, reason: 'delay $d claim $claim');
+        }
+      }
+      await b.end();
+    }, timeout: const Timeout(Duration(minutes: 4)));
   }
 }
