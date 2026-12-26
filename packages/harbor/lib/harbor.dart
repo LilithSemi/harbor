@@ -436,6 +436,7 @@ export 'src/peripherals/pcie/pcie_2_1_ports.dart';
 export 'src/peripherals/pcie/device_table.dart';
 export 'src/peripherals/pcie/pcie_dma.dart';
 export 'src/peripherals/pcie/pcie_endpoint.dart';
+export 'src/peripherals/pcie/pcie_host_bridge.dart';
 export 'src/peripherals/pcie/pcie_interrupt.dart';
 export 'src/peripherals/pcie/pcie_memory_completer.dart';
 export 'src/peripherals/pcie/pcie_memory_crossing.dart';

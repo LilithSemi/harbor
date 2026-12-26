@@ -15,6 +15,7 @@ HarborPcieDma _dma({
   bool fifoSource = true,
   int queueDepth = 64,
   int readTags = 8,
+  int tagSpace = 32,
   int irqLines = 0,
   int timeoutCycles = 6250000,
   int maxReadRequestBytes = 512,
@@ -40,6 +41,7 @@ HarborPcieDma _dma({
   ringSource: ringSource,
   queueDepth: queueDepth,
   readTags: readTags,
+  tagSpace: tagSpace,
   irqLines: irqLines,
   timeoutCycles: timeoutCycles,
   maxReadRequestBytes: maxReadRequestBytes,
@@ -1365,6 +1367,7 @@ void main() {
         _dma(width: 128).definitionName,
         _dma(queueDepth: 16).definitionName,
         _dma(readTags: 4).definitionName,
+        _dma(tagSpace: 28).definitionName,
         _dma(irqLines: 3).definitionName,
         _dma(timeoutCycles: 100).definitionName,
         _dma(infoWords: const [1]).definitionName,
@@ -1373,7 +1376,7 @@ void main() {
         _dma(ringSource: true).definitionName,
         _dma(fifoSource: false, ringSource: true).definitionName,
       };
-      expect(names, hasLength(11));
+      expect(names, hasLength(12));
     });
 
     test('msiVectors must cover 1 + irqLines', () {
@@ -1412,6 +1415,15 @@ void main() {
       expect(() => _dma(queueDepth: 48), throwsArgumentError);
       expect(() => _dma(readTags: 0), throwsRangeError);
       expect(() => _dma(readTags: 16), throwsRangeError);
+      expect(() => _dma(tagSpace: 15), throwsRangeError);
+      expect(() => _dma(tagSpace: 16), returnsNormally);
+      expect(() => _dma(tagSpace: 33), throwsRangeError);
+      expect(() => _dma(tagSpace: 17, ringSource: true), throwsRangeError);
+      expect(() => _dma(tagSpace: 18, ringSource: true), returnsNormally);
+      expect(() => _dma(readTags: 14, tagSpace: 28), returnsNormally);
+      expect(() => _dma(readTags: 15, tagSpace: 28), throwsRangeError);
+      expect(_dma().completionTags, (first: 0, count: 32));
+      expect(_dma(tagSpace: 28).completionTags, (first: 0, count: 28));
       expect(() => _dma(maxReadRequestBytes: 64), throwsArgumentError);
       expect(() => _dma(maxReadRequestBytes: 768), throwsArgumentError);
       expect(() => _dma(irqLines: 8), throwsRangeError);

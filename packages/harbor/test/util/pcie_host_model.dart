@@ -704,6 +704,10 @@ class PcieStreamSink {
   /// Chance that ready is high in a cycle.
   final double readyChance;
 
+  /// Beats the sink still accepts, or null for no limit. Ready stays low at
+  /// 0.
+  int? beatBudget;
+
   /// Called for each complete TLP.
   void Function(PcieTlp tlp)? onTlp;
 
@@ -757,10 +761,11 @@ class PcieStreamSink {
 
   Future<void> _run() async {
     while (_running) {
-      final ready = _random.nextDouble() < readyChance;
+      final ready = _random.nextDouble() < readyChance && (beatBudget ?? 1) > 0;
       stream.ready.inject(ready ? 1 : 0);
       await clk.nextNegedge;
       if (ready && stream.valid.value.toBool()) {
+        if (beatBudget != null) beatBudget = beatBudget! - 1;
         if (_beats.isEmpty) _firstUser = stream.user.value.toInt();
         _beats.add(
           PcieBeat(

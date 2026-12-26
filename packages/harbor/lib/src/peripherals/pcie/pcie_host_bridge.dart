@@ -1,0 +1,1946 @@
+import 'dart:math';
+
+import 'package:rohd/rohd.dart';
+import 'package:rohd_bridge/rohd_bridge.dart';
+
+import '../../bus/port/fabric_kind.dart';
+import '../../bus/port/memory_port.dart';
+import '../../bus/port/memory_waist.dart';
+import '../../bus/port/port_cdc.dart';
+import '../../bus/port/reg_fifo.dart';
+import 'pcie_bank_ram.dart';
+import 'pcie_stream.dart';
+
+/// The SoC side of a host to host PCIe bridge: outbound memory windows and
+/// the BAR4 register page.
+///
+/// The bridge is a `HarborPcieRouter` client with [barMask] and
+/// [completionTags]. The host programs it through BAR4.
+///
+/// The MEM window and the PREF window are memory slave ports. Their offsets
+/// make one offset space, with PREF after MEM. Each of the [subWindows]
+/// sub-windows maps a range of that space to a host address. OFFSET, SIZE
+/// and HOST have their low 12 bits at 0, so a sub-window is a set of whole
+/// 4 KiB pages and host 4 KiB boundaries are the same as offset 4 KiB
+/// boundaries. The lowest enabled sub-window that holds the start of an
+/// access is used.
+///
+/// In direct mode, a read burst becomes memory reads and a write burst
+/// becomes memory writes at HOST plus the offset in the sub-window. A memory
+/// read stays in one aligned block of the max read request size, and a
+/// memory write in one aligned block of the max payload size. A host address
+/// at or above 4 GiB gets a 4 DW header. A write keeps the byte enables of
+/// its beats. When the enables of a block do not fit one memory write, each
+/// DW with enables goes in a memory write of its own. A write response goes
+/// out only after the last memory write of the burst has left `tx`.
+///
+/// Reads use [readTags] tags with a reorder buffer, and the read data goes
+/// back in request order. A tag that times out gives an error at once and
+/// then stays out of use until a completion that ends its read comes, or
+/// for 8 more OUT_TIMEOUT periods.
+///
+/// These accesses get a fabric error and send no packet: no enabled
+/// sub-window, a trapped sub-window, a FIXED burst of more than one beat, a
+/// bad WRAP burst, a burst across 4 KiB, a write burst of beats narrower
+/// than a DW, and bus master enable off. A completion timeout, UR, CA or
+/// poisoned data also gives a fabric error. Each error sets a bit in
+/// OUT_STATUS and adds one to OUT_ERR_COUNT.
+///
+/// A BAR4 read of up to 2 DWs gets data. A longer read gets status CA, and
+/// other non-posted requests get status UR.
+class HarborPcieHostBridge extends BridgeModule {
+  /// Value of the ID register, "HPHB".
+  static const identifier = 0x48504842;
+
+  /// Value of the VERSION register.
+  static const version = 1;
+
+  /// The router `barMask` of the bridge.
+  static const barMask = HarborPcieStream.userBar4;
+
+  static const registerId = 0x000;
+  static const registerVersion = 0x004;
+  static const registerCaps = 0x008;
+  static const registerInbBaseLow = 0x010;
+  static const registerInbBaseHigh = 0x014;
+  static const registerInbSizeLow = 0x018;
+  static const registerInbSizeHigh = 0x01c;
+  static const registerMemSize = 0x020;
+  static const registerPrefSizeLow = 0x024;
+  static const registerPrefSizeHigh = 0x028;
+
+  /// Completions in the bridge tag range that match no waiting read or do
+  /// not fit it, 16 bits, saturating, read only.
+  static const registerCplDropped = 0x02c;
+  static const registerOutStatus = 0x030;
+  static const registerOutErrCount = 0x034;
+  static const registerOutTimeout = 0x038;
+
+  /// The router `cpl_unclaimed` count, read only.
+  static const registerCplUnclaimed = 0x03c;
+
+  /// Sub-window `n` starts at this offset plus [subWindowStride] times `n`.
+  static const registerSubWindow = 0x100;
+  static const subWindowStride = 0x20;
+  static const subOffsetLow = 0x00;
+  static const subOffsetHigh = 0x04;
+  static const subSizeLow = 0x08;
+  static const subSizeHigh = 0x0c;
+  static const subHostLow = 0x10;
+  static const subHostHigh = 0x14;
+  static const subMode = 0x18;
+
+  static const modeTrapped = 1 << 0;
+  static const modeEnable = 1 << 31;
+
+  static const statusTimeout = 1 << 0;
+  static const statusUnsupported = 1 << 1;
+  static const statusAbort = 1 << 2;
+  static const statusPoisoned = 1 << 3;
+  static const statusBusMasterOff = 1 << 4;
+  static const statusNoWindow = 1 << 5;
+  static const statusBadShape = 1 << 6;
+
+  /// Reset value of OUT_TIMEOUT in microseconds.
+  static const outTimeoutReset = 50000;
+
+  /// Longest BAR4 read that gets data, in DWs.
+  static const maxRegisterReadDw = 2;
+
+  /// Stream width in bits, 64 or 128.
+  final int width;
+
+  /// Fabric kind of the window ports.
+  final HarborFabricKind fabricKind;
+
+  /// Fabric data width in bits, 32, 64 or 128.
+  final int dataWidth;
+
+  /// Request ID width of the window ports.
+  final int idWidth;
+
+  /// MEM window size in bytes, a power of two.
+  final int memBytes;
+
+  /// PREF window size in bytes, a power of two, or 0 for no PREF window.
+  final int prefBytes;
+
+  /// Clock frequency in Hz. OUT_TIMEOUT counts microseconds of this clock.
+  final int clockHz;
+
+  /// Number of sub-windows, 1 to 8.
+  final int subWindows;
+
+  /// Host reads in flight, 1 to 16.
+  final int readTags;
+
+  /// Tag of read slot 0. Slot `i` uses tag `firstTag + i`. The card has no
+  /// extended tags, so `firstTag + readTags` is at most 32.
+  final int firstTag;
+
+  /// Largest memory read, and the reorder buffer size of each tag.
+  final int maxReadRequestBytes;
+
+  /// Largest memory write payload, and the write buffer size.
+  final int maxPayloadBytes;
+
+  /// River address at BAR2 offset 0, for INB_BASE.
+  final int inboundBase;
+
+  /// DRAM size in bytes, for INB_SIZE. 0 when the card has no inbound BAR2.
+  final int dramBytes;
+
+  /// See [HarborMemorySlavePort.create]. It applies to the PREF port. The
+  /// MEM port reads one beat at a time.
+  final int wishboneBurstBeats;
+
+  /// The MEM window port.
+  late final HarborMemorySlavePort mem;
+
+  /// The PREF window port, or null when [prefBytes] is 0.
+  late final HarborMemorySlavePort? pref;
+
+  /// The router completion tags of the bridge.
+  ({int first, int count}) get completionTags =>
+      (first: firstTag, count: readTags);
+
+  /// The CAPS register value.
+  int get caps => readTags | subWindows << 16 | (dramBytes > 0 ? 1 : 0) << 22;
+
+  /// The OUT_STATUS bits.
+  Logic get outStatus => output('out_status');
+
+  /// The CPL_DROPPED value.
+  Logic get cplDropped => output('cpl_dropped');
+
+  /// The OUT_ERR_COUNT value.
+  Logic get outErrCount => output('out_err_count');
+
+  /// Bits of the offset space.
+  int get spaceBits => (memBytes + prefBytes - 1).bitLength;
+
+  /// Requests a window port can have in flight.
+  int get outstanding => max(2, readTags);
+
+  HarborPcieHostBridge({
+    required Logic clk,
+    required Logic reset,
+    required Logic completerId,
+    required Logic maxPayload,
+    required Logic maxReadRequest,
+    required Logic busMasterEnable,
+    required Logic cplUnclaimed,
+    required HarborPcieStream rx,
+    required HarborPcieStream tx,
+    required this.clockHz,
+    this.fabricKind = HarborFabricKind.axi4,
+    this.dataWidth = 64,
+    this.idWidth = 4,
+    this.memBytes = 256 << 20,
+    this.prefBytes = 1 << 30,
+    this.subWindows = 8,
+    this.readTags = 4,
+    this.firstTag = 28,
+    this.maxReadRequestBytes = 512,
+    this.maxPayloadBytes = 256,
+    this.inboundBase = 0,
+    this.dramBytes = 0,
+    this.wishboneBurstBeats = 8,
+    HarborFabricClock? fabricClock,
+    String? name,
+  }) : width = rx.width,
+       super(
+         'HarborPcieHostBridge_W${rx.width}_D${dataWidth}_I${idWidth}_'
+         '${fabricKind.name}_M${_log2(memBytes)}_P${_log2(prefBytes)}'
+         '_S${subWindows}_T${readTags}_F${firstTag < 0 ? 'n${-firstTag}' : firstTag}_R${maxReadRequestBytes}'
+         '_L${maxPayloadBytes}_C$clockHz'
+         '_B${inboundBase.toRadixString(16)}_${dramBytes.toRadixString(16)}'
+         '${fabricClock == null ? '' : '_X'}',
+         name: name ?? 'pcie_host_bridge',
+       ) {
+    _validate(tx);
+    clk = addInput('clk', clk);
+    reset = addInput('reset', reset);
+    completerId = addInput('completer_id', completerId, width: 16);
+    maxPayload = addInput('max_payload', maxPayload, width: 3);
+    maxReadRequest = addInput('max_read_request', maxReadRequest, width: 3);
+    busMasterEnable = addInput('bus_master_enable', busMasterEnable);
+    cplUnclaimed = addInput('cpl_unclaimed', cplUnclaimed, width: 16);
+
+    HarborMemorySlavePort port(String n, int bytes) =>
+        HarborMemorySlavePort.create(
+          module: this,
+          name: n,
+          kind: fabricKind,
+          config: HarborMemoryWaistConfig(
+            addressWidth: _log2(bytes),
+            dataWidth: dataWidth,
+            idWidth: idWidth,
+            outstanding: outstanding,
+          ),
+          clk: clk,
+          reset: reset,
+          wishboneBurstBeats: n == 'mem' ? 1 : wishboneBurstBeats,
+          fabricClock: fabricClock,
+        );
+    mem = port('mem', memBytes);
+    pref = prefBytes == 0 ? null : port('pref', prefBytes);
+    final core = pref == null ? mem.reset : (mem.reset | pref!.reset);
+
+    // A register stage on RX keeps the decode away from the router.
+    final rxIn = HarborPcieStream.addSink(this, rx);
+    final rxs = HarborPcieStream(width: width, name: 'rx_reg');
+    HarborPcieStreamRegister(
+      clk: clk,
+      reset: core,
+      upstream: rxIn,
+      downstream: rxs,
+      name: 'rx_register',
+    );
+    // User bit 0 marks the last beat of an outbound request. It does not go
+    // out.
+    final txOut = HarborPcieStream.addSource(this, tx);
+    final txi = HarborPcieStream(width: width, name: 'tx_int');
+    final txr = HarborPcieStream(width: width, name: 'tx_reg');
+    HarborPcieStreamRegister(
+      clk: clk,
+      reset: core,
+      upstream: txi,
+      downstream: txr,
+      name: 'tx_register',
+    );
+    txOut.valid <= txr.valid;
+    txOut.data <= txr.data;
+    txOut.keep <= txr.keep;
+    txOut.last <= txr.last;
+    txOut.user <= Const(0, width: HarborPcieStream.userWidth);
+    txr.ready <= txOut.ready;
+
+    _build(
+      clk,
+      core,
+      completerId,
+      maxPayload,
+      maxReadRequest,
+      busMasterEnable,
+      cplUnclaimed,
+      rxs,
+      txi,
+      txr,
+    );
+  }
+
+  static int _log2(int v) => v <= 0 ? 0 : v.bitLength - 1;
+  static bool _pow2(int v) => v > 0 && v & (v - 1) == 0;
+
+  void _validate(HarborPcieStream tx) {
+    if (width != 64 && width != 128) {
+      throw ArgumentError.value(width, 'width', 'must be 64 or 128');
+    }
+    if (tx.width != width) {
+      throw ArgumentError('tx width ${tx.width} differs from rx width $width');
+    }
+    if (![32, 64, 128].contains(dataWidth)) {
+      throw ArgumentError.value(dataWidth, 'dataWidth', 'must be 32/64/128');
+    }
+    if (idWidth < 1) throw RangeError.value(idWidth, 'idWidth', 'must be >= 1');
+    if (!_pow2(memBytes) || memBytes < 0x10000 || memBytes > 1 << 31) {
+      throw ArgumentError.value(
+        memBytes,
+        'memBytes',
+        'power of two from 64 KiB to 2 GiB',
+      );
+    }
+    if (prefBytes != 0 && (!_pow2(prefBytes) || prefBytes < 0x1000)) {
+      throw ArgumentError.value(
+        prefBytes,
+        'prefBytes',
+        '0 or a power of two of at least 4 KiB',
+      );
+    }
+    if (spaceBits > 52) {
+      throw ArgumentError('the offset space is larger than 2^52 bytes');
+    }
+    if (subWindows < 1 || subWindows > 8) {
+      throw RangeError.range(subWindows, 1, 8, 'subWindows');
+    }
+    if (readTags < 1 || readTags > 16) {
+      throw RangeError.range(readTags, 1, 16, 'readTags');
+    }
+    if (firstTag < 0 || firstTag + readTags > 32) {
+      throw RangeError.range(firstTag, 0, 32 - readTags, 'firstTag');
+    }
+    if (!_pow2(maxReadRequestBytes) ||
+        maxReadRequestBytes < 128 ||
+        maxReadRequestBytes > 4096) {
+      throw ArgumentError.value(
+        maxReadRequestBytes,
+        'maxReadRequestBytes',
+        'power of two from 128 to 4096',
+      );
+    }
+    if (!_pow2(maxPayloadBytes) ||
+        maxPayloadBytes < 128 ||
+        maxPayloadBytes > 1024) {
+      throw ArgumentError.value(
+        maxPayloadBytes,
+        'maxPayloadBytes',
+        'power of two from 128 to 1024',
+      );
+    }
+    if (clockHz < 1000000) {
+      throw RangeError.value(clockHz, 'clockHz', 'must be >= 1 MHz');
+    }
+    if (inboundBase < 0 || dramBytes < 0) {
+      throw ArgumentError('inbound base and size must not be negative');
+    }
+  }
+
+  static Logic _c(int v, int w) => Const(v, width: w);
+
+  static Logic _or(Iterable<Logic> xs) =>
+      xs.isEmpty ? Const(0) : xs.reduce((a, b) => a | b);
+
+  static Logic _min(Logic a, Logic b) => mux(a.lt(b), a, b);
+
+  /// The value of [values] whose bit in [select] is set. One bit at most.
+  static Logic _pick(List<Logic> select, List<Logic> values) => [
+    for (var i = 0; i < values.length; i++)
+      select[i].replicate(values[i].width) & values[i],
+  ].reduce((a, b) => a | b);
+
+  /// [v] cut or zero extended to [w] bits.
+  static Logic _fit(Logic v, int w) =>
+      v.width >= w ? v.getRange(0, w) : v.zeroExtend(w);
+
+  /// The end of the aligned block of `128 << code` bytes that holds [cur].
+  static Logic _blockEnd(Logic cur, Logic code, int maxCode) {
+    Logic mask = _c(127, 13);
+    for (var c = 1; c <= maxCode; c++) {
+      mask = mux(code.eq(c), _c((128 << c) - 1, 13), mask);
+    }
+    return (cur | mask) + 1;
+  }
+
+  static Logic _contHigh(Logic be) =>
+      be.eq(0x8) | be.eq(0xc) | be.eq(0xe) | be.eq(0xf);
+
+  static Logic _contLow(Logic be) =>
+      be.eq(0x1) | be.eq(0x3) | be.eq(0x7) | be.eq(0xf);
+
+  static Logic _firstSet(Logic be) => mux(
+    be[0],
+    _c(0, 2),
+    mux(be[1], _c(1, 2), mux(be[2], _c(2, 2), mux(be[3], _c(3, 2), _c(0, 2)))),
+  );
+
+  static Logic _lastTrim(Logic be) => mux(
+    be[3],
+    _c(0, 2),
+    mux(be[2], _c(1, 2), mux(be[1], _c(2, 2), mux(be[0], _c(3, 2), _c(0, 2)))),
+  );
+
+  static int _pow2Ceil(int v) {
+    var p = 2;
+    while (p < v) {
+      p <<= 1;
+    }
+    return p;
+  }
+
+  /// Index width of a [HarborPcieWindowBuffer] of [entries] in [banks].
+  static int _bufferIndexWidth(int entries, int banks) =>
+      _log2(banks * _pow2Ceil((entries + banks - 1) ~/ banks));
+
+  void _build(
+    Logic clk,
+    Logic reset,
+    Logic completerId,
+    Logic maxPayload,
+    Logic maxReadRequest,
+    Logic bme,
+    Logic cplUnclaimed,
+    HarborPcieStream rxs,
+    HarborPcieStream txi,
+    HarborPcieStream txr,
+  ) {
+    final n = width ~/ 32;
+    final bw = dataWidth ~/ 32;
+    final busBytes = dataWidth ~/ 8;
+    final busLog = _log2(busBytes);
+    final banks = max(2, max(n, bw));
+    final sb = spaceBits;
+    final ow = sb - 12;
+    final slotBytes = maxReadRequestBytes;
+    final slotLog = _log2(slotBytes);
+    final slotDw = slotBytes ~/ 4;
+    final slotDwBits = _log2(slotDw);
+    final slotBits = max(1, (readTags - 1).bitLength);
+    final rIdxW = _bufferIndexWidth(readTags * slotDw, banks);
+    final mpsDw = maxPayloadBytes ~/ 4;
+    final mpsBits = _log2(mpsDw);
+    final wIdxW = _bufferIndexWidth(mpsDw, banks);
+    final maxRrCode = _log2(maxReadRequestBytes ~/ 128);
+    final maxPlCode = _log2(maxPayloadBytes ~/ 128);
+    final w = subWindows;
+
+    // ------------------------------------------------------------------
+    // Registers.
+    final outStatusReg = Logic(name: 'out_status_reg', width: 7);
+    final errCount = Logic(name: 'out_err_count_reg', width: 32);
+    final outTimeout = Logic(name: 'out_timeout', width: 32);
+    final swOffset = [
+      for (var i = 0; i < w; i++) Logic(name: 'sw_offset_$i', width: ow),
+    ];
+    final swSize = [
+      for (var i = 0; i < w; i++) Logic(name: 'sw_size_$i', width: ow + 1),
+    ];
+    final swHost = [
+      for (var i = 0; i < w; i++) Logic(name: 'sw_host_$i', width: 52),
+    ];
+    final swTrap = [for (var i = 0; i < w; i++) Logic(name: 'sw_trap_$i')];
+    final swEn = [for (var i = 0; i < w; i++) Logic(name: 'sw_en_$i')];
+    addOutput('out_status', width: 7) <= outStatusReg;
+    addOutput('out_err_count', width: 32) <= errCount;
+    final dropCount = Logic(name: 'cpl_dropped_reg', width: 16);
+    final dropEvent = Logic(name: 'cpl_drop_event');
+    addOutput('cpl_dropped', width: 16) <= dropCount;
+
+    // BAR4 register write port, one DW per cycle.
+    final regWe = Logic(name: 'reg_we');
+    final regDw = Logic(name: 'reg_dw', width: 10);
+    final regData = Logic(name: 'reg_data', width: 32);
+    final regBe = Logic(name: 'reg_be', width: 4);
+    final regMask = [
+      for (var b = 3; b >= 0; b--) regBe[b].replicate(8),
+    ].concat();
+    Logic merge(Logic old) => (old & ~regMask) | (regData & regMask);
+    Logic writes(int byteOffset) => regWe & regDw.eq(byteOffset ~/ 4);
+    Logic view64(Logic field) =>
+        [field, Const(0, width: 12)].concat().zeroExtend(64);
+    List<Conditional> write64(Logic field, int lowOffset) {
+      final v = view64(field);
+      Logic take(Logic v64) => v64.getRange(12, 12 + field.width);
+      return [
+        If(
+          writes(lowOffset),
+          then: [
+            field < take([v.slice(63, 32), merge(v.slice(31, 0))].concat()),
+          ],
+        ),
+        If(
+          writes(lowOffset + 4),
+          then: [
+            field < take([merge(v.slice(63, 32)), v.slice(31, 0)].concat()),
+          ],
+        ),
+      ];
+    }
+
+    // Error events from the engine, the completions and the timeouts.
+    final engEvent = Logic(name: 'eng_event');
+    final engBits = Logic(name: 'eng_event_bits', width: 7);
+    final cplEvent = Logic(name: 'cpl_event');
+    final cplBits = Logic(name: 'cpl_event_bits', width: 7);
+    final toEvent = [
+      for (var i = 0; i < readTags; i++) Logic(name: 'timeout_event_$i'),
+    ];
+    final eventCount = [
+      engEvent,
+      cplEvent,
+      ...toEvent,
+    ].map((e) => e.zeroExtend(6)).reduce((a, b) => a + b);
+    final eventBits =
+        mux(engEvent, engBits, _c(0, 7)) |
+        mux(cplEvent, cplBits, _c(0, 7)) |
+        mux(_or(toEvent), _c(statusTimeout, 7), _c(0, 7));
+    final countSum = errCount.zeroExtend(33) + eventCount.zeroExtend(33);
+
+    Sequential(clk, [
+      If(
+        reset,
+        then: [
+          outStatusReg < 0,
+          errCount < 0,
+          dropCount < 0,
+          outTimeout < outTimeoutReset,
+          for (var i = 0; i < w; i++) ...[
+            swOffset[i] < 0,
+            swSize[i] < 0,
+            swHost[i] < 0,
+            swTrap[i] < 0,
+            swEn[i] < 0,
+          ],
+        ],
+        orElse: [
+          outStatusReg <
+              (outStatusReg &
+                      ~mux(
+                        writes(registerOutStatus),
+                        regData.slice(6, 0) & regMask.slice(6, 0),
+                        _c(0, 7),
+                      )) |
+                  eventBits,
+          dropCount <
+              mux(dropEvent & ~dropCount.eq(0xffff), dropCount + 1, dropCount),
+          errCount <
+              mux(countSum[32], _c(0xffffffff, 32), countSum.slice(31, 0)),
+          If(
+            writes(registerOutTimeout),
+            then: [outTimeout < merge(outTimeout)],
+          ),
+          for (var i = 0; i < w; i++) ...[
+            ...write64(swOffset[i], registerSubWindow + i * subWindowStride),
+            ...write64(
+              swSize[i],
+              registerSubWindow + i * subWindowStride + subSizeLow,
+            ),
+            ...write64(
+              swHost[i],
+              registerSubWindow + i * subWindowStride + subHostLow,
+            ),
+            If(
+              writes(registerSubWindow + i * subWindowStride + subMode),
+              then: [
+                If(regBe[0], then: [swTrap[i] < regData[0]]),
+                If(regBe[3], then: [swEn[i] < regData[31]]),
+              ],
+            ),
+          ],
+        ],
+      ),
+    ]);
+
+    Logic regRead(Logic dw) {
+      final values = <int, Logic>{
+        registerId: _c(identifier, 32),
+        registerVersion: _c(version, 32),
+        registerCaps: _c(caps, 32),
+        registerInbBaseLow: _c(inboundBase & 0xffffffff, 32),
+        registerInbBaseHigh: _c(inboundBase >> 32, 32),
+        registerInbSizeLow: _c(dramBytes & 0xffffffff, 32),
+        registerInbSizeHigh: _c(dramBytes >> 32, 32),
+        registerMemSize: _c(memBytes & 0xffffffff, 32),
+        registerPrefSizeLow: _c(prefBytes & 0xffffffff, 32),
+        registerPrefSizeHigh: _c(prefBytes >> 32, 32),
+        registerCplDropped: dropCount.zeroExtend(32),
+        registerOutStatus: outStatusReg.zeroExtend(32),
+        registerOutErrCount: errCount,
+        registerOutTimeout: outTimeout,
+        registerCplUnclaimed: cplUnclaimed.zeroExtend(32),
+        for (var i = 0; i < w; i++) ...{
+          for (final (o, f) in [
+            (subOffsetLow, swOffset[i]),
+            (subSizeLow, swSize[i]),
+            (subHostLow, swHost[i]),
+          ]) ...{
+            registerSubWindow + i * subWindowStride + o: view64(f).slice(31, 0),
+            registerSubWindow + i * subWindowStride + o + 4: view64(
+              f,
+            ).slice(63, 32),
+          },
+          registerSubWindow + i * subWindowStride + subMode: [
+            swEn[i],
+            Const(0, width: 30),
+            swTrap[i],
+          ].concat(),
+        },
+      };
+      final out = Logic(name: 'reg_read', width: 32);
+      Combinational([
+        Case(
+          dw,
+          [
+            for (final MapEntry(:key, :value) in values.entries)
+              CaseItem(_c(key ~/ 4, 10), [out < value]),
+          ],
+          defaultItem: [out < 0],
+        ),
+      ]);
+      return out;
+    }
+
+    // Microsecond ticks for the timeouts. The quarantine counts in units of
+    // 8 microseconds.
+    final usCycles = max(1, (clockHz / 1000000).round());
+    final prescW = max(1, usCycles.bitLength);
+    final presc = Logic(name: 'us_presc', width: prescW);
+    final tick8Count = Logic(name: 'us_tick8', width: 3);
+    final tick = presc.eq(usCycles - 1).named('us_tick');
+    final tick8 = (tick & tick8Count.eq(7)).named('us_tick_8');
+    Sequential(clk, [
+      If(
+        reset,
+        then: [presc < 0, tick8Count < 0],
+        orElse: [
+          presc < mux(tick, _c(0, prescW), presc + 1),
+          If(tick, then: [tick8Count < tick8Count + 1]),
+        ],
+      ),
+    ]);
+
+    // ------------------------------------------------------------------
+    // RX: header decode.
+    final cap = HarborPcieHeaderCapture(
+      clk: clk,
+      reset: reset,
+      stream: rxs,
+      name: 'rx_header',
+    );
+    final header = cap.header;
+    final fmt = header.slice(31, 29);
+    final type = header.slice(28, 24);
+    final hasData = fmt[1];
+    final isCpl = (type.eq(0x0a) & ~fmt[2] & ~fmt[0]).named('rx_is_cpl');
+    final isMRd = (type.eq(0) & ~hasData & ~fmt[2]).named('rx_is_mrd');
+    final isMWr = (type.eq(0) & hasData & ~fmt[2]).named('rx_is_mwr');
+    final nonPosted =
+        ((type.eq(0) | type.eq(1)) & ~hasData |
+                type.eq(2) |
+                type.eq(4) |
+                type.eq(5) |
+                (type.eq(0x0c) | type.eq(0x0d) | type.eq(0x0e)) & hasData)
+            .named('rx_non_posted');
+    final hdrLenRaw = tlpLength(header);
+    final hdrLen = mux(
+      hdrLenRaw.eq(0),
+      _c(1024, 11),
+      hdrLenRaw.zeroExtend(11),
+    ).named('rx_len');
+    final hdrAddr = tlpAddress(header);
+    final hdrDw = hdrAddr.slice(11, 2);
+    final hdrFbe = tlpFirstBe(header);
+    final hdrLbe = tlpLastBe(header);
+
+    const modeDrop = 0;
+    const modeCpl = 1;
+    const modeReg = 2;
+    final inPayload = Logic(name: 'rx_in_payload');
+    final rxMode = Logic(name: 'rx_mode', width: 2);
+
+    // BAR4 completion generator states.
+    const cIdle = 0;
+    const cRead0 = 1;
+    const cRead1 = 2;
+    const cSend = 3;
+    final cState = Logic(name: 'c_state', width: 2);
+    final cFree = cState.eq(cIdle);
+
+    // BAR4 write payload: one DW per cycle.
+    final wrLane = Logic(name: 'reg_w_lane', width: max(1, _log2(n)));
+    final wrLeft = Logic(name: 'reg_w_left', width: 11);
+    final wrDw = Logic(name: 'reg_w_dw', width: 10);
+    final wrFirst = Logic(name: 'reg_w_first');
+    final wrFbe = Logic(name: 'reg_w_fbe', width: 4);
+    final wrLbe = Logic(name: 'reg_w_lbe', width: 4);
+    final walkDone = (wrLane.eq(n - 1) | wrLeft.lte(1)).named('reg_w_done');
+
+    final hdrReady = mux(
+      isCpl | isMWr,
+      Const(1),
+      mux(nonPosted, cFree, Const(1)),
+    );
+    rxs.ready <=
+        mux(
+          cap.headerValid,
+          hdrReady,
+          mux(inPayload & rxMode.eq(modeReg), walkDone, Const(1)),
+        );
+    final rxFire = (rxs.valid & rxs.ready).named('rx_fire');
+    final hdrFire = (cap.headerValid & rxs.ready).named('rx_hdr_fire');
+    final payFire = (rxFire & inPayload & ~cap.headerValid).named(
+      'rx_pay_fire',
+    );
+
+    final barWrite = hdrFire & ~isCpl & isMWr & ~tlpPoisoned(header);
+    final barHdrWrite = barWrite & cap.payloadInHeaderBeat;
+    final rxLanes = [
+      for (var i = 0; i < n; i++) rxs.data.slice(32 * i + 31, 32 * i),
+    ];
+    final walkWrite =
+        (rxs.valid & inPayload & rxMode.eq(modeReg)) &
+        ~cap.headerValid &
+        ~wrLeft.eq(0);
+    regWe <= barHdrWrite | walkWrite;
+    regDw <= mux(barHdrWrite, hdrDw, wrDw);
+    regData <=
+        tlpSwapBytes(
+          mux(
+            barHdrWrite,
+            cap.firstPayloadDw,
+            n == 1 ? rxLanes[0] : wrLane.selectFrom(rxLanes),
+          ),
+        );
+    regBe <=
+        mux(
+          barHdrWrite,
+          hdrFbe,
+          mux(wrFirst, wrFbe, mux(wrLeft.eq(1), wrLbe, _c(0xf, 4))),
+        );
+
+    Sequential(clk, [
+      If(
+        reset,
+        then: [inPayload < 0, rxMode < modeDrop, wrLane < 0, wrLeft < 0],
+        orElse: [
+          If(
+            hdrFire,
+            then: [
+              inPayload < ~rxs.last,
+              rxMode <
+                  mux(
+                    isCpl,
+                    _c(modeCpl, 2),
+                    mux(barWrite, _c(modeReg, 2), _c(modeDrop, 2)),
+                  ),
+              wrLane < 0,
+              wrFbe < hdrFbe,
+              wrLbe < hdrLbe,
+              If(
+                cap.payloadInHeaderBeat,
+                then: [wrLeft < hdrLen - 1, wrDw < hdrDw + 1, wrFirst < 0],
+                orElse: [wrLeft < hdrLen, wrDw < hdrDw, wrFirst < 1],
+              ),
+            ],
+            orElse: [
+              If(payFire & rxs.last, then: [inPayload < 0]),
+              If(
+                rxs.valid & inPayload & rxMode.eq(modeReg),
+                then: [
+                  If(
+                    ~wrLeft.eq(0),
+                    then: [wrLeft < wrLeft - 1, wrDw < wrDw + 1, wrFirst < 0],
+                  ),
+                  wrLane < mux(walkDone, _c(0, wrLane.width), wrLane + 1),
+                ],
+              ),
+            ],
+          ),
+        ],
+      ),
+    ]);
+
+    // ------------------------------------------------------------------
+    // BAR4 completion generator.
+    final cReqId = Logic(name: 'c_req_id', width: 16);
+    final cTag = Logic(name: 'c_tag', width: 8);
+    final cTc = Logic(name: 'c_tc', width: 3);
+    final cAttr = Logic(name: 'c_attr', width: 2);
+    final cDw = Logic(name: 'c_dw', width: 10);
+    final cStatus = Logic(name: 'c_status', width: 3);
+    final cLen = Logic(name: 'c_len', width: 2);
+    final cBc = Logic(name: 'c_bc', width: 12);
+    final cLow = Logic(name: 'c_low', width: 7);
+    final cP0 = Logic(name: 'c_p0', width: 32);
+    final cP1 = Logic(name: 'c_p1', width: 32);
+    final cG0 = Logic(name: 'c_g0', width: 4);
+    final readValue = regRead(mux(cState.eq(cRead1), cDw + 1, cDw));
+    final fe = _firstSet(hdrFbe);
+    final trim = _lastTrim(mux(hdrLen.eq(1), hdrFbe, hdrLbe));
+    final zeroLen = hdrLen.eq(1) & hdrFbe.eq(0);
+    final byteCount = mux(
+      zeroLen,
+      _c(1, 13),
+      (hdrLen.zeroExtend(13) << 2) - fe.zeroExtend(13) - trim.zeroExtend(13),
+    );
+    final readOk = hdrLen.lte(maxRegisterReadDw);
+    final cTotal = (cLen.zeroExtend(4) + 3).named('c_total');
+    final cDws = [
+      [
+        mux(cLen.eq(0), _c(0x0a, 8), _c(0x4a, 8)),
+        Const(0, width: 1),
+        cTc,
+        Const(0, width: 6),
+        cAttr,
+        Const(0, width: 2),
+        cLen.zeroExtend(10),
+      ].concat(),
+      [completerId, cStatus, Const(0, width: 1), cBc].concat(),
+      [cReqId, cTag, Const(0, width: 1), cLow].concat(),
+      tlpSwapBytes(cP0),
+      tlpSwapBytes(cP1),
+    ];
+    final cValid = cState.eq(cSend);
+    final cLast = (cG0 + n).gte(cTotal);
+    final cData = [
+      for (var j = n - 1; j >= 0; j--)
+        () {
+          final g = cG0 + j;
+          Logic v = Const(0, width: 32);
+          for (var k = 0; k < cDws.length; k++) {
+            v = mux(g.eq(k) & g.lt(cTotal), cDws[k], v);
+          }
+          return v;
+        }(),
+    ].concat();
+    final cKeep = [
+      for (var j = n - 1; j >= 0; j--) (cG0 + j).lt(cTotal).replicate(4),
+    ].concat();
+    final cReady = Logic(name: 'c_ready');
+    final cFire = cValid & cReady;
+    Sequential(clk, [
+      If(
+        reset,
+        then: [cState < cIdle],
+        orElse: [
+          Case(cState, [
+            CaseItem(_c(cIdle, 2), [
+              If(
+                hdrFire & ~isCpl & nonPosted,
+                then: [
+                  cReqId < tlpRequesterId(header),
+                  cTag < tlpTag(header),
+                  cTc < header.slice(22, 20),
+                  cAttr < header.slice(13, 12),
+                  cDw < hdrDw,
+                  cG0 < 0,
+                  If.block([
+                    Iff(isMRd & readOk, [
+                      cStatus < 0,
+                      cLen < hdrLen.slice(1, 0),
+                      cBc < byteCount.slice(11, 0),
+                      cLow < [hdrAddr.slice(6, 2), fe].concat(),
+                      cState < cRead0,
+                    ]),
+                    ElseIf(isMRd, [
+                      cStatus < 4,
+                      cLen < 0,
+                      cBc < byteCount.slice(11, 0),
+                      cLow < [hdrAddr.slice(6, 2), fe].concat(),
+                      cState < cSend,
+                    ]),
+                    Else([
+                      cStatus < 1,
+                      cLen < 0,
+                      cBc < 4,
+                      cLow < 0,
+                      cState < cSend,
+                    ]),
+                  ]),
+                ],
+              ),
+            ]),
+            CaseItem(_c(cRead0, 2), [cP0 < readValue, cState < cRead1]),
+            CaseItem(_c(cRead1, 2), [cP1 < readValue, cState < cSend]),
+            CaseItem(_c(cSend, 2), [
+              If(
+                cFire,
+                then: [
+                  If(cLast, then: [cState < cIdle], orElse: [cG0 < cG0 + n]),
+                ],
+              ),
+            ]),
+          ]),
+        ],
+      ),
+    ]);
+
+    // ------------------------------------------------------------------
+    // Read slots and the reorder buffer.
+    final busy = [for (var i = 0; i < readTags; i++) Logic(name: 'busy_$i')];
+    final waiting = [for (var i = 0; i < readTags; i++) Logic(name: 'wait_$i')];
+    final done = [for (var i = 0; i < readTags; i++) Logic(name: 'done_$i')];
+    final quar = [for (var i = 0; i < readTags; i++) Logic(name: 'quar_$i')];
+    final err = [
+      for (var i = 0; i < readTags; i++) Logic(name: 'err_$i', width: 3),
+    ];
+    final remBytes = [
+      for (var i = 0; i < readTags; i++) Logic(name: 'rem_bytes_$i', width: 13),
+    ];
+    final remDw = [
+      for (var i = 0; i < readTags; i++) Logic(name: 'rem_dw_$i', width: 11),
+    ];
+    final expLow = [
+      for (var i = 0; i < readTags; i++) Logic(name: 'exp_low_$i', width: 7),
+    ];
+    final pos = [
+      for (var i = 0; i < readTags; i++)
+        Logic(name: 'pos_$i', width: max(1, slotDwBits)),
+    ];
+    final timer = [
+      for (var i = 0; i < readTags; i++) Logic(name: 'timer_$i', width: 32),
+    ];
+    const errNone = 0;
+    const errTimeout = 1;
+    const errUr = 2;
+    const errCa = 3;
+    const errPoisoned = 4;
+    const errBme = 5;
+
+    Logic slotIndex(Logic slot, Logic offset) =>
+        _fit([slot, _fit(offset, slotDwBits)].concat(), rIdxW);
+
+    // Completion check.
+    final tag = tlpCplTag(header);
+    final match = [
+      for (var i = 0; i < readTags; i++)
+        (tag.eq(firstTag + i) & waiting[i]).named('cpl_match_$i'),
+    ];
+    final cplHdr = (hdrFire & isCpl).named('cpl_hdr');
+    final hit = _or(match).named('cpl_hit');
+    final selRemBytes = _pick(match, remBytes);
+    final selRemDw = _pick(match, remDw);
+    final selExpLow = _pick(match, expLow);
+    final selPos = _pick(match, pos);
+    final selDone = _pick(match, done);
+    final selErr = _pick(match, err);
+    final selSlot = _pick(match, [
+      for (var i = 0; i < readTags; i++) _c(i, slotBits),
+    ]);
+    final status = tlpCplStatus(header);
+    final isSc = status.eq(0);
+    final bcRaw = tlpByteCount(header);
+    final bc = mux(bcRaw.eq(0), _c(4096, 13), bcRaw.zeroExtend(13));
+    final low = tlpLowerAddress(header);
+    final consistent =
+        (hasData &
+                bc.eq(selRemBytes) &
+                low.eq(selExpLow) &
+                hdrLen.lte(selRemDw))
+            .named('cpl_consistent');
+    final poisoned = tlpPoisoned(header);
+    final cplFinal = (~isSc | consistent & hdrLen.eq(selRemDw)).named(
+      'cpl_final',
+    );
+    final consumed =
+        ((hdrLen.zeroExtend(13) << 2) - selExpLow.slice(1, 0).zeroExtend(13))
+            .named('cpl_consumed');
+    final open = ~selDone & selErr.eq(errNone);
+    final good = (isSc & consistent & ~poisoned & open).named('cpl_good');
+    final inRange = (tag.gte(firstTag) & tag.lt(firstTag + readTags)).named(
+      'cpl_in_range',
+    );
+    dropEvent <= cplHdr & inRange & ~(hit & (~isSc | consistent));
+    cplEvent <= cplHdr & hit & open & (~isSc | consistent & poisoned);
+    cplBits <=
+        mux(
+          ~isSc,
+          mux(status.eq(1), _c(statusUnsupported, 7), _c(statusAbort, 7)),
+          _c(statusPoisoned, 7),
+        );
+    final cplErrCode = mux(
+      ~isSc,
+      mux(status.eq(1), _c(errUr, 3), _c(errCa, 3)),
+      _c(errPoisoned, 3),
+    );
+
+    // Payload writes. The completion header beat holds the first payload DW.
+    final pktWrite = Logic(name: 'pkt_write');
+    final pktFinal = Logic(name: 'pkt_final');
+    final pktSlot = Logic(name: 'pkt_slot', width: slotBits);
+    final pktPtr = Logic(name: 'pkt_ptr', width: rIdxW);
+    final pktLeft = Logic(name: 'pkt_left', width: 11);
+    final hdrWrite = cplHdr & hit & good & cap.payloadInHeaderBeat;
+    final beatWrite = payFire & rxMode.eq(modeCpl) & pktWrite;
+    final hdrStart = slotIndex(selSlot, selPos);
+    final rbWrEn = (hdrWrite | beatWrite).named('rb_wr_en');
+    final rbWrStart = mux(hdrWrite, hdrStart, pktPtr).named('rb_wr_start');
+    final beatCount = mux(pktLeft.lt(n), pktLeft.slice(2, 0), _c(n, 3));
+    final rbWrCount = mux(hdrWrite, _c(1, 3), beatCount);
+    final rbLanes = [
+      for (var i = 0; i < n; i++)
+        tlpSwapBytes(
+          i == 0 ? mux(hdrWrite, cap.firstPayloadDw, rxLanes[0]) : rxLanes[i],
+        ),
+    ];
+    final rbRdStart = Logic(name: 'rb_rd_start', width: rIdxW);
+    final rb = HarborPcieWindowBuffer(
+      clk,
+      entries: readTags * slotDw,
+      banks: banks,
+      wrEn: rbWrEn,
+      wrStart: rbWrStart,
+      wrCount: rbWrCount,
+      wrLanes: rbLanes,
+      rdStart: rbRdStart,
+      name: 'reorder',
+    );
+    final pktEnd =
+        cplHdr & hit & cplFinal & ~selDone & rxs.last |
+        payFire & rxMode.eq(modeCpl) & pktFinal & rxs.last;
+    final pktEndSlot = mux(cplHdr, selSlot, pktSlot);
+    Sequential(clk, [
+      If(
+        reset,
+        then: [pktWrite < 0, pktFinal < 0],
+        orElse: [
+          If(
+            cplHdr,
+            then: [
+              pktWrite < hit & good,
+              pktFinal < hit & cplFinal & ~selDone,
+              pktSlot < selSlot,
+              pktPtr < hdrStart + cap.payloadInHeaderBeat.zeroExtend(rIdxW),
+              pktLeft < mux(cap.payloadInHeaderBeat, hdrLen - 1, hdrLen),
+            ],
+            orElse: [
+              If(
+                beatWrite,
+                then: [
+                  pktPtr < pktPtr + beatCount.zeroExtend(rIdxW),
+                  pktLeft < pktLeft - beatCount.zeroExtend(11),
+                ],
+              ),
+            ],
+          ),
+        ],
+      ),
+    ]);
+
+    // ------------------------------------------------------------------
+    // Engine.
+    const sIdle = 0;
+    const sDec = 1;
+    const sSel = 2;
+    const sCheck = 3;
+    const sRdIssue = 4;
+    const sWrCollect = 5;
+    const sWrSend = 6;
+    const sWrScan = 7;
+    const sWrNext = 8;
+    const sWrWait = 9;
+    const sWrResp = 10;
+    const sWrDrop = 11;
+    final state = Logic(name: 'state', width: 4);
+    Logic inState(int s) => state.eq(s);
+
+    final mw = mem.waist;
+    final pw = pref?.waist;
+    final mValid = mw.reqValid;
+    final pValid = pw?.reqValid ?? Const(0);
+    final lastMem = Logic(name: 'last_mem');
+    final pickPref = (pValid & (~mValid | lastMem)).named('pick_pref');
+    final accept = inState(sIdle) & (mValid | pValid);
+    mw.reqReady <= inState(sIdle) & ~pickPref;
+    if (pw != null) pw.reqReady <= inState(sIdle) & pickPref;
+
+    final ePort = Logic(name: 'e_port');
+    final eId = Logic(name: 'e_id', width: idWidth);
+    final eWrite = Logic(name: 'e_write');
+    final eSpace = Logic(name: 'e_space', width: sb);
+    final eLen = Logic(name: 'e_len', width: 8);
+    final eSize = Logic(name: 'e_size', width: 3);
+    final eBurst = Logic(name: 'e_burst', width: 2);
+    final eLow = eSpace.slice(11, 0);
+    final pageNum = eSpace.slice(sb - 1, 12);
+
+    final reqSpace = pw == null
+        ? _fit(mw.reqAddr, sb)
+        : mux(
+            pickPref,
+            _fit(pw.reqAddr, sb) + _c(memBytes, sb),
+            _fit(mw.reqAddr, sb),
+          );
+    Logic reqField(Logic Function(HarborMemoryWaist) f) =>
+        pw == null ? f(mw) : mux(pickPref, f(pw), f(mw));
+
+    // Decode stage.
+    final eTotal = Logic(name: 'e_total', width: 13);
+    final eWrapBase = Logic(name: 'e_wrap_base', width: 13);
+    final eLimit = Logic(name: 'e_limit', width: 13);
+    final eWrap = Logic(name: 'e_wrap');
+    final eUnsup = Logic(name: 'e_unsup');
+    final winHit = [
+      for (var i = 0; i < w; i++)
+        (swEn[i] &
+                ~swSize[i].eq(0) &
+                pageNum.gte(swOffset[i]) &
+                (pageNum.zeroExtend(ow + 1) - swOffset[i].zeroExtend(ow + 1))
+                    .lt(swSize[i]))
+            .named('win_hit_$i'),
+    ];
+    final beatBytes = (_c(1, 13) << eSize).named('beat_bytes');
+    final span = ((eLen.zeroExtend(13) + 1) << eSize).named('burst_span');
+    final aligned = eLow.zeroExtend(13) & ~(beatBytes - 1);
+    final isFixed = eBurst.eq(HarborMemoryBurst.fixed.value);
+    final isWrap = eBurst.eq(HarborMemoryBurst.wrap.value);
+    final wrapLenOk = eLen.eq(1) | eLen.eq(3) | eLen.eq(7) | eLen.eq(15);
+    final wrapBase = eLow.zeroExtend(13) & ~(span - 1);
+    final unsup =
+        eSize.gt(busLog) |
+        eBurst.eq(3) |
+        isFixed & ~eLen.eq(0) |
+        isWrap & (~wrapLenOk | ~(eLow.zeroExtend(13) & (beatBytes - 1)).eq(0)) |
+        ~isWrap & (aligned.zeroExtend(14) + span.zeroExtend(14)).gt(4096) |
+        eWrite & ~eLen.eq(0) & eSize.lt(2);
+
+    // Select stage. The sub-window that wins is latched in the decode stage,
+    // so a register write between the two stages cannot mix two windows.
+    final eAnyHit = Logic(name: 'e_any_hit');
+    final eTrap = Logic(name: 'e_trap');
+    final eSelOffset = Logic(name: 'e_sel_offset', width: ow);
+    final eSelHost = Logic(name: 'e_sel_host', width: 52);
+    final eHostPage = Logic(name: 'e_host_page', width: 52);
+    final first = <Logic>[];
+    Logic before = Const(0);
+    for (var i = 0; i < w; i++) {
+      first.add(winHit[i] & ~before);
+      before = before | winHit[i];
+    }
+    final selOffset = _pick(first, swOffset);
+    final selHost = _pick(first, swHost);
+    final selTrap = _pick(first, swTrap);
+
+    // Chunks.
+    final cur = Logic(name: 'cur', width: 13);
+    final left = Logic(name: 'left', width: 13);
+    final code = Logic(name: 'code', width: 3);
+    final rrCode = _min(maxReadRequest, _c(maxRrCode, 3));
+    final plCode = _min(maxPayload, _c(maxPlCode, 3));
+    final chunkEnd = _min(
+      _min(_blockEnd(cur, code, max(maxRrCode, maxPlCode)), cur + left),
+      eLimit,
+    ).named('chunk_end');
+    final chunkLen = (chunkEnd - cur).named('chunk_len');
+    final wrapJump = eWrap & chunkEnd.eq(eLimit);
+    final nextCur = mux(wrapJump, eWrapBase, chunkEnd).named('next_cur');
+    final leftAfter = (left - chunkLen).named('left_after');
+
+    // Command to the packetizer.
+    final cmdValid = Logic(name: 'cmd_valid');
+    final cmdWrite = Logic(name: 'cmd_write');
+    final cmdAddr = Logic(name: 'cmd_addr', width: 62);
+    final cmdLen = Logic(name: 'cmd_len', width: 11);
+    final cmdFbe = Logic(name: 'cmd_fbe', width: 4);
+    final cmdLbe = Logic(name: 'cmd_lbe', width: 4);
+    final cmdTag = Logic(name: 'cmd_tag', width: 8);
+    final cmdBuf = Logic(name: 'cmd_buf', width: wIdxW);
+    final pLoad = Logic(name: 'p_load');
+    final pIdle = Logic(name: 'p_idle');
+    final outCount = Logic(name: 'out_count', width: 4);
+
+    // Read issue.
+    final freeSlot = [
+      for (var i = 0; i < readTags; i++) ~busy[i] & ~waiting[i],
+    ];
+    final slotFree = _or(freeSlot).named('slot_free');
+    final firstFree = <Logic>[];
+    Logic taken = Const(0);
+    for (final f in freeSlot) {
+      firstFree.add(f & ~taken);
+      taken = taken | f;
+    }
+    final allocPtr = _pick(firstFree, [
+      for (var i = 0; i < readTags; i++) _c(i, slotBits),
+    ]).named('alloc_ptr');
+    final rdDwStart = cur.slice(11, 2);
+    final rdDwEnd = ((chunkEnd + 3) >> 2).slice(10, 0);
+    final rdLenDw = (rdDwEnd - rdDwStart.zeroExtend(11)).named('rd_len_dw');
+    final rdFbe = (_c(0xf, 4) << cur.slice(1, 0)).named('rd_fbe');
+    final rdLbe = (_c(0xf, 4) >> (_c(3, 2) - (chunkEnd - 1).slice(1, 0))).named(
+      'rd_lbe',
+    );
+    final rdOne = rdLenDw.eq(1);
+    final issue = (inState(sRdIssue) & slotFree & (~cmdValid | ~bme)).named(
+      'rd_issue',
+    );
+    final alloc = issue;
+    final allocWait = bme;
+
+    // Drain queue.
+    final drainPush = Logic(name: 'drain_push');
+    final drainPop = Logic(name: 'drain_pop');
+    final entryWidths = [1, idWidth, 1, 12, 3, 8, 2, 3];
+    final immErr = Logic(name: 'imm_err');
+    final drainQ = HarborRegFifo(
+      name: 'drain_q',
+      clk: clk,
+      reset: reset,
+      depth: outstanding,
+      pushValid: drainPush,
+      pushData: harborPack([
+        ePort,
+        eId,
+        immErr,
+        eLow,
+        eSize,
+        eLen,
+        eBurst,
+        rrCode,
+      ]),
+      popReady: drainPop,
+    );
+    final immNoWin = (eUnsup | ~eAnyHit | eTrap).named('imm_no_window');
+    immErr <= immNoWin | ~bme;
+    drainPush <= inState(sCheck) & ~eWrite & drainQ.pushReady;
+
+    // Write collect.
+    final wbe = [
+      for (var j = 0; j < mpsDw; j++) Logic(name: 'wbe_$j', width: 4),
+    ];
+    final ba = Logic(name: 'ba', width: 13);
+    final wErr = Logic(name: 'w_err');
+    final wLastChunk = Logic(name: 'w_last_chunk');
+    final tSeen = Logic(name: 't_seen');
+    final tFirst = Logic(name: 't_first', width: mpsBits);
+    final tFirstBe = Logic(name: 't_first_be', width: 4);
+    final tLast = Logic(name: 't_last', width: mpsBits);
+    final tLastBe = Logic(name: 't_last_be', width: 4);
+    final tBad = Logic(name: 't_bad');
+    final sIdx = Logic(name: 's_idx', width: mpsBits);
+
+    final wValid = pw == null
+        ? mw.wdataValid
+        : mux(ePort, pw.wdataValid, mw.wdataValid);
+    final wData = pw == null
+        ? mw.wdataData
+        : mux(ePort, pw.wdataData, mw.wdataData);
+    final wStrbRaw = pw == null
+        ? mw.wdataStrb
+        : mux(ePort, pw.wdataStrb, mw.wdataStrb);
+    final wLastIn = pw == null
+        ? mw.wdataLast
+        : mux(ePort, pw.wdataLast, mw.wdataLast);
+    final wTake = inState(sWrCollect) | inState(sWrDrop);
+    mw.wdataReady <= wTake & ~ePort;
+    if (pw != null) pw.wdataReady <= wTake & ePort;
+    final wFire = (wTake & wValid).named('w_fire');
+    final collectFire = (wFire & inState(sWrCollect)).named('collect_fire');
+    final wStrb = wStrbRaw & harborLaneMask(ba, eSize, busBytes);
+    final beatAligned = ba & ~(beatBytes - 1);
+    final rawNext = (beatAligned + beatBytes).named('raw_next');
+    final beatDw0 = ba.slice(11, 2);
+    final beatDwEnd = ((rawNext + 3) >> 2).slice(10, 0);
+    final beatCnt = (beatDwEnd - beatDw0.zeroExtend(11)).slice(2, 0);
+    final laneOff = bw == 1 ? Const(0, width: 1) : ba.slice(busLog - 1, 2);
+    final busDws = [
+      for (var l = 0; l < bw; l++) wData.slice(32 * l + 31, 32 * l),
+    ];
+    final busBes = [for (var l = 0; l < bw; l++) wStrb.slice(4 * l + 3, 4 * l)];
+    Logic rotate(List<Logic> xs, int k) =>
+        bw == 1 ? xs[0] : (laneOff + _c(k, laneOff.width)).selectFrom(xs);
+    final beatLanes = [for (var k = 0; k < bw; k++) rotate(busDws, k)];
+    final beatBes = [for (var k = 0; k < bw; k++) rotate(busBes, k)];
+    final idx0 = beatDw0.getRange(0, mpsBits);
+    final laneOn = [
+      for (var k = 0; k < bw; k++)
+        (collectFire & _c(k, 3).lt(beatCnt) & ~beatBes[k].eq(0)).named(
+          'lane_on_$k',
+        ),
+    ];
+    final laneIdx = [for (var k = 0; k < bw; k++) idx0 + _c(k, mpsBits)];
+    var nSeen = tSeen;
+    var nFirst = tFirst;
+    var nFirstBe = tFirstBe;
+    var nLast = tLast;
+    var nLastBe = tLastBe;
+    var nBad = tBad;
+    for (var k = 0; k < bw; k++) {
+      final on = laneOn[k];
+      final gap =
+          ~laneIdx[k].eq(nLast + 1) | (~nLast.eq(nFirst) & ~nLastBe.eq(0xf));
+      nBad = mux(on & nSeen, nBad | gap, nBad);
+      nFirst = mux(on & ~nSeen, laneIdx[k], nFirst);
+      nFirstBe = mux(on & ~nSeen, beatBes[k], nFirstBe);
+      nLast = mux(on, laneIdx[k], nLast);
+      nLastBe = mux(on, beatBes[k], nLastBe);
+      nSeen = nSeen | on;
+    }
+    final wbWrStart = _fit(idx0, wIdxW);
+    final wbRdStart = Logic(name: 'wb_rd_start', width: wIdxW);
+    final wb = HarborPcieWindowBuffer(
+      clk,
+      entries: mpsDw,
+      banks: banks,
+      wrEn: collectFire,
+      wrStart: wbWrStart,
+      wrCount: beatCnt,
+      wrLanes: beatLanes,
+      rdStart: wbRdStart,
+      name: 'wbuf',
+    );
+    final endChunk = (wLastIn | rawNext.gte(chunkEnd)).named('end_chunk');
+    final baNext = mux(eWrap & rawNext.eq(eLimit), eWrapBase, rawNext);
+
+    // Write send.
+    final legal =
+        (~tBad &
+                (tLast.eq(tFirst) |
+                    tLast.eq(tFirst + 1) & ~tFirst[0] & ~tFirst.and() |
+                    _contHigh(tFirstBe) & _contLow(tLastBe)))
+            .named('w_legal');
+    final blockDw = (cur.slice(11, 2) & ~_c(mpsDw - 1, 10)).named('block_dw');
+    final wLen = (tLast.zeroExtend(11) - tFirst.zeroExtend(11) + 1).named(
+      'w_len',
+    );
+    final scanBe = sIdx.selectFrom(wbe);
+    final clearBe = Logic(name: 'clear_be');
+    final wDone = (outCount.eq(0) & ~cmdValid).named('w_done');
+
+    final wrespValid = inState(sWrResp);
+    final wrespFire =
+        (wrespValid &
+                (pw == null
+                    ? mw.wrespReady
+                    : mux(ePort, pw.wrespReady, mw.wrespReady)))
+            .named('wresp_fire');
+    for (final (p, waist) in [(0, mw), if (pw != null) (1, pw)]) {
+      waist.wrespValid <= wrespValid & (p == 1 ? ePort : ~ePort);
+      waist.wrespId <= eId;
+      waist.wrespErr <= wErr;
+      waist.wrespExOkay <= Const(0);
+    }
+
+    final engEventNow = Logic(name: 'eng_event_now');
+    final engBitsNow = Logic(name: 'eng_bits_now', width: 7);
+    final checkErrBits = mux(
+      immNoWin,
+      mux(
+        eUnsup & eAnyHit & ~eTrap,
+        _c(statusBadShape, 7),
+        _c(statusNoWindow, 7),
+      ),
+      _c(statusBusMasterOff, 7),
+    );
+    final checkEvent = inState(sCheck) & immErr & (eWrite | drainQ.pushReady);
+    final bmeEvent =
+        issue & ~bme |
+        inState(sWrSend) & tSeen & ~bme |
+        inState(sWrScan) & ~scanBe.eq(0) & ~bme;
+    engEventNow <= checkEvent | bmeEvent;
+    engBitsNow <= mux(checkEvent, checkErrBits, _c(statusBusMasterOff, 7));
+    engEvent <= engEventNow;
+    engBits <= engBitsNow;
+
+    final sendDone = Logic(name: 'send_done');
+    final cmdSet = Logic(name: 'cmd_set');
+    final scanLast = sIdx.eq(tLast);
+    Combinational([
+      sendDone < 0,
+      cmdSet < 0,
+      clearBe < 0,
+      If(
+        inState(sWrSend),
+        then: [
+          If.block([
+            Iff(~tSeen | ~bme, [sendDone < 1]),
+            ElseIf(legal & ~cmdValid, [cmdSet < 1, sendDone < 1]),
+          ]),
+        ],
+      ),
+      If(
+        inState(sWrScan),
+        then: [
+          If.block([
+            Iff(~bme, [sendDone < 1]),
+            ElseIf(scanBe.eq(0), [sendDone < scanLast]),
+            ElseIf(~cmdValid, [cmdSet < 1, sendDone < scanLast]),
+          ]),
+        ],
+      ),
+      If(sendDone, then: [clearBe < 1]),
+    ]);
+
+    Sequential(clk, [
+      If(
+        reset,
+        then: [state < sIdle, lastMem < 0, cmdValid < 0, tSeen < 0, wErr < 0],
+        orElse: [
+          If(pLoad, then: [cmdValid < 0]),
+          Case(state, [
+            CaseItem(_c(sIdle, 4), [
+              If(
+                accept,
+                then: [
+                  ePort < pickPref,
+                  lastMem < ~pickPref,
+                  eId < reqField((x) => x.reqId),
+                  eWrite < reqField((x) => x.reqWrite),
+                  eSpace < reqSpace,
+                  eLen < reqField((x) => x.reqLen),
+                  eSize < reqField((x) => x.reqSize),
+                  eBurst < reqField((x) => x.reqBurst),
+                  wErr < 0,
+                  state < sDec,
+                ],
+              ),
+            ]),
+            CaseItem(_c(sDec, 4), [
+              eAnyHit < _or(winHit),
+              eSelOffset < selOffset,
+              eSelHost < selHost,
+              eTrap < selTrap,
+              eUnsup < unsup,
+              eWrap < isWrap,
+              eTotal < mux(isWrap, span, aligned + span - eLow.zeroExtend(13)),
+              eWrapBase < wrapBase,
+              eLimit < mux(isWrap, wrapBase + span, _c(4096, 13)),
+              state < sSel,
+            ]),
+            CaseItem(_c(sSel, 4), [
+              eHostPage <
+                  eSelHost +
+                      (pageNum.zeroExtend(52) - eSelOffset.zeroExtend(52)),
+              state < sCheck,
+            ]),
+            CaseItem(_c(sCheck, 4), [
+              cur < eLow.zeroExtend(13),
+              ba < eLow.zeroExtend(13),
+              left < eTotal,
+              code < mux(eWrite, plCode, rrCode),
+              tSeen < 0,
+              tBad < 0,
+              If.block([
+                Iff(eWrite & immErr, [wErr < 1, state < sWrDrop]),
+                ElseIf(eWrite, [state < sWrCollect]),
+                ElseIf(drainQ.pushReady & immErr, [state < sIdle]),
+                ElseIf(drainQ.pushReady, [state < sRdIssue]),
+              ]),
+            ]),
+            CaseItem(_c(sRdIssue, 4), [
+              If(
+                issue,
+                then: [
+                  If(
+                    bme,
+                    then: [
+                      cmdValid < 1,
+                      cmdWrite < 0,
+                      cmdAddr < [eHostPage, rdDwStart].concat(),
+                      cmdLen < rdLenDw,
+                      cmdFbe < mux(rdOne, rdFbe & rdLbe, rdFbe),
+                      cmdLbe < mux(rdOne, _c(0, 4), rdLbe),
+                      cmdTag < (_c(firstTag, 8) + allocPtr.zeroExtend(8)),
+                      cmdBuf < 0,
+                    ],
+                  ),
+                  cur < nextCur,
+                  left < leftAfter,
+                  If(leftAfter.eq(0), then: [state < sIdle]),
+                ],
+              ),
+            ]),
+            CaseItem(_c(sWrCollect, 4), [
+              If(
+                collectFire,
+                then: [
+                  tSeen < nSeen,
+                  tFirst < nFirst,
+                  tFirstBe < nFirstBe,
+                  tLast < nLast,
+                  tLastBe < nLastBe,
+                  tBad < nBad,
+                  ba < baNext,
+                  If(
+                    endChunk,
+                    then: [
+                      wLastChunk < wLastIn,
+                      sIdx < nFirst,
+                      state < sWrSend,
+                    ],
+                  ),
+                ],
+              ),
+            ]),
+            CaseItem(_c(sWrSend, 4), [
+              If(~bme & tSeen, then: [wErr < 1]),
+              If(
+                cmdSet,
+                then: [
+                  cmdValid < 1,
+                  cmdWrite < 1,
+                  cmdAddr <
+                      [eHostPage, blockDw + tFirst.zeroExtend(10)].concat(),
+                  cmdLen < wLen,
+                  cmdFbe < tFirstBe,
+                  cmdLbe < mux(wLen.eq(1), _c(0, 4), tLastBe),
+                  cmdTag < 0,
+                  cmdBuf < _fit(tFirst, wIdxW),
+                ],
+              ),
+              If(
+                sendDone,
+                then: [
+                  cur < nextCur,
+                  left < leftAfter,
+                  tSeen < 0,
+                  tBad < 0,
+                  state < mux(wLastChunk, _c(sWrWait, 4), _c(sWrNext, 4)),
+                ],
+                orElse: [
+                  If(~legal & tSeen & bme, then: [state < sWrScan]),
+                ],
+              ),
+            ]),
+            CaseItem(_c(sWrScan, 4), [
+              If(~bme, then: [wErr < 1]),
+              If(
+                cmdSet,
+                then: [
+                  cmdValid < 1,
+                  cmdWrite < 1,
+                  cmdAddr < [eHostPage, blockDw + sIdx.zeroExtend(10)].concat(),
+                  cmdLen < 1,
+                  cmdFbe < scanBe,
+                  cmdLbe < 0,
+                  cmdTag < 0,
+                  cmdBuf < _fit(sIdx, wIdxW),
+                ],
+              ),
+              If(
+                bme & (scanBe.eq(0) | ~cmdValid) & ~scanLast,
+                then: [sIdx < sIdx + 1],
+              ),
+              If(
+                sendDone,
+                then: [
+                  cur < nextCur,
+                  left < leftAfter,
+                  tSeen < 0,
+                  tBad < 0,
+                  state < mux(wLastChunk, _c(sWrWait, 4), _c(sWrNext, 4)),
+                ],
+              ),
+            ]),
+            CaseItem(_c(sWrNext, 4), [
+              If(pIdle & ~cmdValid, then: [state < sWrCollect]),
+            ]),
+            CaseItem(_c(sWrWait, 4), [
+              If(wDone, then: [state < sWrResp]),
+            ]),
+            CaseItem(_c(sWrResp, 4), [
+              If(wrespFire, then: [state < sIdle]),
+            ]),
+            CaseItem(_c(sWrDrop, 4), [
+              If(wFire & wLastIn, then: [state < sWrResp]),
+            ]),
+          ]),
+        ],
+      ),
+    ]);
+
+    // Write enables of the write buffer.
+    Sequential(clk, [
+      for (var j = 0; j < mpsDw; j++)
+        If(
+          reset | clearBe,
+          then: [wbe[j] < 0],
+          orElse: [
+            for (var k = 0; k < bw; k++)
+              If(laneOn[k] & laneIdx[k].eq(j), then: [wbe[j] < beatBes[k]]),
+          ],
+        ),
+    ]);
+
+    // ------------------------------------------------------------------
+    // Slot state.
+    final drainFree = Logic(name: 'drain_free');
+    final dPtr = Logic(name: 'd_ptr', width: slotBits);
+    // Slots in the order of their reads. Any free slot can take a new read,
+    // and the data still goes back in request order.
+    final slotQ = HarborRegFifo(
+      name: 'slot_q',
+      clk: clk,
+      reset: reset,
+      depth: max(2, readTags),
+      pushValid: alloc,
+      pushData: allocPtr,
+      popReady: drainFree,
+    );
+    dPtr <= slotQ.popData;
+    final allocErr = mux(bme, _c(errNone, 3), _c(errBme, 3));
+    for (var i = 0; i < readTags; i++) {
+      final expire = timer[i].gte(outTimeout).named('expire_$i');
+      final m = cplHdr & match[i];
+      toEvent[i] <=
+          waiting[i] & ~quar[i] & expire & ~m & ~done[i] & err[i].eq(errNone);
+      final inc = mux(quar[i], tick8, tick).zeroExtend(32);
+      Sequential(clk, [
+        If(
+          reset,
+          then: [
+            busy[i] < 0,
+            waiting[i] < 0,
+            done[i] < 0,
+            quar[i] < 0,
+            err[i] < 0,
+            timer[i] < 0,
+          ],
+          orElse: [
+            If.block([
+              Iff(alloc & allocPtr.eq(i), [
+                busy[i] < 1,
+                waiting[i] < allocWait,
+                done[i] < ~allocWait,
+                quar[i] < 0,
+                err[i] < allocErr,
+                timer[i] < 0,
+                remBytes[i] < chunkLen,
+                remDw[i] < rdLenDw,
+                expLow[i] < cur.slice(6, 0),
+                pos[i] <
+                    (slotDwBits == 0
+                        ? Const(0, width: 1)
+                        : cur.slice(slotLog - 1, 2)),
+              ]),
+              Else([
+                If(drainFree & dPtr.eq(i), then: [busy[i] < 0]),
+                If.block([
+                  Iff(m, [
+                    If(
+                      ~isSc,
+                      then: [
+                        If(open, then: [err[i] < cplErrCode]),
+                      ],
+                      orElse: [
+                        If(
+                          consistent,
+                          then: [
+                            remDw[i] < remDw[i] - hdrLen,
+                            remBytes[i] < remBytes[i] - consumed,
+                            expLow[i] < expLow[i] + consumed.slice(6, 0),
+                            pos[i] < pos[i] + _fit(hdrLen, pos[i].width),
+                            If(poisoned & open, then: [err[i] < cplErrCode]),
+                          ],
+                        ),
+                      ],
+                    ),
+                    If(cplFinal, then: [waiting[i] < 0, quar[i] < 0]),
+                  ]),
+                  ElseIf(waiting[i] & ~quar[i] & expire, [
+                    quar[i] < 1,
+                    timer[i] < 0,
+                    done[i] < 1,
+                    If(err[i].eq(errNone), then: [err[i] < errTimeout]),
+                  ]),
+                  ElseIf(waiting[i] & quar[i] & expire, [
+                    waiting[i] < 0,
+                    quar[i] < 0,
+                  ]),
+                  ElseIf(waiting[i], [timer[i] < timer[i] + inc]),
+                ]),
+                If(pktEnd & pktEndSlot.eq(i), then: [done[i] < 1]),
+              ]),
+            ]),
+          ],
+        ),
+      ]);
+    }
+
+    // ------------------------------------------------------------------
+    // Drain: read data back in request order.
+    final [qPort, qId, qErr, qLow, qSize, qLen, qBurst, qCode] = harborUnpack(
+      drainQ.popData,
+      entryWidths,
+    );
+    final dActive = Logic(name: 'd_active');
+    final dPort = Logic(name: 'd_port');
+    final dId = Logic(name: 'd_id', width: idWidth);
+    final dErr = Logic(name: 'd_err');
+    final dBa = Logic(name: 'd_ba', width: 13);
+    final dLeft = Logic(name: 'd_left', width: 8);
+    final dSize = Logic(name: 'd_size', width: 3);
+    final dWrap = Logic(name: 'd_wrap');
+    final dWrapBase = Logic(name: 'd_wrap_base', width: 13);
+    final dLimit = Logic(name: 'd_limit', width: 13);
+    final dCode = Logic(name: 'd_code', width: 3);
+    final dLoad = ~dActive & drainQ.popValid;
+    drainPop <= dLoad;
+    final qSpan = (qLen.zeroExtend(13) + 1) << qSize;
+    final qWrapBase = qLow.zeroExtend(13) & ~(qSpan - 1);
+    final qWrap = qBurst.eq(HarborMemoryBurst.wrap.value);
+
+    const outDepth = 4;
+    final rdataPop = Logic(name: 'rdata_pop');
+    final bValid = Logic(name: 'b_valid');
+    final bPort = Logic(name: 'b_port');
+    final bId = Logic(name: 'b_id', width: idWidth);
+    final bErr = Logic(name: 'b_err');
+    final bLast = Logic(name: 'b_last');
+    final bZero = Logic(name: 'b_zero');
+    final window = [for (var l = 0; l < bw; l++) rb.window[l]].rconcat();
+    final outQ = HarborRegFifo(
+      name: 'rdata_q',
+      clk: clk,
+      reset: reset,
+      depth: outDepth,
+      pushValid: bValid,
+      pushData: harborPack([
+        bPort,
+        bId,
+        bErr,
+        bLast,
+        mux(bZero, Const(0, width: dataWidth), window),
+      ]),
+      popReady: rdataPop,
+    );
+    final credit = (outQ.count.zeroExtend(4) + bValid.zeroExtend(4)).lt(
+      outDepth,
+    );
+    final slotReady =
+        slotQ.popValid & dPtr.selectFrom(busy) & dPtr.selectFrom(done);
+    final slotErr = ~dPtr.selectFrom(err).eq(errNone);
+    final dIssue = (dActive & credit & (dErr | slotReady)).named('d_issue');
+    final dBeatBytes = _c(1, 13) << dSize;
+    final dRawNext = (dBa & ~(dBeatBytes - 1)) + dBeatBytes;
+    final dBlockEnd = mux(dCode.eq(0), ~dRawNext.slice(6, 0).or(), Const(0));
+    Logic blockEdge = dBlockEnd;
+    for (var c = 1; c <= maxRrCode; c++) {
+      blockEdge = mux(dCode.eq(c), ~dRawNext.slice(6 + c, 0).or(), blockEdge);
+    }
+    final dWrapHit = dWrap & dRawNext.eq(dLimit);
+    final dLastBeat = dLeft.eq(0);
+    final dEndChunk = dLastBeat | blockEdge | dWrapHit;
+    drainFree <= dIssue & ~dErr & dEndChunk;
+    final dOffset = dBa.slice(slotLog - 1, 2);
+    rbRdStart <=
+        slotIndex(
+          dPtr,
+          busLog > 2
+              ? (dOffset & ~_c((1 << (busLog - 2)) - 1, dOffset.width))
+              : dOffset,
+        );
+    Sequential(clk, [
+      If(
+        reset,
+        then: [dActive < 0, bValid < 0],
+        orElse: [
+          bValid < dIssue,
+          If(
+            dIssue,
+            then: [
+              bPort < dPort,
+              bId < dId,
+              bErr < dErr | slotErr,
+              bLast < dLastBeat,
+              bZero < dErr,
+            ],
+          ),
+          If(
+            dLoad,
+            then: [
+              dActive < 1,
+              dPort < qPort,
+              dId < qId,
+              dErr < qErr,
+              dBa < qLow.zeroExtend(13),
+              dLeft < qLen,
+              dSize < qSize,
+              dWrap < qWrap,
+              dWrapBase < qWrapBase,
+              dLimit < qWrapBase + qSpan,
+              dCode < qCode,
+            ],
+            orElse: [
+              If(
+                dIssue,
+                then: [
+                  dBa < mux(dWrapHit, dWrapBase, dRawNext),
+                  dLeft < dLeft - 1,
+                  If(dLastBeat, then: [dActive < 0]),
+                ],
+              ),
+            ],
+          ),
+        ],
+      ),
+    ]);
+    final [oPort, oId, oErr, oLast, oData] = harborUnpack(outQ.popData, [
+      1,
+      idWidth,
+      1,
+      1,
+      dataWidth,
+    ]);
+    final rReady = pw == null
+        ? mw.rdataReady
+        : mux(oPort, pw.rdataReady, mw.rdataReady);
+    rdataPop <= outQ.popValid & rReady;
+    for (final (p, waist) in [(0, mw), if (pw != null) (1, pw)]) {
+      waist.rdataValid <= outQ.popValid & (p == 1 ? oPort : ~oPort);
+      waist.rdataId <= oId;
+      waist.rdataData <= oData;
+      waist.rdataErr <= oErr;
+      waist.rdataLast <= oLast;
+      waist.rdataExOkay <= Const(0);
+    }
+
+    // ------------------------------------------------------------------
+    // Packetizer for memory reads and writes.
+    final pActive = Logic(name: 'p_active');
+    final pWrite = Logic(name: 'p_write');
+    final p4 = Logic(name: 'p_4dw');
+    final pG0 = Logic(name: 'p_g0', width: 11);
+    final pTotal = Logic(name: 'p_total', width: 11);
+    final pBuf = Logic(name: 'p_buf', width: wIdxW);
+    final pHdr = [for (var i = 0; i < 4; i++) Logic(name: 'p_h$i', width: 32)];
+    final pReady = Logic(name: 'p_ready');
+    final pAdvance = (pActive & pReady).named('p_advance');
+    final pLast = (pG0 + n).gte(pTotal).named('p_last');
+    pLoad <= cmdValid & (~pActive | pAdvance & pLast);
+    pIdle <= ~pActive;
+    final cmd4 = cmdAddr.slice(61, 30).or();
+    final cmdFmt = [
+      Const(0, width: 1),
+      cmdWrite,
+      cmd4,
+      Const(0, width: 5),
+    ].concat();
+    final hdrIn = [
+      [cmdFmt, Const(0, width: 14), cmdLen.slice(9, 0)].concat(),
+      [completerId, cmdTag, cmdLbe, cmdFbe].concat(),
+      mux(
+        cmd4,
+        cmdAddr.slice(61, 30),
+        [cmdAddr.slice(29, 0), Const(0, width: 2)].concat(),
+      ),
+      [cmdAddr.slice(29, 0), Const(0, width: 2)].concat(),
+    ];
+    final hdrN = mux(p4, _c(4, 11), _c(3, 11));
+    final g0Next = mux(pLoad, _c(0, 11), mux(pAdvance, pG0 + n, pG0));
+    final hdrNext = mux(pLoad, mux(cmd4, _c(4, 11), _c(3, 11)), hdrN);
+    final bufNext = mux(pLoad, cmdBuf, pBuf);
+    wbRdStart <=
+        bufNext +
+            _fit(mux(g0Next.gt(hdrNext), g0Next - hdrNext, _c(0, 11)), wIdxW);
+    final pPayBeat = pG0.gte(hdrN);
+    final pLanes = <Logic>[];
+    final pKeep = <Logic>[];
+    for (var j = 0; j < n; j++) {
+      final g = pG0 + j;
+      final isHdr = g.lt(hdrN);
+      final isPay = ~isHdr & g.lt(pTotal);
+      Logic hv = pHdr[0];
+      for (var k = 1; k < 4; k++) {
+        hv = mux(g.eq(k), pHdr[k], hv);
+      }
+      final pay = tlpSwapBytes(
+        j == 0 ? wb.window[0] : mux(pPayBeat, wb.window[j], wb.window[0]),
+      );
+      pLanes.add(mux(isHdr, hv, mux(isPay, pay, Const(0, width: 32))));
+      pKeep.add(g.lt(pTotal).replicate(4));
+    }
+    Sequential(clk, [
+      If(
+        reset,
+        then: [pActive < 0, pG0 < 0],
+        orElse: [
+          pG0 < g0Next,
+          If(
+            pLoad,
+            then: [
+              pActive < 1,
+              pWrite < cmdWrite,
+              p4 < cmd4,
+              pBuf < cmdBuf,
+              pTotal <
+                  mux(cmd4, _c(4, 11), _c(3, 11)) +
+                      mux(cmdWrite, cmdLen, _c(0, 11)),
+              for (var k = 0; k < 4; k++) pHdr[k] < hdrIn[k],
+            ],
+            orElse: [
+              If(pAdvance & pLast, then: [pActive < 0]),
+            ],
+          ),
+        ],
+      ),
+    ]);
+
+    // ------------------------------------------------------------------
+    // TX arbiter between the packetizer and the BAR4 completions.
+    final gSel = Logic(name: 'tx_sel');
+    final locked = Logic(name: 'tx_locked');
+    final pUser = mux(
+      pLast,
+      _c(1, HarborPcieStream.userWidth),
+      _c(0, HarborPcieStream.userWidth),
+    );
+    txi.valid <= mux(gSel, cValid, pActive);
+    txi.data <= mux(gSel, cData, pLanes.rconcat());
+    txi.keep <= mux(gSel, cKeep, pKeep.rconcat());
+    txi.last <= mux(gSel, cLast, pLast);
+    txi.user <= mux(gSel, _c(0, HarborPcieStream.userWidth), pUser);
+    pReady <= ~gSel & txi.ready;
+    cReady <= gSel & txi.ready;
+    final txFire = txi.valid & txi.ready;
+    final other = mux(gSel, pActive, cValid);
+    Sequential(clk, [
+      If(
+        reset,
+        then: [gSel < 0, locked < 0],
+        orElse: [
+          If.block([
+            Iff(txFire & txi.last, [
+              locked < 0,
+              If(other, then: [gSel < ~gSel]),
+            ]),
+            ElseIf(txFire, [locked < 1]),
+            ElseIf(~locked & ~txi.valid & other, [gSel < ~gSel]),
+          ]),
+        ],
+      ),
+    ]);
+
+    // Requests that have left the bridge TX port.
+    final leave = txr.valid & txr.ready & txr.last & txr.user[0];
+    Sequential(clk, [
+      If(
+        reset,
+        then: [outCount < 0],
+        orElse: [
+          outCount < outCount + pLoad.zeroExtend(4) - leave.zeroExtend(4),
+        ],
+      ),
+    ]);
+  }
+}

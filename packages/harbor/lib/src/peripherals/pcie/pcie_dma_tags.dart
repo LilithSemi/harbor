@@ -12,10 +12,10 @@ import 'pcie_stream.dart';
 /// payload at the next offset of its slot. The engine drains the oldest slot
 /// when all its bytes are in, then frees it.
 ///
-/// A tag value is `(base + slot) mod 32`. An abort frees all slots. When a
-/// read was still in flight, it also moves base forward by the slot count.
-/// Thus a completion for a request from before the abort does not match a
-/// new request, until base wraps.
+/// A tag value is `(base + slot) mod tagSpace`. An abort frees all slots.
+/// When a read was still in flight, it also moves base forward by the slot
+/// count. Thus a completion for a request from before the abort does not
+/// match a new request, until base wraps.
 ///
 /// With [reservedTags] 1, slot [readTags] is reserved for another reader.
 /// It has no buffer. The reader sends its request with `reserved_tag` and
@@ -46,6 +46,9 @@ class HarborPcieDmaTags extends Module {
   final int addressWidth;
   final int readTags;
   final int reservedTags;
+
+  /// Number of tag values the engine uses, from tag 0 up. At most 32.
+  final int tagSpace;
   final int maxReadRequestBytes;
   final int timeoutCycles;
 
@@ -105,6 +108,7 @@ class HarborPcieDmaTags extends Module {
     required this.maxReadRequestBytes,
     required this.timeoutCycles,
     this.reservedTags = 0,
+    this.tagSpace = 32,
     super.name = 'pcie_dma_tags',
   }) : width = rxData.width,
        slotWidth = max(1, (readTags - 1).bitLength),
@@ -115,7 +119,7 @@ class HarborPcieDmaTags extends Module {
          definitionName:
              'HarborPcieDmaTags_W${rxData.width}_D${dataWidth}_A$addressWidth'
              '_T${readTags}_V${reservedTags}_R${maxReadRequestBytes}'
-             '_O$timeoutCycles',
+             '_O$timeoutCycles${tagSpace == 32 ? '' : '_G$tagSpace'}',
        ) {
     if (reservedTags < 0 || reservedTags > 1) {
       throw RangeError.range(reservedTags, 0, 1, 'reservedTags');
@@ -124,6 +128,16 @@ class HarborPcieDmaTags extends Module {
     // reads in flight.
     if (readTags < 1 || readTags + reservedTags > 16) {
       throw RangeError.range(readTags, 1, 16 - reservedTags, 'readTags');
+    }
+    // A tag value must come back only after two aborts with reads in flight.
+    if (tagSpace < 2 * (readTags + reservedTags) || tagSpace > 32) {
+      throw RangeError.range(
+        tagSpace,
+        2 * (readTags + reservedTags),
+        32,
+        'tagSpace',
+        'tagSpace must be at least twice the slots',
+      );
     }
     clk = addInput('clk', clk);
     reset = addInput('reset', reset);
@@ -241,10 +255,16 @@ class HarborPcieDmaTags extends Module {
         : mux(p.eq(readTags - 1), Const(0, width: sw), p + 1);
 
     addOutput('issue_ready') <= count.lt(readTags);
-    addOutput('issue_tag', width: 8) <=
-        (base + allocPtr.zeroExtend(5)).zeroExtend(8);
+    // The sum wraps at tagSpace. At 32, the 5 bit add wraps by itself.
+    Logic wrapAdd(Logic a, Logic b) {
+      if (tagSpace == 32) return a + b.zeroExtend(5);
+      final sum = a.zeroExtend(6) + b.zeroExtend(6);
+      return mux(sum.gte(tagSpace), sum - tagSpace, sum).slice(4, 0);
+    }
+
+    addOutput('issue_tag', width: 8) <= wrapAdd(base, allocPtr).zeroExtend(8);
     addOutput('reserved_tag', width: 8) <=
-        (base + Const(readTags & 31, width: 5)).zeroExtend(8);
+        wrapAdd(base, Const(readTags, width: 5)).zeroExtend(8);
     final headBusy = headPtr.selectFrom(sBusy);
     final headDone = headPtr.selectFrom(sDone);
     addOutput('head_ready') <= ~count.eq(0) & headBusy & headDone;
@@ -463,9 +483,9 @@ class HarborPcieDmaTags extends Module {
               If(
                 inFlight,
                 then: [
-                  base < base + slots,
+                  base < wrapAdd(base, Const(slots, width: 5)),
                   for (var i = 0; i < readTags; i++)
-                    sTag[i] < sTag[i] + (slots & 31),
+                    sTag[i] < wrapAdd(sTag[i], Const(slots, width: 5)),
                 ],
               ),
             ],

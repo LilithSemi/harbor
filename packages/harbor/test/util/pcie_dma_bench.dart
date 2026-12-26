@@ -24,6 +24,7 @@ class DmaConfig {
   final HarborFabricKind kind;
   final int queueDepth;
   final int readTags;
+  final int tagSpace;
   final int irqLines;
   final List<int> infoWords;
   final int timeoutCycles;
@@ -54,6 +55,7 @@ class DmaConfig {
     this.kind = HarborFabricKind.axi4,
     this.queueDepth = 64,
     this.readTags = 8,
+    this.tagSpace = 32,
     this.irqLines = 0,
     this.infoWords = const [],
     this.timeoutCycles = 6250000,
@@ -193,6 +195,7 @@ class DmaBench {
       addressWidth: config.addressWidth,
       queueDepth: config.queueDepth,
       readTags: config.readTags,
+      tagSpace: config.tagSpace,
       irqLines: config.irqLines,
       endpointConfig: const HarborPcieEndpointConfig(msiVectors: 8),
       infoWords: config.infoWords,

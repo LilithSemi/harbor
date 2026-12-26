@@ -47,10 +47,6 @@ class HarborPcieDma extends BridgeModule {
   /// Value of the ID register.
   static const identifier = 0x48444d41;
 
-  /// The tags of the engine reads. A tag value is `(base + slot) mod 32`,
-  /// see [HarborPcieDmaTags].
-  static const completionTags = (first: 0, count: 32);
-
   static const registerId = 0x000;
   static const registerCaps = 0x004;
   static const registerControl = 0x008;
@@ -244,6 +240,13 @@ class HarborPcieDma extends BridgeModule {
   /// Host reads in flight.
   final int readTags;
 
+  /// Number of tag values the engine reads use, from tag 0 up, 32 at most. A
+  /// tag value is `(base + slot) mod tagSpace`, see [HarborPcieDmaTags].
+  final int tagSpace;
+
+  /// The tags of the engine reads.
+  ({int first, int count}) get completionTags => (first: 0, count: tagSpace);
+
   /// Number of SoC interrupt lines, 0 to 7.
   final int irqLines;
 
@@ -320,6 +323,7 @@ class HarborPcieDma extends BridgeModule {
     this.ringSource = false,
     this.queueDepth = 64,
     this.readTags = 8,
+    this.tagSpace = 32,
     this.irqLines = 0,
     this.timeoutCycles = 3125000,
     this.maxPayloadBytes = 256,
@@ -335,6 +339,7 @@ class HarborPcieDma extends BridgeModule {
          'HarborPcieDma_W${rx.width}_D${dataWidth}_A${addressWidth}_'
          '${fabricKind.name}_S${fifoSource ? 'f' : ''}${ringSource ? 'r' : ''}'
          '_Q${queueDepth}_T${readTags}_L${irqLines}_O${timeoutCycles}'
+         '${tagSpace == 32 ? '' : '_G$tagSpace'}'
          '_P${maxPayloadBytes}_R${maxReadRequestBytes}'
          '${memoryOutstanding == 1 ? '' : '_N$memoryOutstanding'}'
          '_I${_infoTag(infoWords)}${romStatus == null ? '' : '_M'}'
@@ -491,6 +496,16 @@ class HarborPcieDma extends BridgeModule {
     // Read tags plus the reserved fetch tag are at most 16 slots.
     if (readTags < 1 || readTags + 1 > 16) {
       throw RangeError.range(readTags, 1, 15, 'readTags');
+    }
+    final slots = readTags + (ringSource ? 1 : 0);
+    if (tagSpace < 2 * slots || tagSpace > 32) {
+      throw RangeError.range(
+        tagSpace,
+        2 * slots,
+        32,
+        'tagSpace',
+        'tagSpace must be at least twice the slots',
+      );
     }
     if (irqLines < 0 || irqLines > 7) {
       throw RangeError.range(irqLines, 0, 7, 'irqLines');
@@ -841,6 +856,7 @@ class HarborPcieDma extends BridgeModule {
       maxReadRequestBytes: maxReadRequestBytes,
       timeoutCycles: timeoutCycles,
       reservedTags: ringSource ? 1 : 0,
+      tagSpace: tagSpace,
     );
     final wDo = afterHdr & wMode & rxs.valid & ~wLeft.eq(0);
     final laneDw = [
