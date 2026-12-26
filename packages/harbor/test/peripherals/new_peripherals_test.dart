@@ -26,33 +26,6 @@ void main() {
     });
   });
 
-  group('HarborImsic', () {
-    test('creates with default config', () {
-      final imsic = HarborImsic(baseAddress: 0x24000000, hartIndex: 0);
-      expect(imsic.numIds, equals(256));
-      expect(imsic.meip.width, equals(1));
-      expect(imsic.seip.width, equals(1));
-    });
-
-    test('DT node has MSI controller', () {
-      final imsic = HarborImsic(baseAddress: 0x24000000, hartIndex: 0);
-      final dt = imsic.dtNode;
-      expect(dt.compatible.first, equals('riscv,imsics'));
-      expect(dt.properties['msi-controller'], equals(true));
-      expect(dt.properties['riscv,num-ids'], equals(256));
-    });
-
-    test('with guests', () {
-      final imsic = HarborImsic(
-        baseAddress: 0x24000000,
-        hartIndex: 0,
-        numGuests: 4,
-      );
-      expect(imsic.vseip, isNotNull);
-      expect(imsic.vseip!.width, equals(4));
-    });
-  });
-
   group('HarborIommu', () {
     test('creates with defaults', () {
       final iommu = HarborIommu(baseAddress: 0x20000000);

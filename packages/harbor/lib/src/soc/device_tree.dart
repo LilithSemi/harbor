@@ -167,6 +167,11 @@ class HarborDeviceTreeNode with HarborPrettyString {
   /// Number of cells in an interrupt specifier for this controller.
   final int interruptCells;
 
+  /// Hart interrupts that this node drives directly, written as its
+  /// `interrupts-extended`. The node does not become the interrupt parent of
+  /// the bus. An IMSIC node uses this.
+  final List<HarborInterruptContext> hartInterrupts;
+
   /// Additional device tree properties.
   ///
   /// Values can be [int], [String], [List<int>], or [bool].
@@ -197,6 +202,7 @@ class HarborDeviceTreeNode with HarborPrettyString {
     this.interrupts = const [],
     this.interruptController = false,
     this.interruptCells = 1,
+    this.hartInterrupts = const [],
     this.properties = const {},
     this.children = const [],
     this.label,
@@ -286,6 +292,10 @@ mixin HarborDeviceTreeNodeProvider {
 mixin HarborSecondarySlaveProvider {
   /// The slave ports after the port named `bus`.
   List<({String busInterfaceName, BusAddressRange range})> get secondarySlaves;
+
+  /// The fabric range of the port named `bus`, or null for the `reg` of the
+  /// node. A device whose `reg` has holes in the window of `bus` sets it.
+  BusAddressRange? get busRange => null;
 }
 
 /// Interface for devices that back usable system RAM (DRAM, etc.).
@@ -452,7 +462,8 @@ class HarborDeviceTreeGenerator {
       for (final p in peripherals)
         if (p.dtNode.interruptController) p,
     ];
-    final hasIntc = controllers.isNotEmpty;
+    final hasIntc =
+        controllers.isNotEmpty || nodes.any((n) => n.hartInterrupts.isNotEmpty);
     final cpuIntcPhandle = <int, int>{};
     if (hasIntc) {
       for (final (i, cpu) in cpus.indexed) {
@@ -659,7 +670,7 @@ class HarborDeviceTreeGenerator {
       // Every device under this bus inherits the controller as its interrupt
       // parent, so a plain `interrupts = <n>` resolves without repeating the
       // property on each node.
-      if (hasIntc) {
+      if (controllers.isNotEmpty) {
         buf.writeln(
           '        interrupt-parent = <&${controllerLabel(controllers.first)}>;',
         );
@@ -712,6 +723,29 @@ class HarborDeviceTreeGenerator {
               '            interrupts-extended = ${pairs.join(', ')};',
             );
           }
+        }
+
+        if (node.hartInterrupts.isNotEmpty) {
+          // The position of an entry can be the hart index of the node, so a
+          // missing hart must not move the entries after it.
+          for (final ctx in node.hartInterrupts) {
+            if (cpuIntcPhandle[ctx.hartId] == null) {
+              throw ArgumentError.value(
+                ctx.hartId,
+                'hartInterrupts',
+                '${node.nodeName} needs hart ${ctx.hartId}, which has no cpu '
+                    'node',
+              );
+            }
+          }
+          final cells = [
+            for (final ctx in node.hartInterrupts)
+              '&${cpuIntcLabel(ctx.hartId)} '
+                  '0x${ctx.cause.toRadixString(16)}',
+          ];
+          buf.writeln(
+            '            interrupts-extended = <${cells.join(' ')}>;',
+          );
         }
 
         if (irqList.isNotEmpty) {
@@ -828,7 +862,9 @@ class HarborDeviceTreeGenerator {
       }
     }
     for (final cpu in cpus) {
-      if (peripherals.any((p) => p.dtNode.interruptController)) {
+      if (nodes.any(
+        (n) => n.interruptController || n.hartInterrupts.isNotEmpty,
+      )) {
         add('cpu${cpu.hartId}_intc');
       }
     }

@@ -1752,7 +1752,11 @@ class HarborSoC extends BridgeModule {
     _peripherals.add(
       _PeripheralEntry(
         module: peripheral,
-        addressRange: dt.reg,
+        addressRange:
+            (peripheral is HarborSecondarySlaveProvider
+                ? (peripheral as HarborSecondarySlaveProvider).busRange
+                : null) ??
+            dt.reg,
         clockDomainName: clockDomainName,
         busTimeoutCycles: busTimeoutCycles,
       ),

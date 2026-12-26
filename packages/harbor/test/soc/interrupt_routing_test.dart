@@ -21,13 +21,20 @@ void main() {
 
     test('AIA routing with IMSIC', () {
       final aplic = HarborAplic(baseAddress: 0x0C000000, sources: 64, harts: 2);
-      final imsic0 = HarborImsic(baseAddress: 0x24000000, hartIndex: 0);
-      final imsic1 = HarborImsic(baseAddress: 0x24001000, hartIndex: 1);
-      final routing = HarborInterruptRouting.aia(
-        aplic: aplic,
-        imsics: [imsic0, imsic1],
-      );
+      final imsic = HarborImsic(harts: 2, sBase: 0x28000000);
+      final routing = HarborInterruptRouting.aia(aplic: aplic, imsic: imsic);
       expect(routing.numHarts, equals(2));
+    });
+
+    test('aia needs the same hart count in the APLIC and the IMSIC', () {
+      final aplic = HarborAplic(baseAddress: 0x0C000000, sources: 64, harts: 2);
+      expect(
+        () => HarborInterruptRouting.aia(
+          aplic: aplic,
+          imsic: HarborImsic(harts: 4, sBase: 0x28000000),
+        ),
+        throwsArgumentError,
+      );
     });
 
     test('connectSource assigns incrementing indices', () {
@@ -81,8 +88,8 @@ void main() {
 
     test('hartInterrupt with IMSIC returns seip', () {
       final aplic = HarborAplic(baseAddress: 0x0C000000, sources: 32, harts: 1);
-      final imsic = HarborImsic(baseAddress: 0x24000000, hartIndex: 0);
-      final routing = HarborInterruptRouting.aia(aplic: aplic, imsics: [imsic]);
+      final imsic = HarborImsic(harts: 1, sBase: 0x28000000);
+      final routing = HarborInterruptRouting.aia(aplic: aplic, imsic: imsic);
 
       final irq = routing.hartInterrupt(0);
       expect(irq.width, equals(1));
@@ -98,11 +105,18 @@ void main() {
       expect(plicRouting.hartMachineInterrupt(0), isNull);
 
       final aplic = HarborAplic(baseAddress: 0x0C000000, sources: 32, harts: 1);
-      final imsic = HarborImsic(baseAddress: 0x24000000, hartIndex: 0);
-      final aiaRouting = HarborInterruptRouting.aia(
+      final sOnly = HarborInterruptRouting.aia(
         aplic: aplic,
-        imsics: [imsic],
+        imsic: HarborImsic(harts: 1, sBase: 0x28000000),
       );
+      expect(sOnly.hartMachineInterrupt(0), isNull);
+      final imsic = HarborImsic(
+        harts: 1,
+        sBase: 0x28000000,
+        mBase: 0x24000000,
+        levels: HarborImsicLevels.supervisorAndMachine,
+      );
+      final aiaRouting = HarborInterruptRouting.aia(aplic: aplic, imsic: imsic);
       expect(aiaRouting.hartMachineInterrupt(0), isNotNull);
     });
 

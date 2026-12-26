@@ -16,7 +16,7 @@ import 'harbor_soc.dart';
 /// ```dart
 /// final routing = HarborInterruptRouting.aia(
 ///   aplic: aplic,
-///   imsics: [imsic0, imsic1], // one per hart
+///   imsic: imsic,
 /// );
 ///
 /// // Wire all peripherals' interrupts
@@ -34,8 +34,8 @@ class HarborInterruptRouting {
   /// The APLIC instance (if using AIA).
   final HarborAplic? aplic;
 
-  /// Per-hart IMSIC instances (if using AIA with MSI delivery).
-  final List<HarborImsic>? imsics;
+  /// The IMSIC of all harts (if using AIA with MSI delivery).
+  final HarborImsic? imsic;
 
   /// Number of harts.
   final int numHarts;
@@ -46,25 +46,37 @@ class HarborInterruptRouting {
   /// Legacy PLIC-only interrupt routing.
   HarborInterruptRouting.plic({required HarborPlic this.plic})
     : aplic = null,
-      imsics = null,
+      imsic = null,
       numHarts = plic.contexts;
 
   /// AIA interrupt routing (APLIC with wired delivery).
   HarborInterruptRouting.aplicWired({required HarborAplic this.aplic})
     : plic = null,
-      imsics = null,
+      imsic = null,
       numHarts = aplic.harts;
 
   /// AIA interrupt routing (APLIC + IMSIC with MSI delivery).
   ///
   /// This is the recommended configuration for RVA23 SoCs.
   /// APLIC converts wired interrupts from peripherals into MSIs
-  /// delivered to per-hart IMSICs.
+  /// delivered to the IMSIC files of each hart. The APLIC and the IMSIC must
+  /// have the same hart count.
   HarborInterruptRouting.aia({
     required HarborAplic this.aplic,
-    required List<HarborImsic> this.imsics,
+    required HarborImsic this.imsic,
   }) : plic = null,
-       numHarts = imsics.length;
+       numHarts = _sameHarts(aplic, imsic);
+
+  static int _sameHarts(HarborAplic aplic, HarborImsic imsic) {
+    if (aplic.harts != imsic.harts) {
+      throw ArgumentError.value(
+        imsic.harts,
+        'imsic',
+        'has ${imsic.harts} harts, but the APLIC has ${aplic.harts}',
+      );
+    }
+    return imsic.harts;
+  }
 
   /// Map of peripheral name to assigned source index.
   final Map<String, int> _sourceMap = {};
@@ -135,8 +147,8 @@ class HarborInterruptRouting {
       throw RangeError('Hart index $index out of range (0-${numHarts - 1})');
     }
 
-    if (imsics != null) {
-      return imsics![index].seip;
+    if (imsic != null) {
+      return imsic!.seip[index];
     } else if (plic != null) {
       return plic!.externalInterrupt[index];
     } else if (aplic != null) {
@@ -148,10 +160,10 @@ class HarborInterruptRouting {
 
   /// Returns the machine-level external interrupt for hart [index].
   ///
-  /// Only available with IMSIC (AIA mode).
+  /// Only available with an IMSIC that has machine level.
   Logic? hartMachineInterrupt(int index) {
-    if (imsics == null || index >= numHarts) return null;
-    return imsics![index].meip;
+    if (index >= numHarts) return null;
+    return imsic?.meip?[index];
   }
 
   /// Total number of interrupt sources connected.
