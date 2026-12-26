@@ -645,5 +645,216 @@ void main() {
 
       await Simulator.endSimulation();
     });
+
+    for (final n in [1, 3]) {
+      test(
+        'the stall escape fires cmd_start after $n waiting cycles',
+        () async {
+          final b = await _StallBench.create(n);
+          await b.sendOut(3, [0x11, 0x22]);
+
+          expect(b.startCycles, hasLength(1), reason: 'one escape pulse');
+          expect(
+            b.startCycles.single - b.pendingCycle!,
+            n,
+            reason: 'the pulse fires $n cycles after the command arms',
+          );
+          expect(b.mismatches, 0, reason: 'flag always equals counter == $n');
+
+          await Simulator.endSimulation();
+        },
+      );
+    }
+
+    test('a wait cleared before the limit leaves no late escape', () async {
+      const n = 5;
+      final b = await _StallBench.create(n, releaseAt: 2);
+      await b.sendOut(3, [0x11, 0x22]);
+
+      expect(b.pendingFalls, 1, reason: 'pulse through cmd_ready');
+      expect(b.flagSeen, isFalse, reason: 'the escape never set');
+      expect(b.mismatches, 0);
+
+      // The next command waits with the engine stalled again. Its count
+      // starts from zero, so the escape fires n cycles after it arms.
+      b.ready.inject(0);
+      b.startCycles.clear();
+      b.pendingCycle = null;
+      await b.sendOut(11, [0x33, 0x44]);
+
+      expect(b.startCycles, hasLength(1));
+      expect(b.startCycles.single - b.pendingCycle!, n);
+      expect(b.mismatches, 0);
+
+      await Simulator.endSimulation();
+    });
+
+    test('cmd_start does not depend on the counter compare', () async {
+      final dut = HarborUsbFsDevice(
+        descriptors: [const UsbDescriptorEntry(0x01, 0, _devDesc)],
+        ep1StartStallCycles: 3,
+        name: 'dev_stall_sv_test',
+      );
+      await dut.build();
+      final sv = SynthBuilder(
+        dut,
+        SystemVerilogSynthesizer(),
+      ).getSynthFileContents().map((f) => f.contents).join();
+      expect(sv, contains('ep1_stall_full_q'));
+      expect(
+        RegExp(r'\bep1_stall_full\b').hasMatch(sv),
+        isFalse,
+        reason: 'the pulse takes the registered flag',
+      );
+    });
   });
+}
+
+Logic? _findSignal(Module m, String name) {
+  for (final s in m.signals) {
+    if (s.name == name) return s;
+  }
+  for (final sm in m.subModules) {
+    final r = _findSignal(sm, name);
+    if (r != null) return r;
+  }
+  return null;
+}
+
+class _StallBench {
+  final HarborUsbFsDevice dut;
+  final Logic clk;
+  final Logic dp;
+  final Logic dm;
+  final Logic ready;
+  final Logic pending;
+  final Logic counter;
+  final Logic flag;
+  final int n;
+  final int? releaseAt;
+
+  int cycle = 0;
+  int? pendingCycle;
+  final startCycles = <int>[];
+  int mismatches = 0;
+  int pendingFalls = 0;
+  bool _prevPending = false;
+  bool flagSeen = false;
+  bool _released = false;
+
+  _StallBench._(
+    this.dut,
+    this.clk,
+    this.dp,
+    this.dm,
+    this.ready,
+    this.pending,
+    this.counter,
+    this.flag,
+    this.n,
+    this.releaseAt,
+  );
+
+  static Future<_StallBench> create(int n, {int? releaseAt}) async {
+    final dut = HarborUsbFsDevice(
+      descriptors: [const UsbDescriptorEntry(0x01, 0, _devDesc)],
+      ep1StartStallCycles: n,
+      name: 'dev_stall_bench_$n',
+    );
+    final clk = SimpleClockGenerator(10).clk;
+    final reset = Logic(name: 'reset');
+    final dp = Logic(name: 'dp');
+    final dm = Logic(name: 'dm');
+    final ready = Logic(name: 'ready');
+
+    dut.input('clk').srcConnection! <= clk;
+    dut.input('reset').srcConnection! <= reset;
+    dut.input('dp').srcConnection! <= dp;
+    dut.input('dm').srcConnection! <= dm;
+    dut.input('cmd_ready').srcConnection! <= ready;
+    dut.input('resp_data').srcConnection! <= Const(0, width: 8);
+    dut.input('resp_valid').srcConnection! <= Const(0);
+    dut.input('resp_last').srcConnection! <= Const(0);
+
+    await dut.build();
+
+    final bench = _StallBench._(
+      dut,
+      clk,
+      dp,
+      dm,
+      ready,
+      _findSignal(dut, 'ep1_pending_start_q')!,
+      _findSignal(dut, 'ep1_start_stall_q')!,
+      _findSignal(dut, 'ep1_stall_full_q')!,
+      n,
+      releaseAt,
+    );
+
+    reset.inject(1);
+    dp.inject(1);
+    dm.inject(0);
+    ready.inject(0);
+    Simulator.setMaxSimTime(20000000);
+    unawaited(Simulator.run());
+
+    await clk.nextPosedge;
+    await clk.nextPosedge;
+    reset.inject(0);
+    for (var i = 0; i < 30; i++) {
+      await clk.nextPosedge;
+    }
+    return bench;
+  }
+
+  Future<void> step() async {
+    await clk.nextPosedge;
+    cycle++;
+    final p = pending.value;
+    final c = counter.value;
+    final f = flag.value;
+    final pNow = p.isValid && p.toInt() == 1;
+    if (_prevPending && !pNow) pendingFalls++;
+    _prevPending = pNow;
+    if (pNow && pendingCycle == null) {
+      pendingCycle = cycle;
+    }
+    if (c.isValid && f.isValid) {
+      if ((c.toInt() == n) != (f.toInt() == 1)) mismatches++;
+      if (f.toInt() == 1) flagSeen = true;
+      if (releaseAt != null && !_released && c.toInt() == releaseAt) {
+        ready.inject(1);
+        _released = true;
+      }
+    }
+    final s = dut.output('cmd_start').value;
+    if (s.isValid && s.toInt() == 1) startCycles.add(cycle);
+  }
+
+  Future<void> sendOut(int pidNibble, List<int> payload) async {
+    final crc = usbCrc16(payload);
+    final syms = <List<int>>[
+      ...usbEncode([usbPidByte(1), ...usbTokenBytes(0, 1)]),
+      [1, 0],
+      [1, 0],
+      ...usbEncode([
+        usbPidByte(pidNibble),
+        ...payload,
+        crc & 0xFF,
+        (crc >> 8) & 0xFF,
+      ]),
+    ];
+    for (final s in syms) {
+      for (var t = 0; t < 4; t++) {
+        dp.inject(s[0]);
+        dm.inject(s[1]);
+        await step();
+      }
+    }
+    dp.inject(1);
+    dm.inject(0);
+    for (var i = 0; i < 900; i++) {
+      await step();
+    }
+  }
 }

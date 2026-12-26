@@ -251,9 +251,9 @@ class _HarborUsbBulkFunction extends BridgeModule {
       name: 'ep1_start_stall_q',
       width: _ep1StallBits,
     );
-    final ep1StallFull = ep1StartStall
-        .eq(Const(ep1StartStallCycles, width: _ep1StallBits))
-        .named('ep1_stall_full');
+    // Set on the clock the counter reaches its limit. The flop keeps the
+    // compare off the cmd_start path.
+    final ep1StallFull = Logic(name: 'ep1_stall_full_q');
     final cmdStart = (((ep1Offer & cmdReady) | ep1StallFull) & ep1PendingStart)
         .named('cmd_start_pulse');
     output('cmd_start') <= cmdStart;
@@ -275,6 +275,7 @@ class _HarborUsbBulkFunction extends BridgeModule {
           ep1XfrOpen < Const(0),
           ep1PendingStart < Const(0),
           ep1StartStall < Const(0, width: _ep1StallBits),
+          ep1StallFull < Const(0),
         ],
         orElse: [
           If(ep1Acked, then: [ep1XfrOpen < ep1PktFull]),
@@ -293,10 +294,17 @@ class _HarborUsbBulkFunction extends BridgeModule {
                 then: [
                   ep1StartStall <
                       ep1StartStall + Const(1, width: _ep1StallBits),
+                  ep1StallFull <
+                      ep1StartStall.eq(
+                        Const(ep1StartStallCycles - 1, width: _ep1StallBits),
+                      ),
                 ],
               ),
             ],
-            orElse: [ep1StartStall < Const(0, width: _ep1StallBits)],
+            orElse: [
+              ep1StartStall < Const(0, width: _ep1StallBits),
+              ep1StallFull < Const(0),
+            ],
           ),
         ],
       ),
