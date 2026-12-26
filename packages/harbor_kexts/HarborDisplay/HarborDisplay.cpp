@@ -1,9 +1,15 @@
 // Copyright (c) 2026 Lilith Semiconductor, SPDX-License-Identifier: BSD-2-Clause
 #include <IOKit/IODeviceTreeSupport.h>
 #include <IOKit/IOLib.h>
+#include <IOKit/IOPlatformExpert.h>
 #include <libkern/OSByteOrder.h>
+#include <pexpert/pexpert.h>
 
 #include "HarborDisplay.h"
+
+// From com.apple.kpi.unsupported.
+extern "C" int switch_to_video_console(void);
+extern "C" void vc_progress_set(boolean_t enable, uint32_t vc_delay);
 
 OSDefineMetaClassAndStructors(HarborDisplay, IOFramebuffer)
 
@@ -291,14 +297,67 @@ HarborDisplay::start(IOService *provider)
             (status & HARBOR_DISPLAY_STATUS_UNDERRUN) != 0, (status & HARBOR_DISPLAY_STATUS_BUS_ERROR) != 0,
             underruns);
     }
+    takeConsole();
     return true;
 }
 
-// The scanout stays on with the same buffer, so the firmware picture or the
-// last console text stays on the screen.
+// IOFramebuffer gives the console only to a framebuffer under an IOPCIDevice,
+// so the kext moves the text console to this screen itself.
+void
+HarborDisplay::takeConsole(void)
+{
+    IOPlatformExpert *pe = getPlatform();
+    if (pe == NULL) {
+        IOLog("HarborDisplay: no platform expert, the console stays on serial\n");
+        return;
+    }
+    PE_Video video;
+    bzero(&video, sizeof(video));
+    // Bit 0 marks a physical address. The console maps it itself.
+    video.v_baseAddr = (unsigned long)fFbBase | 1;
+    video.v_rowBytes = fStride;
+    video.v_width = fH.active;
+    video.v_height = fV.active;
+    video.v_depth = 16;
+    video.v_display = kPEGraphicsMode;
+    video.v_scale = kPEScaleFactor1x;
+
+    vc_progress_set(FALSE, 0);
+    pe->setConsoleInfo(&video, kPEReleaseScreen);
+    pe->setConsoleInfo(NULL, kPETextMode);
+    pe->setConsoleInfo(NULL, kPEAcquireScreen);
+    pe->setConsoleInfo(NULL, kPEEnableScreen);
+    switch_to_video_console();
+    // The release step can bring back a paused progress bar over the text.
+    vc_progress_set(FALSE, 0);
+    fConsole = true;
+    IOLog("HarborDisplay: the text console is on this display\n");
+}
+
+// A server client such as neuswc moves the console to serial when it opens,
+// and its close does not move it back. With no server client left, the text
+// console comes back to this display.
+void
+HarborDisplay::close(void)
+{
+    IOFramebuffer::close();
+    if (fConsole && fServerConnect == NULL) {
+        takeConsole();
+    }
+}
+
+// The scanout stays on with the same buffer, so the last console text stays
+// on the screen. kPEDisableScreen moves the console back to serial.
 void
 HarborDisplay::stop(IOService *provider)
 {
+    if (fConsole) {
+        IOPlatformExpert *pe = getPlatform();
+        if (pe != NULL) {
+            pe->setConsoleInfo(NULL, kPEDisableScreen);
+        }
+        fConsole = false;
+    }
     IOFramebuffer::stop(provider);
 }
 

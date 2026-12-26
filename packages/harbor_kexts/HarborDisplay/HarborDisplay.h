@@ -53,17 +53,23 @@ private:
     UInt32 fStride;
     UInt64 fFbBase;
     UInt64 fFbBytes;
+    bool fConsole;
 
     UInt32 readReg(UInt32 offset);
     bool readMode(IOService *provider);
     bool readFormat(IOService *provider);
     bool readFramebuffer(IOService *provider);
     UInt32 refreshRate(void);
+    void takeConsole(void);
 
 public:
     virtual void free(void) APPLE_KEXT_OVERRIDE;
     virtual bool start(IOService *provider) APPLE_KEXT_OVERRIDE;
     virtual void stop(IOService *provider) APPLE_KEXT_OVERRIDE;
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Woverloaded-virtual"
+    virtual void close(void) APPLE_KEXT_OVERRIDE;
+#pragma clang diagnostic pop
 
     virtual IOReturn enableController(void) APPLE_KEXT_OVERRIDE;
     virtual const char *getPixelFormats(void) APPLE_KEXT_OVERRIDE;
