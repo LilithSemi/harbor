@@ -11,4 +11,5 @@ export 'axi4_exclusive.dart';
 export 'axi4_interface.dart';
 export 'axi4_lite_interface.dart';
 export 'axi4_memory_port.dart';
+export 'axi4_link_slice.dart';
 export 'axi4_fabric.dart';

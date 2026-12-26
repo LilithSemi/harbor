@@ -562,6 +562,9 @@ abstract final class HarborFabric {
   ///   `pipeline`). Each costs 2 cycles.
   /// - [cdcCycles] is the latency of each clock crossing on the path, from
   ///   its own documentation.
+  /// - [linkSlices] is the number of `HarborAxi4LinkSlice` stages on the
+  ///   path (`HarborSoC.convergeLinkSlices`). Each costs 2 cycles: one on
+  ///   the request and one on the response.
   /// - [pipeline] is the [HarborFabricPipeline] of an AXI4 fabric.
   /// - [liteSlave] is set when the slave is AXI4-Lite. At the `balanced`
   ///   and `fast` levels its requests take 2 more cycles for their checks
@@ -574,6 +577,7 @@ abstract final class HarborFabric {
     int memoryPorts = 1,
     int registerStages = 0,
     int cdcCycles = 0,
+    int linkSlices = 0,
   }) =>
       fabrics *
           switch (kind) {
@@ -592,7 +596,8 @@ abstract final class HarborFabric {
           : 0) +
       memoryPorts * 8 +
       registerStages * 2 +
-      cdcCycles;
+      cdcCycles +
+      linkSlices * 2;
 
   /// The wait of a real-time request that goes through a channel fabric and
   /// then a converge fabric to a slave (see `HarborSoC.buildFabric`).

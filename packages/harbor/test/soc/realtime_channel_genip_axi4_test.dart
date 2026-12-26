@@ -12,4 +12,7 @@ void main() {
   test('genip axi4: the display read stays under the summed bound', () async {
     await runGenip(HarborFabricKind.axi4);
   });
+  test('genip axi4: the bound holds with link slices', () async {
+    await runGenip(HarborFabricKind.axi4, slice: true);
+  });
 }

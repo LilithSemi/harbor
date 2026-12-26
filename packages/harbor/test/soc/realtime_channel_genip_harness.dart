@@ -67,8 +67,13 @@ Burst _wr(int addr, int len) => Burst(
 );
 
 /// Runs the genip shaped SoC of [kind] and checks the wait of the display
-/// read against the bound.
-Future<void> runGenip(HarborFabricKind kind, {bool pipeline = false}) async {
+/// read against the bound. With [slice] the legs to the converge fabric
+/// have link slices.
+Future<void> runGenip(
+  HarborFabricKind kind, {
+  bool pipeline = false,
+  bool slice = false,
+}) async {
   final soc = HarborSoC(
     name: 'Genip_${kind.name}',
     compatible: 'test,genip',
@@ -115,6 +120,7 @@ Future<void> runGenip(HarborFabricKind kind, {bool pipeline = false}) async {
     },
     realtimeBurstCap: _cap,
     pipeline: pipeline,
+    convergeSlice: slice,
   );
   for (final m in [rt, cpu, dma]) {
     m.pullUp(soc);
@@ -254,11 +260,7 @@ Future<void> runGenip(HarborFabricKind kind, {bool pipeline = false}) async {
     realtimeBeats: 16,
     maxMessageBeats: 16,
     accessCycles: _sramAccess,
-    pathCycles: HarborFabric.pathCyclesOf(
-      kind: kind,
-      fabrics: 2,
-      registerStages: pipeline ? 1 : 0,
-    ),
+    pathCycles: soc.convergePathCycles(registerStages: pipeline ? 1 : 0),
     wishboneGrantCap: kind == HarborFabricKind.wishbone
         ? harborDefaultWishboneGrantCap
         : null,
@@ -273,7 +275,8 @@ Future<void> runGenip(HarborFabricKind kind, {bool pipeline = false}) async {
   final worst = waits.reduce(max);
   // ignore: avoid_print
   print(
-    'genip ${kind.name}${pipeline ? ' pipeline' : ''}: worst wait $worst, '
+    'genip ${kind.name}${pipeline ? ' pipeline' : ''}${slice ? ' slice' : ''}: '
+    'worst wait $worst, '
     'bound $bound, unloaded $unloaded, write latency $writeLatency, '
     'cycles per beat $beatCycles',
   );

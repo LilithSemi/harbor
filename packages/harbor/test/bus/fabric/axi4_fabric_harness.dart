@@ -301,7 +301,8 @@ class Bench {
   Bench._(this.sim, this.masterCfgs, this.slaveCfgs, this.rng);
 
   /// Builds and starts a bench. [stall] is the VALID gap and READY stall
-  /// chance of the test side.
+  /// chance of the test side. With [shell], the bench runs it in place of a
+  /// [FabricShell], and it must have the ports of [masters] and [slaves].
   static Future<Bench> start(
     HarborFabricTopology topology, {
     List<MasterCfg> masters = masters3,
@@ -311,8 +312,9 @@ class Bench {
     int maxTime = 4000000,
     int realtimeBurstCap = HarborFabric.defaultRealtimeBurstCap,
     HarborFabricPipeline? pipeline,
+    BridgeModule? shell,
   }) async {
-    final shell = FabricShell(
+    shell ??= FabricShell(
       topology,
       masters: masters,
       slaves: slaves,
