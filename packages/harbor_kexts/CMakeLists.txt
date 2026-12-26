@@ -14,8 +14,8 @@ endif()
 if(PUREDARWIN_ARCH STREQUAL "x86_64" OR PUREDARWIN_ARM64 OR PUREDARWIN_RISCV64)
     # PureDarwin builds and ships the families. Only their headers are used here.
     set(PUREDARWIN_KEXT_HEADERS_ONLY ON)
-    add_subdirectory(PDI2CFamily)
-    add_subdirectory(PDSPIFamily)
+    add_subdirectory(Bus/PDI2CFamily)
+    add_subdirectory(Bus/PDSPIFamily)
     unset(PUREDARWIN_KEXT_HEADERS_ONLY)
 
     add_subdirectory(HarborGPIO)

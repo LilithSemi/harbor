@@ -4,7 +4,6 @@
 # src/Kernel/Extensions, so its CMakeLists.txt sets which kexts get built.
 {
   lib,
-  pkgs,
   system,
   pure-darwin,
   arch,
@@ -26,7 +25,7 @@ let
 
   # sourceWith is not used by kextsOnlyFiles or xnuHeadersSource.
   pdSources = import "${pure-darwin}/nix/sources.nix" {
-    inherit pkgs;
+    inherit lib;
     sourceWith = _: _: null;
     sourceWithExtraFilter =
       _: _: _:
@@ -39,11 +38,11 @@ let
     root = pdRoot;
     fileset = fs.unions [
       pdSources.kextsOnlyFiles
-      (pdRoot + "/src/Kernel/Extensions/IOPCIFamily/include")
-      (pdRoot + "/src/Kernel/Extensions/PDI2CFamily/CMakeLists.txt")
-      (pdRoot + "/src/Kernel/Extensions/PDI2CFamily/include")
-      (pdRoot + "/src/Kernel/Extensions/PDSPIFamily/CMakeLists.txt")
-      (pdRoot + "/src/Kernel/Extensions/PDSPIFamily/include")
+      (pdRoot + "/src/Kernel/Extensions/Platform/IOPCIFamily/include")
+      (pdRoot + "/src/Kernel/Extensions/Bus/PDI2CFamily/CMakeLists.txt")
+      (pdRoot + "/src/Kernel/Extensions/Bus/PDI2CFamily/include")
+      (pdRoot + "/src/Kernel/Extensions/Bus/PDSPIFamily/CMakeLists.txt")
+      (pdRoot + "/src/Kernel/Extensions/Bus/PDSPIFamily/include")
     ];
   };
 

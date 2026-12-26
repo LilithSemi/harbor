@@ -10,7 +10,7 @@ target_sources(HarborNexus.kext PRIVATE
 
 target_include_directories(HarborNexus.kext PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}
-    ${CMAKE_CURRENT_SOURCE_DIR}/../IOPCIFamily/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/../Platform/IOPCIFamily/include
 )
 target_link_libraries(HarborNexus.kext PRIVATE xnu_kernel_private_headers)
 set_property(TARGET HarborNexus.kext PROPERTY CXX_STANDARD 14)
