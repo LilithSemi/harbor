@@ -15,12 +15,12 @@ void main() {
     final b = await BridgeBench.create(const BridgeConfig());
     await b.start();
     expect(await b.readReg(_Bridge.registerId), _Bridge.identifier);
-    expect(await b.readReg(_Bridge.registerVersion), 1);
+    expect(await b.readReg(_Bridge.registerVersion), 2);
     expect(
       await b.readReg(_Bridge.registerCaps),
-      4 | 8 << 16 | 1 << 20 | 1 << 22,
+      4 | 8 << 16 | 1 << 20 | 1 << 21 | 1 << 22,
     );
-    expect(b.dut.caps, 4 | 8 << 16 | 1 << 20 | 1 << 22);
+    expect(b.dut.caps, 4 | 8 << 16 | 1 << 20 | 1 << 21 | 1 << 22);
     expect(await b.readReg(_Bridge.registerInbBaseLow), 0x80000000);
     expect(await b.readReg(_Bridge.registerInbBaseHigh), 0);
     expect(await b.readReg(_Bridge.registerInbSizeLow), 1 << 30);

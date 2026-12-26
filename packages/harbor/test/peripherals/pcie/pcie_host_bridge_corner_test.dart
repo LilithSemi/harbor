@@ -64,6 +64,7 @@ HarborPcieHostBridge _build({int firstTag = 28, int readTags = 4}) =>
       clockHz: hbClockHz,
       readTags: readTags,
       firstTag: firstTag,
+      forwardRanges: anyForwardAddress,
     );
 
 void main() {

@@ -107,6 +107,20 @@ void main() {
     expect(() => make(memoryOffset: 2), throwsArgumentError);
     expect(() => make(memoryOffset: 0xf004), throwsArgumentError);
     expect(() => make(maxPayloadBytes: 64), throwsArgumentError);
+    expect(
+      () => HarborPcieMemoryCompleter(
+        clk: Logic(),
+        reset: Logic(),
+        maxPayload: Logic(width: 3),
+        rcb128: Logic(),
+        completerId: Logic(width: 16),
+        rx: HarborPcieStream(width: 64),
+        tx: HarborPcieStream(width: 64),
+        registerMode: true,
+        outstandingWrites: 2,
+      ),
+      throwsArgumentError,
+    );
   });
 
   test('writes with every first and last byte enable, 1 to 64 DW', () async {

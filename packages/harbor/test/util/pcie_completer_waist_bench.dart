@@ -4,6 +4,7 @@ import 'dart:math';
 import 'package:harbor/harbor.dart';
 import 'package:rohd/rohd.dart';
 import 'package:rohd_bridge/rohd_bridge.dart';
+import 'package:test/test.dart';
 
 import 'pcie_completer_bench.dart';
 import 'pcie_host_model.dart';
@@ -402,6 +403,10 @@ class SlowCompleterBench {
   int get timeoutErrors => top.output('timeout_errors').value.toInt();
   int get wedged => top.output('wedged').value.toInt();
 
+  int get writesAccepted => top.output('writes_accepted').value.toInt();
+
+  int get writesRetired => top.output('writes_retired').value.toInt();
+
   int fabric(int hostAddress) => memoryOffset + (hostAddress & (kBarBytes - 1));
 
   Future<void> idle(int cycles) async {
@@ -428,7 +433,16 @@ class SlowCompleterBench {
     timeoutCycles: timeoutCycles,
   );
 
+  /// Waits until every accepted write is retired, then checks the counters.
+  Future<void> drainWrites() async {
+    for (var i = 0; i < 20000 && writesAccepted != writesRetired; i++) {
+      await clk.nextPosedge;
+    }
+    expect(writesRetired, writesAccepted, reason: 'writes_retired');
+  }
+
   Future<void> finish() async {
+    await drainWrites();
     memory.stop();
     sink.stop();
     await clk.nextPosedge;

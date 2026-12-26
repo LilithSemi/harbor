@@ -197,6 +197,10 @@ class CompleterBench {
 
   int get wedged => top.output('wedged').value.toInt();
 
+  int get writesAccepted => top.output('writes_accepted').value.toInt();
+
+  int get writesRetired => top.output('writes_retired').value.toInt();
+
   Future<void> idle(int cycles) async {
     for (var i = 0; i < cycles; i++) {
       await clk.nextPosedge;
@@ -333,7 +337,16 @@ class CompleterBench {
     }
   }
 
+  /// Waits until every accepted write is retired, then checks the counters.
+  Future<void> drainWrites() async {
+    for (var i = 0; i < 20000 && writesAccepted != writesRetired; i++) {
+      await clk.nextPosedge;
+    }
+    expect(writesRetired, writesAccepted, reason: 'writes_retired');
+  }
+
   Future<void> finish() async {
+    await drainWrites();
     sink.stop();
     await clk.nextPosedge;
     await Simulator.endSimulation();

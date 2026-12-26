@@ -6,6 +6,7 @@ import 'package:rohd/rohd.dart';
 import 'package:rohd_bridge/rohd_bridge.dart';
 import 'package:test/test.dart';
 
+import 'pcie_host_bridge_forward.dart';
 import 'pcie_host_model.dart';
 
 const hbCompleterId = 0x0100;
@@ -13,6 +14,9 @@ const hbBar4 = 0xf8000000;
 
 /// 10 cycles per microsecond.
 const hbClockHz = 10000000;
+
+/// A forward range of the full 32 bit forward address, for the benches.
+const anyForwardAddress = [BusAddressRange(0, 1 << 32)];
 
 int hbHostFill(int address) => (address * 7 + (address >> 9) + 0x31) & 0xff;
 
@@ -80,7 +84,12 @@ class _MasterShell extends BridgeModule {
 /// `m_*` and the PREF waist ports are `p_*`. The other bridge ports keep
 /// their names.
 class HostBridgeTop extends BridgeModule {
-  HostBridgeTop(HarborPcieHostBridge dut)
+  /// With [barCounters], the completer counters are the top inputs
+  /// `bar_accepted` and `bar_retired`. Else both are 0.
+  ///
+  /// The forward master is the slave shell with the ports `f_*`, and the
+  /// status slave is the master shell with the ports `s_*`.
+  HostBridgeTop(HarborPcieHostBridge dut, {bool barCounters = false})
     : super('HostBridgeTop_${dut.definitionName}', name: 'top') {
     createPort('clk', PortDirection.input);
     createPort('reset', PortDirection.input);
@@ -90,7 +99,7 @@ class HostBridgeTop extends BridgeModule {
     for (final (prefix, iface) in [
       ('m_', 'mem'),
       if (dut.pref != null) ('p_', 'pref'),
-      ('e_', 'ecam'),
+      ('e_', 'bus'),
     ]) {
       final port = switch (iface) {
         'mem' => dut.mem,
@@ -109,10 +118,37 @@ class HostBridgeTop extends BridgeModule {
         }
       }
     }
+    final shells = <(String, BridgeModule, String)>[
+      if (dut.forwardDepth > 0)
+        (
+          'f_',
+          ForwardShell(dut.fabricKind, dut.addressWidth ?? 32, dut.dataWidth),
+          'forward',
+        ),
+      if (dut.statusBase != null) ('s_', StatusShell(dut.fabricKind), 'status'),
+    ];
+    for (final (prefix, shell, iface) in shells) {
+      addSubModule(shell);
+      shell.input('clk').srcConnection! <= input('clk');
+      shell.input('reset').srcConnection! <= input('reset');
+      connectInterfaces(shell.interface('bus'), dut.interface(iface));
+      for (final p in [...shell.inputs.keys, ...shell.outputs.keys]) {
+        if (p.startsWith('w_')) {
+          pullUpPort(shell.port(p), newPortName: '$prefix${p.substring(2)}');
+        }
+      }
+    }
     final intfNames = dut.interfaces.keys.toList();
-    bool inIntf(String p) => intfNames.any((n) => p.startsWith('${n}_'));
+    bool inIntf(String p) =>
+        p != 'bus_master_enable' && intfNames.any((n) => p.startsWith('${n}_'));
     for (final p in [...dut.inputs.keys, ...dut.outputs.keys]) {
       if (p == 'clk' || p == 'reset' || inIntf(p)) continue;
+      if (!barCounters && p.startsWith('bar_')) {
+        if (dut.inputs.containsKey(p)) {
+          dut.input(p).srcConnection! <= Const(0, width: dut.input(p).width);
+        }
+        continue;
+      }
       pullUpPort(dut.port(p), newPortName: p);
     }
   }
@@ -346,6 +382,10 @@ class BridgeConfig {
   final int maxPayloadBytes;
   final int memBytes;
   final int prefBytes;
+  final int forwardDepth;
+  final List<BusAddressRange> forwardRanges;
+  final bool status;
+  final bool barCounters;
 
   const BridgeConfig({
     this.width = 64,
@@ -357,6 +397,10 @@ class BridgeConfig {
     this.maxPayloadBytes = 256,
     this.memBytes = 1 << 20,
     this.prefBytes = 1 << 20,
+    this.forwardDepth = 8,
+    this.forwardRanges = anyForwardAddress,
+    this.status = true,
+    this.barCounters = false,
   });
 
   @override
@@ -411,6 +455,18 @@ class BridgeBench {
 
   /// Cycles of the write responses that leave the bridge MEM waist.
   final List<int> waistWrespCycles = [];
+
+  /// The forward slave, or null with no forward.
+  ForwardSlave? forward;
+
+  /// The status master, or null with no status page.
+  StatusMaster? status;
+
+  /// The completer counters when the bench has [BridgeConfig.barCounters].
+  final Logic barAccepted = Logic(name: 'tb_bar_accepted', width: 16);
+  final Logic barRetired = Logic(name: 'tb_bar_retired', width: 16);
+  final Logic barWedged = Logic(name: 'tb_bar_wedged');
+  final Logic barStalls = Logic(name: 'tb_bar_stalls', width: 16);
 
   /// Rising edges of the host MSI request: the cycle and the vector bit.
   final List<(int, int)> irqPulses = [];
@@ -473,8 +529,15 @@ class BridgeBench {
       maxPayloadBytes: config.maxPayloadBytes,
       inboundBase: 0x80000000,
       dramBytes: 1 << 30,
+      forwardDepth: config.forwardDepth,
+      barAccepted: Logic(width: 16),
+      barRetired: Logic(width: 16),
+      barWedged: Logic(),
+      barWriteFullStalls: Logic(width: 16),
+      forwardRanges: config.forwardRanges,
+      statusBase: config.status ? 0x1000 : null,
     );
-    final top = HostBridgeTop(dut);
+    final top = HostBridgeTop(dut, barCounters: config.barCounters);
     await top.build();
     final rx = HarborPcieStream(width: config.width, name: 'rx');
     final tx = HarborPcieStream(width: config.width, name: 'tx');
@@ -523,6 +586,20 @@ class BridgeBench {
       tx,
       rx,
     );
+    if (config.barCounters) {
+      top.input('bar_accepted').srcConnection! <= b.barAccepted;
+      top.input('bar_retired').srcConnection! <= b.barRetired;
+      top.input('bar_wedged').srcConnection! <= b.barWedged;
+      top.input('bar_write_full_stalls').srcConnection! <= b.barStalls;
+      b.barAccepted.inject(0);
+      b.barRetired.inject(0);
+      b.barWedged.inject(0);
+      b.barStalls.inject(0);
+    }
+    if (dut.forwardDepth > 0) {
+      b.forward = ForwardSlave(top, clk, 'f_', () => b.cycle);
+    }
+    if (dut.statusBase != null) b.status = StatusMaster(top, clk, 's_');
     b.memPort.cycle = () => b.cycle;
     b.prefPort?.cycle = () => b.cycle;
     b.ecamPort.cycle = () => b.cycle;
@@ -587,6 +664,7 @@ class BridgeBench {
     reset.inject(0);
     await clk.nextPosedge;
     sink.start();
+    forward?.start();
     for (final p in [memPort, if (prefPort != null) prefPort!, ecamPort]) {
       p.start();
     }
@@ -616,6 +694,7 @@ class BridgeBench {
   Future<void> finish() async {
     _pumping = false;
     sink.stop();
+    forward?.stop();
     for (final p in [memPort, if (prefPort != null) prefPort!, ecamPort]) {
       p.stop();
     }

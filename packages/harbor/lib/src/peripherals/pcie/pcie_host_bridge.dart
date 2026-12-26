@@ -3,11 +3,14 @@ import 'dart:math';
 import 'package:rohd/rohd.dart';
 import 'package:rohd_bridge/rohd_bridge.dart';
 
-import '../../bus/port/fabric_kind.dart';
+import '../../bus/bus.dart';
+import '../../bus/bus_master_port.dart';
+import '../../bus/bus_slave_port.dart';
 import '../../bus/port/memory_port.dart';
 import '../../bus/port/memory_waist.dart';
-import '../../bus/port/port_cdc.dart';
 import '../../bus/port/reg_fifo.dart';
+import '../../soc/device_tree.dart';
+import '../imsic.dart';
 import 'pcie_bank_ram.dart';
 import 'pcie_stream.dart';
 
@@ -71,12 +74,64 @@ import 'pcie_stream.dart';
 ///
 /// A BAR4 read of up to 2 DWs gets data. A longer read gets status CA, and
 /// other non-posted requests get status UR.
-class HarborPcieHostBridge extends BridgeModule {
+///
+/// The MSI forward turns a host write into a fabric write, so the host
+/// server can send a device MSI to a supervisor file of [msiTarget]. The host
+/// writes MSI_ADDR_LO, MSI_ADDR_HI and then MSI_DATA at BAR4 0x800, 0x804 and
+/// 0x808. The MSI_DATA write fires the forward, if one of its byte enables is
+/// set. These three registers are shared, so the host server fires with one
+/// 12 byte write at 0x800, or serializes the three writes of each forward. A
+/// fire adds the address, the data and the `bar_accepted` count of that cycle
+/// to a queue of [forwardDepth] entries. The head of the queue goes out as a
+/// 32 bit write on the `forward` master port when `bar_retired` has reached
+/// the count of its entry, or when `bar_accepted` equals `bar_retired`. So a
+/// forward passes no earlier BAR2 write, and later writes do not delay it.
+/// Tie `bar_accepted` and `bar_retired` to 0 when there is no completer. A
+/// fire never stalls RX. A fire that finds the queue full, or an address that
+/// is not 4 byte aligned, does not fit the fabric address width or is outside
+/// [forwardRanges], is dropped and counted. The head decision is a flop, so a
+/// forward goes out one cycle after its count is reached. MSI_STATUS at 0x80C
+/// is read only:
+/// bit 0 is set while a forward waits, and bits 15:8 are the queue fill. The
+/// other BAR4 offsets from 0x800 to 0xFFF read 0.
+///
+/// A CPU read does not end before the BAR2 writes that came before its
+/// completion or its MBOX_ANSWER. When the completion or the MBOX_ANSWER
+/// comes, the bridge keeps the `bar_accepted` count. The read data goes to
+/// the fabric when `bar_retired` reaches that count, or when `bar_accepted`
+/// equals `bar_retired`. A config write that ends with MBOX_ANSWER waits in
+/// the same way. RX does not stop while a read waits. A flop keeps the
+/// release, so a read goes out one cycle after its count is reached. When
+/// no BAR2 write is in flight, the read does not wait. A BAR2 write that the
+/// completer ends by timeout or error counts as retired, so a read can end
+/// before a write that never lands. On Wishbone, a master that keeps the
+/// grant of the completer must not read the windows, because the read and
+/// the BAR2 writes then wait for each other until the completer timeout.
+///
+/// With [statusBase], the bridge has a 4 KiB `status` slave page for the SoC.
+/// The counts have 16 bits and saturate:
+/// - 0x000 HOST_STATUS: bit 0 host ready, which is the mailbox enable with a
+///   ring size above 0, and bit 1 mailbox busy.
+/// - 0x004: copy of MBOX_TIMEOUT.
+/// - 0x010: forwards dropped on a full queue.
+/// - 0x014: forwards dropped for the address.
+/// - 0x018: forwards that ended with a fabric error.
+/// - 0x01C: forwards that went out because `bar_accepted` equaled
+///   `bar_retired` before their count was reached.
+/// - 0x020: bit 0 is the completer wedged input `bar_wedged`.
+/// - 0x024: the `bar_write_full_stalls` input.
+///
+/// All other offsets read 0, and writes have no effect. The outputs
+/// `fwd_dropped_full`, `fwd_dropped_range`, `fwd_error`, `fwd_forced` and
+/// `fwd_waiting` carry the same values. The `bar_*` signals are in the bridge
+/// `clk` domain.
+class HarborPcieHostBridge extends BridgeModule
+    with HarborSecondarySlaveProvider, HarborNarrowSlaveOk {
   /// Value of the ID register, "HPHB".
   static const identifier = 0x48504842;
 
   /// Value of the VERSION register.
-  static const version = 1;
+  static const version = 2;
 
   /// The router `barMask` of the bridge.
   static const barMask = HarborPcieStream.userBar4;
@@ -112,6 +167,22 @@ class HarborPcieHostBridge extends BridgeModule {
   static const registerMboxAnswer = 0x060;
   static const registerMboxStatus = 0x064;
   static const registerMboxTimeout = 0x068;
+
+  /// The MSI forward registers. A write to MSI_DATA fires the forward.
+  static const registerMsiAddrLow = 0x800;
+  static const registerMsiAddrHigh = 0x804;
+  static const registerMsiData = 0x808;
+  static const registerMsiStatus = 0x80c;
+
+  /// The offsets of the `status` page.
+  static const statusHost = 0x000;
+  static const statusMboxTimeout = 0x004;
+  static const statusDroppedFull = 0x010;
+  static const statusDroppedRange = 0x014;
+  static const statusForwardError = 0x018;
+  static const statusForced = 0x01c;
+  static const statusWedged = 0x020;
+  static const statusWriteFullStalls = 0x024;
 
   static const ctrlEnable = 1 << 0;
   static const ctrlReset = 1 << 1;
@@ -212,13 +283,45 @@ class HarborPcieHostBridge extends BridgeModule {
   /// MEM port reads one beat at a time.
   final int wishboneBurstBeats;
 
+  /// Entries of the MSI forward queue, 1 to 255, or 0 for no MSI forward. The
+  /// bridge then has no `forward` port, and BAR4 0x800 to 0xFFF reads 0.
+  final int forwardDepth;
+
+  /// The addresses that an MSI forward may write. A bridge with an MSI
+  /// forward needs them, from this or from [msiTarget]. Each range must end
+  /// at or below `2^addressWidth`, or `2^32` with no address width. With
+  /// [msiTarget], this is the span of its supervisor files.
+  final List<BusAddressRange>? forwardRanges;
+
+  /// The IMSIC that takes the forwards, or null. It gives [forwardRanges].
+  final HarborImsic? msiTarget;
+
+  /// Address of the 4 KiB `status` page in the SoC memory map, or null for no
+  /// page.
+  final int? statusBase;
+
+  /// Address width of the window ports, or null for the width of each window
+  /// size. The ports use only the low bits of an address that hold the offset
+  /// in the window, so a window must lie at an address of its own size.
+  final int? addressWidth;
+
+  /// Address of the ECAM window in the SoC memory map.
+  final int ecamBase;
+
+  /// Address of the MEM window in the SoC memory map.
+  final int memBase;
+
+  /// Address of the PREF window in the SoC memory map.
+  final int prefBase;
+
   /// The MEM window port.
   late final HarborMemorySlavePort mem;
 
   /// The PREF window port, or null when [prefBytes] is 0.
   late final HarborMemorySlavePort? pref;
 
-  /// The ECAM window port.
+  /// The ECAM window port. It is the `bus` interface of the module, so the
+  /// SoC maps it as the main port, and [mem] and [pref] as second ports.
   late final HarborMemorySlavePort ecam;
 
   /// The router completion tags of the bridge.
@@ -227,7 +330,11 @@ class HarborPcieHostBridge extends BridgeModule {
 
   /// The CAPS register value.
   int get caps =>
-      readTags | subWindows << 16 | 1 << 20 | (dramBytes > 0 ? 1 : 0) << 22;
+      readTags |
+      subWindows << 16 |
+      1 << 20 |
+      (forwardDepth > 0 ? 1 : 0) << 21 |
+      (dramBytes > 0 ? 1 : 0) << 22;
 
   /// The OUT_STATUS bits.
   Logic get outStatus => output('out_status');
@@ -243,6 +350,18 @@ class HarborPcieHostBridge extends BridgeModule {
 
   /// Requests a window port can have in flight.
   int get outstanding => max(2, readTags);
+
+  BusAddressRange get _memRange => BusAddressRange(memBase, memBytes);
+  BusAddressRange get _prefRange => BusAddressRange(prefBase, prefBytes);
+
+  @override
+  List<({String busInterfaceName, BusAddressRange range})>
+  get secondarySlaves => [
+    (busInterfaceName: 'mem', range: _memRange),
+    if (prefBytes != 0) (busInterfaceName: 'pref', range: _prefRange),
+    if (statusBase != null)
+      (busInterfaceName: 'status', range: BusAddressRange(statusBase!, 0x1000)),
+  ];
 
   HarborPcieHostBridge({
     required Logic clk,
@@ -268,16 +387,33 @@ class HarborPcieHostBridge extends BridgeModule {
     this.inboundBase = 0,
     this.dramBytes = 0,
     this.wishboneBurstBeats = 8,
-    HarborFabricClock? fabricClock,
+    this.forwardDepth = 8,
+    List<BusAddressRange>? forwardRanges,
+    this.msiTarget,
+    this.statusBase,
+    Logic? barAccepted,
+    Logic? barRetired,
+    Logic? barWedged,
+    Logic? barWriteFullStalls,
+    this.addressWidth,
+    this.ecamBase = 0,
+    this.memBase = 0,
+    this.prefBase = 0,
+    bool crossFabricClock = false,
     String? name,
   }) : width = rx.width,
+       forwardRanges = _ranges(msiTarget, forwardRanges),
        super(
          'HarborPcieHostBridge_W${rx.width}_D${dataWidth}_I${idWidth}_'
          '${fabricKind.name}_M${_log2(memBytes)}_P${_log2(prefBytes)}'
          '_S${subWindows}_T${readTags}_F${firstTag < 0 ? 'n${-firstTag}' : firstTag}_R${maxReadRequestBytes}'
          '_L${maxPayloadBytes}_C$clockHz'
          '_B${inboundBase.toRadixString(16)}_${dramBytes.toRadixString(16)}'
-         '${fabricClock == null ? '' : '_X'}',
+         '${_checkDepth(forwardDepth) == 0 ? '' : '_Q$forwardDepth'}'
+         '${[for (final r in _ranges(msiTarget, forwardRanges) ?? const <BusAddressRange>[]) '_N${r.start.toRadixString(16)}_${r.size.toRadixString(16)}'].join()}'
+         '${statusBase == null ? '' : '_H'}'
+         '${addressWidth == null ? '' : '_A$addressWidth'}'
+         '${crossFabricClock ? '_X' : ''}',
          name: name ?? 'pcie_host_bridge',
        ) {
     _validate(tx);
@@ -288,14 +424,34 @@ class HarborPcieHostBridge extends BridgeModule {
     maxReadRequest = addInput('max_read_request', maxReadRequest, width: 3);
     busMasterEnable = addInput('bus_master_enable', busMasterEnable);
     cplUnclaimed = addInput('cpl_unclaimed', cplUnclaimed, width: 16);
+    final accepted = addInput(
+      'bar_accepted',
+      barAccepted ?? Const(0, width: 16),
+      width: 16,
+    );
+    final retired = addInput(
+      'bar_retired',
+      barRetired ?? Const(0, width: 16),
+      width: 16,
+    );
+    final wedged = addInput('bar_wedged', barWedged ?? Const(0));
+    final writeFullStalls = addInput(
+      'bar_write_full_stalls',
+      barWriteFullStalls ?? Const(0, width: 16),
+      width: 16,
+    );
 
+    final fabricClock = BusSlavePort.fabricClockInputs(
+      this,
+      cross: crossFabricClock,
+    );
     HarborMemorySlavePort port(String n, int bytes) =>
         HarborMemorySlavePort.create(
           module: this,
           name: n,
           kind: fabricKind,
           config: HarborMemoryWaistConfig(
-            addressWidth: _log2(bytes),
+            addressWidth: addressWidth ?? _log2(bytes),
             dataWidth: dataWidth,
             idWidth: idWidth,
             outstanding: outstanding,
@@ -307,7 +463,32 @@ class HarborPcieHostBridge extends BridgeModule {
         );
     mem = port('mem', memBytes);
     pref = prefBytes == 0 ? null : port('pref', prefBytes);
-    ecam = port('ecam', ecamBytes);
+    ecam = port('bus', ecamBytes);
+    final statusPort = statusBase == null
+        ? null
+        : BusSlavePort.create(
+            module: this,
+            name: 'status',
+            kind: fabricKind,
+            addressWidth: 12,
+            dataWidth: 32,
+            clk: clk,
+            reset: reset,
+            fabricClock: fabricClock,
+          );
+    final forwardPort = forwardDepth == 0
+        ? null
+        : BusMasterPort.create(
+            module: this,
+            name: 'forward',
+            kind: fabricKind,
+            addressWidth: addressWidth ?? 32,
+            dataWidth: dataWidth,
+            clk: clk,
+            reset: reset,
+            useErr: true,
+            fabricClock: fabricClock,
+          );
     final core = [mem.reset, ?pref?.reset, ecam.reset].reduce((a, b) => a | b);
 
     // A register stage on RX keeps the decode away from the router.
@@ -350,7 +531,34 @@ class HarborPcieHostBridge extends BridgeModule {
       rxs,
       txi,
       txr,
+      statusPort,
+      forwardPort,
+      accepted,
+      retired,
+      wedged,
+      writeFullStalls,
     );
+  }
+
+  static int _checkDepth(int depth) {
+    if (depth < 0 || depth > 255) {
+      throw RangeError.range(depth, 0, 255, 'forwardDepth');
+    }
+    return depth;
+  }
+
+  static List<BusAddressRange>? _ranges(
+    HarborImsic? target,
+    List<BusAddressRange>? ranges,
+  ) {
+    if (target != null && ranges != null) {
+      throw ArgumentError.value(
+        ranges,
+        'forwardRanges',
+        'the ranges come from msiTarget, give one of them',
+      );
+    }
+    return target == null ? ranges : [target.sRange];
   }
 
   static int _log2(int v) => v <= 0 ? 0 : v.bitLength - 1;
@@ -392,6 +600,14 @@ class HarborPcieHostBridge extends BridgeModule {
     if (spaceBits > 52) {
       throw ArgumentError('the offset space is larger than 2^52 bytes');
     }
+    if (addressWidth case final w?
+        when w < max(_log2(memBytes), _log2(prefBytes))) {
+      throw ArgumentError.value(
+        w,
+        'addressWidth',
+        'a window needs more address bits',
+      );
+    }
     if (subWindows < 1 || subWindows > 8) {
       throw RangeError.range(subWindows, 1, 8, 'subWindows');
     }
@@ -421,6 +637,33 @@ class HarborPcieHostBridge extends BridgeModule {
     }
     if (clockHz < 1000000) {
       throw RangeError.value(clockHz, 'clockHz', 'must be >= 1 MHz');
+    }
+    if (forwardDepth < 0 || forwardDepth > 255) {
+      throw RangeError.range(forwardDepth, 0, 255, 'forwardDepth');
+    }
+    if (forwardDepth > 0 && forwardRanges == null) {
+      throw ArgumentError.value(
+        forwardRanges,
+        'forwardRanges',
+        'is necessary with an MSI forward, give it or msiTarget',
+      );
+    }
+    final aw = addressWidth ?? 32;
+    for (final r in forwardRanges ?? const <BusAddressRange>[]) {
+      final end = r.start + r.size;
+      if (r.start < 0 || r.size <= 0 || end <= r.start || end > 1 << 62) {
+        throw ArgumentError.value(r, 'forwardRanges', 'not a valid range');
+      }
+      if (aw < 64 && end > 1 << aw) {
+        throw ArgumentError.value(
+          r,
+          'forwardRanges',
+          'the range does not fit the $aw bit forward address',
+        );
+      }
+    }
+    if (statusBase case final b? when b < 0 || b & 0xfff != 0) {
+      throw ArgumentError.value(b, 'statusBase', 'a 4 KiB aligned address');
     }
     if (inboundBase < 0 || dramBytes < 0) {
       throw ArgumentError('inbound base and size must not be negative');
@@ -494,6 +737,12 @@ class HarborPcieHostBridge extends BridgeModule {
     HarborPcieStream rxs,
     HarborPcieStream txi,
     HarborPcieStream txr,
+    BusSlavePort? statusPort,
+    BusMasterPort? forwardPort,
+    Logic accepted,
+    Logic retired,
+    Logic wedged,
+    Logic writeFullStalls,
   ) {
     final n = width ~/ 32;
     final bw = dataWidth ~/ 32;
@@ -546,6 +795,14 @@ class HarborPcieHostBridge extends BridgeModule {
     final mStatStale = Logic(name: 'mbox_stat_stale');
     final mTimeoutReg = Logic(name: 'mbox_timeout_reg', width: 32);
     final mBusy = Logic(name: 'mbox_busy_reg');
+    final fwdAddrLow = Logic(name: 'msi_addr_low', width: 32);
+    final fwdAddrHigh = Logic(name: 'msi_addr_high', width: 32);
+    final fwdData = Logic(name: 'msi_data_reg', width: 32);
+    final fwdCount = Logic(
+      name: 'fwd_count',
+      width: max(1, forwardDepth.bitLength),
+    );
+    final fwdWaiting = Logic(name: 'fwd_waiting');
     addOutput('out_status', width: 7) <= outStatusReg;
     addOutput('out_err_count', width: 32) <= errCount;
     final dropCount = Logic(name: 'cpl_dropped_reg', width: 16);
@@ -610,6 +867,9 @@ class HarborPcieHostBridge extends BridgeModule {
           errCount < 0,
           dropCount < 0,
           outTimeout < outTimeoutReset,
+          fwdAddrLow < 0,
+          fwdAddrHigh < 0,
+          fwdData < 0,
           for (var i = 0; i < w; i++) ...[
             swOffset[i] < 0,
             swSize[i] < 0,
@@ -635,6 +895,17 @@ class HarborPcieHostBridge extends BridgeModule {
             writes(registerOutTimeout),
             then: [outTimeout < merge(outTimeout)],
           ),
+          if (forwardDepth > 0) ...[
+            If(
+              writes(registerMsiAddrLow),
+              then: [fwdAddrLow < merge(fwdAddrLow)],
+            ),
+            If(
+              writes(registerMsiAddrHigh),
+              then: [fwdAddrHigh < merge(fwdAddrHigh)],
+            ),
+            If(writes(registerMsiData), then: [fwdData < merge(fwdData)]),
+          ],
           for (var i = 0; i < w; i++) ...[
             ...write64(swOffset[i], registerSubWindow + i * subWindowStride),
             ...write64(
@@ -695,6 +966,17 @@ class HarborPcieHostBridge extends BridgeModule {
           mStatTimeout,
         ].concat(),
         registerMboxTimeout: mTimeoutReg,
+        if (forwardDepth > 0) ...{
+          registerMsiAddrLow: fwdAddrLow,
+          registerMsiAddrHigh: fwdAddrHigh,
+          registerMsiData: fwdData,
+          registerMsiStatus: [
+            Const(0, width: 16),
+            fwdCount.zeroExtend(8),
+            Const(0, width: 7),
+            fwdWaiting,
+          ].concat(),
+        },
         for (var i = 0; i < w; i++) ...{
           for (final (o, f) in [
             (subOffsetLow, swOffset[i]),
@@ -1008,6 +1290,15 @@ class HarborPcieHostBridge extends BridgeModule {
     final waiting = [for (var i = 0; i < readTags; i++) Logic(name: 'wait_$i')];
     final done = [for (var i = 0; i < readTags; i++) Logic(name: 'done_$i')];
     final quar = [for (var i = 0; i < readTags; i++) Logic(name: 'quar_$i')];
+    final ordered = [
+      for (var i = 0; i < readTags; i++) Logic(name: 'ordered_$i'),
+    ];
+    final orderTarget = [
+      for (var i = 0; i < readTags; i++)
+        Logic(name: 'order_target_$i', width: 16),
+    ];
+    final barIdle = accepted.eq(retired).named('bar_idle');
+    Logic barReached(Logic target) => ~(retired - target)[15];
     final err = [
       for (var i = 0; i < readTags; i++) Logic(name: 'err_$i', width: 3),
     ];
@@ -1212,16 +1503,18 @@ class HarborPcieHostBridge extends BridgeModule {
     final eLow = eSpace.slice(11, 0);
     final pageNum = eSpace.slice(sb - 1, 12);
 
+    Logic offsetIn(HarborMemoryWaist w, int bytes) =>
+        _fit(w.reqAddr.slice(_log2(bytes) - 1, 0), sb);
     final memSpace = pw == null
-        ? _fit(mw.reqAddr, sb)
+        ? offsetIn(mw, memBytes)
         : mux(
             pickPref,
-            _fit(pw.reqAddr, sb) + _c(memBytes, sb),
-            _fit(mw.reqAddr, sb),
+            offsetIn(pw, prefBytes) + _c(memBytes, sb),
+            offsetIn(mw, memBytes),
           );
     final reqSpace = mux(
       pickEcam,
-      _fit(ew.reqAddr, eSpaceBits),
+      _fit(ew.reqAddr.slice(_log2(ecamBytes) - 1, 0), eSpaceBits),
       _fit(memSpace, eSpaceBits),
     );
     Logic reqField(Logic Function(HarborMemoryWaist) f) =>
@@ -1841,6 +2134,8 @@ class HarborPcieHostBridge extends BridgeModule {
     final mAbort = Logic(name: 'mbox_abort');
     final mMsi = Logic(name: 'mbox_msi');
     final mTimeoutPulse = Logic(name: 'mbox_timeout_pulse');
+    final mOrdered = Logic(name: 'mbox_ordered');
+    final mOrderTarget = Logic(name: 'mbox_order_target', width: 16);
     final isMmio = ~eEcam;
     final used = mProd - mCons;
     final ringOk =
@@ -1860,7 +2155,7 @@ class HarborPcieHostBridge extends BridgeModule {
     final prodInc = (inM(mLeave) & wDone & ~mAbort & ~mReset).named(
       'mbox_prod_inc',
     );
-    mFinish <= inM(mFin) & (eWrite | mTaken);
+    mFinish <= inM(mFin) & mOrdered & (eWrite | mTaken);
     mBusy <= ~inM(mIdle);
 
     Logic slotOf(Logic bus) => switch (dataWidth) {
@@ -1915,6 +2210,8 @@ class HarborPcieHostBridge extends BridgeModule {
           mEvent < 0,
           mEventBits < 0,
           mResErr < 0,
+          mOrdered < 1,
+          mOrderTarget < 0,
           mBusData < 0,
           mBe < 0,
           mWd < 0,
@@ -2020,6 +2317,8 @@ class HarborPcieHostBridge extends BridgeModule {
                 Iff(ansMatch, [
                   mState < mFin,
                   mResErr < 0,
+                  mOrderTarget < accepted,
+                  mOrdered < barIdle,
                   mBusData < busOf([mAnsHigh, mAnsLow].concat()),
                 ]),
                 ElseIf(mCancel, failEnd()),
@@ -2027,6 +2326,10 @@ class HarborPcieHostBridge extends BridgeModule {
               ]),
             ]),
             CaseItem(_c(mFin, 4), [
+              If(
+                ~mOrdered,
+                then: [mOrdered < barIdle | barReached(mOrderTarget)],
+              ),
               If(mFinish, then: [mState < mIdle]),
             ]),
           ]),
@@ -2077,11 +2380,168 @@ class HarborPcieHostBridge extends BridgeModule {
 
     addOutput('irq_request', width: 8) <=
         [for (var i = 7; i >= 0; i--) mMsi & mVector.eq(i)].concat();
-    addOutput('mbox_enable') <= mEnable;
+    addOutput('mbox_enable') <= ~mOff;
     addOutput('mbox_busy') <= mBusy;
     addOutput('mbox_timeout', width: 32) <= mTimeoutReg;
     addOutput('mbox_status', width: 3) <=
         [mBusy, mStatStale, mStatTimeout].concat();
+
+    // ------------------------------------------------------------------
+    // MSI forward and the SoC status page.
+    final dropFull = Logic(name: 'fwd_dropped_full_reg', width: 16);
+    final dropRange = Logic(name: 'fwd_dropped_range_reg', width: 16);
+    final fwdErr = Logic(name: 'fwd_error_reg', width: 16);
+    final forced = Logic(name: 'fwd_forced_reg', width: 16);
+    if (forwardPort == null) {
+      for (final c in [dropFull, dropRange, fwdErr, forced]) {
+        c <= Const(0, width: 16);
+      }
+      fwdCount <= Const(0, width: fwdCount.width);
+      fwdWaiting <= Const(0);
+    } else {
+      final aw = addressWidth ?? 32;
+      final idxBits = max(1, (forwardDepth - 1).bitLength);
+      final addr64 = [fwdAddrHigh, fwdAddrLow].concat();
+      final inRange =
+          (fwdAddrLow.slice(1, 0).eq(0) &
+                  (aw >= 64 ? Const(1) : addr64.getRange(aw, 64).eq(0)) &
+                  _or([
+                    for (final w in forwardRanges!)
+                      addr64.gte(_c(w.start, 64)) &
+                          addr64.lt(_c(w.start + w.size, 64)),
+                  ]))
+              .named('fwd_in_range');
+      final wp = Logic(name: 'fwd_wp', width: idxBits);
+      final rp = Logic(name: 'fwd_rp', width: idxBits);
+      final entAddr = [
+        for (var i = 0; i < forwardDepth; i++)
+          Logic(name: 'fwd_addr_$i', width: aw),
+      ];
+      final entData = [
+        for (var i = 0; i < forwardDepth; i++)
+          Logic(name: 'fwd_data_$i', width: 32),
+      ];
+      final entTarget = [
+        for (var i = 0; i < forwardDepth; i++)
+          Logic(name: 'fwd_target_$i', width: 16),
+      ];
+      Logic next(Logic p) => mux(p.eq(forwardDepth - 1), _c(0, idxBits), p + 1);
+      final fire = (writes(registerMsiData) & regBe.or()).named('fwd_fire');
+      final full = fwdCount.eq(forwardDepth);
+      final push = (fire & inRange & ~full).named('fwd_push');
+      final atHead = [for (var i = 0; i < forwardDepth; i++) rp.eq(i)];
+      final headTarget = _pick(atHead, entTarget);
+      final head = fwdCount.neq(0).named('fwd_head');
+      final reached = barReached(headTarget);
+      // A flop holds the request until its ack. The head starts the next
+      // request only in the cycle after a pop, so its count is the new one.
+      final stb = Logic(name: 'fwd_stb');
+      final start = (~stb & head & (reached | barIdle)).named('fwd_start');
+      final done = forwardPort.ack;
+      final pop = (stb & done).named('fwd_pop');
+      forwardPort.stb <= stb;
+      forwardPort.we <= Const(1);
+      // The 32 bit write sits in the lane of its address in the bus word.
+      final headAddr = _pick(atHead, entAddr);
+      final laneCount = busBytes ~/ 4;
+      final lane = laneCount == 1 ? Const(0) : headAddr.slice(busLog - 1, 2);
+      forwardPort.addr <=
+          [headAddr.getRange(busLog, aw), Const(0, width: busLog)].concat();
+      final headData = _pick(atHead, entData);
+      forwardPort.dataOut <=
+          [for (var i = 0; i < laneCount; i++) headData].concat();
+      forwardPort.sel <=
+          _pick(
+            [for (var i = 0; i < laneCount; i++) lane.eq(i)],
+            [for (var i = 0; i < laneCount; i++) _c(0xf << (4 * i), busBytes)],
+          );
+      fwdWaiting <= head;
+      Logic sat(Logic c, Logic event) => mux(event & ~c.eq(0xffff), c + 1, c);
+      Sequential(clk, [
+        If(
+          reset,
+          then: [
+            wp < 0,
+            rp < 0,
+            fwdCount < 0,
+            stb < 0,
+            dropFull < 0,
+            dropRange < 0,
+            fwdErr < 0,
+            forced < 0,
+          ],
+          orElse: [
+            for (var i = 0; i < forwardDepth; i++)
+              If(
+                push & wp.eq(i),
+                then: [
+                  entAddr[i] < addr64.getRange(0, aw),
+                  entData[i] < merge(fwdData),
+                  entTarget[i] < accepted,
+                ],
+              ),
+            If(push, then: [wp < next(wp)]),
+            If(pop, then: [rp < next(rp)]),
+            fwdCount <
+                mux(
+                  push & ~pop,
+                  fwdCount + 1,
+                  mux(pop & ~push, fwdCount - 1, fwdCount),
+                ),
+            stb < mux(stb, ~done, start),
+            dropRange < sat(dropRange, fire & ~inRange),
+            dropFull < sat(dropFull, fire & inRange & full),
+            fwdErr < sat(fwdErr, pop & forwardPort.err),
+            forced < sat(forced, start & ~reached),
+          ],
+        ),
+      ]);
+    }
+    addOutput('fwd_dropped_full', width: 16) <= dropFull;
+    addOutput('fwd_dropped_range', width: 16) <= dropRange;
+    addOutput('fwd_error', width: 16) <= fwdErr;
+    addOutput('fwd_forced', width: 16) <= forced;
+    addOutput('fwd_waiting') <= fwdWaiting;
+
+    if (statusPort != null) {
+      final st = statusPort;
+      final fire = (st.stb & ~st.ack).named('status_fire');
+      final dw = st.windowAddr(0x1000).slice(11, 2);
+      final out = Logic(name: 'status_read', width: 32);
+      Combinational([
+        Case(
+          dw,
+          [
+            CaseItem(_c(statusHost ~/ 4, 10), [
+              out < [Const(0, width: 30), mBusy, ~mOff].concat(),
+            ]),
+            CaseItem(_c(statusMboxTimeout ~/ 4, 10), [out < mTimeoutReg]),
+            CaseItem(_c(statusDroppedFull ~/ 4, 10), [
+              out < dropFull.zeroExtend(32),
+            ]),
+            CaseItem(_c(statusDroppedRange ~/ 4, 10), [
+              out < dropRange.zeroExtend(32),
+            ]),
+            CaseItem(_c(statusForwardError ~/ 4, 10), [
+              out < fwdErr.zeroExtend(32),
+            ]),
+            CaseItem(_c(statusForced ~/ 4, 10), [out < forced.zeroExtend(32)]),
+            CaseItem(_c(statusWedged ~/ 4, 10), [out < wedged.zeroExtend(32)]),
+            CaseItem(_c(statusWriteFullStalls ~/ 4, 10), [
+              out < writeFullStalls.zeroExtend(32),
+            ]),
+          ],
+          defaultItem: [out < 0],
+        ),
+      ]);
+      Sequential(clk, [
+        If(
+          st.reset,
+          then: [st.ack < 0, st.dataOut < 0],
+          orElse: [st.ack < fire, st.dataOut < mux(fire, out, _c(0, 32))],
+        ),
+      ]);
+    }
 
     // Write enables of the write buffer.
     Sequential(clk, [
@@ -2189,6 +2649,22 @@ class HarborPcieHostBridge extends BridgeModule {
           ],
         ),
       ]);
+      // The read data waits for the BAR2 writes before its completion.
+      Sequential(clk, [
+        If(
+          reset,
+          then: [ordered[i] < 1, orderTarget[i] < 0],
+          orElse: [
+            If.block([
+              Iff(alloc & allocPtr.eq(i), [ordered[i] < 1]),
+              ElseIf(m, [orderTarget[i] < accepted, ordered[i] < barIdle]),
+              ElseIf(~ordered[i], [
+                ordered[i] < barIdle | barReached(orderTarget[i]),
+              ]),
+            ]),
+          ],
+        ),
+      ]);
     }
 
     // ------------------------------------------------------------------
@@ -2246,8 +2722,11 @@ class HarborPcieHostBridge extends BridgeModule {
     );
     final slotReady = mux(
       dMbox,
-      inM(mFin),
-      slotQ.popValid & dPtr.selectFrom(busy) & dPtr.selectFrom(done),
+      inM(mFin) & mOrdered,
+      slotQ.popValid &
+          dPtr.selectFrom(busy) &
+          dPtr.selectFrom(done) &
+          dPtr.selectFrom(ordered),
     );
     final slotErr = ~dPtr.selectFrom(err).eq(errNone);
     final dIssue = (dActive & credit & (dErr | slotReady)).named('d_issue');

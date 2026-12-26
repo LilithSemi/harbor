@@ -139,6 +139,15 @@ class HarborPcieMemoryCompleter extends BridgeModule {
   /// High while the block clears a request that the memory did not answer.
   Logic get memoryWedged => output('wedged');
 
+  /// Counts the write TLPs for this BAR that the block has taken. The count
+  /// wraps at 65536.
+  Logic get writesAccepted => output('writes_accepted');
+
+  /// Counts the accepted write TLPs that are done: the last write response is
+  /// back, or the write ended by timeout or error. A timed out write retires
+  /// while its sent bursts can still drain. The count wraps at 65536.
+  Logic get writesRetired => output('writes_retired');
+
   HarborPcieMemoryCompleter({
     required Logic clk,
     required Logic reset,
@@ -202,6 +211,28 @@ class HarborPcieMemoryCompleter extends BridgeModule {
       downstream: rxs,
       name: 'rx_register',
     );
+    // The router passes a packet to this block with no buffer, so a write
+    // is counted at its first beat on the RX port.
+    final rxInFire = rxIn.valid & rxIn.ready;
+    final rxInPacket = Logic(name: 'rx_in_packet');
+    final writeStart =
+        rxInFire &
+        ~rxInPacket &
+        rxIn.data.slice(28, 24).eq(0) &
+        rxIn.data[30] &
+        rxIn.user[this.barHitBit];
+    final accepted = Logic(name: 'writes_accepted_count', width: 16);
+    Sequential(clk, [
+      If(
+        reset,
+        then: [rxInPacket < 0, accepted < 0],
+        orElse: [
+          If(rxInFire, then: [rxInPacket < ~rxIn.last]),
+          If(writeStart, then: [accepted < accepted + 1]),
+        ],
+      ),
+    ]);
+    addOutput('writes_accepted', width: 16) <= accepted;
     // A register stage on TX keeps the completion beat logic away from the
     // router mux and the endpoint.
     final txOut = HarborPcieStream.addSource(this, tx);
@@ -727,6 +758,65 @@ class HarborPcieMemoryCompleter extends BridgeModule {
     addOutput('wedged') <= dead;
     final timeout = waiting & ~progress & tmoWait.eq(timeoutCycles - 1);
     final deadNow = dead | timeout;
+    final retired = Logic(name: 'writes_retired_count', width: 16);
+    addOutput('writes_retired', width: 16) <= retired;
+    final decodeDrop =
+        inState(sDecode) & hHit & isMWr & (hPoison | tooLong | deadNow);
+    // Write bursts that wait for a response, oldest first. A set bit marks
+    // the last burst of a write TLP.
+    final lastQ = Logic(name: 'last_q', width: outstandingWrites);
+    final abortWrite =
+        timeout &
+        fsmWaiting &
+        opWrite &
+        (pipeW ? ~(inState(sWdata) & beatsLeft.eq(0)) : Const(1));
+    final retireTerms = <Logic>[
+      decodeDrop,
+      abortWrite,
+      if (pipeW) bFire & lastQ[0] else bFire & (mem.wrespErr | beatsLeft.eq(0)),
+      if (registerMode) skipAccess & beatsLeft.eq(1) & opWrite & ~timeout,
+    ];
+    final lostLast = pipeW
+        ? mux(
+            timeout & wOutBusy,
+            [
+              for (var i = 0; i < outstandingWrites; i++)
+                lastQ[i].zeroExtend(16),
+            ].reduce((a, b) => a + b),
+            Const(0, width: 16),
+          )
+        : Const(0, width: 16);
+    Sequential(clk, [
+      If(
+        reset,
+        then: [retired < 0, if (pipeW) lastQ < 0],
+        orElse: [
+          retired <
+              retired +
+                  retireTerms
+                      .map((t) => t.zeroExtend(16))
+                      .reduce((a, b) => a + b) +
+                  lostLast,
+          if (pipeW)
+            If(
+              timeout & wOutBusy,
+              then: [lastQ < 0],
+              orElse: [
+                lastQ <
+                    (mux(bFire, lastQ >> 1, lastQ) |
+                        mux(
+                          reqFire &
+                              opWrite &
+                              beatsLeft.zeroExtend(13).eq(burst),
+                          Const(1, width: outstandingWrites) <<
+                              (wOut - bFire.zeroExtend(wOutW)),
+                          Const(0, width: outstandingWrites),
+                        )),
+              ],
+            ),
+        ],
+      ),
+    ]);
     if (pipeW) {
       Sequential(clk, [
         If(

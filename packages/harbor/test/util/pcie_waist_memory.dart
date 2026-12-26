@@ -97,6 +97,16 @@ class WaistMemory {
   bool _resp = false;
   bool _running = true;
 
+  /// While true, a write response waits.
+  bool holdResponses = false;
+
+  /// When set, write responses wait once this many have been sent.
+  int? holdAfter;
+
+  int _sent = 0;
+
+  bool get _held => holdResponses || (holdAfter != null && _sent >= holdAfter!);
+
   WaistMemory(
     this.top,
     this.clk, {
@@ -155,7 +165,7 @@ class WaistMemory {
       _set('rdata_data', data);
       _set('rdata_last', _beat == _len ? 1 : 0);
     }
-    _set('wresp_valid', _resp ? 1 : 0);
+    _set('wresp_valid', _resp && !_held ? 1 : 0);
   }
 
   void start() {
@@ -174,7 +184,7 @@ class WaistMemory {
       final reqFire = _in['req_ready']!.value.toBool() && _high('req_valid');
       final wFire = _in['wdata_ready']!.value.toBool() && _high('wdata_valid');
       final rFire = _in['rdata_valid']!.value.toBool() && _high('rdata_ready');
-      final bFire = _resp && _high('wresp_ready');
+      final bFire = _resp && !_held && _high('wresp_ready');
       final req = reqFire
           ? (
               _out('req_id'),
@@ -227,6 +237,7 @@ class WaistMemory {
       }
       if (bFire) {
         _resp = false;
+        _sent++;
         _busy = false;
       }
     }
