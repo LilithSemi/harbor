@@ -3829,6 +3829,10 @@ class HarborSoC extends BridgeModule {
         contents = _vivadoCdcKeep(contents, fileContents.name);
         if (preserved.contains(fileContents.name)) {
           contents = _vivadoDontTouch(contents);
+          contents = contents.replaceFirst(
+            RegExp(r'^module ', multiLine: true),
+            '(* keep_hierarchy = "yes" *) module ',
+          );
         }
         vivadoRtl[fileContents.name] = contents;
       }
@@ -4045,7 +4049,14 @@ class HarborSoC extends BridgeModule {
               : <String>[];
           if (t.vendor == HarborFpgaVendor.vivado) {
             File('$path/build.tcl').writeAsStringSync(
-              t.generateVivadoTcl(name, svFiles: svFiles),
+              t.generateVivadoTcl(
+                name,
+                svFiles: svFiles,
+                resetBranchCells: _vivadoResetBranchCells(
+                  _vivadoResetBranches().paths,
+                ),
+                resetBranchCount: _vivadoResetBranches().count,
+              ),
             );
           } else {
             final marks = harborSynthesisMarks(this);

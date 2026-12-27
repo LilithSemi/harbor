@@ -1521,7 +1521,12 @@ def require_net(net):
   /// routing, writes the reports and exits with a non-zero status when the
   /// worst setup or hold slack is negative. The bitstream comes after that
   /// check, so a design that misses timing has none.
-  String generateVivadoTcl(String topCell, {List<String> svFiles = const []}) {
+  String generateVivadoTcl(
+    String topCell, {
+    List<String> svFiles = const [],
+    String? resetBranchCells,
+    int resetBranchCount = 0,
+  }) {
     if (vendor != HarborFpgaVendor.vivado) {
       throw StateError('$name is not a Vivado target.');
     }
@@ -1576,6 +1581,19 @@ def require_net(net):
     );
     buf.writeln('  fail "timing constraints: \$err"');
     buf.writeln('}');
+    // Synthesis must keep each flop of a registered reset branch. A flop that
+    // is merged or renamed drops its reset false path without a message.
+    if (resetBranchCells != null && resetBranchCount > 0) {
+      buf.writeln(
+        'set resetBranchFlops [get_cells -hierarchical -filter {$resetBranchCells}]',
+      );
+      buf.writeln('if {[llength \$resetBranchFlops] != $resetBranchCount} {');
+      buf.writeln(
+        '  fail "$resetBranchCount registered reset branch flops are '
+        'expected, [llength \$resetBranchFlops] were found"',
+      );
+      buf.writeln('}');
+    }
     buf.writeln(
       'if {[catch {'
       '\n  opt_design'

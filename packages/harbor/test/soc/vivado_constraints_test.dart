@@ -111,8 +111,14 @@ class _Mixed extends BridgeModule
     branch.input('clk').srcConnection! <= rdClk;
     branch.input('reset_assert').srcConnection! <= reset;
     branch.input('release_in').srcConnection! <= tck1;
+    final wide = addSubModule(
+      HarborRegisteredResetBranch(name: 'rbranch2', copies: 2),
+    );
+    wide.input('clk').srcConnection! <= rdClk;
+    wide.input('reset_assert').srcConnection! <= reset;
+    wide.input('release_in').srcConnection! <= tck1;
     addOutput('q', width: 8) <= fifo.output('rd_data') ^ hold;
-    addOutput('b') <= branch.output('reset_out');
+    addOutput('b') <= branch.output('reset_out') ^ wide.output('reset_out_1');
     addOutput('t') <= tck1 | joined | s2;
   }
 
@@ -244,9 +250,8 @@ HarborSoC _ethSoc(HarborFpgaTarget target) {
 }
 
 /// The two XDC files, the joined XDC and the joined RTL of a generated [soc].
-Future<({String pre, String timing, String xdc, String rtl})> _generate(
-  HarborSoC soc,
-) async {
+Future<({String pre, String timing, String xdc, String rtl, String tcl})>
+_generate(HarborSoC soc) async {
   final dir = Directory.systemTemp.createTempSync('harbor_vivado_xdc_');
   try {
     await soc.generateAll(dir);
@@ -257,6 +262,9 @@ Future<({String pre, String timing, String xdc, String rtl})> _generate(
       pre: pre,
       timing: timing,
       xdc: '$pre$timing',
+      tcl: File('${dir.path}/build.tcl').existsSync()
+          ? File('${dir.path}/build.tcl').readAsStringSync()
+          : '',
       rtl: Directory('${dir.path}/rtl')
           .listSync()
           .whereType<File>()
@@ -483,6 +491,55 @@ void main() {
       expect(line, contains('NAME =~ */mixed/mx_join_sync_1_reg*/CLR'));
       expect(line, contains('NAME =~ mixed/rbranch/reset_q*_reg*/PRE'));
     });
+
+    test(
+      'the reset branches keep their flops and have one false path',
+      () async {
+        final g = await _generate(_soc(plainClock: false, mixed: true));
+        expect(
+          g.rtl,
+          contains(
+            '(* keep_hierarchy = "yes" *) module HarborRegisteredResetBranch (',
+          ),
+        );
+        expect(
+          g.rtl,
+          contains(
+            '(* keep_hierarchy = "yes" *) module HarborRegisteredResetBranch_x2',
+          ),
+        );
+        expect(
+          g.rtl,
+          matches(RegExp(r'DONT_TOUCH = "TRUE" \*\) logic\s+reset_q;')),
+        );
+        final lines = g.xdc
+            .split('\n')
+            .where(
+              (l) => l.startsWith('set_false_path') && l.contains('reset_q'),
+            )
+            .toList();
+        expect(lines, hasLength(1));
+        expect(
+          lines.single,
+          contains('NAME =~ mixed/rbranch/reset_q*_reg*/PRE'),
+        );
+        expect(
+          lines.single,
+          contains('NAME =~ mixed/rbranch2/reset_q*_reg*/PRE'),
+        );
+        // The check counts the flops of both branches after synthesis.
+        expect(g.tcl, contains('if {[llength \$resetBranchFlops] != 3} {'));
+        expect(g.tcl, contains('NAME =~ mixed/rbranch/reset_q*_reg*'));
+        expect(
+          g.tcl.indexOf('resetBranchFlops'),
+          greaterThan(g.tcl.indexOf('synth_design')),
+        );
+        expect(
+          g.tcl.indexOf('resetBranchFlops'),
+          lessThan(g.tcl.indexOf('opt_design')),
+        );
+      },
+    );
 
     test('a same clock pipeline stage is not a synchronizer', () async {
       final g = await _generate(_soc(plainClock: false, mixed: true));

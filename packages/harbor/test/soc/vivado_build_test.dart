@@ -214,6 +214,36 @@ Row  ID      Severity  Description                                         Depth
       );
     });
 
+    test('the expected reset branch flop count is checked after synthesis', () {
+      expect(tcl, isNot(contains('resetBranchFlops')));
+      final withBranches = vivado.generateVivadoTcl(
+        'Top',
+        svFiles: ['rtl/Top.sv'],
+        resetBranchCells: 'REF_NAME =~ FD* && (NAME =~ a/reset_q*_reg*)',
+        resetBranchCount: 5,
+      );
+      expect(
+        withBranches,
+        contains(
+          'set resetBranchFlops [get_cells -hierarchical -filter '
+          '{REF_NAME =~ FD* && (NAME =~ a/reset_q*_reg*)}]',
+        ),
+      );
+      expect(
+        withBranches,
+        contains('if {[llength \$resetBranchFlops] != 5} {'),
+      );
+      expect(withBranches, contains('5 registered reset branch flops'));
+      expect(
+        withBranches.indexOf('resetBranchFlops'),
+        greaterThan(withBranches.indexOf('_timing.')),
+      );
+      expect(
+        withBranches.indexOf('resetBranchFlops'),
+        lessThan(withBranches.indexOf('opt_design')),
+      );
+    });
+
     test('fails on a negative slack before the bitstream', () {
       expect(tcl, contains('if {\$wns < 0 || \$whs < 0}'));
       expect(tcl, contains('exit 1'));

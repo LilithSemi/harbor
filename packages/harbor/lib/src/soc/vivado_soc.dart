@@ -62,6 +62,35 @@ extension HarborSoCVivado on HarborSoC {
     return out;
   }
 
+  /// The instance paths of the registered reset branches, each with a closing
+  /// slash, and the number of flops in all of them.
+  ({List<String> paths, int count}) _vivadoResetBranches() {
+    final paths = <String>[];
+    var count = 0;
+    void walk(Module m, String path) {
+      if (m is HarborRegisteredResetBranch) {
+        paths.add(path);
+        count += m.copies;
+      }
+      for (final c in m.subModules) {
+        walk(c, '$path${c.uniqueInstanceName}/');
+      }
+    }
+
+    for (final c in subModules) {
+      walk(c, '${c.uniqueInstanceName}/');
+    }
+    return (paths: paths, count: count);
+  }
+
+  /// The cell filter that matches the flops of every registered reset branch.
+  String _vivadoResetBranchCells(List<String> paths) {
+    final names = [
+      for (final p in paths) ...['${p}reset_q*_reg*', '*/${p}reset_q*_reg*'],
+    ];
+    return 'REF_NAME =~ FD* && (${names.map((n) => 'NAME =~ $n').join(' || ')})';
+  }
+
   static const _vivadoCdcSources = {
     'HarborCdcFifo': ['wr_ptr_gray', 'rd_ptr_gray'],
     'HarborWaistCdcFifo': ['wr_ptr_gray', 'rd_ptr_gray'],
@@ -489,12 +518,8 @@ extension HarborSoCVivado on HarborSoC {
     }
 
     final asyncPinNames = <String>[];
-    // A reset branch flop loads the value that its asynchronous set holds,
-    // because its data input holds the set value while the set releases.
-    List<String> branchPins(Module m) =>
-        m is HarborRegisteredResetBranch ? const ['reset_q*'] : const [];
-    void asyncReset(String path, String sv, {List<String> extra = const []}) {
-      final stems = [..._vivadoAsyncPins(sv), ...extra];
+    void asyncReset(String path, String sv) {
+      final stems = _vivadoAsyncPins(sv);
       if (stems.isEmpty) return;
       final names = [
         for (final s in stems)
@@ -512,7 +537,7 @@ extension HarborSoCVivado on HarborSoC {
 
     void walkAsync(Module m, String path) {
       final own = rtl[m.definitionName];
-      if (own != null) asyncReset(path, own, extra: branchPins(m));
+      if (own != null) asyncReset(path, own);
       for (final c in m.subModules) {
         walkAsync(c, '$path${c.uniqueInstanceName}/');
       }
@@ -520,7 +545,7 @@ extension HarborSoCVivado on HarborSoC {
 
     void walk(Module m, String path) {
       final own = rtl[m.definitionName];
-      if (own != null) asyncReset(path, own, extra: branchPins(m));
+      if (own != null) asyncReset(path, own);
       if (m.definitionName.startsWith('HarborEth')) {
         for (final c in m.subModules) {
           walkAsync(c, '$path${c.uniqueInstanceName}/');
@@ -618,6 +643,24 @@ extension HarborSoCVivado on HarborSoC {
       for (final c in m.subModules) {
         walk(c, '$path${c.uniqueInstanceName}/');
       }
+    }
+
+    // A reset branch flop loads the value that its asynchronous set holds,
+    // because its data input holds the set value while the set releases. One
+    // line covers every branch, so a missing flop cannot fail the read.
+    final branches = _vivadoResetBranches();
+    if (branches.paths.isNotEmpty) {
+      final names = [
+        for (final p in branches.paths) ...[
+          '${p}reset_q*_reg*/PRE',
+          '*/${p}reset_q*_reg*/PRE',
+        ],
+      ];
+      asyncPinNames.addAll(names);
+      lines.add(
+        'set_false_path -to [get_pins -hierarchical -filter '
+        '{${names.map((n) => 'NAME =~ $n').join(' || ')}}]',
+      );
     }
 
     final top = rtl[definitionName];
