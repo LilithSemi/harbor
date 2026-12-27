@@ -1,5 +1,6 @@
 import 'package:rohd/rohd.dart';
 
+import '../clock/cdc.dart' show harborMarkSync;
 import '../soc/target.dart';
 
 import 'tmds_encoder.dart';
@@ -114,9 +115,15 @@ class DviTransmitter extends Module {
     final toggle = Logic(name: 'pixel_toggle');
     Sequential(pixelClk, reset: pixelReset, [toggle < ~toggle]);
     // No reset on the synchronizer, so it holds real samples at reset release.
-    final sync0 = flop(shiftClk, toggle).named('pixel_toggle_s0');
-    final sync1 = flop(shiftClk, sync0).named('pixel_toggle_s1');
-    final sync2 = flop(shiftClk, sync1).named('pixel_toggle_s2');
+    final sync0 = harborMarkSync(
+      flop(shiftClk, toggle).named('pixel_toggle_s0'),
+    );
+    final sync1 = harborMarkSync(
+      flop(shiftClk, sync0).named('pixel_toggle_s1'),
+    );
+    final sync2 = harborMarkSync(
+      flop(shiftClk, sync1).named('pixel_toggle_s2'),
+    );
     final locked = Logic(name: 'phase_locked');
     // The first edge seen after reset aligns the gearboxes. The clocks come
     // from one PLL, so the phase stays correct after that.

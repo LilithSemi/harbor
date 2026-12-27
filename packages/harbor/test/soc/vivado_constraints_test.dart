@@ -644,6 +644,35 @@ void main() {
       }
     });
 
+    test('every flop of a sync chain has ASYNC_REG and no pipeline flop '
+        'has it', () async {
+      final eth = await _generate(
+        _ethSoc(HarborBoard.get('kc705:toolchain=vivado').fpgaTarget()),
+      );
+      final mixed = await _generate(_soc(plainClock: false, mixed: true));
+      final stage = RegExp(
+        r'^[ \t]*((?:\(\*[^\n]*?\*\)\s*)*)logic(?:\s+\[[^\]]*\])?\s+(\w+_s\d+)\s*;',
+        multiLine: true,
+      );
+      const chains = {'phy_tog_s', 'f_gray_s', 'r_gray_s', 'frames_s', 'ovf_s'};
+      final seenChains = <String>{};
+      var pipeline = 0;
+      for (final m in stage.allMatches('${eth.rtl}\n${mixed.rtl}')) {
+        final name = m.group(2)!;
+        final stem = name.replaceFirst(RegExp(r'\d+$'), '');
+        final marked = m.group(1)!.contains('ASYNC_REG');
+        if (chains.contains(stem)) {
+          seenChains.add(stem);
+          expect(marked, isTrue, reason: name);
+        } else {
+          pipeline++;
+          expect(marked, isFalse, reason: name);
+        }
+      }
+      expect(seenChains, equals(chains));
+      expect(pipeline, greaterThan(0));
+    });
+
     test('on kc705 every generated clock follows its primary clock', () async {
       final g = await _generate(
         _ethSoc(HarborBoard.get('kc705:toolchain=vivado').fpgaTarget()),

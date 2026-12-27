@@ -24,19 +24,19 @@ extension HarborSoCVivado on HarborSoC {
     ];
   }
 
-  // Pipeline registers also end in _s and a digit, so only these stems count.
   static final _vivadoSyncName = RegExp(
-    r'_sync_?\d+$|(^|_)sync\d*$|^sync_stage_\d+$|^(?:frames|pixel_toggle)_s\d+$|_tck\d+$|RstSync$|LockSync$|reset2?x?_pipe$',
+    r'_sync_?\d+$|(^|_)sync\d*$|^sync_stage_\d+$|_tck\d+$|RstSync$|LockSync$|reset2?x?_pipe$',
   );
 
   /// Puts `(* ASYNC_REG = "TRUE" *)` and `(* DONT_TOUCH = "TRUE" *)` on each
-  /// flop of [sv] that has a synchronizer name. Vivado then keeps the stages
-  /// and their names, and does not pack them into a shift register.
-  String _vivadoAsyncReg(String sv) => sv.replaceAllMapped(
+  /// flop of [sv] that has a synchronizer name, or that the module marked
+  /// with [harborMarkSync] under a name of [marked]. Vivado then keeps the
+  /// stages and their names, and does not pack them into a shift register.
+  String _vivadoAsyncReg(String sv, Set<String> marked) => sv.replaceAllMapped(
     RegExp(r'^(\s*)logic(\s+\[[^\]]*\])?\s+(\w+)\s*;', multiLine: true),
     (m) {
       final flop = m.group(3)!;
-      if (!_vivadoSyncName.hasMatch(flop) ||
+      if (!(_vivadoSyncName.hasMatch(flop) || marked.contains(flop)) ||
           !RegExp('\\b$flop\\s*<=').hasMatch(sv)) {
         return m.group(0)!;
       }
@@ -44,6 +44,23 @@ extension HarborSoCVivado on HarborSoC {
           'logic${m.group(2) ?? ''} $flop;';
     },
   );
+
+  /// The names of the flops that the modules marked with [harborMarkSync],
+  /// for each module definition.
+  Map<String, Set<String>> _vivadoSyncMarks() {
+    final out = <String, Set<String>>{};
+    void walk(Module m) {
+      for (final s in m.signals) {
+        if (harborIsSyncFlop(s) && s.name.isNotEmpty) {
+          out.putIfAbsent(m.definitionName, () => {}).add(s.name);
+        }
+      }
+      m.subModules.forEach(walk);
+    }
+
+    walk(this);
+    return out;
+  }
 
   static const _vivadoCdcSources = {
     'HarborCdcFifo': ['wr_ptr_gray', 'rd_ptr_gray'],

@@ -324,8 +324,9 @@ void main() {
       // The edge flag rises after the third sys edge from the toggle. The
       // request is taken in the next one.
       final take = seenAt - edgesBefore + 1;
-      const memHz = 14;
-      const pixelHz = 6;
+      // The rates are in units of 1 / (pixelPeriod * sysPeriod).
+      const memHz = pixelPeriod;
+      const pixelHz = sysPeriod;
       final counted =
           HarborSdram.scanoutSyncCyclesFor(memHz, pixelHz) -
           (3 * memHz + pixelHz - 1) ~/ pixelHz -

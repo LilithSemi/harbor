@@ -3740,6 +3740,7 @@ class HarborSoC extends BridgeModule {
         tgt is HarborFpgaTarget && tgt.vendor == HarborFpgaVendor.vivado
         ? harborSynthesisMarks(this).preserve.toSet()
         : <String>{};
+    Map<String, Set<String>>? syncMarks;
     for (final fileContents in synthBuilder.getSynthFileContents()) {
       final fileName = '${fileContents.name}.sv';
       var contents = fileContents.contents;
@@ -3820,7 +3821,11 @@ class HarborSoC extends BridgeModule {
       }
       final fpga = target;
       if (fpga is HarborFpgaTarget && fpga.vendor == HarborFpgaVendor.vivado) {
-        contents = _vivadoAsyncReg(contents);
+        syncMarks ??= _vivadoSyncMarks();
+        contents = _vivadoAsyncReg(
+          contents,
+          syncMarks[fileContents.name] ?? const {},
+        );
         contents = _vivadoCdcKeep(contents, fileContents.name);
         if (preserved.contains(fileContents.name)) {
           contents = _vivadoDontTouch(contents);

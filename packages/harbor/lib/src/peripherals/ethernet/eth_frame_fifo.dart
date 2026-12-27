@@ -181,9 +181,9 @@ Logic _store({
   Sequential(phyClk, [div < div + 1], reset: phyReset);
   final tog = div[3];
 
-  final s0 = Logic(name: 'phy_tog_s0');
-  final s1 = Logic(name: 'phy_tog_s1');
-  final s2 = Logic(name: 'phy_tog_s2');
+  final s0 = harborMarkSync(Logic(name: 'phy_tog_s0'));
+  final s1 = harborMarkSync(Logic(name: 'phy_tog_s1'));
+  final s2 = harborMarkSync(Logic(name: 'phy_tog_s2'));
   const cw = 12;
   final cnt = Logic(name: 'watch_cnt', width: cw);
   final lost = Logic(name: 'phy_clk_lost');
@@ -344,8 +344,8 @@ class HarborEthTxFrameFifo extends Module {
     final wMid = Logic(name: 'w_mid');
     final discard = Logic(name: 'w_discard');
     final fPtrGray = Logic(name: 'f_ptr_gray', width: pw);
-    final fGrayS0 = Logic(name: 'f_gray_s0', width: pw);
-    final fGrayS1 = Logic(name: 'f_gray_s1', width: pw);
+    final fGrayS0 = harborMarkSync(Logic(name: 'f_gray_s0', width: pw));
+    final fGrayS1 = harborMarkSync(Logic(name: 'f_gray_s1', width: pw));
 
     // The read pointer, `w_full` and `w_free` are registered, so no wide logic
     // follows the synchronizer or the write. The fill level comes from the
@@ -425,8 +425,8 @@ class HarborEthTxFrameFifo extends Module {
     // TX side.
     final fPtr = Logic(name: 'f_ptr', width: pw);
     final doneFrames = Logic(name: 'done_frames', width: pw);
-    final framesS0 = Logic(name: 'frames_s0', width: pw);
-    final framesS1 = Logic(name: 'frames_s1', width: pw);
+    final framesS0 = harborMarkSync(Logic(name: 'frames_s0', width: pw));
+    final framesS1 = harborMarkSync(Logic(name: 'frames_s1', width: pw));
     final ramValid = Logic(name: 'ram_valid');
     final cur = Logic(name: 'cur', width: 35);
     final curValid = Logic(name: 'cur_valid');
@@ -651,8 +651,8 @@ class HarborEthRxFrameFifo extends Module {
     final mid = Logic(name: 'w_mid');
     final cutDrop = Logic(name: 'cut_drop');
     final rPtrGray = Logic(name: 'r_ptr_gray', width: pw);
-    final rGrayS0 = Logic(name: 'r_gray_s0', width: pw);
-    final rGrayS1 = Logic(name: 'r_gray_s1', width: pw);
+    final rGrayS0 = harborMarkSync(Logic(name: 'r_gray_s0', width: pw));
+    final rGrayS1 = harborMarkSync(Logic(name: 'r_gray_s1', width: pw));
 
     // Registered read pointer and fill level. The fill level comes from the
     // write pointer of the cycle before, so it can be one word low. Thus the
@@ -756,14 +756,14 @@ class HarborEthRxFrameFifo extends Module {
     // Sys side.
     final rPtr = Logic(name: 'r_ptr', width: pw);
     final doneFrames = Logic(name: 'done_frames', width: pw);
-    final framesS0 = Logic(name: 'frames_s0', width: pw);
-    final framesS1 = Logic(name: 'frames_s1', width: pw);
+    final framesS0 = harborMarkSync(Logic(name: 'frames_s0', width: pw));
+    final framesS1 = harborMarkSync(Logic(name: 'frames_s1', width: pw));
     final ramValid = Logic(name: 'ram_valid');
     final rMid = Logic(name: 'r_mid');
     final rAbort = Logic(name: 'r_abort');
-    final ovfS0 = Logic(name: 'ovf_s0');
-    final ovfS1 = Logic(name: 'ovf_s1');
-    final ovfS2 = Logic(name: 'ovf_s2');
+    final ovfS0 = harborMarkSync(Logic(name: 'ovf_s0'));
+    final ovfS1 = harborMarkSync(Logic(name: 'ovf_s1'));
+    final ovfS2 = harborMarkSync(Logic(name: 'ovf_s2'));
 
     final fetch = Logic(name: 'fetch');
     final ram = _store(

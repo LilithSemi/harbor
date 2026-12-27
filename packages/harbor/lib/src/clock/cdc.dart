@@ -992,3 +992,16 @@ class HarborCdcFifo extends BridgeModule {
 /// [name]. A vendor flop keeps synthesis from merging two copies.
 typedef HarborResetCopy =
     Logic Function(Logic clk, Logic d, Logic set, String name);
+
+final _syncFlops = Expando<bool>('harborSyncFlop');
+
+/// Marks [flop] as a stage of a synchronizer, and gives it back. A Vivado
+/// build puts ASYNC_REG on a marked flop, and bounds the path into the first
+/// stage of the chain.
+Logic harborMarkSync(Logic flop) {
+  _syncFlops[flop] = true;
+  return flop;
+}
+
+/// Whether [flop] has a [harborMarkSync] mark.
+bool harborIsSyncFlop(Logic flop) => _syncFlops[flop] ?? false;
