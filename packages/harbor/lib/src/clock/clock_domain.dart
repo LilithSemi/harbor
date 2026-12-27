@@ -522,6 +522,7 @@ class HarborClockGenerator {
       reset: assertSrc,
       asyncReset: true,
     );
+    harborSimPowerUp(domClk, [pipe], value: 0);
     final result = (~pipe[1]).named('${name}Reset');
     _resetBranchSources[result] = (hold: assertSrc, release: pipe[0]);
     return result;
