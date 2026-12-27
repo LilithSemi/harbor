@@ -1,7 +1,8 @@
 // A SoC with no related clock domain gives the same RTL, constraint and
 // other files as before related clock groups. The golden hashes are of the files that commit c7cf3c43
 // generated for the same SoCs, except the .dts files, which now have the
-// clock provider nodes.
+// clock provider nodes, and the Xilinx rtl/SameSoc.sv files, which have the
+// lock timer outside the domain reset gate since c4f56f82.
 
 import 'dart:io';
 
@@ -186,7 +187,7 @@ const _golden = <String, Map<String, (int, int)>>{
     'filelist.f': (8253695743297555114, 86),
     'rtl/HarborRegFifoRam_8x16_z.sv': (751694156358841185, 391),
     'rtl/HarborUart_wishbone_a12_d8.sv': (-980433539107001463, 17219),
-    'rtl/SameSoc.sv': (-43891409428058210, 5423),
+    'rtl/SameSoc.sv': (4863060774732538172, 5390),
     'synth.tcl': (8754186939209856494, 298),
   },
   'xilinx_legacy': {
@@ -202,7 +203,7 @@ const _golden = <String, Map<String, (int, int)>>{
     'filelist.f': (8253695743297555114, 86),
     'rtl/HarborRegFifoRam_8x16_z.sv': (751694156358841185, 391),
     'rtl/HarborUart_wishbone_a12_d8.sv': (-980433539107001463, 17219),
-    'rtl/SameSoc.sv': (7461855482104744005, 3144),
+    'rtl/SameSoc.sv': (-2141445476541047582, 3120),
     'support/nextpnr/pll_clocks.py': (-6206591418438292872, 386),
     'synth.tcl': (8754186939209856494, 298),
   },
@@ -219,7 +220,7 @@ const _golden = <String, Map<String, (int, int)>>{
     'filelist.f': (8253695743297555114, 86),
     'rtl/HarborRegFifoRam_8x16_z.sv': (751694156358841185, 391),
     'rtl/HarborUart_wishbone_a12_d8.sv': (-980433539107001463, 17219),
-    'rtl/SameSoc.sv': (7461855482104744005, 3144),
+    'rtl/SameSoc.sv': (-2141445476541047582, 3120),
     'synth.tcl': (8754186939209856494, 298),
   },
 };
