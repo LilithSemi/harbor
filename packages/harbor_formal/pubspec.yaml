@@ -1,0 +1,13 @@
+name: harbor_formal
+description: "Formal property checkers for Harbor: SystemVerilog assert, assume and cover under FORMAL, checked in ROHD simulation too."
+version: 0.0.1
+publish_to: none
+repository: https://github.com/LilithSemi/harbor
+resolution: workspace
+environment:
+  sdk: ^3.11.2
+dependencies:
+  meta: ^1.16.0
+  rohd: ^0.7.1
+dev_dependencies:
+  test: ^1.25.0

@@ -122,6 +122,9 @@
                 ./packages/harbor/test
                 ./packages/harbor/pubspec.yaml
                 ./packages/harbor/dart_test.yaml
+                ./packages/harbor_formal/lib
+                ./packages/harbor_formal/test
+                ./packages/harbor_formal/pubspec.yaml
                 ./pubspec.yaml
                 ./pubspec.lock
               ];
@@ -139,8 +142,9 @@
             checkPhase = ''
               runHook preCheck
               export HOME="$TMPDIR"
-              dart analyze packages/harbor --fatal-infos
+              dart analyze packages/harbor packages/harbor_formal --fatal-infos
               packageRun test -r expanded --exclude-tags slow --timeout 10m packages/harbor/test
+              packageRun test -r expanded --timeout 10m packages/harbor_formal/test
               runHook postCheck
             '';
 
