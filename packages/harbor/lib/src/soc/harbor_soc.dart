@@ -543,6 +543,13 @@ class HarborSoC extends BridgeModule {
   /// a single-ended clock. It runs before any MMCM or PLL locks.
   Logic get boardClk => _boardClk;
 
+  /// The net before the global buffer that a Vivado build puts on the board
+  /// clock at once. Other builds have none.
+  Logic? _rawBoardClk;
+
+  /// The net that the clock buffers of the domains take as their input.
+  Logic get _boardClkInput => _rawBoardClk ?? _boardClk;
+
   Logic? _sharedOscillator;
 
   /// The oscillator clock after the shared Xilinx input buffer, or null when
@@ -1021,7 +1028,7 @@ class HarborSoC extends BridgeModule {
     if (passthroughBuffer != null) {
       _clockGen
         ..bufferedInputClk = passthroughBuffer
-        ..bufferedInputSource = _boardClk;
+        ..bufferedInputSource = _boardClkInput;
     }
 
     // Xilinx DDR3-fast (single-oscillator, e.g. Arty S7): build the shared DDR3
@@ -1062,7 +1069,7 @@ class HarborSoC extends BridgeModule {
       final shared = _buildSharedInputBufg();
       _clockGen
         ..bufferedInputClk = shared
-        ..bufferedInputSource = _boardClk;
+        ..bufferedInputSource = _boardClkInput;
       // Decoupled core PLL off the shared input. The DDR tree no longer emits
       // its CLKOUT5 core clock.
       corePll = buildXilinxCorePll(
@@ -1457,7 +1464,7 @@ class HarborSoC extends BridgeModule {
         }
         _clockGen
           ..bufferedInputClk = _buildSharedInputBufg()
-          ..bufferedInputSource = _boardClk;
+          ..bufferedInputSource = _boardClkInput;
       }
     }
     final t = target;
@@ -1705,6 +1712,7 @@ class HarborSoC extends BridgeModule {
     if (t is! HarborFpgaTarget || t.vendor != HarborFpgaVendor.vivado) {
       return raw;
     }
+    _rawBoardClk = raw;
     final bufg = addSubModule(XilinxBufg(name: 'sysosc_bufg'));
     bufg.input('I').srcConnection! <= raw;
     return _sharedOscillator = bufg.output('O').named('sysosc_clk');
