@@ -1635,17 +1635,30 @@ def require_net(net):
       'see \$top.unsafe_crossings.rpt"',
     );
     buf.writeln('}');
-    // An endpoint that report_cdc calls unsafe, or that has no ASYNC_REG, and
-    // that has no waiver stops the build.
+    // An endpoint that report_cdc calls unsafe or unknown, or that has no
+    // ASYNC_REG, and that has no waiver stops the build. A report with no
+    // summary row also stops it.
     buf.writeln('set fh [open \$top.cdc.rpt r]');
     buf.writeln('set cdcReport [read \$fh]');
     buf.writeln('close \$fh');
     buf.writeln('set cdcBad {}');
+    buf.writeln('set cdcRows 0');
     buf.writeln('foreach line [split \$cdcReport "\\n"] {');
     buf.writeln(
       '  if {[regexp {^\\S+\\s+\\S+\\s+\\S+\\s+.*\\s(\\d+)\\s+(\\d+)\\s+(\\d+)'
-      '\\s+(\\d+)\\s+(\\d+)\\s*\$} \$line -> total safe unsafe unknown noasync] '
-      '&& (\$unsafe > 0 || \$noasync > 0)} {lappend cdcBad \$line}',
+      '\\s+(\\d+)\\s+(\\d+)\\s*\$} \$line -> total safe unsafe unknown noasync]} {',
+    );
+    buf.writeln('    incr cdcRows');
+    buf.writeln(
+      '    if {\$unsafe > 0 || \$unknown > 0 || \$noasync > 0} '
+      '{lappend cdcBad \$line}',
+    );
+    buf.writeln('  }');
+    buf.writeln('}');
+    buf.writeln('if {\$cdcRows == 0} {');
+    buf.writeln(
+      '  fail "no summary row of \$top.cdc.rpt could be read, so the CDC gate '
+      'has no result"',
     );
     buf.writeln('}');
     buf.writeln('if {[llength \$cdcBad] > 0} {');
@@ -1654,8 +1667,8 @@ def require_net(net):
     buf.writeln('  puts \$fh "endpoints are in \$top.cdc.rpt"');
     buf.writeln('  close \$fh');
     buf.writeln(
-      '  fail "[llength \$cdcBad] clock pairs have unsafe CDC endpoints, '
-      'see \$top.cdc_unsafe.rpt"',
+      '  fail "[llength \$cdcBad] clock pairs have unsafe, unknown or '
+      'no ASYNC_REG CDC endpoints, see \$top.cdc_unsafe.rpt"',
     );
     buf.writeln('}');
     buf.writeln();

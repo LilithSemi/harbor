@@ -102,6 +102,16 @@ void main() {
       );
     });
 
+    test('the CDC gate counts the rows it reads and the Unknown column', () {
+      expect(tcl, contains('incr cdcRows'));
+      expect(tcl, contains('\$cdcRows == 0'));
+      expect(tcl, contains('\$unknown > 0'));
+      expect(
+        tcl.indexOf('\$cdcRows == 0'),
+        lessThan(tcl.indexOf('write_bitstream')),
+      );
+    });
+
     test('fails on a negative slack before the bitstream', () {
       expect(tcl, contains('if {\$wns < 0 || \$whs < 0}'));
       expect(tcl, contains('exit 1'));
