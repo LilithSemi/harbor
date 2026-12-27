@@ -82,6 +82,7 @@ export 'src/soc/interrupt_routing.dart';
 export 'src/soc/power_domain.dart';
 export 'src/soc/svd.dart';
 export 'src/soc/target.dart';
+export 'src/soc/xilinx_hp_sites.dart' show harborXilinxHpSites;
 
 // Video
 export 'src/video/adv7511_initializer.dart';

@@ -113,6 +113,10 @@ class HarborBoard {
   /// never take one ball. A build can still select one by name.
   final Set<String> pinAliases;
 
+  /// Whether the pins of this preset have a Vivado IO standard set. Only a
+  /// board with it takes `toolchain=vivado`.
+  final bool vivadoPins;
+
   const HarborBoard({
     required this.name,
     required this.vendor,
@@ -131,6 +135,7 @@ class HarborBoard {
     this.gpioGroups = const {},
     this.bitstreamPatches = const [],
     this.pinAliases = const {},
+    this.vivadoPins = false,
   }) : speedGrade =
            speedGrade ??
            (vendor == HarborFpgaVendor.ecp5
@@ -197,46 +202,85 @@ class HarborBoard {
 
   /// Resolves a board preset by name, throwing if it is unknown.
   ///
-  /// The name is `<preset>` or `<preset>:<grade>`. A suffix returns the preset
-  /// with [speedGrade] set to the grade and [name] set to the full string. The
-  /// grade must be valid for the vendor of the preset.
+  /// The name is `<preset>[:<field>]...`. A bare field is the speed grade,
+  /// which must be valid for the vendor of the preset. The field
+  /// `toolchain=openxc7` or `toolchain=vivado` selects the vendor of a Xilinx
+  /// preset. Each field is allowed once, in any order. The result has the full
+  /// string as [name].
   static HarborBoard get(String name) {
-    final colon = name.indexOf(':');
-    final preset = colon < 0 ? name : name.substring(0, colon);
-    final board = byName[preset];
+    final fields = name.split(':');
+    final board = byName[fields.first];
     if (board == null) {
       throw ArgumentError(
         'Unknown board "$name". Known: ${byName.keys.join(', ')}.',
       );
     }
-    if (colon < 0) return board;
-    final grade = name.substring(colon + 1);
-    HarborFpgaTarget.checkSpeedGrade(board.vendor, grade);
-    return board._withSpeedGrade(name, grade);
+    if (fields.length == 1) return board;
+    String? grade;
+    HarborFpgaVendor? vendor;
+    for (final field in fields.skip(1)) {
+      if (field.startsWith('toolchain=')) {
+        if (vendor != null) {
+          throw ArgumentError('Board "$name" has two toolchain fields.');
+        }
+        if (board.vendor != HarborFpgaVendor.openXc7 &&
+            board.vendor != HarborFpgaVendor.vivado) {
+          throw ArgumentError(
+            'Board "$name" has no toolchain choice. Only Xilinx boards take '
+            'a toolchain field.',
+          );
+        }
+        if (field == 'toolchain=vivado' && !board.vivadoPins) {
+          throw ArgumentError(
+            'Board "$name" has no Vivado pin set. The preset '
+            '"${fields.first}" cannot take toolchain=vivado.',
+          );
+        }
+        vendor = switch (field.substring('toolchain='.length)) {
+          'openxc7' => HarborFpgaVendor.openXc7,
+          'vivado' => HarborFpgaVendor.vivado,
+          final other => throw ArgumentError.value(
+            other,
+            'toolchain',
+            'is not a toolchain. Use openxc7 or vivado.',
+          ),
+        };
+      } else {
+        if (grade != null) {
+          throw ArgumentError('Board "$name" has two speed grade fields.');
+        }
+        grade = field;
+      }
+    }
+    vendor ??= board.vendor;
+    if (grade != null) HarborFpgaTarget.checkSpeedGrade(vendor, grade);
+    return board._with(name, grade ?? board.speedGrade, vendor);
   }
 
-  /// The preset name without a speed grade suffix.
+  /// The preset name without the option fields.
   String get preset => name.split(':').first;
 
-  HarborBoard _withSpeedGrade(String newName, String grade) => HarborBoard(
-    name: newName,
-    vendor: vendor,
-    device: device,
-    package: package,
-    oscillatorHz: oscillatorHz,
-    pins: pins,
-    interfaces: interfaces,
-    ddrDqsComplementPins: ddrDqsComplementPins,
-    progCommand: progCommand,
-    clockPortName: clockPortName,
-    clockNPortName: clockNPortName,
-    speedGrade: grade,
-    clockCapableSites: clockCapableSites,
-    ledChannels: ledChannels,
-    gpioGroups: gpioGroups,
-    bitstreamPatches: bitstreamPatches,
-    pinAliases: pinAliases,
-  );
+  HarborBoard _with(String newName, String grade, HarborFpgaVendor newVendor) =>
+      HarborBoard(
+        name: newName,
+        vendor: newVendor,
+        device: device,
+        package: package,
+        oscillatorHz: oscillatorHz,
+        pins: pins,
+        interfaces: interfaces,
+        ddrDqsComplementPins: ddrDqsComplementPins,
+        progCommand: progCommand,
+        clockPortName: clockPortName,
+        clockNPortName: clockNPortName,
+        speedGrade: grade,
+        clockCapableSites: clockCapableSites,
+        ledChannels: ledChannels,
+        gpioGroups: gpioGroups,
+        bitstreamPatches: bitstreamPatches,
+        pinAliases: pinAliases,
+        vivadoPins: vivadoPins,
+      );
 
   String get _vendorPrefix => switch (vendor) {
     HarborFpgaVendor.ice40 => 'ice40',
@@ -1891,6 +1935,8 @@ const _kc705 = HarborBoard(
   // SYSCLK_P (AD12), PHY_RXCLK (U27) and PHY_TXCLK (M28) are MRCC or SRCC
   // balls in the package pin file.
   clockCapableSites: {'AD12', 'U27', 'M28'},
+  // The Vivado pin rules need the HP table of xc7k325tffg900.
+  vivadoPins: true,
   // Eight active high LEDs, each one a plain LED on its own pixel.
   ledChannels: [
     HarborBoardLedChannel(

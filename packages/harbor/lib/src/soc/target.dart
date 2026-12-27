@@ -9,6 +9,7 @@ import '../pdk/pad_plan.dart';
 import '../pdk/pdk_provider.dart';
 import '../pdk/sky130.dart';
 import '../pdk/standard_cell_library.dart';
+import 'xilinx_hp_sites.dart';
 
 /// Marks a module whose registers must stay separate after flattening.
 ///
@@ -1742,12 +1743,52 @@ def require_net(net):
     return buf.toString();
   }
 
+  /// Rewrites the IO attributes of a pin for a Vivado build.
+  ///
+  /// A DQS pin takes the differential standard. On a High Performance (HP)
+  /// bank, a DQ or DQS pin, or an SSTL15 pin with IN_TERM, takes the DCI
+  /// standard and loses IN_TERM. IN_TERM on any other pin throws, as it does
+  /// when the device and package have no HP table.
+  String _vivadoIo(String signal, String value) {
+    final attrs = value.trim().split(RegExp(r'\s+'));
+    final hasTerm = attrs.any((a) => a.startsWith('IN_TERM='));
+    final hpSites = harborXilinxHpSites(device, package);
+    final hp = hpSites?.contains(attrs.first) ?? false;
+    final isDqs = RegExp(r'(^|_)dqs(_n)?(\[\d+\])?$').hasMatch(signal);
+    final isData = isDqs || RegExp(r'(^|_)dq(\[\d+\])?$').hasMatch(signal);
+    if (attrs.length > 1 && !attrs[1].contains('=')) {
+      if (isDqs && attrs[1] == 'SSTL15') attrs[1] = 'DIFF_SSTL15';
+      final sstl = attrs[1] == 'SSTL15' || attrs[1] == 'DIFF_SSTL15';
+      if (hp && sstl && (isData || hasTerm)) {
+        attrs[1] = '${attrs[1]}_T_DCI';
+        attrs.removeWhere((a) => a.startsWith('IN_TERM='));
+      }
+    }
+    if (hasTerm && attrs.any((a) => a.startsWith('IN_TERM='))) {
+      if (hpSites == null || hp) {
+        throw ArgumentError.value(
+          value,
+          signal,
+          hpSites == null
+              ? 'No HP bank table for $device in $package, so IN_TERM on a '
+                    'Vivado pin cannot be checked.'
+              : 'IN_TERM is not allowed on a pin in an HP bank. Use a DCI '
+                    'IO standard.',
+        );
+      }
+    }
+    return attrs.join(' ');
+  }
+
   String _generateXdc(Set<String>? knownPorts) {
     final buf = StringBuffer();
     buf.writeln('# Auto-generated XDC for $name');
     for (final entry in pinMap.entries) {
       if (!_emitPin(entry.key, knownPorts)) continue;
-      final attrs = _ioAttrs(entry.value);
+      final value = vendor == HarborFpgaVendor.vivado
+          ? _vivadoIo(entry.key, entry.value)
+          : entry.value;
+      final attrs = _ioAttrs(value);
       final ioStandard = attrs.where((a) => !a.contains('=')).firstOrNull;
       if (vendor == HarborFpgaVendor.cyclone4) {
         // The nextpnr cyclone4 XDC reader takes PACKAGE_PIN and IOSTANDARD
@@ -1779,7 +1820,7 @@ def require_net(net):
       // No braces around the port name in get_ports: the open-source
       // nextpnr-xilinx XDC parser rejects `[get_ports {name}]` (asserts on the
       // brace token), unlike Vivado which accepts either form.
-      final properties = StringBuffer('PACKAGE_PIN ${_site(entry.value)}');
+      final properties = StringBuffer('PACKAGE_PIN ${_site(value)}');
       if (ioStandard != 'MGT') {
         properties.write(' IOSTANDARD ${ioStandard ?? defaultIoStandard}');
       }
