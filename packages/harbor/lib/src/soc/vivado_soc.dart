@@ -489,8 +489,12 @@ extension HarborSoCVivado on HarborSoC {
     }
 
     final asyncPinNames = <String>[];
-    void asyncReset(String path, String sv) {
-      final stems = _vivadoAsyncPins(sv);
+    // A reset branch flop loads the value that its asynchronous set holds,
+    // because its data input holds the set value while the set releases.
+    List<String> branchPins(Module m) =>
+        m is HarborRegisteredResetBranch ? const ['reset_q*'] : const [];
+    void asyncReset(String path, String sv, {List<String> extra = const []}) {
+      final stems = [..._vivadoAsyncPins(sv), ...extra];
       if (stems.isEmpty) return;
       final names = [
         for (final s in stems)
@@ -508,7 +512,7 @@ extension HarborSoCVivado on HarborSoC {
 
     void walkAsync(Module m, String path) {
       final own = rtl[m.definitionName];
-      if (own != null) asyncReset(path, own);
+      if (own != null) asyncReset(path, own, extra: branchPins(m));
       for (final c in m.subModules) {
         walkAsync(c, '$path${c.uniqueInstanceName}/');
       }
@@ -516,7 +520,7 @@ extension HarborSoCVivado on HarborSoC {
 
     void walk(Module m, String path) {
       final own = rtl[m.definitionName];
-      if (own != null) asyncReset(path, own);
+      if (own != null) asyncReset(path, own, extra: branchPins(m));
       if (m.definitionName.startsWith('HarborEth')) {
         for (final c in m.subModules) {
           walkAsync(c, '$path${c.uniqueInstanceName}/');
@@ -628,8 +632,8 @@ extension HarborSoCVivado on HarborSoC {
           'create_waiver -type CDC -id {$id} -user harbor -description '
           '{An asynchronous reset input of a reset synchronizer. It only '
           'asserts, and the flops load the reset value, so its release is '
-          'timed by the synchronizer.} -from [all_clocks] '
-          '-to [get_pins -hierarchical -filter {$pins}]',
+          'timed by the synchronizer.} -from [get_pins -hierarchical -filter '
+          '{REF_PIN_NAME == C}] -to [get_pins -hierarchical -filter {$pins}]',
         );
       }
     }

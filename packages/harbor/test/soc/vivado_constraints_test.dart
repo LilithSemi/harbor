@@ -107,7 +107,12 @@ class _Mixed extends BridgeModule
     final s2 = Logic(name: 'addr_s2');
     Sequential(rdClk, [s1 < hold[1], s2 < s1]);
     final joined = harborCdcJoinReset(rdClk, reset, clk, name: 'mx_join');
+    final branch = addSubModule(HarborRegisteredResetBranch(name: 'rbranch'));
+    branch.input('clk').srcConnection! <= rdClk;
+    branch.input('reset_assert').srcConnection! <= reset;
+    branch.input('release_in').srcConnection! <= tck1;
     addOutput('q', width: 8) <= fifo.output('rd_data') ^ hold;
+    addOutput('b') <= branch.output('reset_out');
     addOutput('t') <= tck1 | joined | s2;
   }
 
@@ -476,6 +481,7 @@ void main() {
           .join('\n');
       expect(line, contains('NAME =~ mixed/mx_join_sync_0_reg*/PRE'));
       expect(line, contains('NAME =~ */mixed/mx_join_sync_1_reg*/CLR'));
+      expect(line, contains('NAME =~ mixed/rbranch/reset_q*_reg*/PRE'));
     });
 
     test('a same clock pipeline stage is not a synchronizer', () async {
@@ -550,7 +556,14 @@ void main() {
           contains('create_waiver -type CDC -id {$id} -user harbor'),
         );
       }
-      expect(g.timing, contains('-from [all_clocks] -to [get_pins'));
+      expect(
+        g.timing,
+        contains(
+          '-from [get_pins -hierarchical -filter {REF_PIN_NAME == C}] '
+          '-to [get_pins',
+        ),
+      );
+      expect(g.timing, isNot(contains('-from [all_clocks]')));
       expect(g.timing, contains('NAME =~ sysRstSync_reg*/CLR'));
       expect(g.timing, contains('/eth_tx_frame_fifo/tx_rst_sync_0_reg*/PRE'));
       expect(g.timing, contains('create_waiver -type CDC -id {CDC-13}'));

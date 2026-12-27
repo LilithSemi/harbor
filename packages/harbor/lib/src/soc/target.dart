@@ -1593,6 +1593,7 @@ def require_net(net):
     buf.writeln('  source \${top}_cdc_waivers.tcl');
     buf.writeln('}');
     buf.writeln('report_cdc -details -file \$top.cdc.rpt');
+    buf.writeln('report_cdc -file \$top.cdc_summary.rpt');
     buf.writeln();
     buf.writeln(
       'set unconstrained [check_timing -override_defaults {no_clock} '
@@ -1638,7 +1639,7 @@ def require_net(net):
     // An endpoint that report_cdc calls unsafe or unknown, or that has no
     // ASYNC_REG, and that has no waiver stops the build. A report with no
     // summary row also stops it.
-    buf.writeln('set fh [open \$top.cdc.rpt r]');
+    buf.writeln('set fh [open \$top.cdc_summary.rpt r]');
     buf.writeln('set cdcReport [read \$fh]');
     buf.writeln('close \$fh');
     buf.writeln('set cdcBad {}');
@@ -1657,8 +1658,8 @@ def require_net(net):
     buf.writeln('}');
     buf.writeln('if {\$cdcRows == 0} {');
     buf.writeln(
-      '  fail "no summary row of \$top.cdc.rpt could be read, so the CDC gate '
-      'has no result"',
+      '  fail "no summary row of \$top.cdc_summary.rpt could be read, so '
+      'the CDC gate has no result"',
     );
     buf.writeln('}');
     buf.writeln('if {[llength \$cdcBad] > 0} {');
@@ -1722,7 +1723,8 @@ def require_net(net):
     buf.writeln(
       '\trm -rf \$(TOP).$bitstreamExtension \$(TOP).timing.rpt '
       '\$(TOP).util.rpt \$(TOP).clock_interaction.rpt '
-      '\$(TOP).unsafe_crossings.rpt \$(TOP).cdc.rpt \$(TOP).cdc_unsafe.rpt '
+      '\$(TOP).unsafe_crossings.rpt \$(TOP).cdc.rpt '
+      '\$(TOP).cdc_summary.rpt \$(TOP).cdc_unsafe.rpt '
       '\$(TOP)_vivado.log \$(TOP)_vivado.jou '
       '.Xil usage_statistics_webtalk.*',
     );

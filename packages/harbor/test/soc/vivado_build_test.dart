@@ -102,6 +102,108 @@ void main() {
       );
     });
 
+    test('the CDC gate reads the summary report and not the detail report', () {
+      expect(tcl, contains('report_cdc -details -file \$top.cdc.rpt'));
+      expect(tcl, contains('report_cdc -file \$top.cdc_summary.rpt'));
+      expect(tcl, contains('set fh [open \$top.cdc_summary.rpt r]'));
+      expect(tcl, isNot(contains('set fh [open \$top.cdc.rpt r]')));
+    });
+
+    group('the CDC gate row pattern', () {
+      // The pattern in build.tcl. Tcl and Dart read it the same way.
+      final pattern = RegExp(
+        RegExp(
+          r'regexp \{(\^\\S\+.*?)\} \$line -> total safe unsafe unknown noasync',
+        ).firstMatch(tcl)!.group(1)!,
+      );
+
+      ({int rows, int bad}) gate(String report) {
+        var rows = 0;
+        var bad = 0;
+        for (final line in report.split('\n')) {
+          final m = pattern.firstMatch(line);
+          if (m == null) continue;
+          rows++;
+          final unsafe = int.parse(m.group(3)!);
+          final unknown = int.parse(m.group(4)!);
+          final noasync = int.parse(m.group(5)!);
+          if (unsafe > 0 || unknown > 0 || noasync > 0) bad++;
+        }
+        return (rows: rows, bad: bad);
+      }
+
+      // The report of a routed KC705 build, from plain report_cdc.
+      const summary = '''
+
+CDC Report
+
+ID      Waived Endpoints
+------  ----------------
+CDC-1                  6
+CDC-13                12
+
+Severity  Source Clock           Destination Clock      CDC Type                 Exceptions               Endpoints  Safe  Unsafe  Unknown  No ASYNC_REG
+--------  ---------------------  ---------------------  -----------------------  -----------------------  ---------  ----  ------  -------  ------------
+Critical  I                      CLKOUT0                No Common Phase          False Path                       1     0       1        0             0
+Critical  clk                    CLKOUT0                User Ignored             False Path                       1     0       1        0             0
+Critical  I                      CLKOUT0_1              Safely Timed             Max Delay Datapath Only         16    14       2        0             0
+Critical  clk                    CLKOUT0_1              User Ignored             False Path                       2     0       2        0             0
+Critical  I                      CLKOUT1                No Common Phase          Max Delay Datapath Only         35    33       2        0             0
+Critical  clk                    CLKOUT1                User Ignored             False Path                       1     0       1        0             0
+Critical  I                      CLKOUT1_1              Safely Timed             Max Delay Datapath Only        148   146       2        0             0
+Critical  CLKOUT0_1              I                      Safely Timed             Max Delay Datapath Only         18    17       1        0             0
+Critical  CLKOUT1                I                      No Common Phase          Max Delay Datapath Only         53    52       1        0             0
+Critical  clk                    I                      Safely Timed             Max Delay Datapath Only          8     1       5        2             0
+Critical  eth0_gmii_rx_clk_bufr  I                      No Common Primary Clock  Max Delay Datapath Only         19    18       1        0             0
+Critical  rcp_bscan_tck          I                      No Common Primary Clock  Max Delay Datapath Only         45    44       1        0             0
+Critical  I                      clk                    Safely Timed             Max Delay Datapath Only         21    20       1        0             0
+Critical  I                      eth0_gmii_rx_clk_bufr  No Common Primary Clock  Max Delay Datapath Only        129   128       1        0             0
+Critical  CLKOUT0_1              eth0_gmii_tx_clk       No Common Primary Clock  Max Delay Datapath Only          9     8       1        0             0
+Critical  I                      eth0_gmii_tx_clk       No Common Primary Clock  False Path                       1     0       1        0             0
+Warning   eth0_gmii_tx_clk       CLKOUT0_1              No Common Primary Clock  Max Delay Datapath Only          4     4       0        0             0
+Warning   CLKOUT1_1              I                      Safely Timed             Max Delay Datapath Only        129   129       0        0             0
+Warning   I                      rcp_bscan_tck          No Common Primary Clock  Max Delay Datapath Only         42    42       0        0             0
+Info      CLKOUT1                CLKOUT0                Safely Timed             None                            40    40       0        0             0
+Info      CLKOUT1_1              CLKOUT5                Safely Timed             None                           585   585       0        0             0
+Info      debug_jtag_bscan_tck   I                      No Common Primary Clock  Max Delay Datapath Only          1     1       0        0             0
+Info      eth0_gmii_rx_clk       eth0_gmii_rx_clk_bufr  Safely Timed             None                            49    49       0        0             0
+
+''';
+
+      const detailsOnly = '''
+CDC Report
+
+ID      Severity  Count  Description
+------  --------  -----  -------------------------------------------------------
+CDC-3   Info         84  1-bit synchronized with ASYNC_REG property
+CDC-10  Critical     19  Combinational logic detected before a synchronizer
+
+ID      Waived Endpoints  
+------  ----------------  
+CDC-1                  6  
+CDC-13                12  
+
+Source Clock: I
+Destination Clock: CLKOUT0
+CDC Type: No Common Phase
+
+Row  ID      Severity  Description                                         Depth  Exception   Source (From)        Destination (To)
+---  ------  --------  --------------------------------------------------  -----  ----------  -------------------  --------------------------------------
+  1  CDC-10  Critical  Combinational logic detected before a synchronizer      2  False Path  sysRstSync_reg[1]/C  adv7511_clocks/reset2x_pipe_reg[0]/CLR
+''';
+
+      test('a summary table gives its rows and the bad ones', () {
+        final r = gate(summary);
+        expect(r.rows, equals(23));
+        expect(r.bad, equals(16));
+      });
+
+      test('a report with only a rule table and details has no row', () {
+        expect(gate(detailsOnly).rows, equals(0));
+        expect(tcl, contains('\$cdcRows == 0'));
+      });
+    });
+
     test('the CDC gate counts the rows it reads and the Unknown column', () {
       expect(tcl, contains('incr cdcRows'));
       expect(tcl, contains('\$cdcRows == 0'));
