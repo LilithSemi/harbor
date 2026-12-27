@@ -50,6 +50,10 @@ class HarborCpu with HarborPrettyString {
   /// `compatible` property, e.g. `["lilith,river-rc1f"]`.
   final List<String> compatible;
 
+  /// Boolean device tree properties on the cpu node, written as `name;`
+  /// after `mmu-type`, e.g. `["lilith,store-bus-error-irq"]`.
+  final List<String> flags;
+
   const HarborCpu({
     required this.hartId,
     required this.isa,
@@ -61,6 +65,7 @@ class HarborCpu with HarborPrettyString {
     this.clockDomain,
     this.model,
     this.compatible = const [],
+    this.flags = const [],
   });
 
   /// A copy of this hart with the given fields changed.
@@ -79,6 +84,7 @@ class HarborCpu with HarborPrettyString {
     clockDomain: clockDomain ?? this.clockDomain,
     model: model,
     compatible: compatible,
+    flags: flags,
   );
 
   @override
@@ -105,6 +111,7 @@ class HarborCpu with HarborPrettyString {
     if (model != null) buf.writeln('${c}model: $model,');
     if (compatible.isNotEmpty)
       buf.writeln('${c}compatible: ${compatible.join(" ")},');
+    if (flags.isNotEmpty) buf.writeln('${c}flags: ${flags.join(" ")},');
     buf.write('$p)');
     return buf.toString();
   }

@@ -147,6 +147,44 @@ void main() {
       );
     });
 
+    test('writes cpu flags as boolean properties after mmu-type', () {
+      final dts = HarborDeviceTreeGenerator(
+        model: 'Test SoC',
+        compatible: 'test,soc-v1',
+        cpus: [
+          HarborCpu(
+            hartId: 0,
+            isa: 'rv64imac',
+            mmu: 'riscv,sv39',
+            flags: const ['lilith,store-bus-error-irq'],
+          ).copyWith(clockFrequency: 50000000),
+        ],
+        peripherals: [HarborClint(baseAddress: 0x02000000)],
+      ).generate();
+
+      expect(
+        dts,
+        contains(
+          'mmu-type = "riscv,sv39";\n'
+          '            lilith,store-bus-error-irq;\n',
+        ),
+      );
+    });
+
+    test('throws on a cpu flag that is not a property name', () {
+      expect(
+        () => HarborDeviceTreeGenerator(
+          model: 'Test SoC',
+          compatible: 'test,soc-v1',
+          cpus: [
+            HarborCpu(hartId: 0, isa: 'rv64imac', flags: const ['bad flag']),
+          ],
+          peripherals: [HarborClint(baseAddress: 0x02000000)],
+        ).generate(),
+        throwsArgumentError,
+      );
+    });
+
     test('leaves the pair out when the caller gives no extension list', () {
       final dts = HarborDeviceTreeGenerator(
         model: 'Test SoC',

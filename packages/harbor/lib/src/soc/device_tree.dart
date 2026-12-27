@@ -666,6 +666,16 @@ class HarborDeviceTreeGenerator {
         if (cpu.mmu != null) {
           buf.writeln('            mmu-type = "${cpu.mmu}";');
         }
+        for (final flag in cpu.flags) {
+          if (!RegExp(r'^[0-9a-zA-Z,._+?#-]{1,31}$').hasMatch(flag)) {
+            throw ArgumentError.value(
+              flag,
+              'cpus',
+              'hart ${cpu.hartId} flag is not a device tree property name',
+            );
+          }
+          buf.writeln('            $flag;');
+        }
         if (cpu.clockFrequency != null) {
           buf.writeln('            clock-frequency = <${cpu.clockFrequency}>;');
         }
