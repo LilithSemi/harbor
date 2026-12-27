@@ -102,6 +102,10 @@ class HarborSdioConfig with HarborPrettyString {
   /// Some sockets assert their detect switch low when a card is inserted.
   final bool cardDetectActiveLow;
 
+  /// Mark card detect as unusable in the device tree and ACPI so the OS polls
+  /// the card. STATUS[0] still follows the pin.
+  final bool cardDetectBroken;
+
   const HarborSdioConfig({
     this.maxBusWidth = HarborSdioBusWidth.four,
     this.maxSpeed = HarborSdioSpeed.highSpeed,
@@ -112,6 +116,7 @@ class HarborSdioConfig with HarborPrettyString {
     this.maxIoFunctions = 0,
     this.sampleReadOnFall = false,
     this.cardDetectActiveLow = false,
+    this.cardDetectBroken = false,
   });
 
   /// SD card controller (standard 4-bit, up to high speed).
@@ -124,7 +129,8 @@ class HarborSdioConfig with HarborPrettyString {
       maxFrequency = 50000000,
       maxIoFunctions = 0,
       sampleReadOnFall = false,
-      cardDetectActiveLow = false;
+      cardDetectActiveLow = false,
+      cardDetectBroken = false;
 
   /// SDIO WiFi/BT controller (4-bit, high speed, I/O functions).
   ///
@@ -138,7 +144,8 @@ class HarborSdioConfig with HarborPrettyString {
       maxFrequency = 50000000,
       maxIoFunctions = 2,
       sampleReadOnFall = false,
-      cardDetectActiveLow = false;
+      cardDetectActiveLow = false,
+      cardDetectBroken = false;
 
   /// SD 3.0 UHS-I controller with full SDIO support.
   const HarborSdioConfig.uhs()
@@ -150,7 +157,8 @@ class HarborSdioConfig with HarborPrettyString {
       maxFrequency = 208000000,
       maxIoFunctions = 7,
       sampleReadOnFall = false,
-      cardDetectActiveLow = false;
+      cardDetectActiveLow = false,
+      cardDetectBroken = false;
 
   /// eMMC controller (8-bit, HS200).
   const HarborSdioConfig.emmc()
@@ -162,13 +170,15 @@ class HarborSdioConfig with HarborPrettyString {
       maxFrequency = 200000000,
       maxIoFunctions = 0,
       sampleReadOnFall = false,
-      cardDetectActiveLow = false;
+      cardDetectActiveLow = false,
+      cardDetectBroken = false;
 
   @override
   String toString() =>
       'HarborSdioConfig(${maxBusWidth.width}-bit, ${maxSpeed.name}, '
       '${maxFrequency ~/ 1000000} MHz'
-      '${cardDetectActiveLow ? ', active-low CD' : ''})';
+      '${cardDetectActiveLow ? ', active-low CD' : ''}'
+      '${cardDetectBroken ? ', broken CD' : ''})';
 
   @override
   String toPrettyString([
@@ -181,6 +191,7 @@ class HarborSdioConfig with HarborPrettyString {
     buf.writeln('${c}speed: ${maxSpeed.name},');
     buf.writeln('${c}maxFrequency: ${maxFrequency ~/ 1000000} MHz,');
     if (cardDetectActiveLow) buf.writeln('${c}cardDetectActiveLow,');
+    if (cardDetectBroken) buf.writeln('${c}cardDetectBroken,');
     if (supportsIo) buf.writeln('${c}SDIO I/O,');
     if (supportsEmmc) buf.writeln('${c}eMMC,');
     if (supports1v8) buf.writeln('${c}1.8V signaling,');
@@ -3345,6 +3356,7 @@ class HarborSdioController extends BridgeModule
       if (config.maxSpeed.index >= HarborSdioSpeed.sdr104.index)
         'sd-uhs-sdr104': true,
       if (config.supportsEmmc) 'non-removable': true,
+      if (config.cardDetectBroken) 'broken-cd': true,
       'harbor,busy-timeout-clocks': writeBusyTimeout,
     },
   );
@@ -3368,6 +3380,7 @@ class HarborSdioController extends BridgeModule
       if (config.maxSpeed.index >= HarborSdioSpeed.sdr104.index)
         'sd-uhs-sdr104': true,
       if (config.supportsEmmc) 'non-removable': true,
+      if (config.cardDetectBroken) 'broken-cd': true,
       'harbor,busy-timeout-clocks': writeBusyTimeout,
     },
   );
