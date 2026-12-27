@@ -5,6 +5,8 @@
 /// RISC-V SoCs using ROHD and rohd_bridge.
 library;
 
+export 'package:harbor_formal/harbor_formal.dart';
+
 // HarborFiber primitives
 export 'src/fiber/database.dart';
 export 'src/fiber/fiber.dart';

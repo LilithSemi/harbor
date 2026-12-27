@@ -1,3 +1,4 @@
+import 'package:harbor_formal/harbor_formal.dart';
 import 'package:rohd/rohd.dart';
 import 'package:rohd_hcl/rohd_hcl.dart' show Axi4RespField;
 
@@ -257,6 +258,28 @@ class HarborAxi4MemorySlave extends Module {
       );
       awHead <= awF.popValid & ~mon.wStall;
       arHead <= arF.popValid & ~mon.rStall;
+      if (HarborFormal.enabled) {
+        HarborAxi4ExclusiveChecker(
+          c,
+          r,
+          config: exclusive,
+          deviceBits: devBits,
+          depth: n,
+          take: reqFire,
+          write: pickWrite,
+          id: id,
+          addr: addr,
+          len: len,
+          size: size,
+          burst: burst,
+          lock: headLock.first,
+          illegal: illegal,
+          drop: mon.drop,
+          wExOkay: mon.wExOkay,
+          rExOkay: mon.rExOkay,
+          done: m.wrespValid & m.wrespReady,
+        );
+      }
     }
 
     // Write data. A beat goes out only while a taken write still has beats

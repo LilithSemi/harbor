@@ -137,6 +137,10 @@ class Sim {
   Sim(this.dut, {Logic? clk}) : clk = clk ?? SimpleClockGenerator(10).clk;
 
   /// Builds and runs [dut], then releases reset.
+  ///
+  /// An error that ends the simulation fails the current [cycles] wait, the
+  /// open [track]ed completers and [stop]. When nothing waits, it goes to
+  /// the zone as an uncaught error.
   Future<void> start() async {
     for (final input in dut.inputs.values) {
       if (input.name != 'clk') input.srcConnection!.put(0);
@@ -151,13 +155,17 @@ class Sim {
       if (falls == 3) set('reset', 0);
       if (falls == 4) {
         running = true;
+        _waits.remove(ready);
         ready.complete();
       }
     });
     attach();
     Simulator.setMaxSimTime(100000);
-    watchEnd();
-    unawaited(Simulator.run());
+    _waits.add(ready);
+    _run = Simulator.run().then(
+      (_) => _end(StateError('simulation ran out of time'), StackTrace.current),
+      onError: (Object e, StackTrace st) => _end(e, st, error: true),
+    );
     await ready.future;
   }
 
@@ -180,8 +188,41 @@ class Sim {
   }
 
   final List<Completer<Object?>> _open = [];
+  Future<void>? _run;
+  final Set<Completer<void>> _waits = {};
+  Object? _error;
+  StackTrace? _trace;
+  bool _ended = false;
+  bool _stopping = false;
+
+  // A normal end after [stop] leaves the waits open, as the edges do not
+  // come. Any other end fails them.
+  void _end(Object e, StackTrace st, {bool error = false}) {
+    _ended = true;
+    var told = false;
+    if (error || !_stopping) {
+      for (final w in _waits) {
+        w.completeError(e, st);
+        told = true;
+      }
+      _waits.clear();
+    }
+    for (final c in _open) {
+      if (!c.isCompleted) {
+        c.completeError(e, st);
+        told = true;
+      }
+    }
+    if (!error) return;
+    if (told || _stopping) {
+      _error = e;
+      _trace = st;
+    }
+    if (!told && !_stopping) Zone.current.handleUncaughtError(e, st);
+  }
 
   /// Fails every [track]ed completer still open when the simulation ends.
+  /// [start] does this itself. Call it when the test runs [Simulator.run].
   void watchEnd() {
     unawaited(
       Simulator.simulationEnded.then((_) {
@@ -194,7 +235,7 @@ class Sim {
     );
   }
 
-  /// Fails [c] if the simulation runs out of time first.
+  /// Fails [c] if the simulation ends first.
   Completer<T> track<T>(Completer<T> c) {
     _open.add(c as Completer<Object?>);
     return c;
@@ -216,11 +257,33 @@ class Sim {
   /// Waits for [n] falling edges.
   Future<void> cycles(int n) async {
     for (var i = 0; i < n; i++) {
-      await clk.nextNegedge;
+      if (_ended) {
+        if (_stopping) return Completer<void>().future;
+        throw StateError('the simulation has ended');
+      }
+      final w = Completer<void>.sync();
+      _waits.add(w);
+      unawaited(
+        clk.nextNegedge.then((_) {
+          if (_waits.remove(w)) w.complete();
+        }),
+      );
+      await w.future;
     }
   }
 
-  Future<void> stop() => Simulator.endSimulation();
+  /// Ends the simulation. Throws the error that ended it, also when a wait
+  /// got that error first.
+  Future<void> stop() async {
+    _stopping = true;
+    await Simulator.endSimulation();
+    await _run;
+    final e = _error;
+    if (e != null) {
+      _error = null;
+      Error.throwWithStackTrace(e, _trace!);
+    }
+  }
 }
 
 /// A valid/ready channel the test sends on.

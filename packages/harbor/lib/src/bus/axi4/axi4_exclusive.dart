@@ -1,5 +1,6 @@
 import 'dart:math';
 
+import 'package:harbor_formal/harbor_formal.dart';
 import 'package:rohd/rohd.dart';
 
 import '../fabric_util.dart';
@@ -597,5 +598,192 @@ class HarborAxi4ExclusiveMonitor {
     ]);
 
     return HarborAxi4ExclusiveMonitor._(drop, wOkay, rExcl, wStall, rStall);
+  }
+}
+
+/// Checks the EXOKAY answers of a [HarborAxi4ExclusiveMonitor] against a
+/// small reference model of the AXI4 exclusive rules.
+///
+/// The checker reads the request that the waist takes ([take]): [write],
+/// [id], [addr], [len], [size], [burst], [lock] and [illegal]. [drop] is
+/// high when the memory does not do the write. [done] is high when the
+/// waist gives a write response, and responses come in take order.
+/// [wExOkay] and [rExOkay] are the monitor answers for the taken request.
+///
+/// The model has a reservation for each slot ID:
+///
+/// - An exclusive read (LOCK, a slot ID, a legal burst, a power of two of
+///   at most a granule of bytes, aligned to its bytes) that gets EXOKAY sets
+///   the reservation of its ID to its granule. If a write that changes a byte
+///   of that granule is taken and has no write response yet, the reservation
+///   stays clear.
+/// - A write that changes memory clears each reservation whose granule
+///   holds a byte of the write, from the first to the last beat. The
+///   granule is the one the device decodes, so a write to an alias clears
+///   it too.
+///
+/// The properties: `exokay_reserved` (a write with EXOKAY has the
+/// reservation of its ID on its granule), `exokay_legal` and
+/// `rexokay_legal` (EXOKAY goes only to an exclusive access that follows
+/// the rules), and `exokay_written` (a write with EXOKAY changes memory).
+/// The cover `exokay` counts the EXOKAY writes. More than [depth] writes in
+/// flight is the limit `write_track_full`.
+class HarborAxi4ExclusiveChecker extends FormalChecker {
+  HarborAxi4ExclusiveChecker(
+    super.clk,
+    super.reset, {
+    required HarborAxi4Exclusive config,
+    required int deviceBits,
+    required int depth,
+    required Logic take,
+    required Logic write,
+    required Logic id,
+    required Logic addr,
+    required Logic len,
+    required Logic size,
+    required Logic burst,
+    required Logic lock,
+    required Logic illegal,
+    required Logic drop,
+    required Logic wExOkay,
+    required Logic rExOkay,
+    required Logic done,
+    super.name = 'excl_check',
+  }) : super(definitionName: 'HarborAxi4ExclusiveChecker') {
+    take = probe(take, 'take');
+    write = probe(write, 'write');
+    id = probe(id, 'id');
+    addr = probe(addr, 'addr');
+    len = probe(len, 'len');
+    size = probe(size, 'size');
+    burst = probe(burst, 'burst');
+    lock = probe(lock, 'lock');
+    illegal = probe(illegal, 'illegal');
+    drop = probe(drop, 'drop');
+    wExOkay = probe(wExOkay, 'w_exokay');
+    rExOkay = probe(rExOkay, 'r_exokay');
+    done = probe(done, 'done');
+
+    final g = config.granuleBytes.bitLength - 1;
+    final kb = min(deviceBits, addr.width);
+    final keyW = kb - g;
+    Logic key(Logic a) => keyW > 0 ? a.getRange(g, kb) : Const(0);
+
+    // The bytes of the request as [lo, hi] in the bus address space.
+    final w = max(addr.width, 17) + 1;
+    final a = addr.zeroExtend(w);
+    final one = Const(1, width: w);
+    final beat = one << size;
+    final total = (len.zeroExtend(w) + 1) << size;
+    final start = a & ~(beat - 1);
+    final wrapLo = a & ~(total - 1);
+    final isWrap = burst.eq(HarborMemoryBurst.wrap.value);
+    final isFixed = burst.eq(HarborMemoryBurst.fixed.value);
+    final lo = mux(isWrap, wrapLo, a);
+    final hi = mux(
+      isWrap,
+      wrapLo + total - 1,
+      mux(isFixed, start + beat - 1, start + total - 1),
+    );
+
+    final legal =
+        (lock &
+                anyOf([for (final s in config.ids) id.eq(s)]) &
+                ~illegal &
+                anyOf([
+                  for (final l in [0, 1, 3, 7, 15]) len.eq(l),
+                ]) &
+                total.lte(config.granuleBytes) &
+                (a & (total - 1)).eq(0))
+            .named('legal');
+
+    // The device granules of a write, as a run [kLo, kHi] that can wrap,
+    // or every granule.
+    final everyKey = Logic(name: 'w_every');
+    final kLo = Logic(name: 'w_klo', width: max(1, keyW));
+    final kHi = Logic(name: 'w_khi', width: max(1, keyW));
+    if (keyW <= 0) {
+      everyKey <= Const(1);
+      kLo <= Const(0);
+      kHi <= Const(0);
+    } else {
+      final gLo = lo.getRange(g);
+      final gHi = hi.getRange(g);
+      everyKey <= (gHi - gLo).gte((1 << keyW) - 1);
+      kLo <= gLo.getRange(0, keyW);
+      kHi <= gHi.getRange(0, keyW);
+    }
+    Logic hits(Logic every, Logic lo, Logic hi, Logic k) =>
+        every | mux(lo.lte(hi), k.gte(lo) & k.lte(hi), k.gte(lo) | k.lte(hi));
+
+    final changes = (take & write & ~illegal & ~drop).named('changes');
+    final reads = (take & ~write & legal & rExOkay).named('reads');
+    final rKey = key(addr).named('key');
+
+    // Writes taken with no response yet, in take order.
+    final ptrW = indexWidth(depth);
+    final head = Logic(name: 'p_head', width: ptrW);
+    final tail = Logic(name: 'p_tail', width: ptrW);
+    final count = Logic(name: 'p_count', width: depth.bitLength);
+    final live = [for (var j = 0; j < depth; j++) Logic(name: 'p_live$j')];
+    final pEvery = [for (var j = 0; j < depth; j++) Logic(name: 'p_every$j')];
+    final pLo = [
+      for (var j = 0; j < depth; j++) Logic(name: 'p_lo$j', width: kLo.width),
+    ];
+    final pHi = [
+      for (var j = 0; j < depth; j++) Logic(name: 'p_hi$j', width: kHi.width),
+    ];
+    final pend = anyOf([
+      for (var j = 0; j < depth; j++)
+        live[j] & ~(done & head.eq(j)) & hits(pEvery[j], pLo[j], pHi[j], rKey),
+    ]).named('pend');
+    Logic next(Logic p) => depth == 1 << ptrW
+        ? p + 1
+        : mux(p.eq(depth - 1), Const(0, width: ptrW), p + 1);
+    final push = take & write;
+
+    final ids = config.ids;
+    final valid = [for (var k = 0; k < ids.length; k++) Logic(name: 'res_v$k')];
+    final keys = [
+      for (var k = 0; k < ids.length; k++)
+        Logic(name: 'res_key$k', width: rKey.width),
+    ];
+    Sequential(clk, reset: reset, [
+      for (var k = 0; k < ids.length; k++)
+        If.block([
+          Iff(reads & id.eq(ids[k]), [valid[k] < ~pend, keys[k] < rKey]),
+          ElseIf(changes & hits(everyKey, kLo, kHi, keys[k]), [valid[k] < 0]),
+        ]),
+      If(done, then: [head < next(head)]),
+      for (var j = 0; j < depth; j++)
+        If(done & head.eq(j), then: [live[j] < 0]),
+      If(push, then: [tail < next(tail)]),
+      for (var j = 0; j < depth; j++)
+        If(
+          push & tail.eq(j),
+          then: [
+            live[j] < changes,
+            pEvery[j] < everyKey,
+            pLo[j] < kLo,
+            pHi[j] < kHi,
+          ],
+        ),
+      If.block([
+        Iff(push & ~done, [count < count + 1]),
+        ElseIf(done & ~push, [count < count - 1]),
+      ]),
+    ]);
+
+    final held = anyOf([
+      for (var k = 0; k < ids.length; k++)
+        id.eq(ids[k]) & valid[k] & keys[k].eq(rKey),
+    ]);
+    final exOkay = (take & write & wExOkay).named('exokay');
+    assertAlways(~exOkay | held, 'exokay_reserved');
+    assertAlways(~exOkay | legal, 'exokay_legal');
+    assertAlways(~exOkay | ~drop, 'exokay_written');
+    assertAlways(~(take & ~write & rExOkay) | legal, 'rexokay_legal');
+    limit(~(push & count.eq(depth) & ~done), 'write_track_full');
+    cover(exOkay, 'exokay');
   }
 }
