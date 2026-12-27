@@ -24,8 +24,9 @@ extension HarborSoCVivado on HarborSoC {
     ];
   }
 
+  // Pipeline registers also end in _s and a digit, so only these stems count.
   static final _vivadoSyncName = RegExp(
-    r'_sync_?\d+$|(^|_)sync\d*$|^sync_stage_\d+$|_s\d+$|_tck\d+$|RstSync$|LockSync$|reset2?x?_pipe$',
+    r'_sync_?\d+$|(^|_)sync\d*$|^sync_stage_\d+$|^(?:frames|pixel_toggle)_s\d+$|_tck\d+$|RstSync$|LockSync$|reset2?x?_pipe$',
   );
 
   /// Puts `(* ASYNC_REG = "TRUE" *)` and `(* DONT_TOUCH = "TRUE" *)` on each
@@ -53,6 +54,14 @@ extension HarborSoCVivado on HarborSoC {
   /// Puts `(* DONT_TOUCH = "TRUE" *)` on the source flops that the delay lines
   /// of the CDC module [definition] name, so that their names stay.
   String _vivadoCdcKeep(String sv, String definition) {
+    if (definition.startsWith('HarborWaistCdcRam')) {
+      return sv.replaceFirstMapped(
+        RegExp(r'^([ \t]*)(logic\s+\[[^\]]*\]\s+mem\s)', multiLine: true),
+        (m) =>
+            '${m.group(1)}(* ram_style = "distributed" *)\n'
+            '${m.group(1)}${m.group(2)}',
+      );
+    }
     final stems = _vivadoCdcSources.entries
         .where((e) => definition.startsWith(e.key))
         .expand((e) => e.value)
@@ -564,7 +573,7 @@ extension HarborSoCVivado on HarborSoC {
         lines.add(
           delay(
             _vivadoCells(path, m.quasiStaticStems),
-            null,
+            _vivadoClockOfCells(path, m.quasiStaticSampleStems),
             period(m.input(m.quasiStaticClock)),
           ),
         );

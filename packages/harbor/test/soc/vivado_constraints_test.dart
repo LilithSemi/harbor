@@ -103,13 +103,19 @@ class _Mixed extends BridgeModule
     final tck0 = Logic(name: 'mode_tck0');
     final tck1 = Logic(name: 'mode_tck1');
     Sequential(rdClk, [tck0 < hold[0], tck1 < tck0]);
+    final s1 = Logic(name: 'addr_s1');
+    final s2 = Logic(name: 'addr_s2');
+    Sequential(rdClk, [s1 < hold[1], s2 < s1]);
     final joined = harborCdcJoinReset(rdClk, reset, clk, name: 'mx_join');
     addOutput('q', width: 8) <= fifo.output('rd_data') ^ hold;
-    addOutput('t') <= tck1 | joined;
+    addOutput('t') <= tck1 | joined | s2;
   }
 
   @override
   List<String> get quasiStaticStems => const ['hold_value'];
+
+  @override
+  List<String> get quasiStaticSampleStems => const ['mode_tck0'];
 
   @override
   String get quasiStaticClock => 'rd_clk';
@@ -438,7 +444,9 @@ void main() {
         contains(
           'set_max_delay -datapath_only -from [get_cells -hierarchical '
           '-filter {REF_NAME =~ FD* && (NAME =~ mixed/hold_value_reg* || '
-          'NAME =~ */mixed/hold_value_reg*)}] 40.000',
+          'NAME =~ */mixed/hold_value_reg*)}] -to [get_clocks -of_objects '
+          '[get_pins -hierarchical -filter {NAME =~ mixed/mode_tck0_reg*/C '
+          '|| NAME =~ */mixed/mode_tck0_reg*/C}]] 40.000',
         ),
       );
     });
@@ -468,6 +476,13 @@ void main() {
           .join('\n');
       expect(line, contains('NAME =~ mixed/mx_join_sync_0_reg*/PRE'));
       expect(line, contains('NAME =~ */mixed/mx_join_sync_1_reg*/CLR'));
+    });
+
+    test('a same clock pipeline stage is not a synchronizer', () async {
+      final g = await _generate(_soc(plainClock: false, mixed: true));
+      expect(g.rtl, contains(RegExp(r'logic\s+addr_s1;')));
+      expect(g.rtl, isNot(contains(RegExp(r'ASYNC_REG[^\n]*addr_s\d'))));
+      expect(g.xdc, isNot(contains('addr_s')));
     });
 
     test('a CDC cell under a non-Harbor parent gets its delay line', () async {

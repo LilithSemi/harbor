@@ -18,6 +18,10 @@ mixin HarborQuasiStatic on Module {
   /// The names of the flops that hold the values.
   List<String> get quasiStaticStems;
 
+  /// The names of the flops of the sampling clock that load the values. The
+  /// delay bound ends at the clock of these flops.
+  List<String> get quasiStaticSampleStems;
+
   /// The name of the input with the clock that samples the flops.
   String get quasiStaticClock;
 }

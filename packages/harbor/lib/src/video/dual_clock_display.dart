@@ -201,6 +201,9 @@ class HarborDualClockDisplay extends Module with HarborQuasiStatic {
   List<String> get quasiStaticStems => _shadowStems;
 
   @override
+  List<String> get quasiStaticSampleStems => const ['update_sync0'];
+
+  @override
   String get quasiStaticClock => 'pixel_clk';
 
   late final List<String> _shadowStems;

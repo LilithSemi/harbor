@@ -175,6 +175,9 @@ class HarborDualClockScanout extends Module with HarborQuasiStatic {
   List<String> get quasiStaticStems => _requestStems;
 
   @override
+  List<String> get quasiStaticSampleStems => const ['r_sync0'];
+
+  @override
   String get quasiStaticClock => 'sys_clk';
 
   final _requestStems = <String>[];
@@ -948,7 +951,8 @@ class HarborDualClockScanout extends Module with HarborQuasiStatic {
       for (var k = 0; k < all; k++) ...[
         'p${k}_req_addr',
         'p${k}_req_fill',
-        'p${k}_words',
+        'p${k}_want',
+        k < planes ? 'p${k}_words' : 'ov${k - planes}_words',
       ],
     ]);
     final active = regs('active');
