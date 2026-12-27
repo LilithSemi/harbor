@@ -3,8 +3,12 @@ import 'dart:io';
 import 'package:harbor/harbor.dart';
 import 'package:test/test.dart';
 
-String _line(String xdc, String port) =>
-    xdc.split('\n').singleWhere((l) => l.endsWith('[get_ports $port]'));
+String _line(String xdc, String port) => xdc
+    .split('\n')
+    .singleWhere(
+      (l) =>
+          l.endsWith('[get_ports $port]') || l.endsWith('[get_ports {$port}]'),
+    );
 
 void main() {
   group('toolchain board field', () {

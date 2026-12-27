@@ -49,15 +49,8 @@ void main() {
     ).firstMatch(sv);
     expect(soft, isNotNull);
     expect(sv, contains('posedge core_clk or posedge ${soft!.group(1)}'));
-    // The lock hold clears the pipe only, and the gate has the soft request.
-    expect(
-      sv,
-      contains(
-        'assign sysReset = (porReset | softResetRequest) | '
-        '(~(sysRstSync[1]));',
-      ),
-    );
-    // The raw power-on reset is not in it.
+    // The reset sources clear the pipe only, and the gate is the pipe.
+    expect(sv, contains('assign sysReset = ~(sysRstSync[1]);'));
     expect(sv, isNot(contains('sys_provResetHold | porReset')));
     // The controller runs on the hard variant, which has no soft request.
     final hard = RegExp(r'assign sysHardReset = ([^;]*);').firstMatch(sv)!;

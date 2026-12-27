@@ -9,6 +9,19 @@ import '../peripherals/sram.dart';
 import '../soc/target.dart';
 import 'cdc_sram_1rw.dart';
 
+/// A module with flops that hold their value while another clock samples
+/// them, with a toggle or a handshake that tells when the value is valid.
+///
+/// A Vivado build bounds the path from these flops to the sampling clock
+/// with `set_max_delay -datapath_only`.
+mixin HarborQuasiStatic on Module {
+  /// The names of the flops that hold the values.
+  List<String> get quasiStaticStems;
+
+  /// The name of the input with the clock that samples the flops.
+  String get quasiStaticClock;
+}
+
 /// Clock domain crossing synchronizer.
 ///
 /// Implements a multi-stage flip-flop synchronizer for safely

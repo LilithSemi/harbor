@@ -532,10 +532,34 @@ void main() {
             '[get_ports {eth0_gmii_rxd[*] eth0_gmii_rx_dv eth0_gmii_rx_er}]',
         'set_input_delay -clock eth0_gmii_rx_clk -min 0.500 '
             '[get_ports {eth0_gmii_rxd[*] eth0_gmii_rx_dv eth0_gmii_rx_er}]',
+        'set_false_path -setup -rise_from [get_clocks eth0_gmii_rx_clk] '
+            '-fall_to [get_clocks eth0_gmii_rx_clk]',
+        'set_false_path -hold -fall_from [get_clocks eth0_gmii_rx_clk] '
+            '-rise_to [get_clocks eth0_gmii_rx_clk]',
         'set_output_delay -clock eth0_gmii_gtx_clk -max 2.000 '
             '[get_ports {eth0_gmii_txd[*] eth0_gmii_tx_en eth0_gmii_tx_er}]',
         'set_output_delay -clock eth0_gmii_gtx_clk -min 0.000 '
             '[get_ports {eth0_gmii_txd[*] eth0_gmii_tx_en eth0_gmii_tx_er}]',
+        'set_false_path -hold -fall_from [get_pins -hierarchical -filter '
+            '{NAME =~ *eth0/*/txd_oddr_*/C || NAME =~ *eth0/*/tx_en_oddr/C '
+            '|| NAME =~ *eth0/*/tx_er_oddr/C}] -to '
+            '[get_ports {eth0_gmii_txd[*] eth0_gmii_tx_en eth0_gmii_tx_er}]',
+        'create_waiver -type CDC -id {CDC-13} -user harbor -description '
+            '{The nibble register and the output register run at the same '
+            'rate from one source clock, and the path is bound.} '
+            '-from [get_pins -hierarchical -filter {NAME =~ '
+            '*eth0/*/txs_d*/C || NAME =~ *eth0/*/txs_en*/C || NAME =~ '
+            '*eth0/*/txs_er*/C}] -to [get_pins -hierarchical -filter '
+            '{NAME =~ *eth0/*/txd_oddr_*/D1 || NAME =~ '
+            '*eth0/*/txd_oddr_*/D2 || NAME =~ *eth0/*/tx_en_oddr*/D1 || '
+            'NAME =~ *eth0/*/tx_en_oddr*/D2 || NAME =~ '
+            '*eth0/*/tx_er_oddr*/D1 || NAME =~ *eth0/*/tx_er_oddr*/D2}]',
+        'create_waiver -type CDC -id {CDC-1} -user harbor -description '
+            '{The FIFO entry is read after its write pointer crossed, and '
+            'the path is bound.} -from [get_pins -hierarchical -filter '
+            '{NAME =~ *eth0/*/tx_slow_fifo/mem_*/C}] -to [get_pins '
+            '-hierarchical -filter {NAME =~ *eth0/*/txs_d*/D || NAME =~ '
+            '*eth0/*/txs_en*/D || NAME =~ *eth0/*/txs_er*/D}]',
       ]);
       final sim = make(const HarborSimTarget()).constraints();
       expect(sim.map((c) => c.clock), isNot(contains(endsWith('_bufr'))));

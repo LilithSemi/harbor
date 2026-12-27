@@ -25,6 +25,7 @@ import '../blackbox/xilinx/xilinx.dart';
 import '../clock/cdc.dart';
 import '../clock/clock_buffer.dart';
 import '../clock/clock_domain.dart';
+import '../debug/jtag_bscan_tunnel.dart';
 import '../pdk/chip_top.dart';
 import '../pdk/klayout.dart';
 import '../pdk/pad_library.dart';
@@ -53,6 +54,7 @@ import 'svd.dart';
 import 'target.dart';
 
 part 'imsic_soc.dart';
+part 'vivado_soc.dart';
 
 /// The nets and ports that the `create_clock` lines of [xdc] constrain.
 @visibleForTesting
@@ -792,7 +794,8 @@ class HarborSoC extends BridgeModule {
         !localResetDomains.contains(domain.config.name) ||
         t is! HarborFpgaTarget ||
         (t.vendor != HarborFpgaVendor.ecp5 &&
-            t.vendor != HarborFpgaVendor.openXc7)) {
+            t.vendor != HarborFpgaVendor.openXc7 &&
+            t.vendor != HarborFpgaVendor.vivado)) {
       return List.filled(copies, fallback);
     }
     final branch = addSubModule(
@@ -829,8 +832,9 @@ class HarborSoC extends BridgeModule {
   /// clock domains. If empty, the external `clk` input is used directly.
   ///
   /// A high [resetRequest] resets the logic of every clock domain, as the
-  /// reset pin does. The SoC samples it on [boardClk], so it must be high at
-  /// a board clock edge. The reset then holds for at least
+  /// reset pin does. The SoC samples it on [boardClk] through two flops, so it
+  /// must be high at a board clock edge. The request reaches the hold logic
+  /// two board clocks after that edge. The reset then holds for at least
   /// [resetRequestHoldCycles] board clocks after it goes low. The PLLs and
   /// MMCMs keep running.
   HarborSoC({
@@ -871,11 +875,12 @@ class HarborSoC extends BridgeModule {
         t is! HarborSimTarget &&
         !(t is HarborFpgaTarget &&
             (t.vendor == HarborFpgaVendor.ecp5 ||
-                t.vendor == HarborFpgaVendor.openXc7))) {
+                t.vendor == HarborFpgaVendor.openXc7 ||
+                t.vendor == HarborFpgaVendor.vivado))) {
       throw ArgumentError.value(
         localResetDomains,
         'localResetDomains',
-        'local reset flops are for ECP5 and openXC7 targets, not ${t.name}',
+        'local reset flops are for ECP5, openXC7 and Vivado targets, not ${t.name}',
       );
     }
     if (exclusiveSlotBudget < 1) {
@@ -950,14 +955,19 @@ class HarborSoC extends BridgeModule {
     // is stretched here, and only the pin or the power-on reset clears the
     // stretch, so a request that its own reset clears still holds.
     if (resetRequest != null) {
-      final requestQ = Logic(name: 'resetRequestQ');
+      final requestSync = addSubModule(
+        HarborCdcSync(name: 'resetRequestSync', powerUpValue: 0),
+      );
+      requestSync.input('async_in').srcConnection! <= resetRequest;
+      requestSync.input('dst_clk').srcConnection! <= _boardClk;
+      requestSync.input('dst_reset').srcConnection! <= _hardResetSync;
+      final requestQ = requestSync.syncOut;
       final hold = Logic(name: 'resetRequestHold');
       final left = Logic(
         name: 'resetRequestLeft',
         width: (resetRequestHoldCycles - 1).bitLength,
       );
       Sequential(_boardClk, reset: _hardResetSync, [
-        requestQ < resetRequest,
         If(
           requestQ,
           then: [left < resetRequestHoldCycles - 1, hold < 1],
@@ -1687,9 +1697,22 @@ class HarborSoC extends BridgeModule {
     return (_boardClk, _systemReset);
   }
 
+  /// The board clock net of the SoC. A Vivado build puts it on a global buffer
+  /// at once, so the reset logic and the lock counters get a clock tree.
+  Logic _buildBoardClock() {
+    final raw = _buildRawBoardClock();
+    final t = target;
+    if (t is! HarborFpgaTarget || t.vendor != HarborFpgaVendor.vivado) {
+      return raw;
+    }
+    final bufg = addSubModule(XilinxBufg(name: 'sysosc_bufg'));
+    bufg.input('I').srcConnection! <= raw;
+    return _sharedOscillator = bufg.output('O').named('sysosc_clk');
+  }
+
   /// Joins a differential board clock (`clk` and the target's
   /// [HarborFpgaTarget.clockNPortName]) through an IBUFDS.
-  Logic _buildBoardClock() {
+  Logic _buildRawBoardClock() {
     final t = target;
     final nName = t is HarborFpgaTarget ? t.clockNPortName : null;
     if (nName == null) return input('clk');
@@ -3703,6 +3726,12 @@ class HarborSoC extends BridgeModule {
     final rtlPath = '$path/rtl';
     Directory(rtlPath).createSync(recursive: true);
     final filelist = StringBuffer();
+    final vivadoRtl = <String, String>{};
+    final tgt = target;
+    final preserved =
+        tgt is HarborFpgaTarget && tgt.vendor == HarborFpgaVendor.vivado
+        ? harborSynthesisMarks(this).preserve.toSet()
+        : <String>{};
     for (final fileContents in synthBuilder.getSynthFileContents()) {
       final fileName = '${fileContents.name}.sv';
       var contents = fileContents.contents;
@@ -3780,6 +3809,15 @@ class HarborSoC extends BridgeModule {
             '(* keep = 1 *) logic $clockNet;',
           );
         }
+      }
+      final fpga = target;
+      if (fpga is HarborFpgaTarget && fpga.vendor == HarborFpgaVendor.vivado) {
+        contents = _vivadoAsyncReg(contents);
+        contents = _vivadoCdcKeep(contents, fileContents.name);
+        if (preserved.contains(fileContents.name)) {
+          contents = _vivadoDontTouch(contents);
+        }
+        vivadoRtl[fileContents.name] = contents;
       }
       File('$rtlPath/$fileName').writeAsStringSync(contents);
       filelist.writeln('./rtl/$fileName');
@@ -3971,6 +4009,14 @@ class HarborSoC extends BridgeModule {
           File('$path/$name.${t.constraintExtension}').writeAsStringSync(
             t.generateConstraints(
               knownPorts: knownPorts,
+              portWidths: {
+                for (final p in [
+                  ...inputs.values,
+                  ...outputs.values,
+                  ...inOuts.values,
+                ])
+                  p.name: p.width,
+              },
               deviceLines: _devicePinConstraints(t),
             ),
           );
@@ -4127,19 +4173,23 @@ class HarborSoC extends BridgeModule {
                 '$path/support/nextpnr/pll_clocks.py',
               ).writeAsStringSync(t.generatePllClockConstraintPy(pllClocks));
             }
-          } else if (t.vendor == HarborFpgaVendor.vivado &&
-              providedClocks.isNotEmpty) {
-            // Vivado names a net in a flat design with `/` between the names.
+          } else if (t.vendor == HarborFpgaVendor.vivado) {
+            final lines = _vivadoConstraints(
+              _peripheralClockMhz(),
+              t.clockPortName,
+              vivadoRtl,
+            );
             final xdc = File('$path/$name.${t.constraintExtension}');
-            final lines = StringBuffer(xdc.readAsStringSync());
-            for (final e in providedClocks.entries) {
-              lines.writeln(
-                'create_clock -period '
-                '${(1000 / e.value).toStringAsFixed(3)} '
-                '[get_nets ${e.key.replaceAll('.', '/')}]',
-              );
-            }
-            xdc.writeAsStringSync(lines.toString());
+            final split = _vivadoSplitXdc(
+              '${xdc.readAsStringSync()}'
+              '${lines.isEmpty ? '' : '# BEGIN vivado clock and cdc constraints\n'
+                  '${lines.join('\n')}\n'
+                  '# END vivado clock and cdc constraints\n'}',
+            );
+            xdc.writeAsStringSync(split.pre);
+            File(
+              '$path/${name}_timing.${t.constraintExtension}',
+            ).writeAsStringSync(split.timing);
           }
 
           // Peripheral-contributed pins. The peripheral names its own cells;

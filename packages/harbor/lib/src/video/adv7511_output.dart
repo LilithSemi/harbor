@@ -2,6 +2,7 @@ import 'package:rohd/rohd.dart';
 import 'package:rohd_bridge/rohd_bridge.dart';
 
 import '../blackbox/xilinx/xilinx.dart';
+import '../clock/cdc.dart' show harborSimPowerUp;
 import '../soc/target.dart';
 
 /// BT.709 limited range coefficients in 8 bit fixed point (divide by 256).
@@ -206,7 +207,8 @@ class HarborAdv7511PinStage extends Module {
 /// goes through its own BUFG, so the two clocks come from one VCO with
 /// matched insertion delays. Each reset holds for a count of the source
 /// clock that is longer than the lock time, then leaves through two flops of
-/// its own clock.
+/// its own clock. The reset asserts at once on the flops and releases on an
+/// edge of the clock of its domain.
 ///
 /// The module reports both clock nets to the SoC clock constraints.
 class HarborAdv7511Clocks extends BridgeModule with HarborClockRateProvider {
@@ -340,10 +342,11 @@ class HarborAdv7511Clocks extends BridgeModule with HarborClockRateProvider {
 
     Logic retime(Logic domClk, String n) {
       final pipe = Logic(name: '${n}_pipe', width: 2);
-      Sequential(domClk, reset: assertSrc, [
+      Sequential(domClk, reset: assertSrc, asyncReset: true, [
         pipe < [pipe[0], Const(1)].concat(),
       ]);
-      return (assertSrc | ~pipe[1]).named('${n}_net');
+      harborSimPowerUp(domClk, [pipe], value: 0);
+      return (~pipe[1]).named('${n}_net');
     }
 
     output('reset2x') <= retime(clk, 'reset2x');

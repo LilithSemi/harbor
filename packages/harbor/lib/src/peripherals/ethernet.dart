@@ -822,6 +822,7 @@ class HarborEthernetMac extends BridgeModule
   List<HarborEthClockConstraint> cdcConstraints({
     required double sysPeriodNs,
     String? instance,
+    bool vivado = false,
   }) {
     final phyNs = switch (config.phy) {
       HarborEthPhy.mii => 40.0,
@@ -977,6 +978,23 @@ class HarborEthernetMac extends BridgeModule
           ),
         );
       }
+      if (vivado) {
+        list.add(
+          HarborEthClockConstraint(
+            kind: HarborEthClockConstraintKind.maxDelay,
+            clock: '',
+            ports: const [],
+            fromCells: [at('${f}mem_*')],
+            toCells: [
+              at('${gmii}txs_d*'),
+              at('${gmii}txs_hi*'),
+              at('${gmii}txs_en*'),
+              at('${gmii}txs_er*'),
+            ],
+            maxNs: phyNs,
+          ),
+        );
+      }
       list.add(
         HarborEthClockConstraint(
           kind: HarborEthClockConstraintKind.maxDelay,
@@ -1081,10 +1099,17 @@ class HarborEthernetMac extends BridgeModule
     final list = [
       if (pinsOn)
         ...constraints(topPort: (p) => topPort(p)!, instance: instance),
-      if (hz > 0) ...cdcConstraints(sysPeriodNs: 1e9 / hz, instance: instance),
+      if (hz > 0)
+        ...cdcConstraints(
+          sysPeriodNs: 1e9 / hz,
+          instance: instance,
+          vivado: target.vendor == HarborFpgaVendor.vivado,
+        ),
     ];
     return switch (target.vendor) {
-      HarborFpgaVendor.vivado ||
+      HarborFpgaVendor.vivado => [
+        for (final c in list) ...c.toXdc(flopsOnly: true),
+      ],
       HarborFpgaVendor.openXc7 => [for (final c in list) ...c.toXdc()],
       HarborFpgaVendor.ecp5 => [
         for (final c in list)

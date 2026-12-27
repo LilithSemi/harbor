@@ -164,11 +164,6 @@ void main() {
         package: 'sg48',
         pinMap: {'clk': '35'},
       ),
-      const HarborFpgaTarget.artix7(
-        device: 'xc7a200t',
-        package: 'fbg484',
-        useOpenXc7: false,
-      ),
     ]) {
       expect(() => _soc(t, {'sys'}), throwsArgumentError);
     }
@@ -318,7 +313,7 @@ void main() {
     'the copies and the domain reset agree on every edge and pulse',
     () async {
       final clk = Logic(name: 'clk')..put(0);
-      final hold = Logic(name: 'hold')..put(1);
+      final hold = Logic(name: 'hold')..put(0);
       final gen = HarborClockGenerator(
         parent: BridgeModule('GenParent'),
         inputClk: clk,
@@ -349,6 +344,7 @@ void main() {
         at(time + 2, () => clk.put(0));
       }
 
+      at(0, () => hold.put(1));
       sample(1, 1);
       edge(5);
       at(8, () => hold.put(0));

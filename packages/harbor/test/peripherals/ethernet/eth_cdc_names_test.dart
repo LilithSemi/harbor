@@ -118,9 +118,21 @@ Future<void> _check(HarborEthernetMac m) async {
   final prePins = <String>[];
   for (final c in list) {
     final local = c.kind == HarborEthClockConstraintKind.multicyclePath;
+    if (c.kind == HarborEthClockConstraintKind.cdcWaiver) {
+      for (final p in [...c.fromCells, ...c.toPins]) {
+        final cell = p.substring(0, p.lastIndexOf('/'));
+        expect(
+          regs.any((r) => _glob(cell, r)),
+          isTrue,
+          reason: 'waiver pattern $p matches no register',
+        );
+      }
+      continue;
+    }
     for (final p in [...c.fromCells, ...c.toCells]) {
+      final cellName = p.endsWith('/C') ? p.substring(0, p.length - 2) : p;
       final hit = regs.any(
-        (r) => local ? _glob(p, r.split('/').last) : _glob(p, r),
+        (r) => local ? _glob(cellName, r.split('/').last) : _glob(cellName, r),
       );
       expect(hit, isTrue, reason: 'cell pattern $p matches no register');
     }

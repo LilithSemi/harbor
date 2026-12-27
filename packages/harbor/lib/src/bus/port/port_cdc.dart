@@ -998,6 +998,7 @@ module $definitionType (
   input logic [${addrWidth - 1}:0] rd_addr,
   output logic [${width - 1}:0] rd_data
 );
+  (* ram_style = "distributed", syn_ramstyle = "distributed" *)
   logic [${width - 1}:0] mem [0:${depth - 1}];
   always_ff @(posedge clk) begin
     if (wr_en) mem[wr_addr] <= wr_data;

@@ -125,7 +125,7 @@ const _golden = <String, Map<String, (int, int)>>{
     'filelist.f': (8253695743297555114, 86),
     'rtl/HarborRegFifoRam_8x16_z.sv': (751694156358841185, 391),
     'rtl/HarborUart_wishbone_a12_d8.sv': (-980433539107001463, 17219),
-    'rtl/SameSoc.sv': (-7069569779285871839, 2581),
+    'rtl/SameSoc.sv': (8600887355465433720, 2548),
     'synth.tcl': (4212939998231840589, 361),
   },
   'ecp5_single': {
@@ -141,7 +141,7 @@ const _golden = <String, Map<String, (int, int)>>{
     'filelist.f': (8253695743297555114, 86),
     'rtl/HarborRegFifoRam_8x16_z.sv': (751694156358841185, 391),
     'rtl/HarborUart_wishbone_a12_d8.sv': (-980433539107001463, 17219),
-    'rtl/SameSoc.sv': (972981914787641540, 1806),
+    'rtl/SameSoc.sv': (8156102263091796083, 1782),
     'synth.tcl': (4212939998231840589, 361),
   },
   'ice40': {
@@ -157,7 +157,7 @@ const _golden = <String, Map<String, (int, int)>>{
     'filelist.f': (8253695743297555114, 86),
     'rtl/HarborRegFifoRam_8x16_z.sv': (751694156358841185, 391),
     'rtl/HarborUart_wishbone_a12_d8.sv': (-980433539107001463, 17219),
-    'rtl/SameSoc.sv': (3360419834968724524, 1654),
+    'rtl/SameSoc.sv': (-7736667373484460453, 1630),
     'synth.tcl': (8123021073663040747, 288),
   },
   'sim': {
@@ -171,7 +171,7 @@ const _golden = <String, Map<String, (int, int)>>{
     'filelist.f': (8253695743297555114, 86),
     'rtl/HarborRegFifoRam_8x16_z.sv': (751694156358841185, 391),
     'rtl/HarborUart_wishbone_a12_d8.sv': (-980433539107001463, 17219),
-    'rtl/SameSoc.sv': (-115699846492672307, 1467),
+    'rtl/SameSoc.sv': (809878228415021899, 1449),
     'sim/main.cpp': (5791494639812662376, 2267),
   },
   'xilinx_ddr3_tree': {
@@ -187,7 +187,7 @@ const _golden = <String, Map<String, (int, int)>>{
     'filelist.f': (8253695743297555114, 86),
     'rtl/HarborRegFifoRam_8x16_z.sv': (751694156358841185, 391),
     'rtl/HarborUart_wishbone_a12_d8.sv': (-980433539107001463, 17219),
-    'rtl/SameSoc.sv': (4863060774732538172, 5390),
+    'rtl/SameSoc.sv': (-7712044000264709287, 5366),
     'synth.tcl': (8754186939209856494, 298),
   },
   'xilinx_legacy': {
@@ -203,7 +203,7 @@ const _golden = <String, Map<String, (int, int)>>{
     'filelist.f': (8253695743297555114, 86),
     'rtl/HarborRegFifoRam_8x16_z.sv': (751694156358841185, 391),
     'rtl/HarborUart_wishbone_a12_d8.sv': (-980433539107001463, 17219),
-    'rtl/SameSoc.sv': (-2141445476541047582, 3120),
+    'rtl/SameSoc.sv': (5470816785315633576, 3096),
     'support/nextpnr/pll_clocks.py': (-6206591418438292872, 386),
     'synth.tcl': (8754186939209856494, 298),
   },
@@ -220,7 +220,7 @@ const _golden = <String, Map<String, (int, int)>>{
     'filelist.f': (8253695743297555114, 86),
     'rtl/HarborRegFifoRam_8x16_z.sv': (751694156358841185, 391),
     'rtl/HarborUart_wishbone_a12_d8.sv': (-980433539107001463, 17219),
-    'rtl/SameSoc.sv': (-2141445476541047582, 3120),
+    'rtl/SameSoc.sv': (5470816785315633576, 3096),
     'synth.tcl': (8754186939209856494, 298),
   },
 };

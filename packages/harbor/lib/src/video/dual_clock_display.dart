@@ -193,9 +193,17 @@ import 'video_timing.dart';
 /// `audio_underrun_count` (strobes with an empty FIFO, each sends a zero
 /// sample), `hdmi_packets_missed` (clocks where a packet source missed its
 /// slot) and `hdmi_packets_dropped`.
-class HarborDualClockDisplay extends Module {
+class HarborDualClockDisplay extends Module with HarborQuasiStatic {
   /// Stereo samples in the audio FIFO of an hdmi audio build.
   static const audioFifoDepth = 32;
+
+  @override
+  List<String> get quasiStaticStems => _shadowStems;
+
+  @override
+  String get quasiStaticClock => 'pixel_clk';
+
+  late final List<String> _shadowStems;
 
   /// Pixel cycles from the timing generator to the parallel outputs: one for
   /// the line buffer read and one for the output register. A build with a
@@ -1173,6 +1181,7 @@ class HarborDualClockDisplay extends Module {
         ? shadow.add(addInput('hdmi_avi_m', hdmiAviM!, width: 2), early: true)
         : null;
 
+    _shadowStems = shadow.stems;
     // The take is in the clock before the frame start of the timing
     // generator, also with the display off.
     shadow.build(
@@ -1811,6 +1820,9 @@ class HarborDualClockDisplay extends Module {
 /// path from the control clock goes from one flop to one flop.
 class _ShadowSet {
   final _fields = <(Logic, Logic, Logic?, int, int)>[];
+
+  /// The names of the shadow flops.
+  List<String> get stems => [for (final f in _fields) f.$2.name];
 
   /// High in the clock where the late fields load.
   final load = Logic(name: 'update_load');

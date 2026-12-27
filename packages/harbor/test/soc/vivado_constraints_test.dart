@@ -1,0 +1,713 @@
+import 'dart:io';
+
+import 'package:harbor/harbor.dart';
+import 'package:rohd/rohd.dart';
+import 'package:rohd_bridge/rohd_bridge.dart';
+import 'package:test/test.dart';
+
+/// A clock net with no PLL, MMCM or BUFR in front of it.
+class _PlainClock extends BridgeModule
+    with HarborDeviceTreeNodeProvider, HarborClockRateProvider {
+  _PlainClock() : super('PlainClock', name: 'plain') {
+    final clk = createPort('clk', PortDirection.input).port;
+    createPort('reset', PortDirection.input);
+    addOutput('out_clk') <= ~clk;
+  }
+
+  @override
+  Map<String, double> clockRates(String instance) => {
+    '$instance.out_clk': 50.0,
+  };
+
+  @override
+  HarborDeviceTreeNode get dtNode => HarborDeviceTreeNode(
+    compatible: ['test,plain-clock'],
+    reg: BusAddressRange(0x20000000, 0x1000),
+  );
+}
+
+/// A FIFO between two clocks of the SoC.
+class _FifoHolder extends BridgeModule with HarborDeviceTreeNodeProvider {
+  _FifoHolder() : super('FifoHolder', name: 'holder') {
+    createPort('clk', PortDirection.input);
+    createPort('reset', PortDirection.input);
+    final wrClk = createPort('wr_clk', PortDirection.input).port;
+    final rdClk = createPort('rd_clk', PortDirection.input).port;
+    final sync = addSubModule(HarborCdcSync(name: 'xsync'));
+    sync.input('dst_clk').srcConnection! <= rdClk;
+    sync.input('dst_reset').srcConnection! <= Const(0);
+    sync.input('async_in').srcConnection! <= Const(0);
+    final fifo = addSubModule(HarborCdcFifo(name: 'xfifo'));
+    fifo.input('wr_clk').srcConnection! <= wrClk;
+    fifo.input('rd_clk').srcConnection! <= rdClk;
+    for (final p in ['wr_reset', 'wr_en', 'rd_reset', 'rd_en']) {
+      fifo.input(p).srcConnection! <= Const(0);
+    }
+    fifo.input('wr_data').srcConnection! <= Const(0, width: 32);
+    addOutput('rd_data', width: 32) <= fifo.output('rd_data');
+  }
+
+  @override
+  HarborDeviceTreeNode get dtNode => HarborDeviceTreeNode(
+    compatible: ['test,fifo-holder'],
+    reg: BusAddressRange(0x21000000, 0x1000),
+  );
+}
+
+/// A parent that is not a Harbor module, with a synchronizer two levels down.
+class _Wrapped extends BridgeModule with HarborDeviceTreeNodeProvider {
+  _Wrapped() : super('Wrapped', name: 'wrapped') {
+    createPort('clk', PortDirection.input);
+    createPort('reset', PortDirection.input);
+    final rdClk = createPort('rd_clk', PortDirection.input).port;
+    final inner = addSubModule(BridgeModule('Inner', name: 'inner'));
+    final innerClk = inner.createPort('rd_clk', PortDirection.input).port;
+    innerClk.srcConnection! <= rdClk;
+    final sync = inner.addSubModule(HarborCdcSync(name: 'deep_sync'));
+    sync.input('dst_clk').srcConnection! <= innerClk;
+    sync.input('dst_reset').srcConnection! <= Const(0);
+    sync.input('async_in').srcConnection! <= Const(0);
+    inner.addOutput('q') <= sync.output('sync_out');
+    addOutput('q') <= inner.output('q');
+  }
+
+  @override
+  HarborDeviceTreeNode get dtNode => HarborDeviceTreeNode(
+    compatible: ['test,wrapped'],
+    reg: BusAddressRange(0x22000000, 0x1000),
+  );
+}
+
+/// A holder with a waist FIFO, a flop with a stable value, a TCK style
+/// synchronizer and a join reset chain.
+class _Mixed extends BridgeModule
+    with HarborDeviceTreeNodeProvider, HarborQuasiStatic {
+  _Mixed() : super('MixedHolder', name: 'mixed') {
+    final clk = createPort('clk', PortDirection.input).port;
+    final reset = createPort('reset', PortDirection.input).port;
+    final wrClk = createPort('wr_clk', PortDirection.input).port;
+    final rdClk = createPort('rd_clk', PortDirection.input).port;
+    final fifo = HarborWaistCdcFifo(
+      wrClk: wrClk,
+      wrReset: Const(0),
+      wrEn: Const(0),
+      wrData: Const(0, width: 8),
+      rdClk: rdClk,
+      rdReset: Const(0),
+      rdEn: Const(0),
+      depth: 16,
+      name: 'wfifo',
+    );
+    final hold = Logic(name: 'hold_value', width: 8);
+    Sequential(wrClk, [hold < hold + 1]);
+    final tck0 = Logic(name: 'mode_tck0');
+    final tck1 = Logic(name: 'mode_tck1');
+    Sequential(rdClk, [tck0 < hold[0], tck1 < tck0]);
+    final joined = harborCdcJoinReset(rdClk, reset, clk, name: 'mx_join');
+    addOutput('q', width: 8) <= fifo.output('rd_data') ^ hold;
+    addOutput('t') <= tck1 | joined;
+  }
+
+  @override
+  List<String> get quasiStaticStems => const ['hold_value'];
+
+  @override
+  String get quasiStaticClock => 'rd_clk';
+
+  @override
+  HarborDeviceTreeNode get dtNode => HarborDeviceTreeNode(
+    compatible: ['test,mixed'],
+    reg: BusAddressRange(0x24000000, 0x1000),
+  );
+}
+
+/// A holder of a BSCANE2.
+class _Jtag extends BridgeModule with HarborDeviceTreeNodeProvider {
+  _Jtag() : super('JtagHolder', name: 'jtag') {
+    createPort('clk', PortDirection.input);
+    createPort('reset', PortDirection.input);
+    final b = addSubModule(XilinxBscane2(jtagChain: 4));
+    b.input('TDO').srcConnection! <= Const(0);
+    addOutput('tck') <= b.output('TCK');
+  }
+
+  @override
+  HarborDeviceTreeNode get dtNode => HarborDeviceTreeNode(
+    compatible: ['test,jtag'],
+    reg: BusAddressRange(0x23000000, 0x1000),
+  );
+}
+
+/// A PLL that makes the 125 MHz GMII TX clock and the 200 MHz IDELAYCTRL
+/// reference from the 100 MHz sys clock.
+class _EthIo extends BridgeModule
+    with HarborDeviceTreeNodeProvider, HarborClockRateProvider {
+  Logic get clk125 => output('clk125');
+  Logic get clk200 => output('clk200');
+
+  _EthIo() : super('Kc705EthIo', name: 'io') {
+    final clk = createPort('clk', PortDirection.input).port;
+    final reset = createPort('reset', PortDirection.input).port;
+    // VCO 1000 MHz, CLKOUT0 is 125 MHz and CLKOUT1 is 200 MHz.
+    final pll = XilinxPlle2Adv(
+      clkfboutMult: 10,
+      divclkDivide: 1,
+      clkinPeriod: 10.0,
+      clkout0Divide: 8,
+      clkout1Divide: 5,
+      name: 'eth_pll',
+    );
+    pll.input('CLKIN1').srcConnection! <= clk;
+    pll.input('CLKIN2').srcConnection! <= Const(0);
+    pll.input('CLKINSEL').srcConnection! <= Const(1);
+    pll.input('CLKFBIN').srcConnection! <= pll.output('CLKFBOUT');
+    pll.input('RST').srcConnection! <= reset;
+    pll.input('PWRDWN').srcConnection! <= Const(0);
+    for (final (out, n) in [('CLKOUT0', 'clk125'), ('CLKOUT1', 'clk200')]) {
+      final b = XilinxBufg(name: '${n}_bufg');
+      b.input('I').srcConnection! <= pll.output(out);
+      addOutput(n) <= b.output('O').named('${n}_net');
+    }
+  }
+
+  @override
+  Map<String, double> clockRates(String instance) => {
+    '$instance.clk125_net': 125.0,
+    '$instance.clk200_net': 200.0,
+  };
+
+  @override
+  HarborDeviceTreeNode get dtNode => HarborDeviceTreeNode(
+    compatible: ['test,kc705-eth-io'],
+    reg: BusAddressRange(0x20000000, 0x1000),
+  );
+}
+
+const _gmiiPorts = [
+  'gmii_gtx_clk',
+  'gmii_tx_clk',
+  'gmii_txd',
+  'gmii_tx_en',
+  'gmii_tx_er',
+  'gmii_rx_clk',
+  'gmii_rxd',
+  'gmii_rx_dv',
+  'gmii_rx_er',
+  'gmii_crs',
+  'gmii_col',
+];
+
+HarborSoC _ethSoc(HarborFpgaTarget target) {
+  final soc = HarborSoC(
+    name: 'Kc705Eth',
+    compatible: 'test,kc705-eth',
+    target: target,
+    clocks: const [
+      HarborClockConfig(
+        name: 'sys',
+        rate: HarborFixedClockRate(100000000),
+        sourceFrequency: 200000000,
+      ),
+    ],
+  );
+  final io = soc.addPeripheral(_EthIo());
+  final mac = soc.addEthernetMac(
+    baseAddress: 0x30000000,
+    config: HarborEthernetConfig.kc705(),
+    // The MAC is the only master, so it sets the fabric widths.
+    dmaAddressWidth: 32,
+    dmaDataWidth: 32,
+    mdioPad: true,
+    name: 'eth0',
+  );
+  soc.exposePin(mac, 'phy_rst_n', externalName: 'eth0_rst_n');
+  soc.addPeripheral(
+    HarborSram(baseAddress: 0x80000000, size: 0x1000, busAddressWidth: 32),
+  );
+  mac.input('clk125').srcConnection! <= io.clk125;
+  mac.input('clk200').srcConnection! <= io.clk200;
+  for (final p in [..._gmiiPorts, 'mdc', 'mdio']) {
+    soc.exposePin(mac, p, externalName: 'eth0_$p');
+  }
+  return soc;
+}
+
+/// The two XDC files, the joined XDC and the joined RTL of a generated [soc].
+Future<({String pre, String timing, String xdc, String rtl})> _generate(
+  HarborSoC soc,
+) async {
+  final dir = Directory.systemTemp.createTempSync('harbor_vivado_xdc_');
+  try {
+    await soc.generateAll(dir);
+    final pre = File('${dir.path}/${soc.name}.xdc').readAsStringSync();
+    final timingFile = File('${dir.path}/${soc.name}_timing.xdc');
+    final timing = timingFile.existsSync() ? timingFile.readAsStringSync() : '';
+    return (
+      pre: pre,
+      timing: timing,
+      xdc: '$pre$timing',
+      rtl: Directory('${dir.path}/rtl')
+          .listSync()
+          .whereType<File>()
+          .map((f) => f.readAsStringSync())
+          .join('\n'),
+    );
+  } finally {
+    dir.deleteSync(recursive: true);
+  }
+}
+
+HarborSoC _soc({
+  required bool plainClock,
+  bool extra = false,
+  bool wrapped = false,
+  bool jtag = false,
+  bool mixed = false,
+}) {
+  final soc = HarborSoC(
+    name: 'VivadoSoc',
+    compatible: 'test,vivado',
+    target: const HarborFpgaTarget.spartan7(
+      device: 'xc7s50',
+      package: 'csga324',
+      frequency: 100000000,
+      pinMap: {'clk': 'R2 LVCMOS33'},
+    ),
+    clocks: [
+      HarborClockConfig.fixed(
+        name: 'sys',
+        frequency: 50000000,
+        sourceFrequency: 100000000,
+      ),
+      HarborClockConfig.related('periph', relatedTo: 'sys', mul: 1, div: 2),
+      HarborClockConfig.fixed(
+        name: 'other',
+        frequency: 25000000,
+        sourceFrequency: 100000000,
+      ),
+      if (extra)
+        HarborClockConfig.fixed(
+          name: 'extra',
+          frequency: 10000000,
+          sourceFrequency: 100000000,
+        ),
+    ],
+  );
+  final holder = soc.addPeripheral(_FifoHolder());
+  holder.input('wr_clk').srcConnection! <= soc.clockDomain('sys')!.clk;
+  holder.input('rd_clk').srcConnection! <= soc.clockDomain('other')!.clk;
+  soc.addPeripheral(
+    HarborSram(baseAddress: 0x80000000, size: 0x1000, busAddressWidth: 32),
+  );
+  if (wrapped) {
+    final w = soc.addPeripheral(_Wrapped());
+    w.input('rd_clk').srcConnection! <= soc.clockDomain('other')!.clk;
+  }
+  if (jtag) soc.addPeripheral(_Jtag());
+  if (mixed) {
+    final m = soc.addPeripheral(_Mixed());
+    m.input('wr_clk').srcConnection! <= soc.clockDomain('sys')!.clk;
+    m.input('rd_clk').srcConnection! <= soc.clockDomain('other')!.clk;
+  }
+  if (plainClock) soc.addPeripheral(_PlainClock());
+  return soc;
+}
+
+const _legalCommands = {
+  'set_property',
+  'create_clock',
+  'create_generated_clock',
+  'set_input_delay',
+  'set_output_delay',
+  'set_max_delay',
+  'set_bus_skew',
+  'set_multicycle_path',
+  'set_false_path',
+  'create_waiver',
+};
+
+void main() {
+  tearDown(() async => Simulator.reset());
+
+  group('vivado xdc', () {
+    test('PLL domains get no create_clock on a net', () async {
+      final xdc = (await _generate(_soc(plainClock: false))).xdc;
+      expect(xdc, contains('create_clock -period 10.000 [get_ports clk]'));
+      expect(xdc, isNot(contains(RegExp(r'create_clock[^\n]*get_nets'))));
+      expect(xdc, isNot(contains('timing-allow-fail')));
+    });
+
+    test('a net with no derivable source keeps its create_clock', () async {
+      final xdc = (await _generate(_soc(plainClock: true))).xdc;
+      expect(
+        xdc,
+        contains('create_clock -period 20.000 [get_nets plain/out_clk]'),
+      );
+    });
+
+    test(
+      'a pair with a CDC FIFO has no pair line, other unrelated pairs do',
+      () async {
+        final covered = (await _generate(_soc(plainClock: false))).xdc;
+        expect(covered, isNot(contains('-from [get_clocks')));
+        final xdc = (await _generate(_soc(plainClock: false, extra: true))).xdc;
+        expect(xdc, isNot(contains('set_clock_groups')));
+        final lines = xdc
+            .split('\n')
+            .where(
+              (l) => l.startsWith(
+                'set_max_delay -datapath_only -from [get_clocks',
+              ),
+            )
+            .toList();
+        expect(lines, hasLength(6));
+        for (final l in lines) {
+          expect(l, matches(RegExp(r' (20|40|100)\.000$')));
+        }
+      },
+    );
+
+    test('the CDC FIFO has gray pointer delays and skew', () async {
+      final xdc = (await _generate(_soc(plainClock: false))).xdc;
+      for (final cmd in ['set_max_delay -datapath_only', 'set_bus_skew']) {
+        expect(
+          xdc,
+          contains(
+            '$cmd -from [get_cells -hierarchical -filter {REF_NAME =~ FD* && '
+            '(NAME =~ holder/xfifo/wr_ptr_gray_reg* || '
+            'NAME =~ */holder/xfifo/wr_ptr_gray_reg*)}] -to [get_cells '
+            '-hierarchical -filter {REF_NAME =~ FD* && '
+            '(NAME =~ holder/xfifo/wr_gray_sync0_reg* || '
+            'NAME =~ */holder/xfifo/wr_gray_sync0_reg*)}] 40.000',
+          ),
+        );
+        expect(xdc, contains('NAME =~ holder/xfifo/rd_gray_sync0_reg* || '));
+      }
+      expect(xdc, contains('rd_gray_sync0_reg*)}] 20.000'));
+    });
+
+    test('a synchronizer and the FIFO storage get delay lines', () async {
+      final xdc = (await _generate(_soc(plainClock: false))).xdc;
+      expect(
+        xdc,
+        contains(
+          'set_max_delay -datapath_only -from [all_clocks] '
+          '-to [get_cells -hierarchical -filter '
+          '{REF_NAME =~ FD* && (NAME =~ holder/xsync/sync_stage_0_reg* || '
+          'NAME =~ */holder/xsync/sync_stage_0_reg*)}] 40.000',
+        ),
+      );
+      expect(
+        xdc,
+        contains(
+          'set_max_delay -datapath_only -from [get_cells -hierarchical '
+          '-filter {REF_NAME =~ FD* && (NAME =~ holder/xfifo/mem_*_reg* || '
+          'NAME =~ */holder/xfifo/mem_*_reg*)}] 40.000',
+        ),
+      );
+    });
+
+    test('a waist FIFO RAM and a held value get delay lines', () async {
+      final xdc = (await _generate(_soc(plainClock: false, mixed: true))).xdc;
+      expect(
+        xdc,
+        contains(
+          'set_max_delay -datapath_only -from [get_clocks -of_objects '
+          '[get_pins -of_objects [get_cells -hierarchical -filter '
+          '{REF_NAME =~ RAM* && (NAME =~ mixed/wfifo/mem/* || '
+          'NAME =~ */mixed/wfifo/mem/*)}] -filter {REF_PIN_NAME == WCLK}]] '
+          '-through [get_pins -of_objects [get_cells -hierarchical -filter '
+          '{REF_NAME =~ RAM* && (NAME =~ mixed/wfifo/mem/* || '
+          'NAME =~ */mixed/wfifo/mem/*)}] -filter {DIRECTION == OUT}] '
+          '-to [get_clocks -of_objects '
+          '[get_pins -hierarchical -filter {NAME =~ mixed/wfifo/rd_ptr_reg*/C '
+          '|| NAME =~ */mixed/wfifo/rd_ptr_reg*/C}]] 40.000',
+        ),
+      );
+      expect(xdc, isNot(contains('wfifo/rd_head_reg')));
+      // The line has RAM cells only when the storage is distributed RAM.
+      final g = await _generate(_soc(plainClock: false, mixed: true));
+      expect(
+        g.rtl,
+        matches(
+          RegExp(r'ram_style = "distributed"[^\n]*\n\s*logic \[\d+:0\] mem \['),
+        ),
+      );
+      expect(
+        xdc,
+        contains(
+          'set_max_delay -datapath_only -from [get_cells -hierarchical '
+          '-filter {REF_NAME =~ FD* && (NAME =~ mixed/hold_value_reg* || '
+          'NAME =~ */mixed/hold_value_reg*)}] 40.000',
+        ),
+      );
+    });
+
+    test('a _tck stage is a synchronizer and a join reset chain has a '
+        'false path on its async pins', () async {
+      final g = await _generate(_soc(plainClock: false, mixed: true));
+      expect(
+        g.rtl,
+        matches(
+          RegExp(
+            r'ASYNC_REG = "TRUE" \*\) \(\* DONT_TOUCH = "TRUE" \*\) '
+            r'logic\s+mode_tck0;',
+          ),
+        ),
+      );
+      expect(
+        g.xdc,
+        contains(
+          '-to [get_cells -hierarchical -filter {REF_NAME =~ FD* && '
+          '(NAME =~ mixed/mode_tck0_reg* || NAME =~ */mixed/mode_tck0_reg*',
+        ),
+      );
+      final line = g.xdc
+          .split('\n')
+          .where((l) => l.startsWith('set_false_path -to [get_pins'))
+          .join('\n');
+      expect(line, contains('NAME =~ mixed/mx_join_sync_0_reg*/PRE'));
+      expect(line, contains('NAME =~ */mixed/mx_join_sync_1_reg*/CLR'));
+    });
+
+    test('a CDC cell under a non-Harbor parent gets its delay line', () async {
+      final xdc = (await _generate(_soc(plainClock: false, wrapped: true))).xdc;
+      expect(
+        xdc,
+        contains(
+          'set_max_delay -datapath_only -from [all_clocks] '
+          '-to [get_cells -hierarchical -filter '
+          '{REF_NAME =~ FD* && (NAME =~ wrapped/inner/deep_sync/sync_stage_0_reg* '
+          '|| NAME =~ */wrapped/inner/deep_sync/sync_stage_0_reg*)}] 40.000',
+        ),
+      );
+    });
+
+    test(
+      'cell lines go to the timing file and port lines to the first',
+      () async {
+        final g = await _generate(_soc(plainClock: false));
+        expect(g.pre, contains('create_clock -period 10.000 [get_ports clk]'));
+        expect(g.pre, contains('set_property -dict'));
+        for (final l in g.pre.split('\n')) {
+          expect(l, isNot(contains(RegExp(r'get_(cells|pins|nets)'))));
+        }
+        expect(g.timing, contains('get_cells'));
+        expect(g.timing, isNot(contains('PACKAGE_PIN')));
+      },
+    );
+
+    test(
+      'the eth cell filters take flops only and the TX path is bound',
+      () async {
+        final g = await _generate(
+          _ethSoc(HarborBoard.get('kc705:toolchain=vivado').fpgaTarget()),
+        );
+        final lines = g.timing
+            .split('\n')
+            .where((l) => RegExp(r'^set_(max_delay|bus_skew)').hasMatch(l))
+            .where((l) => l.contains('eth0/'));
+        expect(lines, isNotEmpty);
+        for (final l in lines) {
+          expect(l, isNot(contains('-filter {NAME')));
+        }
+        expect(
+          g.timing,
+          contains('NAME =~ *eth0/*eth_phy_gmii/tx_slow_fifo/mem_*)}]'),
+        );
+        expect(
+          g.timing,
+          contains(
+            'set_false_path -hold -fall_from [get_pins -hierarchical -filter '
+            '{NAME =~ *eth0/*/txd_oddr_*/C',
+          ),
+        );
+      },
+    );
+
+    test('reset synchronizers and the eth TX path have CDC waivers', () async {
+      final g = await _generate(
+        _ethSoc(HarborBoard.get('kc705:toolchain=vivado').fpgaTarget()),
+      );
+      for (final id in ['CDC-7', 'CDC-10', 'CDC-11', 'CDC-12']) {
+        expect(
+          g.timing,
+          contains('create_waiver -type CDC -id {$id} -user harbor'),
+        );
+      }
+      expect(g.timing, contains('-from [all_clocks] -to [get_pins'));
+      expect(g.timing, contains('NAME =~ sysRstSync_reg*/CLR'));
+      expect(g.timing, contains('/eth_tx_frame_fifo/tx_rst_sync_0_reg*/PRE'));
+      expect(g.timing, contains('create_waiver -type CDC -id {CDC-13}'));
+      expect(g.timing, contains('create_waiver -type CDC -id {CDC-1}'));
+      expect(g.timing, contains('/txd_oddr_*/D1'));
+    });
+
+    test('a clock made in the timing file keeps its users there', () async {
+      final g = await _generate(
+        _ethSoc(HarborBoard.get('kc705:toolchain=vivado').fpgaTarget()),
+      );
+      expect(
+        g.timing,
+        contains('create_generated_clock -name eth0_gmii_gtx_clk'),
+      );
+      expect(g.timing, contains('set_output_delay -clock eth0_gmii_gtx_clk'));
+      expect(g.pre, isNot(contains('-clock eth0_gmii_gtx_clk')));
+      expect(g.pre, contains('create_clock -name eth0_gmii_rx_clk'));
+      expect(g.pre, contains('set_input_delay -clock eth0_gmii_rx_clk'));
+      expect(
+        g.pre,
+        contains(
+          'set_false_path -setup -rise_from [get_clocks eth0_gmii_rx_clk] '
+          '-fall_to [get_clocks eth0_gmii_rx_clk]',
+        ),
+      );
+    });
+
+    test('the FIFO source and sync flops keep their names', () async {
+      final g = await _generate(_soc(plainClock: false));
+      final keep = RegExp(
+        r'\(\* DONT_TOUCH = "TRUE" \*\) logic(\s+\[[^\]]*\])? (\w+);',
+      );
+      final names = keep.allMatches(g.rtl).map((m) => m.group(2)).toSet();
+      expect(names, containsAll(['wr_ptr_gray', 'rd_ptr_gray']));
+      expect(
+        g.rtl,
+        contains(
+          RegExp(
+            r'DONT_TOUCH = "TRUE" \*\) logic\S* \w*RstSync;|DONT_TOUCH = "TRUE" \*\) logic\s+\[1:0\] \w*RstSync;',
+          ),
+        ),
+      );
+    });
+
+    test('the BSCANE2 TCK pin gets a create_clock', () async {
+      final xdc = (await _generate(_soc(plainClock: false, jtag: true))).timing;
+      expect(
+        xdc,
+        contains(
+          'create_clock -name jtag_bscan_tck -period 1000.000 '
+          '[get_pins jtag/bscan/TCK]',
+        ),
+      );
+    });
+
+    test('the board clock goes through a BUFG at once', () async {
+      final g = await _generate(
+        _ethSoc(HarborBoard.get('kc705:toolchain=vivado').fpgaTarget()),
+      );
+      expect(g.rtl, contains('BUFG  sysosc_bufg(.I(sysclk_diff)'));
+      expect(g.rtl, isNot(contains('posedge sysclk_diff')));
+    });
+
+    test('the GMII RX edge false path is Vivado only', () async {
+      final g = await _generate(_ethSoc(HarborBoard.get('kc705').fpgaTarget()));
+      expect(g.xdc, isNot(contains('rise_from')));
+    });
+
+    test('ASYNC_REG is in the RTL and not in the XDC', () async {
+      final g = await _generate(_soc(plainClock: false));
+      expect(g.xdc, isNot(contains('ASYNC_REG')));
+      expect(
+        g.rtl,
+        contains(
+          RegExp(
+            r'\(\* ASYNC_REG = "TRUE" \*\) \(\* DONT_TOUCH = "TRUE" \*\) logic(\s+\[[^\]]*\])? wr_gray_sync0;',
+          ),
+        ),
+      );
+    });
+
+    test('the XDC has only commands that read_xdc accepts', () async {
+      final xdc = (await _generate(_soc(plainClock: true))).xdc;
+      for (final l in xdc.split('\n')) {
+        if (l.isEmpty || l.startsWith('#')) continue;
+        expect(_legalCommands, contains(l.split(' ').first), reason: l);
+      }
+      for (final word in ['if {', 'llength', 'concat', 'foreach']) {
+        expect(xdc, isNot(contains(word)));
+      }
+    });
+
+    test('on kc705 every generated clock follows its primary clock', () async {
+      final g = await _generate(
+        _ethSoc(HarborBoard.get('kc705:toolchain=vivado').fpgaTarget()),
+      );
+      final xdc = g.xdc;
+      final lines = xdc.split('\n');
+      int at(String start) => lines.indexWhere((l) => l.startsWith(start));
+      expect(at('create_clock -period 5.000 [get_ports clk]'), greaterThan(0));
+      for (final (primary, generated) in [
+        (
+          'create_clock -name eth0_gmii_rx_clk',
+          'create_generated_clock -name eth0_gmii_rx_clk_bufr',
+        ),
+        (
+          'create_clock -name eth0_gmii_tx_clk',
+          'create_generated_clock -name eth0_gmii_gtx_clk',
+        ),
+      ]) {
+        expect(at(primary), greaterThan(-1), reason: primary);
+        expect(at(primary), lessThan(at(generated)), reason: generated);
+      }
+      expect(xdc, isNot(contains(RegExp(r'create_clock[^\n]*get_nets'))));
+      expect(g.rtl, contains('(* ASYNC_REG = "TRUE" *)'));
+      expect(
+        g.rtl,
+        contains(
+          RegExp(r'DONT_TOUCH = "TRUE" \*\) logic(\s+\[[^\]]*\])? frames_s0;'),
+        ),
+      );
+      final top = lines
+          .where((l) => l.startsWith('set_property -dict'))
+          .map(
+            (l) => RegExp(
+              r'\[get_ports (\{[^}]*\}|\S+)\]',
+            ).firstMatch(l)!.group(1)!.replaceAll(RegExp('[{}]'), ''),
+          )
+          .toSet();
+      expect(top, contains('eth0_gmii_rxd[7]'));
+      expect(top.where((p) => p.startsWith('sdram_')), isEmpty);
+    });
+  });
+
+  group('vivado port filter', () {
+    final vivado = HarborBoard.get('kc705:toolchain=vivado').fpgaTarget();
+    final openxc7 = HarborBoard.get('kc705').fpgaTarget();
+
+    bool has(String xdc, String port) =>
+        xdc.contains('[get_ports $port]') ||
+        xdc.contains('[get_ports {$port}]');
+
+    test('a bit past the width of its port has no line', () {
+      final x1 = vivado.generateConstraints(
+        knownPorts: {'sdram_cke'},
+        portWidths: {'sdram_cke': 1},
+      );
+      expect(has(x1, 'sdram_cke[0]'), isFalse);
+      expect(has(x1, 'sdram_cke[1]'), isFalse);
+      final x2 = vivado.generateConstraints(
+        knownPorts: {'sdram_cke'},
+        portWidths: {'sdram_cke': 2},
+      );
+      expect(has(x2, 'sdram_cke[0]'), isTrue);
+      expect(has(x2, 'sdram_cke[1]'), isTrue);
+    });
+
+    test('a 1-bit port takes the pin with its plain name', () {
+      final x = vivado.generateConstraints(
+        knownPorts: {'clk', 'uart_tx'},
+        portWidths: {'clk': 1, 'uart_tx': 1},
+      );
+      expect(has(x, 'uart_tx'), isTrue);
+    });
+
+    test('openXC7 ignores the widths', () {
+      final x = openxc7.generateConstraints(
+        knownPorts: {'sdram_cke'},
+        portWidths: {'sdram_cke': 1},
+      );
+      expect(has(x, 'sdram_cke[1]'), isTrue);
+    });
+  });
+}

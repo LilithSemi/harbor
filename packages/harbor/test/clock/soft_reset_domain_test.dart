@@ -196,7 +196,7 @@ class _LockHarness extends BridgeModule {
 
 void _lockTests() {
   test(
-    'the lock hold is not in the gate that drives the domain reset',
+    'no reset source is in the gate that drives the domain reset',
     () async {
       final h = _LockHarness();
       await h.build();
@@ -204,7 +204,7 @@ void _lockTests() {
       final gate = RegExp(r'assign coreReset = ([^;]*);').firstMatch(sv);
       expect(gate, isNotNull);
       expect(gate!.group(1), isNot(contains('provResetHold')));
-      expect(gate.group(1), contains('hard'));
+      expect(gate.group(1), isNot(contains('hard')));
       expect(sv, contains('posedge pclk or posedge core_provResetHold'));
     },
   );

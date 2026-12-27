@@ -4,6 +4,7 @@ import 'package:rohd/rohd.dart';
 
 import '../arith/fpu_config.dart';
 import '../bus/port/memory_waist.dart';
+import '../clock/cdc.dart';
 import '../peripherals/display.dart';
 import '../soc/target.dart';
 import 'double_line_buffer.dart';
@@ -169,7 +170,15 @@ class HarborScanoutOverlay {
 /// a 4:2:0 format. The [overlayUnderrun] bits and the
 /// [overlayUnderrunCount] counts are for the overlay planes. [underrun] is
 /// the OR of the primary and overlay bits.
-class HarborDualClockScanout extends Module {
+class HarborDualClockScanout extends Module with HarborQuasiStatic {
+  @override
+  List<String> get quasiStaticStems => _requestStems;
+
+  @override
+  String get quasiStaticClock => 'sys_clk';
+
+  final _requestStems = <String>[];
+
   /// Pixel word for the previous cycle's [col] in the active buffer.
   Logic get pixel => output('pixel');
 
@@ -474,6 +483,7 @@ class HarborDualClockScanout extends Module {
     final reqToggle = Logic(name: 'req_toggle'); // pixel domain
     final reqAddr = Logic(name: 'req_addr', width: 32); // pixel, quasi-static
     final reqFill = Logic(name: 'req_fill'); // pixel, quasi-static
+    _requestStems.addAll(['req_addr', 'req_fill']);
     final doneToggle = Logic(name: 'done_toggle'); // system domain
 
     final phase = Logic(
@@ -503,7 +513,8 @@ class HarborDualClockScanout extends Module {
     final fetchStartReg = Logic(name: 'fetch_start_reg');
     final rSync0 = Logic(name: 'r_sync0');
     final rSync1 = Logic(name: 'r_sync1');
-    // A register with the value of `r_sync1 ^ r_sync1 one cycle ago`, so the
+    final rPrev = Logic(name: 'r_prev');
+    // A register with the value of `r_sync1 ^ r_prev`, so the
     // request edge is a flop next to the loads it enables.
     final reqEdge = Logic(name: 'req_edge');
 
@@ -701,7 +712,8 @@ class HarborDualClockScanout extends Module {
     Sequential(sysClk, reset: sysReset, [
       rSync0 < reqToggle,
       rSync1 < rSync0,
-      reqEdge < rSync0 ^ rSync1,
+      rPrev < rSync1,
+      reqEdge < rSync1 ^ rPrev,
       fetchStartReg < Const(0),
       If(
         ~sysBusy,
@@ -931,6 +943,14 @@ class HarborDualClockScanout extends Module {
     final nextAddr = regs('next_addr', 32);
     final pitch = regs('pitch', 32);
     final words = regs('words', 16);
+    _requestStems.addAll([
+      'req_mask',
+      for (var k = 0; k < all; k++) ...[
+        'p${k}_req_addr',
+        'p${k}_req_fill',
+        'p${k}_words',
+      ],
+    ]);
     final active = regs('active');
     final dSync0 = regs('d_sync0');
     final dSync1 = regs('d_sync1');
@@ -1434,6 +1454,7 @@ class HarborDualClockScanout extends Module {
     ];
     final rSync0 = Logic(name: 'r_sync0');
     final rSync1 = Logic(name: 'r_sync1');
+    final rPrev = Logic(name: 'r_prev');
     final reqEdge = Logic(name: 'req_edge');
     final uSync0 = sregs('u_sync0');
     final uSync1 = sregs('u_sync1');
@@ -1598,9 +1619,10 @@ class HarborDualClockScanout extends Module {
     Sequential(sysClk, reset: sysReset, [
       rSync0 < reqToggle,
       rSync1 < rSync0,
-      reqEdge < rSync0 ^ rSync1,
+      rPrev < rSync1,
+      reqEdge < rSync1 ^ rPrev,
       // It changes in the clock that takes the request.
-      ackToggle < rSync1,
+      ackToggle < rPrev,
       for (var k = 0; k < all; k++) ...[
         uSync0[k] < underrunTog[k],
         uSync1[k] < uSync0[k],

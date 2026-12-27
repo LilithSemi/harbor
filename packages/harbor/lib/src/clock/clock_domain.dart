@@ -492,9 +492,9 @@ class HarborClockGenerator {
   /// All created clock domains.
   List<HarborClockDomain> get domains => List.unmodifiable(_domains);
 
-  /// Builds a domain reset from [assertSrc]: assertion is immediate
-  /// (combinational, so it holds even before the domain clock runs), while
-  /// deassertion is re-timed through a two-flop synchronizer clocked in the
+  /// Builds a domain reset from [assertSrc]: assertion is asynchronous (the
+  /// pipe clears at once, so it holds even before the domain clock runs) and
+  /// no signal of another domain reaches the reset users. Deassertion is re-timed through a two-flop synchronizer clocked in the
   /// domain. This avoids recovery/removal hazards when the source (input
   /// reset, power-on reset, or PLL lock) releases asynchronously to [domClk].
   /// The pipe clears at once while [assertSrc] is high, also with no clock
@@ -504,35 +504,15 @@ class HarborClockGenerator {
   /// flops power up to zero (reset asserted), and on ASIC the externally
   /// held reset clears the pipe within two edges regardless of power-up
   /// state.
-  ///
-  /// [direct] is the part of [assertSrc] that also goes into the output gate.
-  /// The default is all of [assertSrc]. The other part asserts the reset only
-  /// through the asynchronous clear of the pipe, so a timed path from it does
-  /// not go into the reset users.
-  Logic _domainReset(
-    Logic domClk,
-    Logic assertSrc,
-    String name, {
-    Logic? direct,
-  }) {
+  Logic _domainReset(Logic domClk, Logic assertSrc, String name) {
     final soft = softReset;
-    if (soft == null) return _retimed(domClk, assertSrc, name, direct: direct);
-    final full = _retimed(
-      domClk,
-      assertSrc | soft,
-      name,
-      direct: direct == null ? null : direct | soft,
-    );
-    _hardResets[full] = _retimed(
-      domClk,
-      assertSrc,
-      '${name}Hard',
-      direct: direct,
-    );
+    if (soft == null) return _retimed(domClk, assertSrc, name);
+    final full = _retimed(domClk, assertSrc | soft, name);
+    _hardResets[full] = _retimed(domClk, assertSrc, '${name}Hard');
     return full;
   }
 
-  Logic _retimed(Logic domClk, Logic assertSrc, String name, {Logic? direct}) {
+  Logic _retimed(Logic domClk, Logic assertSrc, String name) {
     final pipe = Logic(name: '${name}RstSync', width: 2);
     Sequential(
       domClk,
@@ -542,7 +522,7 @@ class HarborClockGenerator {
       reset: assertSrc,
       asyncReset: true,
     );
-    final result = ((direct ?? assertSrc) | ~pipe[1]).named('${name}Reset');
+    final result = (~pipe[1]).named('${name}Reset');
     _resetBranchSources[result] = (hold: assertSrc, release: pipe[0]);
     return result;
   }
@@ -601,12 +581,7 @@ class HarborClockGenerator {
       config: config,
       clk: providedClk,
       bufferInput: bufferInput,
-      reset: _domainReset(
-        providedClk,
-        assertSrc,
-        config.name,
-        direct: hardReset,
-      ),
+      reset: _domainReset(providedClk, assertSrc, config.name),
       locked: locked,
     );
     _domains.add(domain);
@@ -1828,12 +1803,7 @@ class HarborClockGenerator {
               config: config,
               clk: domClk,
               bufferInput: out,
-              reset: _domainReset(
-                domClk,
-                inputReset | lockHold,
-                config.name,
-                direct: inputReset,
-              ),
+              reset: _domainReset(domClk, inputReset | lockHold, config.name),
               locked: pll.output('LOCKED'),
               pllClock: namePllClock
                   ? (net: '${config.name}_clk', hz: sol.vcoHz / d[i])
@@ -2141,7 +2111,6 @@ class HarborClockGenerator {
               clocks[i],
               inputReset | lockHold,
               members[i].config.name,
-              direct: inputReset,
             ),
             locked: pll.output('locked'),
             achievedFrequencyHz:
@@ -2223,12 +2192,7 @@ class HarborClockGenerator {
       config: config,
       clk: domClk,
       bufferInput: mmcm.output('CLKOUT0'),
-      reset: _domainReset(
-        domClk,
-        inputReset | lockHold,
-        config.name,
-        direct: inputReset,
-      ),
+      reset: _domainReset(domClk, inputReset | lockHold, config.name),
       locked: mmcm.output('LOCKED'),
       pllClock: namePllClock
           ? (

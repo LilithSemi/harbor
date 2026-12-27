@@ -425,6 +425,12 @@ class HarborEthPhyGmii extends Module {
         maxNs: 5.5,
         minNs: 0.5,
       ),
+      if (target case HarborFpgaTarget(vendor: HarborFpgaVendor.vivado))
+        HarborEthClockConstraint(
+          kind: HarborEthClockConstraintKind.riseFallFalsePath,
+          clock: rxClk,
+          ports: [rxClk],
+        ),
       HarborEthClockConstraint(
         kind: HarborEthClockConstraintKind.outputDelay,
         clock: gtx,
@@ -432,6 +438,46 @@ class HarborEthPhyGmii extends Module {
         maxNs: 2.0,
         minNs: 0.0,
       ),
+      if (target case HarborFpgaTarget(vendor: HarborFpgaVendor.vivado))
+        HarborEthClockConstraint(
+          kind: HarborEthClockConstraintKind.fallLaunchHoldFalsePath,
+          clock: gtx,
+          ports: ['${p('gmii_txd')}[*]', p('gmii_tx_en'), p('gmii_tx_er')],
+          fromCells: [
+            at('txd_oddr_*/C'),
+            at('tx_en_oddr/C'),
+            at('tx_er_oddr/C'),
+          ],
+        ),
+      if (target case HarborFpgaTarget(vendor: HarborFpgaVendor.vivado)) ...[
+        HarborEthClockConstraint(
+          kind: HarborEthClockConstraintKind.cdcWaiver,
+          clock: txClk,
+          ports: const [],
+          waiverIds: const ['CDC-13'],
+          description:
+              'The nibble register and the output register run at the same '
+              'rate from one source clock, and the path is bound.',
+          fromCells: [at('txs_d*/C'), at('txs_en*/C'), at('txs_er*/C')],
+          toPins: [
+            for (final n in ['txd_oddr_*', 'tx_en_oddr*', 'tx_er_oddr*'])
+              for (final d in ['D1', 'D2']) at('$n/$d'),
+          ],
+        ),
+        HarborEthClockConstraint(
+          kind: HarborEthClockConstraintKind.cdcWaiver,
+          clock: txClk,
+          ports: const [],
+          waiverIds: const ['CDC-1'],
+          description:
+              'The FIFO entry is read after its write pointer crossed, and '
+              'the path is bound.',
+          fromCells: [at('tx_slow_fifo/mem_*/C')],
+          toPins: [
+            for (final n in ['txs_d*', 'txs_en*', 'txs_er*']) at('$n/D'),
+          ],
+        ),
+      ],
     ];
   }
 

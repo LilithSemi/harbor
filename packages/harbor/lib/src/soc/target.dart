@@ -1541,14 +1541,15 @@ def require_net(net):
   /// [HarborPinConstraintProvider]. They go before [extraConstraints].
   String generateConstraints({
     Set<String>? knownPorts,
+    Map<String, int>? portWidths,
     List<String> deviceLines = const [],
   }) {
     final out = switch (vendor) {
       HarborFpgaVendor.ice40 => _generatePcf(knownPorts),
       HarborFpgaVendor.ecp5 => _generateLpf(knownPorts),
       HarborFpgaVendor.vivado ||
-      HarborFpgaVendor.openXc7 => _generateXdc(knownPorts),
-      HarborFpgaVendor.cyclone4 => _generateXdc(knownPorts),
+      HarborFpgaVendor.openXc7 => _generateXdc(knownPorts, portWidths),
+      HarborFpgaVendor.cyclone4 => _generateXdc(knownPorts, null),
     };
     if (deviceLines.isEmpty) return out;
     final block = StringBuffer('# BEGIN device constraints\n');
@@ -1599,6 +1600,16 @@ def require_net(net):
   static String _portBaseName(String pinKey) {
     final b = pinKey.indexOf('[');
     return b < 0 ? pinKey : pinKey.substring(0, b);
+  }
+
+  /// Whether the top port of [pinKey] has that bit. A 1-bit port has the key
+  /// `name`, and a wider port has `name[i]` for each bit.
+  static bool _portHasBit(String pinKey, Map<String, int> portWidths) {
+    final width = portWidths[_portBaseName(pinKey)];
+    if (width == null) return false;
+    final bit = RegExp(r"\[(\d+)\]$").firstMatch(pinKey)?.group(1);
+    if (width == 1) return bit == null;
+    return bit != null && int.parse(bit) < width;
   }
 
   /// Whether a [pinMap] entry should be emitted: always when [knownPorts] is
@@ -1780,11 +1791,16 @@ def require_net(net):
     return attrs.join(' ');
   }
 
-  String _generateXdc(Set<String>? knownPorts) {
+  String _generateXdc(Set<String>? knownPorts, Map<String, int>? portWidths) {
     final buf = StringBuffer();
     buf.writeln('# Auto-generated XDC for $name');
     for (final entry in pinMap.entries) {
       if (!_emitPin(entry.key, knownPorts)) continue;
+      if (vendor == HarborFpgaVendor.vivado &&
+          portWidths != null &&
+          !_portHasBit(entry.key, portWidths)) {
+        continue;
+      }
       final value = vendor == HarborFpgaVendor.vivado
           ? _vivadoIo(entry.key, entry.value)
           : entry.value;
@@ -1825,7 +1841,12 @@ def require_net(net):
         properties.write(' IOSTANDARD ${ioStandard ?? defaultIoStandard}');
       }
       properties.write(extras);
-      buf.writeln('set_property -dict {$properties} [get_ports ${entry.key}]');
+      // A bus bit takes braces in Vivado, so the Tcl parser does not read the
+      // index as a command.
+      final port = vendor == HarborFpgaVendor.vivado && entry.key.contains('[')
+          ? '{${entry.key}}'
+          : entry.key;
+      buf.writeln('set_property -dict {$properties} [get_ports $port]');
     }
     if (frequency > 0) {
       final periodNs = 1e9 / frequency;

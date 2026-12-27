@@ -26,6 +26,25 @@ enum HarborEthClockConstraintKind {
   /// No timing check to the pins in [HarborEthClockConstraint.toPins], such
   /// as the asynchronous preset of a reset synchronizer.
   falsePath,
+
+  /// No setup check from the rising edge of [HarborEthClockConstraint.clock]
+  /// to its falling edge, and no hold check from the falling edge to the
+  /// rising edge. An input register that captures on the rising edge only
+  /// needs neither check of its unused falling edge output.
+  riseFallFalsePath,
+
+  /// No hold check from the falling edge clock pins in
+  /// [HarborEthClockConstraint.fromCells] to [HarborEthClockConstraint.ports].
+  /// An output register that gives the same value on both edges has no
+  /// change at its falling edge.
+  fallLaunchHoldFalsePath,
+
+  /// A waiver for the CDC check of Vivado, for the paths from the pins in
+  /// [HarborEthClockConstraint.fromCells] to the pins in
+  /// [HarborEthClockConstraint.toPins]. The entry gives the check IDs in
+  /// [HarborEthClockConstraint.waiverIds] and the reason in
+  /// [HarborEthClockConstraint.description].
+  cdcWaiver,
 }
 
 /// One timing constraint entry of an Ethernet front end or MAC.
@@ -85,6 +104,12 @@ class HarborEthClockConstraint {
   /// Hold multiplier of a multicycle path.
   final int holdCycles;
 
+  /// The CDC check IDs of a [HarborEthClockConstraintKind.cdcWaiver].
+  final List<String> waiverIds;
+
+  /// The reason of a [HarborEthClockConstraintKind.cdcWaiver].
+  final String description;
+
   const HarborEthClockConstraint({
     required this.kind,
     required this.clock,
@@ -101,6 +126,8 @@ class HarborEthClockConstraint {
     this.toPins = const [],
     this.setupCycles = 1,
     this.holdCycles = 0,
+    this.waiverIds = const [],
+    this.description = '',
   });
 
   // nextpnr-xilinx takes create_clock only with a port name in no braces.
@@ -116,11 +143,17 @@ class HarborEthClockConstraint {
   static String _pin(String name) =>
       '[get_pins -hierarchical -filter {NAME =~ $name}]';
 
-  static String _cells(List<String> names) =>
-      '[get_cells -hierarchical ${_filter(names)}]';
+  static String _cells(List<String> names, bool flopsOnly) => flopsOnly
+      ? '[get_cells -hierarchical -filter '
+            '{(REF_NAME =~ FD* || REF_NAME == ODDR) && ('
+            '${names.map((n) => 'NAME =~ $n').join(' || ')})}]'
+      : '[get_cells -hierarchical ${_filter(names)}]';
 
   /// The entry as XDC (Vivado) lines. The same text is valid SDC.
-  List<String> toXdc() {
+  ///
+  /// With [flopsOnly] the cell filters match flip-flop and output register
+  /// cells only, so a LUT with a similar name is not a path startpoint.
+  List<String> toXdc({bool flopsOnly = false}) {
     switch (kind) {
       case HarborEthClockConstraintKind.clock:
         return ['create_clock -name $clock -period ${_ns(periodNs!)} $_ports'];
@@ -158,17 +191,37 @@ class HarborEthClockConstraint {
         ];
       case HarborEthClockConstraintKind.maxDelay:
         return [
-          'set_max_delay -datapath_only -from ${_cells(fromCells)} '
-              '-to ${_cells(toCells)} ${_ns(maxNs!)}',
+          'set_max_delay -datapath_only -from ${_cells(fromCells, flopsOnly)} '
+              '-to ${_cells(toCells, flopsOnly)} ${_ns(maxNs!)}',
         ];
       case HarborEthClockConstraintKind.busSkew:
         return [
-          'set_bus_skew -from ${_cells(fromCells)} '
-              '-to ${_cells(toCells)} ${_ns(maxNs!)}',
+          'set_bus_skew -from ${_cells(fromCells, flopsOnly)} '
+              '-to ${_cells(toCells, flopsOnly)} ${_ns(maxNs!)}',
         ];
       case HarborEthClockConstraintKind.falsePath:
         return [
           'set_false_path -to [get_pins -hierarchical ${_filter(toPins)}]',
+        ];
+      case HarborEthClockConstraintKind.cdcWaiver:
+        return [
+          for (final id in waiverIds)
+            'create_waiver -type CDC -id {$id} -user harbor '
+                '-description {$description} '
+                '-from [get_pins -hierarchical ${_filter(fromCells)}] '
+                '-to [get_pins -hierarchical ${_filter(toPins)}]',
+        ];
+      case HarborEthClockConstraintKind.fallLaunchHoldFalsePath:
+        return [
+          'set_false_path -hold -fall_from '
+              '[get_pins -hierarchical ${_filter(fromCells)}] -to $_ports',
+        ];
+      case HarborEthClockConstraintKind.riseFallFalsePath:
+        return [
+          'set_false_path -setup -rise_from [get_clocks $clock] '
+              '-fall_to [get_clocks $clock]',
+          'set_false_path -hold -fall_from [get_clocks $clock] '
+              '-rise_to [get_clocks $clock]',
         ];
     }
   }
