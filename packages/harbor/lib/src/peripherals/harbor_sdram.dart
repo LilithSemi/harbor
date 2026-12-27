@@ -1259,12 +1259,13 @@ class HarborSdram extends BridgeModule
   /// scanout request is in the sdram clock domain, and from the last word
   /// until the line done is back, for the clock rates [memHz] and [pixelHz].
   /// The line period loses them. Each side takes the request or done toggle
-  /// through two flops of the receiving clock and an edge detect, which is 3
-  /// receiving cycles, and the pixel side is one pixel clock longer. The
-  /// total is 4 `mem_clk` cycles for the registers of the display, and the
-  /// pixel side counts `3 * memHz / pixelHz` rounded up.
+  /// through two flops of the receiving clock, a previous value flop and an
+  /// edge detect. That is 4 `mem_clk` cycles for the request, and the pixel
+  /// side is 3 pixel cycles. The total is 5 `mem_clk` cycles for the
+  /// registers of the display, and the pixel side counts `3 * memHz /
+  /// pixelHz` rounded up.
   static int scanoutSyncCyclesFor(int memHz, int pixelHz) =>
-      4 + (3 * memHz + pixelHz - 1) ~/ pixelHz;
+      5 + (3 * memHz + pixelHz - 1) ~/ pixelHz;
 
   /// Cycles from the take of a scanout request to its first word, for a
   /// request of [words] words: the request slot, the arbiter register, the

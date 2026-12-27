@@ -246,4 +246,91 @@ void main() {
       checkRuns(await lineRuns(), 'line 2');
     },
   );
+
+  test(
+    'the request crossing takes the cycles that the line bound counts',
+    () async {
+      const pixelPeriod = 14;
+      const sysPeriod = 6;
+      final pixelClk = SimpleClockGenerator(pixelPeriod).clk;
+      final sysClk = SimpleClockGenerator(sysPeriod).clk;
+      final pixelReset = Logic(name: 'pixel_reset');
+      final sysReset = Logic(name: 'sys_reset');
+      final frameStart = Logic(name: 'frame_start');
+      final memory = HarborMemoryWaist(_memConfig);
+      final so = HarborDualClockScanout(
+        pixelClk: pixelClk,
+        pixelReset: pixelReset,
+        sysClk: sysClk,
+        sysReset: sysReset,
+        frameStart: frameStart,
+        lineStart: Const(0),
+        firstLine: Const(0),
+        col: Const(0, width: 2),
+        fbBase: Const(0x100, width: 32),
+        stride: Const(16, width: 32),
+        wordsPerLine: Const(4, width: 16),
+        vActive: 8,
+        memory: memory,
+        maxWords: 4,
+      );
+      final echo = EchoMemory(memory, sysClk, sysReset);
+      await so.build();
+      await echo.build();
+      final toggle = so.signals.firstWhere((s) => s.name == 'req_toggle');
+      final edge = so.signals.firstWhere((s) => s.name == 'req_edge');
+
+      int? toggled;
+      int? seen;
+      int? sysEdge;
+      sysClk.posedge.listen((_) => sysEdge ??= Simulator.time);
+      toggle.changed.listen((e) {
+        if (e.newValue.isValid && e.previousValue.isValid) {
+          toggled ??= Simulator.time;
+        }
+      });
+      edge.changed.listen((e) {
+        if (e.newValue == LogicValue.one) seen ??= Simulator.time;
+      });
+
+      pixelReset.inject(1);
+      sysReset.inject(1);
+      frameStart.inject(0);
+      Simulator.setMaxSimTime(20000);
+      unawaited(Simulator.run());
+      addTearDown(() async {
+        if (!Simulator.simulationHasEnded) {
+          await Simulator.endSimulation();
+        }
+        Simulator.reset();
+      });
+      await pixelClk.nextPosedge;
+      await pixelClk.nextPosedge;
+      pixelReset.inject(0);
+      sysReset.inject(0);
+      await pixelClk.nextNegedge;
+      frameStart.inject(1);
+      await pixelClk.nextPosedge;
+      frameStart.inject(0);
+      for (var i = 0; i < 12; i++) {
+        await pixelClk.nextPosedge;
+      }
+
+      expect(toggled, isNotNull);
+      expect(seen, isNotNull);
+      final first = sysEdge!;
+      final edgesBefore = (toggled! - first) ~/ sysPeriod;
+      final seenAt = (seen! - first) ~/ sysPeriod;
+      // The edge flag rises after the third sys edge from the toggle. The
+      // request is taken in the next one.
+      final take = seenAt - edgesBefore + 1;
+      const memHz = 14;
+      const pixelHz = 6;
+      final counted =
+          HarborSdram.scanoutSyncCyclesFor(memHz, pixelHz) -
+          (3 * memHz + pixelHz - 1) ~/ pixelHz -
+          1;
+      expect(take, equals(counted));
+    },
+  );
 }
