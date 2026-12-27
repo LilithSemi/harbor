@@ -255,6 +255,13 @@ class HarborClint extends BridgeModule
     compatible: ['riscv,clint0'],
     reg: BusAddressRange(baseAddress, 0x10000),
     properties: {'reg-names': 'control'},
+    // Each hart takes the machine software (3) and timer (7) interrupts.
+    hartInterrupts: [
+      for (var h = 0; h < hartCount; h++) ...[
+        HarborInterruptContext(hartId: h, cause: 3),
+        HarborInterruptContext(hartId: h, cause: 7),
+      ],
+    ],
   );
 
   @override

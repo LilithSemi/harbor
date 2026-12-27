@@ -38,6 +38,14 @@ void main() {
       final four = HarborClint(baseAddress: 0x02000000, hartCount: 4);
       expect(one.definitionName, isNot(equals(four.definitionName)));
     });
+
+    test('sends the software and timer interrupts of each hart', () {
+      final clint = HarborClint(baseAddress: 0x02000000, hartCount: 2);
+      expect(
+        [for (final c in clint.dtNode.hartInterrupts) (c.hartId, c.cause)],
+        [(0, 3), (0, 7), (1, 3), (1, 7)],
+      );
+    });
   });
 
   for (final kind in HarborFabricKind.values) {

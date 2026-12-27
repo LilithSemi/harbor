@@ -95,6 +95,10 @@ void main() {
       // CLINT
       expect(dts, contains('compatible = "riscv,clint0"'));
       expect(dts, contains('0x2000000'));
+      expect(
+        dts,
+        contains('interrupts-extended = <&cpu0_intc 0x3 &cpu0_intc 0x7>;'),
+      );
 
       // PLIC
       expect(dts, contains('compatible = "sifive,plic-1.0.0"'));
