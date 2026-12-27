@@ -4030,16 +4030,22 @@ class HarborSoC extends BridgeModule {
                     .toList()
                   ..sort())
               : <String>[];
-          final marks = harborSynthesisMarks(this);
-          File('$path/synth.tcl').writeAsStringSync(
-            t.generateYosysTcl(
-              name,
-              svFiles: svFiles,
-              blockRamModules: marks.blockRam,
-              preserveRegisterModules: marks.preserve,
-              keepFdreModules: marks.keepFdre,
-            ),
-          );
+          if (t.vendor == HarborFpgaVendor.vivado) {
+            File('$path/build.tcl').writeAsStringSync(
+              t.generateVivadoTcl(name, svFiles: svFiles),
+            );
+          } else {
+            final marks = harborSynthesisMarks(this);
+            File('$path/synth.tcl').writeAsStringSync(
+              t.generateYosysTcl(
+                name,
+                svFiles: svFiles,
+                blockRamModules: marks.blockRam,
+                preserveRegisterModules: marks.preserve,
+                keepFdreModules: marks.keepFdre,
+              ),
+            );
+          }
           final providedClocks = {
             ..._peripheralClockMhz(),
             ..._alignedClockMhz,

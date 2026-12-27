@@ -1205,6 +1205,9 @@ def require_net(net):
     bool pllClockScript = false,
     Set<String>? knownPorts,
   }) {
+    if (vendor == HarborFpgaVendor.vivado) {
+      return _generateVivadoMakefile(topCell);
+    }
     final buf = StringBuffer();
     buf.writeln('# Auto-generated Makefile for $name');
     buf.writeln('TOP = $topCell');
@@ -1213,11 +1216,9 @@ def require_net(net):
     buf.writeln();
     buf.writeln('SV_FILES = \$(wildcard rtl/*.sv)');
     buf.writeln();
-    if (vendor != HarborFpgaVendor.vivado) {
-      buf.writeln('# Extra nextpnr flags, such as --seed 3.');
-      buf.writeln('PNRFLAGS ?=');
-      buf.writeln();
-    }
+    buf.writeln('# Extra nextpnr flags, such as --seed 3.');
+    buf.writeln('PNRFLAGS ?=');
+    buf.writeln();
     if (vendor == HarborFpgaVendor.cyclone4) {
       buf.writeln(
         '# Directory of synth_cyclone4.ys, which is '
@@ -1511,6 +1512,207 @@ def require_net(net):
     if (vendor == HarborFpgaVendor.cyclone4) {
       buf.writeln('\trm -f \$(TOP).rbf \$(TOP)_report.json');
     }
+    return buf.toString();
+  }
+
+  /// Generates the Vivado batch script of this target.
+  ///
+  /// The script reads [svFiles] and the XDC, runs synthesis, placement and
+  /// routing, writes the reports and exits with a non-zero status when the
+  /// worst setup or hold slack is negative. The bitstream comes after that
+  /// check, so a design that misses timing has none.
+  String generateVivadoTcl(String topCell, {List<String> svFiles = const []}) {
+    if (vendor != HarborFpgaVendor.vivado) {
+      throw StateError('$name is not a Vivado target.');
+    }
+    if (svFiles.isEmpty) {
+      throw StateError('A Vivado build needs at least one RTL file.');
+    }
+    final buf = StringBuffer();
+    buf.writeln('# Auto-generated Vivado build for $name');
+    buf.writeln('set top $topCell');
+    buf.writeln('set part $device$package-$speedGrade');
+    buf.writeln();
+    buf.writeln('proc fail {message} {');
+    buf.writeln('  puts "ERROR: \$message"');
+    buf.writeln('  exit 1');
+    buf.writeln('}');
+    buf.writeln();
+    buf.writeln('proc worst_slack {type} {');
+    buf.writeln(
+      '  set paths [get_timing_paths -delay_type \$type -max_paths 1]',
+    );
+    buf.writeln('  if {[llength \$paths] == 0} {return 0}');
+    buf.writeln('  return [get_property SLACK [lindex \$paths 0]]');
+    buf.writeln('}');
+    buf.writeln();
+    buf.writeln('set_msg_config -id {Designutils 20-1307} -new_severity ERROR');
+    // A constraint that matches nothing stops the build.
+    buf.writeln('foreach id {');
+    for (final id in [
+      'Constraints 18-402',
+      'Constraints 18-540',
+      'Vivado 12-4739',
+      'Vivado 12-1387',
+      'Vivado 12-180',
+      'Vivado 12-508',
+      'Common 17-55',
+    ]) {
+      buf.writeln('  {$id}');
+    }
+    buf.writeln('} {set_msg_config -id \$id -new_severity ERROR}');
+    buf.writeln('read_verilog -sv {');
+    for (final f in svFiles) {
+      buf.writeln('  $f');
+    }
+    buf.writeln('}');
+    buf.writeln('read_xdc \$top.$constraintExtension');
+    buf.writeln();
+    buf.writeln('if {[catch {synth_design -top \$top -part \$part} err]} {');
+    buf.writeln('  fail \$err');
+    buf.writeln('}');
+    buf.writeln(
+      'if {[catch {read_xdc \${top}_timing.$constraintExtension} err]} {',
+    );
+    buf.writeln('  fail "timing constraints: \$err"');
+    buf.writeln('}');
+    buf.writeln(
+      'if {[catch {'
+      '\n  opt_design'
+      '\n  place_design'
+      '\n  phys_opt_design'
+      '\n  route_design'
+      '\n} err]} {fail \$err}',
+    );
+    buf.writeln();
+    buf.writeln('report_timing_summary -file \$top.timing.rpt');
+    buf.writeln('report_utilization -file \$top.util.rpt');
+    buf.writeln('report_clock_interaction -file \$top.clock_interaction.rpt');
+    // A waiver file of the project goes into report_cdc before the report.
+    buf.writeln('if {[file exists \${top}_cdc_waivers.tcl]} {');
+    buf.writeln('  source \${top}_cdc_waivers.tcl');
+    buf.writeln('}');
+    buf.writeln('report_cdc -details -file \$top.cdc.rpt');
+    buf.writeln();
+    buf.writeln(
+      'set unconstrained [check_timing -override_defaults {no_clock} '
+      '-return_string]',
+    );
+    buf.writeln(
+      'if {[regexp {checking no_clock \\((\\d+)\\)} \$unconstrained -> n] '
+      '&& \$n > 0} {',
+    );
+    buf.writeln('  fail "\$n register pins have no clock"');
+    buf.writeln('}');
+    buf.writeln('set fh [open \$top.clock_interaction.rpt r]');
+    buf.writeln('set interaction [read \$fh]');
+    buf.writeln('close \$fh');
+    buf.writeln('set unsafe {}');
+    buf.writeln('foreach line [split \$interaction "\\n"] {');
+    buf.writeln(
+      '  if {[string first "(unsafe)" \$line] >= 0} '
+      '{lappend unsafe \$line}',
+    );
+    buf.writeln('}');
+    // A pair with a negative slack that has no exception is a crossing that
+    // no constraint covers.
+    buf.writeln('set failing {}');
+    buf.writeln('foreach line [split \$interaction "\\n"] {');
+    buf.writeln(
+      '  if {[regexp {^(\\S+)\\s+(\\S+)\\s+\\S+ - \\S+\\s+(-[0-9.]+)\\s} '
+      '\$line -> from to wns] && \$from ne \$to '
+      '&& [regexp {\\s(Timed|Partial False Path)} \$line]} '
+      '{lappend failing "negative slack: \$line"}',
+    );
+    buf.writeln('}');
+    buf.writeln('if {[llength \$unsafe] + [llength \$failing] > 0} {');
+    buf.writeln('  set fh [open \$top.unsafe_crossings.rpt w]');
+    buf.writeln('  puts \$fh [join [concat \$unsafe \$failing] "\\n"]');
+    buf.writeln('  close \$fh');
+    buf.writeln(
+      '  fail "[llength \$unsafe] clock pairs have no common clock or phase '
+      'and [llength \$failing] pairs fail with no exception, '
+      'see \$top.unsafe_crossings.rpt"',
+    );
+    buf.writeln('}');
+    // An endpoint that report_cdc calls unsafe, or that has no ASYNC_REG, and
+    // that has no waiver stops the build.
+    buf.writeln('set fh [open \$top.cdc.rpt r]');
+    buf.writeln('set cdcReport [read \$fh]');
+    buf.writeln('close \$fh');
+    buf.writeln('set cdcBad {}');
+    buf.writeln('foreach line [split \$cdcReport "\\n"] {');
+    buf.writeln(
+      '  if {[regexp {^\\S+\\s+\\S+\\s+\\S+\\s+.*\\s(\\d+)\\s+(\\d+)\\s+(\\d+)'
+      '\\s+(\\d+)\\s+(\\d+)\\s*\$} \$line -> total safe unsafe unknown noasync] '
+      '&& (\$unsafe > 0 || \$noasync > 0)} {lappend cdcBad \$line}',
+    );
+    buf.writeln('}');
+    buf.writeln('if {[llength \$cdcBad] > 0} {');
+    buf.writeln('  set fh [open \$top.cdc_unsafe.rpt w]');
+    buf.writeln('  puts \$fh [join \$cdcBad "\\n"]');
+    buf.writeln('  puts \$fh "endpoints are in \$top.cdc.rpt"');
+    buf.writeln('  close \$fh');
+    buf.writeln(
+      '  fail "[llength \$cdcBad] clock pairs have unsafe CDC endpoints, '
+      'see \$top.cdc_unsafe.rpt"',
+    );
+    buf.writeln('}');
+    buf.writeln();
+    buf.writeln('set wns [worst_slack max]');
+    buf.writeln('set whs [worst_slack min]');
+    buf.writeln('puts "WNS \$wns WHS \$whs"');
+    buf.writeln(
+      'if {\$wns < 0 || \$whs < 0} '
+      '{fail "timing is not met, WNS \$wns WHS \$whs"}',
+    );
+    buf.writeln();
+    buf.writeln(
+      '# The JTAG startup clock is TCK, and the loader may stop TCK before '
+      'DCI match.',
+    );
+    buf.writeln(
+      'set_property BITSTREAM.STARTUP.MATCH_CYCLE NoWait [current_design]',
+    );
+    buf.writeln('write_bitstream -force \$top.$bitstreamExtension');
+    return buf.toString();
+  }
+
+  String _generateVivadoMakefile(String topCell) {
+    final buf = StringBuffer();
+    buf.writeln('# Auto-generated Makefile for $name');
+    buf.writeln('TOP = $topCell');
+    buf.writeln();
+    buf.writeln('SV_FILES = \$(wildcard rtl/*.sv)');
+    buf.writeln();
+    buf.writeln('.PHONY: all clean${progCommand == null ? '' : ' prog'}');
+    buf.writeln('.DELETE_ON_ERROR:');
+    buf.writeln();
+    buf.writeln('all: \$(TOP).$bitstreamExtension');
+    buf.writeln();
+    buf.writeln(
+      '\$(TOP).$bitstreamExtension: \$(SV_FILES) '
+      '\$(TOP).$constraintExtension '
+      '\$(TOP)_timing.$constraintExtension build.tcl',
+    );
+    buf.writeln(
+      '\tvivado -mode batch -source build.tcl '
+      '-log \$(TOP)_vivado.log -journal \$(TOP)_vivado.jou',
+    );
+    if (progCommand != null) {
+      buf.writeln();
+      buf.writeln('prog: all');
+      buf.writeln('\t$progCommand');
+    }
+    buf.writeln();
+    buf.writeln('clean:');
+    buf.writeln(
+      '\trm -rf \$(TOP).$bitstreamExtension \$(TOP).timing.rpt '
+      '\$(TOP).util.rpt \$(TOP).clock_interaction.rpt '
+      '\$(TOP).unsafe_crossings.rpt \$(TOP).cdc.rpt \$(TOP).cdc_unsafe.rpt '
+      '\$(TOP)_vivado.log \$(TOP)_vivado.jou '
+      '.Xil usage_statistics_webtalk.*',
+    );
     return buf.toString();
   }
 
