@@ -54,6 +54,14 @@ class HarborCpu with HarborPrettyString {
   /// after `mmu-type`, e.g. `["lilith,store-bus-error-irq"]`.
   final List<String> flags;
 
+  /// L1 instruction cache geometry for the device tree `i-cache-*`
+  /// properties (optional).
+  final HarborCpuCache? icache;
+
+  /// L1 data cache geometry for the device tree `d-cache-*` properties
+  /// (optional).
+  final HarborCpuCache? dcache;
+
   const HarborCpu({
     required this.hartId,
     required this.isa,
@@ -66,6 +74,8 @@ class HarborCpu with HarborPrettyString {
     this.model,
     this.compatible = const [],
     this.flags = const [],
+    this.icache,
+    this.dcache,
   });
 
   /// A copy of this hart with the given fields changed.
@@ -85,6 +95,8 @@ class HarborCpu with HarborPrettyString {
     model: model,
     compatible: compatible,
     flags: flags,
+    icache: icache,
+    dcache: dcache,
   );
 
   @override
@@ -112,7 +124,40 @@ class HarborCpu with HarborPrettyString {
     if (compatible.isNotEmpty)
       buf.writeln('${c}compatible: ${compatible.join(" ")},');
     if (flags.isNotEmpty) buf.writeln('${c}flags: ${flags.join(" ")},');
+    if (icache != null) buf.writeln('${c}icache: $icache,');
+    if (dcache != null) buf.writeln('${c}dcache: $dcache,');
     buf.write('$p)');
     return buf.toString();
   }
+}
+
+/// Geometry of one L1 cache of a hart.
+class HarborCpuCache {
+  /// Total size in bytes.
+  final int size;
+
+  /// Line size in bytes.
+  final int lineSize;
+
+  /// Number of sets. A direct-mapped cache has `size ~/ lineSize` sets.
+  final int sets;
+
+  const HarborCpuCache({
+    required this.size,
+    required this.lineSize,
+    required this.sets,
+  });
+
+  /// Number of ways, or null when [size] is not a whole number of
+  /// `lineSize * sets` blocks.
+  int? get ways {
+    final block = lineSize * sets;
+    if (size <= 0 || lineSize <= 0 || sets <= 0 || size % block != 0) {
+      return null;
+    }
+    return size ~/ block;
+  }
+
+  @override
+  String toString() => 'HarborCpuCache($size B, $lineSize B lines, $sets sets)';
 }

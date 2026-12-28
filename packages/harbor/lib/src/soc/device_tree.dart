@@ -676,6 +676,22 @@ class HarborDeviceTreeGenerator {
           }
           buf.writeln('            $flag;');
         }
+        for (final (prefix, cache) in [('i', cpu.icache), ('d', cpu.dcache)]) {
+          if (cache == null) continue;
+          if (cache.ways == null) {
+            throw ArgumentError.value(
+              cache,
+              'cpus',
+              'hart ${cpu.hartId} ${prefix}cache size is not a whole number '
+                  'of line size times sets',
+            );
+          }
+          buf.writeln('            $prefix-cache-size = <${cache.size}>;');
+          buf.writeln(
+            '            $prefix-cache-line-size = <${cache.lineSize}>;',
+          );
+          buf.writeln('            $prefix-cache-sets = <${cache.sets}>;');
+        }
         if (cpu.clockFrequency != null) {
           buf.writeln('            clock-frequency = <${cpu.clockFrequency}>;');
         }

@@ -171,6 +171,56 @@ void main() {
       );
     });
 
+    test('writes the l1 cache geometry only when it is set', () {
+      String dtsFor(HarborCpu cpu) => HarborDeviceTreeGenerator(
+        model: 'Test SoC',
+        compatible: 'test,soc-v1',
+        cpus: [cpu],
+        peripherals: [HarborClint(baseAddress: 0x02000000)],
+      ).generate();
+
+      final dts = dtsFor(
+        HarborCpu(
+          hartId: 0,
+          isa: 'rv64imac',
+          icache: const HarborCpuCache(size: 32768, lineSize: 32, sets: 1024),
+          dcache: const HarborCpuCache(size: 256, lineSize: 8, sets: 16),
+        ),
+      );
+      expect(
+        dts,
+        contains(
+          'i-cache-size = <32768>;\n'
+          '            i-cache-line-size = <32>;\n'
+          '            i-cache-sets = <1024>;\n'
+          '            d-cache-size = <256>;\n'
+          '            d-cache-line-size = <8>;\n'
+          '            d-cache-sets = <16>;\n',
+        ),
+      );
+
+      final bare = dtsFor(HarborCpu(hartId: 0, isa: 'rv64imac'));
+      expect(bare, isNot(contains('cache-')));
+    });
+
+    test('throws on a cache size that is not lines times sets', () {
+      expect(
+        () => HarborDeviceTreeGenerator(
+          model: 'Test SoC',
+          compatible: 'test,soc-v1',
+          cpus: [
+            HarborCpu(
+              hartId: 0,
+              isa: 'rv64imac',
+              dcache: const HarborCpuCache(size: 1000, lineSize: 32, sets: 8),
+            ),
+          ],
+          peripherals: [HarborClint(baseAddress: 0x02000000)],
+        ).generate(),
+        throwsArgumentError,
+      );
+    });
+
     test('throws on a cpu flag that is not a property name', () {
       expect(
         () => HarborDeviceTreeGenerator(
