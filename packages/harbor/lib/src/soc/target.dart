@@ -85,13 +85,13 @@ sealed class HarborDeviceTarget {
 
   static const _forms =
       'ecp5:device:package[:speed=6|7|8], ice40:device:package, '
-      'spartan7|artix7|kintex7:device:package[:speed=1|2|3|:lut6cost=N (Spartan-7 parts only)], '
+      'spartan7|artix7|kintex7:device:package[:speed=1|2|3|:lut6cost=N (Spartan-7 parts only)|:nofsm], '
       'verilator[:trace][:threads=N]';
 
   /// Parses a target string. The forms are `ecp5:device:package` with an
   /// optional `speed=6|7|8`, `ice40:device:package`, and
   /// `spartan7|artix7|kintex7:device:package` with an optional `speed=1|2|3`
-  /// or `lut6cost=N` (Spartan-7 only). The `spartan7` keyword takes any
+  /// `lut6cost=N` (Spartan-7 only) or `nofsm`, each at most once. The `spartan7` keyword takes any
   /// 7-series part and the family comes from the part prefix. Also
   /// `verilator` or `sim` with optional `trace` and `threads=N`.
   ///
@@ -125,7 +125,7 @@ sealed class HarborDeviceTarget {
     }
     const fpgaKeywords = {'ecp5', 'ice40', 'spartan7', 'artix7', 'kintex7'};
     if (!fpgaKeywords.contains(keyword)) throw bad('unknown target');
-    if (parts.length < 3 || parts.length > 4) {
+    if (parts.length < 3 || parts.length > 6) {
       throw bad('want vendor:device:package');
     }
     final device = parts[1];
@@ -133,12 +133,12 @@ sealed class HarborDeviceTarget {
     if (device.isEmpty || package.isEmpty) {
       throw bad('the device and the package must not be empty');
     }
-    final option = parts.length == 4 ? parts[3] : null;
     String? speed;
     int? lut6Cost;
-    if (option != null) {
+    var noFsm = false;
+    for (final option in parts.skip(3)) {
       if (keyword == 'ice40') throw bad('ice40 takes no option');
-      if (option.startsWith('speed=')) {
+      if (option.startsWith('speed=') && speed == null) {
         speed = option.substring('speed='.length);
         final grades = keyword == 'ecp5'
             ? const ['6', '7', '8']
@@ -146,11 +146,15 @@ sealed class HarborDeviceTarget {
         if (!grades.contains(speed)) {
           throw bad('speed must be ${grades.join(', ')}');
         }
-      } else if (option.startsWith('lut6cost=') && keyword != 'ecp5') {
+      } else if (option.startsWith('lut6cost=') &&
+          keyword != 'ecp5' &&
+          lut6Cost == null) {
         lut6Cost = int.tryParse(option.substring('lut6cost='.length));
         if (lut6Cost == null || lut6Cost <= 0) {
           throw bad('lut6cost must be a positive integer');
         }
+      } else if (option == 'nofsm' && keyword != 'ecp5' && !noFsm) {
+        noFsm = true;
       } else {
         throw bad('unknown FPGA option "$option"');
       }
@@ -193,6 +197,7 @@ sealed class HarborDeviceTarget {
         useOpenXc7: true,
         useHimbaechel: true,
         xilinxLut6Cost: lut6Cost,
+        xilinxNoFsm: noFsm,
       ),
       'artix7' => HarborFpgaTarget.artix7(
         device: device,
@@ -209,6 +214,7 @@ sealed class HarborDeviceTarget {
         frequency: frequency ?? 0,
         useOpenXc7: true,
         useHimbaechel: true,
+        xilinxNoFsm: noFsm,
       ),
     };
   }
@@ -484,6 +490,10 @@ class HarborFpgaTarget extends HarborDeviceTarget {
   /// ABC9. Null keeps the standard `synth_xilinx` flow unchanged.
   final int? xilinxLut6Cost;
 
+  /// Adds `-nofsm` to the open-XC7 `synth_xilinx` calls that run FSM
+  /// extraction. Other vendors ignore it.
+  final bool xilinxNoFsm;
+
   /// Whether this FPGA supports eFuse OTP storage.
   ///
   /// ECP5 and Xilinx 7-series have eFuse support for user data and
@@ -551,6 +561,7 @@ class HarborFpgaTarget extends HarborDeviceTarget {
     this.progCommand,
     this.ecp5Autoname = false,
     this.xilinxLut6Cost,
+    this.xilinxNoFsm = false,
     bool? useHimbaechel,
     HarborPlacer? placer,
     this.bitstreamPatches = const [],
@@ -585,7 +596,8 @@ class HarborFpgaTarget extends HarborDeviceTarget {
        useHimbaechel = false,
        _placer = null,
        ecp5Autoname = false,
-       xilinxLut6Cost = null;
+       xilinxLut6Cost = null,
+       xilinxNoFsm = false;
 
   /// Lattice ECP5 target using Yosys + nextpnr-ecp5.
   const HarborFpgaTarget.ecp5({
@@ -605,7 +617,8 @@ class HarborFpgaTarget extends HarborDeviceTarget {
        useHimbaechel = false,
        _placer = null,
        _xilinxFamily = null,
-       xilinxLut6Cost = null;
+       xilinxLut6Cost = null,
+       xilinxNoFsm = false;
 
   /// Xilinx Spartan-7 target using Vivado or openXC7.
   ///
@@ -626,6 +639,7 @@ class HarborFpgaTarget extends HarborDeviceTarget {
     bool? useHimbaechel,
     HarborPlacer? placer,
     this.xilinxLut6Cost,
+    this.xilinxNoFsm = false,
     this.bitstreamPatches = const [],
   }) : _placer = placer,
        useHimbaechel = useHimbaechel ?? useOpenXc7,
@@ -655,6 +669,7 @@ class HarborFpgaTarget extends HarborDeviceTarget {
     bool useOpenXc7 = false,
     bool? useHimbaechel,
     HarborPlacer? placer,
+    this.xilinxNoFsm = false,
     this.bitstreamPatches = const [],
   }) : _placer = placer,
        useHimbaechel = useHimbaechel ?? useOpenXc7,
@@ -684,6 +699,7 @@ class HarborFpgaTarget extends HarborDeviceTarget {
     bool useOpenXc7 = false,
     bool? useHimbaechel,
     HarborPlacer? placer,
+    this.xilinxNoFsm = false,
     this.bitstreamPatches = const [],
   }) : _placer = placer,
        useHimbaechel = useHimbaechel ?? useOpenXc7,
@@ -717,7 +733,8 @@ class HarborFpgaTarget extends HarborDeviceTarget {
        useHimbaechel = false,
        _xilinxFamily = null,
        ecp5Autoname = false,
-       xilinxLut6Cost = null;
+       xilinxLut6Cost = null,
+       xilinxNoFsm = false;
 
   /// The nextpnr device string of a Cyclone IV E target, for example
   /// `EP4CE40F23C8`.
@@ -896,15 +913,17 @@ class HarborFpgaTarget extends HarborDeviceTarget {
         // that path a targeted way instead (register-duplicate s2_bank with a
         // synth-flow keep, or floorplan the controller).
         final lut6Cost = xilinxLut6Cost;
+        final noFsm = vendor == HarborFpgaVendor.openXc7 && xilinxNoFsm;
+        final fsmFlag = noFsm ? ' -nofsm' : '';
         if (lut6Cost == null) {
-          buf.writeln('synth_xilinx -top $topCell -flatten');
+          buf.writeln('synth_xilinx -top $topCell -flatten$fsmFlag');
         } else {
           // This staged flow lets ABC9 run before Xilinx LUT mapping. The
           // abc9_lut cell attribute supplies the custom LUT6 cost. Keep the
           // `=LUT6` selector on setattr: ordinary selection patterns exclude
           // library modules and would leave their mapping cost unchanged.
           buf.writeln(
-            'synth_xilinx -top $topCell -flatten -run begin:map_luts',
+            'synth_xilinx -top $topCell -flatten$fsmFlag -run begin:map_luts',
           );
           buf.writeln('select -assert-any =LUT6');
           buf.writeln('setattr -mod -set abc9_lut $lut6Cost =LUT6');

@@ -97,6 +97,38 @@ void main() {
       expect(order.threads, 2);
     });
 
+    test('nofsm option', () {
+      expect(
+        _fpga(
+          HarborDeviceTarget.parse('spartan7:xc7s50:csga324:nofsm'),
+        ).xilinxNoFsm,
+        isTrue,
+      );
+      final both = _fpga(
+        HarborDeviceTarget.parse('spartan7:xc7s50:csga324:lut6cost=3:nofsm'),
+      );
+      expect(both.xilinxNoFsm, isTrue);
+      expect(both.xilinxLut6Cost, 3);
+      expect(
+        _fpga(
+          HarborDeviceTarget.parse('kintex7:xc7k325t:ffg900:nofsm'),
+        ).xilinxNoFsm,
+        isTrue,
+      );
+      expect(
+        _fpga(HarborDeviceTarget.parse('artix7:xc7a35t:cpg236')).xilinxNoFsm,
+        isFalse,
+      );
+      expect(
+        () => HarborDeviceTarget.parse('ecp5:lfe5u-85f:CABGA381:nofsm'),
+        throwsArgumentError,
+      );
+      expect(
+        () => HarborDeviceTarget.parse('spartan7:xc7s50:csga324:nofsm:nofsm'),
+        throwsArgumentError,
+      );
+    });
+
     test('artix7 and kintex7 take speed, lut6cost is Spartan-7 only', () {
       expect(
         _fpga(

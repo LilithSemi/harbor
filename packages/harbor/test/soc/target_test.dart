@@ -275,6 +275,72 @@ void main() {
       expect(result, isNot(contains('synth_xilinx -top TopCell -flatten\n')));
     });
 
+    test('xilinxNoFsm defaults to the unchanged script', () {
+      const plain = HarborFpgaTarget.spartan7(
+        device: 'xc7s50',
+        package: 'csga324',
+        useOpenXc7: true,
+      );
+      expect(plain.xilinxNoFsm, isFalse);
+      expect(
+        plain.generateYosysTcl('TopCell'),
+        contains('synth_xilinx -top TopCell -flatten\nwrite_json'),
+      );
+      expect(plain.generateYosysTcl('TopCell'), isNot(contains('-nofsm')));
+    });
+
+    test('xilinxNoFsm adds -nofsm to the plain synth_xilinx line', () {
+      const target = HarborFpgaTarget.spartan7(
+        device: 'xc7s50',
+        package: 'csga324',
+        useOpenXc7: true,
+        xilinxNoFsm: true,
+      );
+      expect(
+        target.generateYosysTcl('TopCell'),
+        contains('synth_xilinx -top TopCell -flatten -nofsm\nwrite_json'),
+      );
+    });
+
+    test('xilinxNoFsm adds -nofsm to the staged begin line only', () {
+      const target = HarborFpgaTarget.spartan7(
+        device: 'xc7s50',
+        package: 'csga324',
+        useOpenXc7: true,
+        xilinxLut6Cost: 3,
+        xilinxNoFsm: true,
+      );
+      final result = target.generateYosysTcl('TopCell');
+      expect(
+        result,
+        contains(
+          'synth_xilinx -top TopCell -flatten -nofsm -run begin:map_luts',
+        ),
+      );
+      expect(result, contains('synth_xilinx -top TopCell -run finalize:\n'));
+      expect('-nofsm'.allMatches(result).length, 1);
+    });
+
+    test('xilinxNoFsm has no effect on the Vivado and ECP5 scripts', () {
+      for (final vendor in [HarborFpgaVendor.vivado, HarborFpgaVendor.ecp5]) {
+        final off = HarborFpgaTarget(
+          name: 't',
+          vendor: vendor,
+          device: 'xc7s50',
+          package: 'csga324',
+        );
+        final on = HarborFpgaTarget(
+          name: 't',
+          vendor: vendor,
+          device: 'xc7s50',
+          package: 'csga324',
+          xilinxNoFsm: true,
+        );
+        expect(on.generateYosysTcl('TopCell'), off.generateYosysTcl('TopCell'));
+        expect(on.generateYosysTcl('TopCell'), isNot(contains('-nofsm')));
+      }
+    });
+
     test('xilinxLut6Cost must be positive', () {
       expect(
         () => HarborFpgaTarget.spartan7(
