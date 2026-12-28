@@ -8,4 +8,52 @@ void main() {
       'AA21 LVCMOS25 PULLTYPE=PULLUP',
     );
   });
+
+  group('device facts', () {
+    // name, flash, sdram, phy, sd card detect
+    final expected =
+        <String, (String?, String?, HarborEthPhy?, HarborSdCardDetect?)>{
+          'ulx3s-85f': ('is25lp128', 'as4c16m16sb6', null, null),
+          'orangecrab-25f': ('gd25q128', null, null, null),
+          'arty-s7-50': ('s25fl128s', null, null, null),
+          'ax7203': (null, null, HarborEthPhy.rgmii, null),
+          'kc705': (
+            'n25q128',
+            null,
+            HarborEthPhy.gmii,
+            HarborSdCardDetect.broken,
+          ),
+          'nexys-video': (null, null, HarborEthPhy.rgmii, null),
+          'bladerf-x40': (null, null, null, null),
+        };
+
+    for (final e in expected.entries) {
+      test('${e.key} facts', () {
+        final b = HarborBoard.get(e.key);
+        expect(b.spiFlashPart, e.value.$1);
+        expect(b.sdramPart, e.value.$2);
+        expect(b.ethernetPhy, e.value.$3);
+        expect(b.sdCardDetect, e.value.$4);
+      });
+    }
+
+    test('every preset is covered', () {
+      expect(expected.keys.toSet(), HarborBoard.byName.keys.toSet());
+    });
+
+    test('facts survive a toolchain field', () {
+      final b = HarborBoard.get('kc705:toolchain=vivado');
+      expect(b.vendor, HarborFpgaVendor.vivado);
+      expect(b.spiFlashPart, 'n25q128');
+      expect(b.ethernetPhy, HarborEthPhy.gmii);
+      expect(b.sdCardDetect, HarborSdCardDetect.broken);
+      expect(b.sdramPart, isNull);
+    });
+
+    test('facts survive a speed grade field', () {
+      final b = HarborBoard.get('ulx3s-85f:8');
+      expect(b.spiFlashPart, 'is25lp128');
+      expect(b.sdramPart, 'as4c16m16sb6');
+    });
+  });
 }

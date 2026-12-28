@@ -1,6 +1,19 @@
 import 'board_gpio.dart';
 import 'board_led.dart';
+import '../peripherals/ethernet/eth_config.dart' show HarborEthPhy;
 import 'target.dart';
+
+/// How the SD card slot detect pin of a board reads.
+enum HarborSdCardDetect {
+  /// The pin reads high with a card present.
+  high,
+
+  /// The pin reads low with a card present.
+  low,
+
+  /// The pin does not follow the card, so the controller ignores it.
+  broken,
+}
 
 /// The LEDs that one channel of a `HarborLedDriver` drives on a board.
 class HarborBoardLedChannel {
@@ -117,6 +130,19 @@ class HarborBoard {
   /// board with it takes `toolchain=vivado`.
   final bool vivadoPins;
 
+  /// How the SD card slot detect pin reads, null when it is not known.
+  final HarborSdCardDetect? sdCardDetect;
+
+  /// Name of the SPI flash part on the board, null when the part is not known.
+  final String? spiFlashPart;
+
+  /// Name of the SDR SDRAM part on the board, null when the board has none.
+  final String? sdramPart;
+
+  /// PHY interface of the board Ethernet port, null when the board has none
+  /// or the interface is not known.
+  final HarborEthPhy? ethernetPhy;
+
   const HarborBoard({
     required this.name,
     required this.vendor,
@@ -136,6 +162,10 @@ class HarborBoard {
     this.bitstreamPatches = const [],
     this.pinAliases = const {},
     this.vivadoPins = false,
+    this.sdCardDetect,
+    this.spiFlashPart,
+    this.sdramPart,
+    this.ethernetPhy,
   }) : speedGrade =
            speedGrade ??
            (vendor == HarborFpgaVendor.ecp5
@@ -280,6 +310,10 @@ class HarborBoard {
         bitstreamPatches: bitstreamPatches,
         pinAliases: pinAliases,
         vivadoPins: vivadoPins,
+        sdCardDetect: sdCardDetect,
+        spiFlashPart: spiFlashPart,
+        sdramPart: sdramPart,
+        ethernetPhy: ethernetPhy,
       );
 
   String get _vendorPrefix => switch (vendor) {
@@ -482,6 +516,8 @@ class HarborBoard {
 /// from the upstream `ulx3s_v20.lpf` constraint file (emard/ulx3s).
 const _ulx3s85f = HarborBoard(
   name: 'ulx3s-85f',
+  spiFlashPart: 'is25lp128',
+  sdramPart: 'as4c16m16sb6',
   vendor: HarborFpgaVendor.ecp5,
   device: 'lfe5u-85f',
   package: 'CABGA381',
@@ -657,6 +693,7 @@ const _ulx3s85f = HarborBoard(
 /// onboard VTT regulator): 6 pins driven high and 2 driven low.
 const _orangeCrab25f = HarborBoard(
   name: 'orangecrab-25f',
+  spiFlashPart: 'gd25q128',
   vendor: HarborFpgaVendor.ecp5,
   device: 'lfe5u-25f',
   package: 'CSFBGA285',
@@ -832,6 +869,7 @@ const _orangeCrab25f = HarborBoard(
 /// The config SPI flash sites are still not here.
 const _artyS7_50 = HarborBoard(
   name: 'arty-s7-50',
+  spiFlashPart: 's25fl128s',
   vendor: HarborFpgaVendor.openXc7,
   device: 'xc7s50',
   package: 'csga324',
@@ -1049,6 +1087,7 @@ const _artyS7_50 = HarborBoard(
 /// invalid IOSTANDARD property on transceiver and reference-clock pads.
 const _ax7203 = HarborBoard(
   name: 'ax7203',
+  ethernetPhy: HarborEthPhy.rgmii,
   vendor: HarborFpgaVendor.openXc7,
   device: 'xc7a200t',
   package: 'fbg484',
@@ -1288,6 +1327,9 @@ const _ax7203 = HarborBoard(
 /// domains takes an active-low `reset_n`, so a top must invert `reset`.
 const _kc705 = HarborBoard(
   name: 'kc705',
+  sdCardDetect: HarborSdCardDetect.broken,
+  spiFlashPart: 'n25q128',
+  ethernetPhy: HarborEthPhy.gmii,
   vendor: HarborFpgaVendor.openXc7,
   device: 'xc7k325t',
   package: 'ffg900',
@@ -1986,6 +2028,7 @@ const _kc705 = HarborBoard(
 /// reset button.
 const _nexysVideo = HarborBoard(
   name: 'nexys-video',
+  ethernetPhy: HarborEthPhy.rgmii,
   vendor: HarborFpgaVendor.openXc7,
   device: 'xc7a200t',
   package: 'sbg484',
