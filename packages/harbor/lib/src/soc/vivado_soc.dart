@@ -226,6 +226,10 @@ extension HarborSoCVivado on HarborSoC {
         x = m.input('I');
         continue;
       }
+      if (isOutput && m is XilinxBufgctrl) {
+        x = m.input('I0');
+        continue;
+      }
       final b = HarborSoC._bufferOf(x);
       final next = b != null ? b.clockBufferInput : x.srcConnection;
       if (next == null) break;
@@ -408,7 +412,7 @@ extension HarborSoCVivado on HarborSoC {
   /// cell and its clock pin are not path startpoints, so a line starts at the
   /// write clock and goes through the output pins.
   String _vivadoRamCells(String path, String name) =>
-      '[get_cells -hierarchical -filter {REF_NAME =~ RAM* '
+      '[get_cells -quiet -hierarchical -filter {REF_NAME =~ RAM* '
       '&& (NAME =~ $path$name/* || NAME =~ */$path$name/*)}]';
 
   /// The clock object of the flops of the instance at [path] with the names
@@ -440,7 +444,39 @@ extension HarborSoCVivado on HarborSoC {
         best[stem] = (index: index, name: name);
       }
     }
-    return [for (final b in best.values) b.name];
+    // A flop that loads only constants has no data path to bound.
+    bool constantOnly(String name) {
+      final loads = RegExp('\\b$name\\s*<=\\s*([^;]+);').allMatches(sv);
+      final constant = RegExp(r"^\d+'[bdh][0-9a-fA-F_]+$");
+      return loads.isNotEmpty &&
+          loads.every((l) => constant.hasMatch(l.group(1)!.trim()));
+    }
+
+    return [
+      for (final b in best.values)
+        if (!constantOnly(b.name)) b.name,
+    ];
+  }
+
+  /// Whether [x] is a combinational function of top-level inputs only. A path
+  /// from an input port has no clock startpoint, so a delay line from all
+  /// clocks cannot apply to it.
+  bool _vivadoFromPorts(Logic x) {
+    final seen = <Logic>{};
+    bool walk(Logic s) {
+      if (!seen.add(s)) return true;
+      if (_vivadoIsTopInput(s)) return true;
+      final next = s.srcConnection;
+      if (next != null) return walk(next);
+      final m = s.parentModule;
+      if (m is InlineSystemVerilog &&
+          m.outputs.values.any((o) => identical(o, s))) {
+        return m.inputs.isNotEmpty && m.inputs.values.every(walk);
+      }
+      return false;
+    }
+
+    return walk(x);
   }
 
   /// The synchronizer flops of [sv] that have an asynchronous set or clear.
@@ -488,11 +524,15 @@ extension HarborSoCVivado on HarborSoC {
     if (fastest == null) return (lines: const [], covered: const {});
     double period(Logic clk) => _vivadoPeriodNs(clk, provided) ?? fastest;
     String ns(double v) => v.toStringAsFixed(3);
+    // Synthesis removes the RAM of a queue with no load, such as the write
+    // queues of a read-only port, so the line applies only to a RAM that
+    // exists.
     String ramDelay(String ram, String to, double p) =>
+        'if {[llength [set ram $ram]]} {'
         'set_max_delay -datapath_only -from [get_clocks -of_objects '
-        '[get_pins -of_objects $ram -filter {REF_PIN_NAME == WCLK}]] '
-        '-through [get_pins -of_objects $ram -filter {DIRECTION == OUT}] '
-        '-to $to ${ns(p)}';
+        '[get_pins -of_objects \$ram -filter {REF_PIN_NAME == WCLK}]] '
+        '-through [get_pins -of_objects \$ram -filter {DIRECTION == OUT}] '
+        '-to $to ${ns(p)}}';
     String delay(String? from, String? to, double p) =>
         'set_max_delay -datapath_only -from ${from ?? '[all_clocks]'}'
         '${to == null ? '' : ' -to $to'} ${ns(p)}';
@@ -596,6 +636,7 @@ extension HarborSoCVivado on HarborSoC {
         return;
       }
       if (m is HarborCdcSync) {
+        if (_vivadoFromPorts(m.input('async_in'))) return;
         lines.add(
           delay(
             null,

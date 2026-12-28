@@ -655,6 +655,8 @@ class HarborGtpPciePhy extends Module {
     // flops without a clock and the hold starts again after the relock.
     final porLock0 = Logic(name: 'por_lock_0');
     final porLock1 = Logic(name: 'por_lock_1');
+    harborMarkSync(porLock0);
+    harborMarkSync(porLock1);
     final porCount = Logic(name: 'por_count', width: 7);
     Sequential(
       pclk,

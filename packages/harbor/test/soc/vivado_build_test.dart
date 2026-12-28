@@ -51,10 +51,11 @@ void main() {
       }
     });
 
-    test('reads the timing constraints between synthesis and opt', () {
-      final read = tcl.indexOf('read_xdc \${top}_timing.xdc');
+    test('runs the timing constraints between synthesis and opt', () {
+      final read = tcl.indexOf('open \${top}_timing.xdc');
       expect(read, greaterThan(tcl.indexOf('synth_design')));
       expect(read, lessThan(tcl.indexOf('opt_design')));
+      expect(tcl, isNot(contains('read_xdc \${top}_timing')));
       expect(
         tcl.indexOf('read_xdc \$top.xdc'),
         lessThan(tcl.indexOf('synth_design')),
@@ -72,6 +73,40 @@ void main() {
       }
       expect(tcl, contains('set_msg_config -id \$id -new_severity ERROR'));
       expect(tcl.indexOf('foreach id'), lessThan(tcl.indexOf('read_xdc')));
+    });
+
+    test('a timing constraint that fails stops the build and is listed', () {
+      expect(tcl, contains('uplevel #0 \$line'));
+      expect(tcl, contains('timing_constraint_errors.rpt'));
+      expect(
+        tcl.indexOf('timing_constraint_errors.rpt'),
+        lessThan(tcl.indexOf('opt_design')),
+      );
+    });
+
+    test('a differential port with a single buffer is fixed only when '
+        'it has a constant', () {
+      expect(tcl, contains('IOSTANDARD =~ DIFF_*'));
+      expect(tcl, contains('get_nets -quiet -segments'));
+      expect(tcl, contains('get_pins -quiet -leaf'));
+      expect(tcl, contains(r'string match OBUF*DS* $ref'));
+      expect(tcl, contains(r'$ref in {GND VCC}'));
+      expect(tcl, contains(r'$ref eq "OBUF"'));
+      expect(tcl, contains(r'single-ended driver, leaf cells: [join $found'));
+      expect(tcl, isNot(contains('-of_objects [get_nets -quiet -of_objects')));
+      final fix = tcl.indexOf('IOSTANDARD =~ DIFF_*');
+      expect(fix, greaterThan(tcl.indexOf('synth_design')));
+      expect(fix, lessThan(tcl.indexOf('place_design')));
+    });
+
+    test('a gate report is written before the build fails and echoed', () {
+      expect(tcl, contains('proc write_report'));
+      expect(tcl, contains(r'write_report $top.cdc_unsafe.rpt'));
+      expect(tcl, contains(r'write_report $top.unsafe_crossings.rpt'));
+      expect(
+        tcl.indexOf(r'write_report $top.cdc_unsafe.rpt'),
+        lessThan(tcl.indexOf('clock pairs have unsafe, unknown')),
+      );
     });
 
     test('unclocked pins and unsafe clock pairs fail the build', () {

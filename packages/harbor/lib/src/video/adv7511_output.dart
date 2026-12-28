@@ -2,7 +2,7 @@ import 'package:rohd/rohd.dart';
 import 'package:rohd_bridge/rohd_bridge.dart';
 
 import '../blackbox/xilinx/xilinx.dart';
-import '../clock/cdc.dart' show harborSimPowerUp;
+import '../clock/cdc.dart' show harborMarkSync, harborSimPowerUp;
 import '../soc/target.dart';
 
 /// BT.709 limited range coefficients in 8 bit fixed point (divide by 256).
@@ -334,11 +334,20 @@ class HarborAdv7511Clocks extends BridgeModule with HarborClockRateProvider {
 
     // LOCKED does not reach the fabric on openXC7, so a count of the source
     // clock holds the reset instead.
+    // The reset of the module comes from another clock domain, so the
+    // counter takes it through two flops of the source clock.
+    final resetSync = [Logic(name: 'reset_sync0'), Logic(name: 'reset_sync1')];
+    Sequential(src, [resetSync[0] < reset, resetSync[1] < resetSync[0]]);
+    harborSimPowerUp(src, resetSync, value: 0);
+    harborMarkSync(resetSync[0]);
+    harborMarkSync(resetSync[1]);
     final hold = Logic(name: 'lock_count', width: lockBits);
-    Sequential(src, reset: reset, [
+    Sequential(src, reset: resetSync[1], [
       If(~hold[lockBits - 1], then: [hold < hold + 1]),
     ]);
-    final assertSrc = (reset | ~hold[lockBits - 1]).named('lock_hold');
+    final assertSrc = (reset | resetSync[1] | ~hold[lockBits - 1]).named(
+      'lock_hold',
+    );
 
     Logic retime(Logic domClk, String n) {
       final pipe = Logic(name: '${n}_pipe', width: 2);

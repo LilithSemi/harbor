@@ -164,12 +164,23 @@ void main() {
           ),
         ),
       );
+      final delays = [
+        for (final l in xdc.split('\n'))
+          if (l.startsWith('set_max_delay')) l,
+      ].join('\n');
+      expect(delays, isNot(contains('lock_reset_sync_0_reg')));
+      expect(delays, isNot(contains('perst_free_sync/sync_stage_0_reg')));
       final nets = RegExp(
         r'^create_clock[^\n]*\[get_nets ([^\]]*)\]',
         multiLine: true,
       ).allMatches(xdc).map((m) => m.group(1)!);
       expect(
-        nets.where((n) => n.endsWith('txoutclk_buf') || n.endsWith('userclk1')),
+        nets.where(
+          (n) =>
+              n.endsWith('txoutclk_buf') ||
+              n.endsWith('userclk1') ||
+              n.endsWith('/pclk'),
+        ),
         isEmpty,
       );
     } finally {

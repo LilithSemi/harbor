@@ -431,16 +431,15 @@ void main() {
       expect(
         xdc,
         contains(
+          'if {[llength [set ram [get_cells -quiet -hierarchical -filter '
+          '{REF_NAME =~ RAM* && (NAME =~ mixed/wfifo/mem/* || '
+          'NAME =~ */mixed/wfifo/mem/*)}]]]} {'
           'set_max_delay -datapath_only -from [get_clocks -of_objects '
-          '[get_pins -of_objects [get_cells -hierarchical -filter '
-          '{REF_NAME =~ RAM* && (NAME =~ mixed/wfifo/mem/* || '
-          'NAME =~ */mixed/wfifo/mem/*)}] -filter {REF_PIN_NAME == WCLK}]] '
-          '-through [get_pins -of_objects [get_cells -hierarchical -filter '
-          '{REF_NAME =~ RAM* && (NAME =~ mixed/wfifo/mem/* || '
-          'NAME =~ */mixed/wfifo/mem/*)}] -filter {DIRECTION == OUT}] '
+          '[get_pins -of_objects \$ram -filter {REF_PIN_NAME == WCLK}]] '
+          '-through [get_pins -of_objects \$ram -filter {DIRECTION == OUT}] '
           '-to [get_clocks -of_objects '
           '[get_pins -hierarchical -filter {NAME =~ mixed/wfifo/rd_ptr_reg*/C '
-          '|| NAME =~ */mixed/wfifo/rd_ptr_reg*/C}]] 40.000',
+          '|| NAME =~ */mixed/wfifo/rd_ptr_reg*/C}]] 40.000}',
         ),
       );
       expect(xdc, isNot(contains('wfifo/rd_head_reg')));

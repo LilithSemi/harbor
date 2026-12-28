@@ -1543,6 +1543,16 @@ def require_net(net):
     buf.writeln('  exit 1');
     buf.writeln('}');
     buf.writeln();
+    // A gate report goes to the file and to the log, so the rows stay
+    // visible when the build folder is not kept.
+    buf.writeln('proc write_report {file lines} {');
+    buf.writeln('  set fh [open \$file w]');
+    buf.writeln('  puts \$fh [join \$lines "\\n"]');
+    buf.writeln('  close \$fh');
+    buf.writeln('  puts "ERROR: gate report [file normalize \$file]:"');
+    buf.writeln('  foreach l \$lines {puts "ERROR:   \$l"}');
+    buf.writeln('}');
+    buf.writeln();
     buf.writeln('proc worst_slack {type} {');
     buf.writeln(
       '  set paths [get_timing_paths -delay_type \$type -max_paths 1]',
@@ -1576,10 +1586,79 @@ def require_net(net):
     buf.writeln('if {[catch {synth_design -top \$top -part \$part} err]} {');
     buf.writeln('  fail \$err');
     buf.writeln('}');
+    // A differential output standard needs an OBUFDS. The driver can sit in
+    // a kept hierarchy, so the leaf cells come from the leaf output pins of
+    // all segments of the net. An output that is tied to a constant, such as
+    // the clock of an unused DDR3 rank, has a single OBUF fed by a leaf GND or
+    // VCC and takes the single-ended standard. Any other output stops the
+    // build with the leaf cell and its REF_NAME.
+    buf.writeln('proc leaf_drivers {obj} {');
+    buf.writeln('  set net [get_nets -quiet -of_objects \$obj]');
+    buf.writeln('  if {[llength \$net] == 0} {return {}}');
+    buf.writeln('  set segs [get_nets -quiet -segments \$net]');
     buf.writeln(
-      'if {[catch {read_xdc \${top}_timing.$constraintExtension} err]} {',
+      '  set pins [get_pins -quiet -leaf -of_objects \$segs '
+      '-filter {DIRECTION == OUT}]',
     );
-    buf.writeln('  fail "timing constraints: \$err"');
+    buf.writeln('  if {[llength \$pins] == 0} {return {}}');
+    buf.writeln('  return [get_cells -quiet -of_objects \$pins]');
+    buf.writeln('}');
+    buf.writeln(
+      'foreach port [get_ports -quiet -filter '
+      '{DIRECTION == OUT && IOSTANDARD =~ DIFF_*}] {',
+    );
+    buf.writeln('  set differential 0');
+    buf.writeln('  set constant 0');
+    buf.writeln('  set found {}');
+    buf.writeln('  foreach b [leaf_drivers \$port] {');
+    buf.writeln('    set ref [get_property REF_NAME \$b]');
+    buf.writeln('    lappend found "\$b (\$ref)"');
+    buf.writeln('    if {[string match OBUF*DS* \$ref]} {set differential 1}');
+    buf.writeln('    if {\$ref in {GND VCC}} {set constant 1}');
+    buf.writeln('    if {\$ref eq "OBUF"} {');
+    buf.writeln('      foreach d [leaf_drivers [get_pins -quiet \$b/I]] {');
+    buf.writeln('        if {[get_property REF_NAME \$d] in {GND VCC}} {');
+    buf.writeln('          set constant 1');
+    buf.writeln('        }');
+    buf.writeln('      }');
+    buf.writeln('    }');
+    buf.writeln('  }');
+    buf.writeln('  if {\$differential} continue');
+    buf.writeln('  if {!\$constant} {');
+    buf.writeln(
+      '    fail "port \$port has a differential IO standard and a '
+      'single-ended driver, leaf cells: [join \$found {, }]"',
+    );
+    buf.writeln('  }');
+    buf.writeln(
+      '  set_property IOSTANDARD '
+      '[regsub {^DIFF_} [get_property IOSTANDARD \$port] {}] \$port',
+    );
+    buf.writeln('}');
+    // read_xdc turns a failed command into a critical warning and goes on.
+    // Each line runs on its own here, so a constraint that matches nothing
+    // stops the build and the error lists every such line.
+    buf.writeln('set fh [open \${top}_timing.$constraintExtension r]');
+    buf.writeln('set timingLines [split [read \$fh] "\\n"]');
+    buf.writeln('close \$fh');
+    buf.writeln('set timingErrors {}');
+    buf.writeln('foreach line \$timingLines {');
+    buf.writeln('  set line [string trim \$line]');
+    buf.writeln(
+      '  if {\$line eq "" || [string index \$line 0] eq "#"} continue',
+    );
+    buf.writeln('  if {[catch {uplevel #0 \$line} err]} {');
+    buf.writeln('    lappend timingErrors "\$line\\n  \$err"');
+    buf.writeln('  }');
+    buf.writeln('}');
+    buf.writeln('if {[llength \$timingErrors] > 0} {');
+    buf.writeln('  set fh [open \$top.timing_constraint_errors.rpt w]');
+    buf.writeln('  puts \$fh [join \$timingErrors "\\n"]');
+    buf.writeln('  close \$fh');
+    buf.writeln(
+      '  fail "[llength \$timingErrors] timing constraints failed, '
+      'see \$top.timing_constraint_errors.rpt"',
+    );
     buf.writeln('}');
     // Synthesis must keep each flop of a registered reset branch. A flop that
     // is merged or renamed drops its reset false path without a message.
@@ -1645,9 +1724,10 @@ def require_net(net):
     );
     buf.writeln('}');
     buf.writeln('if {[llength \$unsafe] + [llength \$failing] > 0} {');
-    buf.writeln('  set fh [open \$top.unsafe_crossings.rpt w]');
-    buf.writeln('  puts \$fh [join [concat \$unsafe \$failing] "\\n"]');
-    buf.writeln('  close \$fh');
+    buf.writeln(
+      '  write_report \$top.unsafe_crossings.rpt '
+      '[concat \$unsafe \$failing]',
+    );
     buf.writeln(
       '  fail "[llength \$unsafe] clock pairs have no common clock or phase '
       'and [llength \$failing] pairs fail with no exception, '
@@ -1681,10 +1761,10 @@ def require_net(net):
     );
     buf.writeln('}');
     buf.writeln('if {[llength \$cdcBad] > 0} {');
-    buf.writeln('  set fh [open \$top.cdc_unsafe.rpt w]');
-    buf.writeln('  puts \$fh [join \$cdcBad "\\n"]');
-    buf.writeln('  puts \$fh "endpoints are in \$top.cdc.rpt"');
-    buf.writeln('  close \$fh');
+    buf.writeln(
+      '  write_report \$top.cdc_unsafe.rpt '
+      '[concat \$cdcBad [list "endpoints are in \$top.cdc.rpt"]]',
+    );
     buf.writeln(
       '  fail "[llength \$cdcBad] clock pairs have unsafe, unknown or '
       'no ASYNC_REG CDC endpoints, see \$top.cdc_unsafe.rpt"',
@@ -1742,6 +1822,7 @@ def require_net(net):
       '\trm -rf \$(TOP).$bitstreamExtension \$(TOP).timing.rpt '
       '\$(TOP).util.rpt \$(TOP).clock_interaction.rpt '
       '\$(TOP).unsafe_crossings.rpt \$(TOP).cdc.rpt '
+      '\$(TOP).timing_constraint_errors.rpt '
       '\$(TOP).cdc_summary.rpt \$(TOP).cdc_unsafe.rpt '
       '\$(TOP)_vivado.log \$(TOP)_vivado.jou '
       '.Xil usage_statistics_webtalk.*',
