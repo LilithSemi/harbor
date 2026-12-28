@@ -14,6 +14,7 @@ import '../board.dart';
 import '../target.dart';
 import 'device.dart';
 import 'device_context.dart';
+import 'devices_display_pcie.dart';
 
 const _flashParts = [
   'w25q128',
@@ -306,6 +307,19 @@ class HarborFlashDevice extends HarborDevice {
 
 const _sdramParts = ['as4c16m16sb6'];
 
+const _sdramPads = [
+  'sdram_clk',
+  'sdram_cke',
+  'sdram_cs_n',
+  'sdram_ras_n',
+  'sdram_cas_n',
+  'sdram_we_n',
+  'sdram_ba',
+  'sdram_addr',
+  'sdram_dqm',
+  'sdram_dq',
+];
+
 class HarborSdramDevice extends HarborDevice {
   @override
   String get type => 'sdram';
@@ -364,9 +378,21 @@ class HarborSdramDevice extends HarborDevice {
   @override
   HarborDeviceParts build(HarborDeviceSpec spec, HarborDeviceContext ctx) {
     final hz = spec.get<int?>('clockfreq');
+    const config = HarborSdramConfig.as4c16m16sb6();
+    final scanout = ctx.devices.where((d) => d.type == 'display').firstOrNull;
+    final first = ctx.devices.where((d) => d.type == 'sdram').firstOrNull;
+    final scans = scanout != null && (first == null || identical(first, spec));
     final sdram = HarborSdram(
       protocol: ctx.fabric,
-      config: const HarborSdramConfig.as4c16m16sb6(),
+      config: config,
+      scanoutPorts: scans ? 1 : 0,
+      scanoutLine: scans
+          ? HarborDisplayDevice.scanoutLine(
+              scanout,
+              sdramClockHz: hz ?? ctx.clockHz(null),
+              wordBytes: config.dataWidth ~/ 8,
+            )
+          : null,
       baseAddress: spec.address!,
       clockHz: hz ?? ctx.clockHz(null),
       busClockSync: hz == null,
@@ -380,18 +406,8 @@ class HarborSdramDevice extends HarborDevice {
     return HarborDeviceParts(
       peripheral: sdram,
       pins: [
-        for (final p in const [
-          'sdram_clk',
-          'sdram_cke',
-          'sdram_cs_n',
-          'sdram_ras_n',
-          'sdram_cas_n',
-          'sdram_we_n',
-          'sdram_ba',
-          'sdram_addr',
-          'sdram_dqm',
-          'sdram_dq',
-        ])
+        for (final p
+            in ctx.target is HarborSimTarget ? const <String>[] : _sdramPads)
           HarborDevicePin(p, p),
       ],
       extra: hz == null

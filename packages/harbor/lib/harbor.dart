@@ -76,6 +76,8 @@ export 'src/soc/cpu.dart';
 export 'src/soc/device/device.dart';
 export 'src/soc/device/device_context.dart';
 export 'src/soc/device/device_set.dart';
+export 'src/soc/device/devices_display_pcie.dart'
+    hide registerDisplayPcieDevices;
 export 'src/soc/device/devices_io.dart' hide registerIoDevices;
 export 'src/soc/device/devices_memory.dart' hide registerMemoryDevices;
 export 'src/soc/device/devices_simple.dart' hide registerSimpleDevices;

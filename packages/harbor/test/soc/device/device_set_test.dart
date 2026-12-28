@@ -109,6 +109,33 @@ class _Extra extends HarborDevice {
   }
 }
 
+/// One module that takes the DMA port of every device, like a snoop stage.
+class _Stage extends BridgeModule {
+  _Stage(List<String> names, WishboneConfig config)
+    : super('DeviceSetStage', name: 'stage') {
+    createPort('clk', PortDirection.input);
+    createPort('reset', PortDirection.input);
+    for (final n in names) {
+      final up = addInterface(
+        WishboneInterface(config),
+        name: '${n}_up',
+        role: PairRole.consumer,
+      ).internalInterface!;
+      for (final p in up.getPorts([PairDirection.fromConsumer]).values) {
+        p <= Const(0, width: p.width);
+      }
+      final down = addInterface(
+        WishboneInterface(config),
+        name: '${n}_down',
+        role: PairRole.provider,
+      ).internalInterface!;
+      for (final p in down.getPorts([PairDirection.fromProvider]).values) {
+        p <= Const(0, width: p.width);
+      }
+    }
+  }
+}
+
 class _Clocked extends HarborDevice {
   @override
   String get type => 'clocked';
@@ -326,6 +353,184 @@ void main() {
     );
   });
 
+  group('master stage', () {
+    late HarborDeviceSet s;
+    late HarborSoC soc;
+    late HarborDeviceContext real;
+    late List<HarborDeviceSpec> specs;
+    late _Stage stage;
+
+    setUp(() {
+      s = HarborDeviceSet.standard();
+      real = HarborDeviceContext.fromValues(
+        fabricHz: 50000000,
+        busAddressWidth: 32,
+        busDataWidth: 32,
+      );
+      specs = s.parseAll(
+        ['a=sdio:0x10001000:dma=true', 'b=sdio:0x10002000:dma=true'],
+        real,
+        [],
+      );
+      soc = HarborSoC(name: 't', compatible: 't');
+    });
+
+    void wire(HarborDeviceSpec spec, HarborDeviceMaster m) => connectInterfaces(
+      m.module.interface('dma'),
+      stage.interface('${spec.name}_up'),
+    );
+
+    List<HarborDeviceMaster> join(
+      List<(HarborDeviceSpec, HarborDeviceMaster)> masters,
+    ) {
+      final port = masters.first.$2.module.interface('dma').interface;
+      stage = _Stage([
+        for (final (sp, _) in masters) sp.name,
+      ], (port as WishboneInterface).config);
+      return [
+        for (final (spec, m) in masters)
+          m.withModule(stage, busInterfaceName: '${spec.name}_down'),
+      ];
+    }
+
+    test('one stage takes both masters, wired after apply returns', () async {
+      late List<(HarborDeviceSpec, HarborDeviceMaster)> seen;
+      s.apply(
+        soc,
+        specs,
+        real,
+        masterStage: (masters) {
+          seen = masters;
+          return join(masters);
+        },
+      );
+      expect(
+        [for (final (sp, m) in seen) '${sp.name}:${m.module.name}'],
+        ['a:a', 'b:b'],
+      );
+      expect(soc.masters, [stage, stage]);
+      for (final (sp, m) in seen) {
+        wire(sp, m);
+      }
+      await soc.build();
+    });
+
+    test('wiring inside the callback fails, the modules have no parent', () {
+      expect(
+        () => s.apply(
+          soc,
+          specs,
+          real,
+          masterStage: (masters) {
+            final joined = join(masters);
+            for (final (sp, m) in masters) {
+              wire(sp, m);
+            }
+            return joined;
+          },
+        ),
+        throwsA(predicate((e) => e.toString().contains('common parent'))),
+      );
+    });
+
+    test('returning the input keeps the device masters', () {
+      s.apply(
+        soc,
+        specs,
+        real,
+        masterStage: (masters) => [for (final (_, m) in masters) m],
+      );
+      expect(soc.masters.map((m) => m.name), ['a', 'b']);
+    });
+
+    test('a stage that changes the count is an error', () {
+      expect(
+        () => s.apply(soc, specs, real, masterStage: (masters) => const []),
+        throwsStateError,
+      );
+      expect(soc.peripherals, isEmpty);
+    });
+  });
+
+  test('apply puts sram, uart and a dma sdio on a real SoC', () {
+    final s = HarborDeviceSet.standard();
+    final real = HarborDeviceContext.fromValues(
+      fabricHz: 50000000,
+      busAddressWidth: 32,
+      busDataWidth: 32,
+    );
+    final issues = <HarborDeviceIssue>[];
+    final specs = s.parseAll(
+      ['sram:0x80000000:4K', 'uart:0x10000000', 'sdio:0x10001000:dma=true'],
+      real,
+      issues,
+    );
+    expect(issues, isEmpty);
+    final soc = HarborSoC(name: 't', compatible: 't');
+    s.apply(soc, specs, real);
+    expect(soc.peripherals.map((p) => p.name), ['sram0', 'uart0', 'sdio0']);
+    expect(soc.masters.single.name, 'sdio0');
+    expect(soc.exposedPinsOf(soc.peripherals[1])['tx'], 'uart0_tx');
+  });
+
+  test('plic sources count the real interrupts after every spec is parsed', () {
+    final s = HarborDeviceSet.standard();
+    final texts = [
+      'uart:0x10000000',
+      'gpio:0x10001000',
+      'sdio:0x10002000',
+      'plic:0xc000000',
+    ];
+    final issues = <HarborDeviceIssue>[];
+    final specs = s.parseAll(texts, ctx, issues);
+    expect(issues, isEmpty);
+    expect(specs.last.get<int>('sources'), 4);
+    final direct = s.parse(
+      'plic:0xc000000',
+      HarborDeviceContext.fromValues(fabricHz: 50000000, devices: specs),
+      index: 0,
+    );
+    expect(direct.$1!.get<int>('sources'), 4);
+    final explicit = s.parseAll(
+      [...texts.take(3), 'plic:0xc000000:sources=9'],
+      ctx,
+      issues,
+    );
+    expect(explicit.last.get<int>('sources'), 9);
+  });
+
+  test('check and apply count the plic sources of a lone parse', () {
+    final s = HarborDeviceSet.standard();
+    final real = HarborDeviceContext.fromValues(
+      fabricHz: 50000000,
+      busAddressWidth: 32,
+      busDataWidth: 32,
+    );
+    final lone = [
+      for (final t in ['uart:0x10000000', 'gpio:0x10001000', 'plic:0xc000000'])
+        s.parse(t, real).$1!,
+    ];
+    expect(lone.last.get<int>('sources'), 31);
+    final soc = HarborSoC(name: 't', compatible: 't');
+    s.apply(soc, lone, real);
+    final plic = soc.peripherals.whereType<HarborPlic>().single;
+    expect(plic.sources, 3);
+  });
+
+  test('a clock key that names no domain is an issue, not a throw', () {
+    final s = HarborDeviceSet()..register(_Clocked());
+    final known = HarborDeviceContext.fromValues(
+      fabricHz: 1,
+      clocks: {'fast': 100},
+    );
+    final specs = s.parseAll(['clocked:0x0:clock=nope'], known, []);
+    final issues = s.check(specs, known);
+    expect(issues.single.key, 'clock');
+    expect(issues.single.message, contains('nope'));
+    final ok = s.parseAll(['clocked:0x0:clock=fast'], known, []);
+    expect(s.check(ok, known), isEmpty);
+  });
+
   test('spec.clock is the param named clock', () {
     const spec = HarborDeviceSpec(
       name: 'x',
@@ -341,4 +546,17 @@ void main() {
     expect(none.clock, isNull);
   });
 
+  test('a tilelink fabric builds sram and uart', () {
+    final s = HarborDeviceSet.standard();
+    final tl = HarborDeviceContext.fromValues(
+      fabricHz: 50000000,
+      fabric: HarborFabricKind.tilelink,
+      busAddressWidth: 32,
+      busDataWidth: 32,
+    );
+    final specs = s.parseAll(['sram:0x80000000:4K', 'uart:0x10000000'], tl, []);
+    final soc = HarborSoC(name: 't', compatible: 't');
+    s.apply(soc, specs, tl);
+    expect(soc.peripherals, hasLength(2));
+  });
 }

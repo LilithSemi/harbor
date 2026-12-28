@@ -179,12 +179,16 @@ class HarborDeviceParts {
   /// that touch the SoC beyond one peripheral.
   final void Function(HarborSoC soc)? extra;
 
+  /// Runs [extra] at the place of the spec in the list, not after all devices.
+  final bool extraAtPosition;
+
   const HarborDeviceParts({
     this.peripheral,
     this.clockDomain,
     this.masters = const [],
     this.pins = const [],
     this.extra,
+    this.extraAtPosition = false,
   });
 }
 

@@ -6,6 +6,7 @@ import '../target.dart';
 import '../harbor_soc.dart';
 import 'device.dart';
 import 'device_context.dart';
+import 'devices_display_pcie.dart';
 import 'devices_io.dart';
 import 'devices_memory.dart';
 import 'devices_simple.dart';
@@ -27,6 +28,7 @@ class HarborDeviceSet {
     registerSimpleDevices(set.register);
     registerIoDevices(set.register);
     registerMemoryDevices(set.register);
+    registerDisplayPcieDevices(set.register);
     return set;
   }
 
@@ -324,7 +326,9 @@ class HarborDeviceSet {
 
   /// Adds the parts of every spec to [soc]. Throws [StateError] when [check]
   /// finds an issue or a device has pins and no peripheral. All parts are
-  /// built before the first call on [soc].
+  /// built before the first call on [soc]. An `extra` with `extraAtPosition`
+  /// runs at its place in [specs].
+  /// Any other `extra` runs after all devices are added.
   ///
   /// [masterStage] runs once, after all parts are built and before the first
   /// call on [soc]. It gets every device master with its spec, in the order of
@@ -395,9 +399,10 @@ class HarborDeviceSet {
       for (final pin in parts.pins) {
         soc.exposePin(p!, pin.port, externalName: pin.pad);
       }
+      if (parts.extraAtPosition) parts.extra?.call(soc);
     }
     for (final (_, parts) in built) {
-      parts.extra?.call(soc);
+      if (!parts.extraAtPosition) parts.extra?.call(soc);
     }
     return soc;
   }

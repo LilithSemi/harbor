@@ -298,7 +298,8 @@ extension HarborSoCPcie on HarborSoC {
   /// `<name>_<dma or mem>_debug_<field>`, and an FPGA target needs a pin for
   /// each of them.
   ///
-  /// [hostBridge] adds the host bridge, see [addPcieFunctions].
+  /// [hostBridge] adds the host bridge, see [addPcieFunctions]. [bar4Memory] is
+  /// described there.
   ///
   /// [gen2] and [userClkFreq] go to the endpoint. [msiVectors] replaces
   /// `config.msiVectors` when it is set. Call it before `buildFabric`.
@@ -308,6 +309,7 @@ extension HarborSoCPcie on HarborSoC {
     bool? gen2,
     int? userClkFreq,
     int? bar2Memory,
+    int? bar4Memory,
     int dmaChannels = 1,
     int? msiVectors,
     Logic? irqLines,
@@ -442,6 +444,7 @@ extension HarborSoCPcie on HarborSoC {
       link: link,
       baseAddress: baseAddress,
       bar2Memory: bar2Memory,
+      bar4Memory: bar4Memory,
       dmaChannels: dmaChannels,
       irqLines: irqLines,
       memoryAddressWidth: memoryAddressWidth,
@@ -476,6 +479,12 @@ extension HarborSoCPcie on HarborSoC {
   /// build checks only the masters that this call adds, so do not add another
   /// master to that channel later.
   ///
+  /// [bar4Memory] is the fabric address of BAR4 offset 0, or null for no
+  /// register window. The size is `link.config.bar4Bytes`. The window is a
+  /// register completer that sends each word as one single-beat access, and
+  /// it cannot go with [hostBridge], which takes BAR4. The master of
+  /// the window reaches only the window.
+  ///
   /// The fabric kind is the one of the SoC, and [memoryAddressWidth] and [memoryDataWidth] are the width of the memory
   /// ports. The same data width is the one of the status registers.
   ///
@@ -500,6 +509,7 @@ extension HarborSoCPcie on HarborSoC {
     required HarborPcieLink link,
     required int baseAddress,
     int? bar2Memory,
+    int? bar4Memory,
     int dmaChannels = 1,
     Logic? irqLines,
     int memoryAddressWidth = 32,
@@ -536,6 +546,20 @@ extension HarborSoCPcie on HarborSoC {
               'to 0x${end.toRadixString(16)}',
         );
       }
+    }
+    if (bar4Memory != null && config.bar4Bytes == 0) {
+      throw ArgumentError.value(
+        bar4Memory,
+        'bar4Memory',
+        'the endpoint config has no BAR4, set bar4Bytes',
+      );
+    }
+    if (bar4Memory != null && hostBridge != null) {
+      throw ArgumentError.value(
+        bar4Memory,
+        'bar4Memory',
+        'the host bridge takes BAR4',
+      );
     }
     final lines = irqLines?.width ?? 0;
     if (lines > 0 && dmaChannels == 0) {
@@ -636,6 +660,8 @@ extension HarborSoCPcie on HarborSoC {
     final dmaTx = dmaChannels == 1 ? stream('dma_tx') : null;
     final memRx = bar2Memory != null ? stream('mem_rx') : null;
     final memTx = bar2Memory != null ? stream('mem_tx') : null;
+    final regRx = bar4Memory != null ? stream('reg_rx') : null;
+    final regTx = bar4Memory != null ? stream('reg_tx') : null;
     final hbRx = hb != null ? stream('hb_rx') : null;
     final hbTx = hb != null ? stream('hb_tx') : null;
 
@@ -701,6 +727,28 @@ extension HarborSoCPcie on HarborSoC {
       addSubModule(completer);
     }
 
+    HarborPcieMemoryCompleter? regCompleter;
+    if (bar4Memory != null) {
+      regCompleter = HarborPcieMemoryCompleter(
+        clk: link.userClk,
+        reset: dataReset,
+        maxPayload: link.maxPayload,
+        rcb128: link.rcb128,
+        completerId: link.completerId,
+        rx: regRx!,
+        tx: regTx!,
+        endpointConfig: config,
+        fabricKind: fabricKind,
+        addressWidth: memoryAddressWidth,
+        dataWidth: memoryDataWidth,
+        memoryOffset: bar4Memory,
+        barHitBit: 6,
+        registerMode: true,
+        name: '${name}_reg',
+      );
+      addSubModule(regCompleter);
+    }
+
     final cplUnclaimed = Logic(name: '${name}_cpl_unclaimed', width: 16);
     final hostBridgeModule = hb == null
         ? null
@@ -754,16 +802,30 @@ extension HarborSoCPcie on HarborSoC {
             rx: memRx!,
             tx: memTx!,
           ),
+        if (regCompleter != null)
+          HarborPcieRouterClient(
+            name: 'reg',
+            barMask: HarborPcieStream.userBar4,
+            rx: regRx!,
+            tx: regTx!,
+          ),
       ],
       name: '${name}_router',
     );
     cplUnclaimed <= router.cplUnclaimed;
 
     final crossingDebug = <String, Map<String, Logic>>{};
-    for (final (master, deviceReset, outstanding, label, idWidth)
-        in <(BridgeModule, Logic, int, String, int?)>[
+    for (final (master, deviceReset, outstanding, label, idWidth, ranges)
+        in <(BridgeModule, Logic, int, String, int?, List<BusAddressRange>)>[
           if (dma != null)
-            (dma, dataReset | dma.memoryReset, dmaOutstanding, 'dma', null),
+            (
+              dma,
+              dataReset | dma.memoryReset,
+              dmaOutstanding,
+              'dma',
+              null,
+              memoryRanges,
+            ),
           if (completer != null)
             (
               completer,
@@ -771,6 +833,16 @@ extension HarborSoCPcie on HarborSoC {
               completer.memoryConfig.outstanding,
               'mem',
               completer.memoryConfig.idWidth,
+              memoryRanges,
+            ),
+          if (regCompleter != null)
+            (
+              regCompleter,
+              dataReset,
+              regCompleter.memoryConfig.outstanding,
+              'reg',
+              regCompleter.memoryConfig.idWidth,
+              [BusAddressRange(bar4Memory!, config.bar4Bytes)],
             ),
         ]) {
       final crossing = addMaster(
@@ -787,8 +859,8 @@ extension HarborSoCPcie on HarborSoC {
         busInterfaceName: 'memory',
         memory: true,
         outstanding: outstanding,
-        targetRanges: memoryRanges,
-        burstRanges: memoryRanges,
+        targetRanges: ranges,
+        burstRanges: ranges,
         channel: name,
         reachTargetsOnly: true,
       );
@@ -804,7 +876,7 @@ extension HarborSoCPcie on HarborSoC {
       ]) {
         final port = crossing.output('debug_$o');
         (crossingDebug[label] ??= {})[o] = port;
-        if (exposeDebugPins) {
+        if (exposeDebugPins && (label == 'dma' || label == 'mem')) {
           addOutput('${name}_${label}_debug_$o', width: port.width) <= port;
         }
       }
