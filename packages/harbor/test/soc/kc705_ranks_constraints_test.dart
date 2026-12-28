@@ -30,7 +30,7 @@ const _sites = {
   "sdram_odt": "AD8",
 };
 
-Future<String> _constraints(String boardName) async {
+Future<(String, String)> _build(String boardName, int ranks) async {
   final board = HarborBoard.get(boardName);
   final target = board.fpgaTarget();
   final soc = HarborSoC(
@@ -60,7 +60,7 @@ Future<String> _constraints(String boardName) async {
   final shape = soc.memoryBusShape();
   final ddr = soc.addPeripheral(
     HarborDdr3(
-      config: const HarborDdrConfig.kc705(ranks: 1),
+      config: HarborDdrConfig.kc705(ranks: ranks),
       baseAddress: 0x80000000,
       clockHz: (tree.controllerClkMhz * 1e6).round(),
       busAddressWidth: 32,
@@ -84,7 +84,11 @@ Future<String> _constraints(String boardName) async {
   final dir = Directory.systemTemp.createTempSync('harbor_kc705_one_rank_');
   try {
     await soc.generateAll(dir);
-    return File('${dir.path}/Kc705OneRank.xdc').readAsStringSync();
+    final sv = [
+      for (final f in Directory("${dir.path}/rtl").listSync().whereType<File>())
+        if (f.path.endsWith(".sv")) f.readAsStringSync(),
+    ].join("\n");
+    return (File("${dir.path}/Kc705OneRank.xdc").readAsStringSync(), sv);
   } finally {
     dir.deleteSync(recursive: true);
   }
@@ -92,13 +96,14 @@ Future<String> _constraints(String boardName) async {
 
 void main() {
   pinTests();
+  obufdsTests();
   tearDown(() async => Simulator.reset());
 
   for (final name in ['kc705', 'kc705:toolchain=vivado']) {
     test(
       'the $name constraints of a one rank build have no rank 1 pin',
       () async {
-        final xdc = await _constraints(name);
+        final (xdc, _) = await _build(name, 1);
         for (final e in _sites.entries) {
           expect(xdc, contains("PACKAGE_PIN ${e.value} "), reason: e.key);
           expect(xdc, contains("[get_ports ${e.key}]"), reason: e.key);
@@ -128,4 +133,28 @@ void pinTests() {
     expect(xdc, contains('PACKAGE_PIN C1 IOSTANDARD LVCMOS33} [get_ports b]'));
     expect(xdc, isNot(contains('B1')));
   });
+}
+
+void obufdsTests() {
+  for (final name in ['kc705', 'kc705:toolchain=vivado']) {
+    for (final ranks in [1, 2]) {
+      test('the $name build with $ranks ranks drives each CK pair through one '
+          'OBUFDS', () async {
+        final (_, sv) = await _build(name, ranks);
+        final cells = RegExp(
+          r'OBUFDS\s+ck_obufds\w*\(\.I\(\w+\),\.O\((\w+)(?:\[(\d+)\])?\),'
+          r'\.OB\((\w+)(?:\[(\d+)\])?\)\);',
+        ).allMatches(sv).toList();
+        expect(cells, hasLength(ranks));
+        for (final (i, m) in cells.indexed) {
+          expect(m.group(1), 'ddr3_ck_p');
+          expect(m.group(3), 'ddr3_ck_n');
+          if (ranks > 1) expect(m.group(2), '$i');
+        }
+        expect(sv, contains('.ddr3_ck_p(sdram_ck)'));
+        expect(sv, contains('.ddr3_ck_n(sdram_ck_n)'));
+        expect(sv, isNot(contains('OBUF  ck_obuf')));
+      }, timeout: const Timeout(Duration(minutes: 5)));
+    }
+  }
 }
