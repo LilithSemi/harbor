@@ -211,7 +211,9 @@ class HarborDdr3 extends BridgeModule
   final bool simExternalMem;
 
   /// How the memory is fitted to the board, for the board zon file.
-  final HarborMemoryFormFactor memoryFormFactor;
+  HarborMemoryFormFactor get memoryFormFactor => config.socketed
+      ? HarborMemoryFormFactor.sodimm
+      : HarborMemoryFormFactor.chip;
 
   /// Builds a [Ddr3PerformanceMonitor] on the controller clock. It needs
   /// [sameClock], an AXI4 or TileLink port, the full [scheduler] and no
@@ -337,7 +339,6 @@ class HarborDdr3 extends BridgeModule
     bool fastInit = false,
     this.simExternalMem = false,
     this.performanceMonitor = false,
-    this.memoryFormFactor = HarborMemoryFormFactor.chip,
     this.xilinxFault = Ddr3PhyXilinxFault.none,
     this.ecp5Fault = Ddr3PhyEcp5Fault.none,
     super.name = 'ddr3',

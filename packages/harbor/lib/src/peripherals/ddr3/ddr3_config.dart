@@ -114,6 +114,10 @@ class HarborDdrConfig with HarborPrettyString {
   /// A7/A8 and BA0/BA1 swap. The SPD reader can change it at run time.
   final bool rank1Mirrored;
 
+  /// The memory is a module in a socket. The board zon file marks it as a
+  /// SO-DIMM and leaves the fitted size to the SPD read at run time.
+  final bool socketed;
+
   const HarborDdrConfig({
     required this.type,
     required this.size,
@@ -131,6 +135,7 @@ class HarborDdrConfig with HarborPrettyString {
     this.deviceWidth = 16,
     this.extendedTemp = false,
     this.rank1Mirrored = false,
+    this.socketed = false,
   }) : assert(
          size <=
              banks *
@@ -262,6 +267,7 @@ class HarborDdrConfig with HarborPrettyString {
         dataWidth: 64,
         frequency: 333333333,
         ranks: ranks,
+        socketed: true,
         banks: 8,
         rowWidth: 16,
         colWidth: 11,
@@ -294,7 +300,8 @@ class HarborDdrConfig with HarborPrettyString {
       other.speedBin == speedBin &&
       other.deviceWidth == deviceWidth &&
       other.extendedTemp == extendedTemp &&
-      other.rank1Mirrored == rank1Mirrored;
+      other.rank1Mirrored == rank1Mirrored &&
+      other.socketed == socketed;
 
   @override
   int get hashCode => Object.hash(
@@ -314,6 +321,7 @@ class HarborDdrConfig with HarborPrettyString {
     deviceWidth,
     extendedTemp,
     rank1Mirrored,
+    socketed,
   );
 
   static bool _sameList(List<int>? a, List<int>? b) {

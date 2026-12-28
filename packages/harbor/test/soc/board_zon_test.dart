@@ -28,15 +28,8 @@ const _artyZon = '''
 
 /// A DDR3 of [board]. [runtime] builds the training window, which needs a
 /// hardware PHY, so that build has the PHY stand-in in place of a sim target.
-HarborDdr3 _ddr(
-  HarborDdr3Board board, {
-  bool socketed = false,
-  bool runtime = false,
-}) => HarborDdr3(
+HarborDdr3 _ddr(HarborDdr3Board board, {bool runtime = false}) => HarborDdr3(
   board: board,
-  memoryFormFactor: socketed
-      ? HarborMemoryFormFactor.sodimm
-      : HarborMemoryFormFactor.chip,
   baseAddress: 0x80000000,
   clockHz: 100000000,
   busAddressWidth: 32,
@@ -71,7 +64,7 @@ void main() {
         ),
       ],
     );
-    soc.addPeripheral(_ddr(HarborDdr3Board.kc705(), socketed: true));
+    soc.addPeripheral(_ddr(HarborDdr3Board.kc705()));
     expect(soc.generateBoardZon(), _kc705Zon);
   });
 
@@ -92,7 +85,7 @@ void main() {
       compatible: 'test,kc705',
       board: HarborBoard.get('kc705'),
     );
-    soc.addPeripheral(_ddr(HarborDdr3Board.kc705(), socketed: true));
+    soc.addPeripheral(_ddr(HarborDdr3Board.kc705()));
     soc.addPeripheral(
       HarborSdram(
         config: const HarborSdramConfig.as4c16m16sb6(),
@@ -117,26 +110,45 @@ void main() {
   test('a socketed runtime-train DDR3 reports the window less the reserve', () {
     final board = HarborDdr3Board.kc705(runtimeTrain: true);
     final size = board.config.size;
-    final info = _ddr(board, socketed: true, runtime: true).memoryInfo;
+    final info = _ddr(board, runtime: true).memoryInfo;
     expect(info.kind, HarborMemoryKind.ddr3);
     expect(info.sizeBytes, size - HarborDdr3.trainReserve);
     expect(info.maxSizeBytes, size - HarborDdr3.trainReserve);
     expect(info.widthBits, 64);
     expect(info.formFactor, HarborMemoryFormFactor.sodimm);
-    final chip = _ddr(board, runtime: true);
-    expect(
-      HarborBoardZonGenerator(
-        family: 'f',
-        memories: [chip.memoryInfo],
-      ).generate(),
-      contains('.size_bytes = ${size - HarborDdr3.trainReserve},'),
-    );
+  });
+
+  test('a KC705 DDR3 is a SO-DIMM with a max size and no fixed size', () {
+    final info = _ddr(HarborDdr3Board.kc705()).memoryInfo;
+    expect(info.formFactor, HarborMemoryFormFactor.sodimm);
+    expect(info.maxSizeBytes, 0x40000000);
+    for (final ranks in [1, 2]) {
+      expect(HarborDdrConfig.kc705(ranks: ranks).socketed, isTrue);
+    }
+    final zon = HarborBoardZonGenerator(
+      family: 'f',
+      memories: [info],
+    ).generate();
+    expect(zon, contains('.form_factor = .sodimm'));
+    expect(zon, contains('.max_size_bytes = 1073741824'));
+    expect(zon, isNot(contains('.size_bytes')));
+  });
+
+  test('a soldered DDR3 stays a chip with a size', () {
+    final info = _ddr(HarborDdr3Board.artyS7()).memoryInfo;
+    expect(info.formFactor, HarborMemoryFormFactor.chip);
+    final zon = HarborBoardZonGenerator(
+      family: 'f',
+      memories: [info],
+    ).generate();
+    expect(zon, contains('.form_factor = .chip'));
+    expect(zon, contains('.size_bytes = '));
+    expect(zon, isNot(contains('.max_size_bytes')));
   });
 
   test('a socketed DDR3 with spd_info has the reserve out of its bound', () {
     final ddr = HarborDdr3(
       board: HarborDdr3Board.kc705(),
-      memoryFormFactor: HarborMemoryFormFactor.sodimm,
       baseAddress: 0x80000000,
       clockHz: 83333333,
       phyStandIn: true,
