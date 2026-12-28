@@ -1517,7 +1517,7 @@ const _kc705 = HarborBoard(
     'sd_dat[1]': 'AA23 LVCMOS25',
     'sd_dat[2]': 'AA22 LVCMOS25',
     'sd_dat[3]': 'AC21 LVCMOS25',
-    'sd_cd': 'AA21 LVCMOS25',
+    'sd_cd': 'AA21 LVCMOS25 PULLTYPE=PULLUP',
     'sd_wp': 'Y21 LVCMOS25',
     // BPI linear flash (Xilinx). Data bits 0 to 3 and CE# are the balls of
     // `spi_io[0]` to `spi_io[3]` and `spi_cs_n`, so they have no second name.
