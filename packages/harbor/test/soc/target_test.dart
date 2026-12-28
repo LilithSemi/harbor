@@ -286,23 +286,33 @@ void main() {
         plain.generateYosysTcl('TopCell'),
         contains('synth_xilinx -top TopCell -flatten\nwrite_json'),
       );
-      expect(plain.generateYosysTcl('TopCell'), isNot(contains('-nofsm')));
-    });
-
-    test('xilinxNoFsm adds -nofsm to the plain synth_xilinx line', () {
-      const target = HarborFpgaTarget.spartan7(
-        device: 'xc7s50',
-        package: 'csga324',
-        useOpenXc7: true,
-        xilinxNoFsm: true,
-      );
       expect(
-        target.generateYosysTcl('TopCell'),
-        contains('synth_xilinx -top TopCell -flatten -nofsm\nwrite_json'),
+        plain.generateYosysTcl('TopCell'),
+        isNot(contains('fsm_encoding')),
       );
     });
 
-    test('xilinxNoFsm adds -nofsm to the staged begin line only', () {
+    test(
+      'xilinxNoFsm sets fsm_encoding before the plain synth_xilinx line',
+      () {
+        const target = HarborFpgaTarget.spartan7(
+          device: 'xc7s50',
+          package: 'csga324',
+          useOpenXc7: true,
+          xilinxNoFsm: true,
+        );
+        expect(
+          target.generateYosysTcl('TopCell'),
+          contains(
+            'setattr -set fsm_encoding "none" w:*\n'
+            'synth_xilinx -top TopCell -flatten\nwrite_json',
+          ),
+        );
+        expect(target.generateYosysTcl('TopCell'), isNot(contains('-nofsm')));
+      },
+    );
+
+    test('xilinxNoFsm sets fsm_encoding before the staged begin line', () {
       const target = HarborFpgaTarget.spartan7(
         device: 'xc7s50',
         package: 'csga324',
@@ -314,11 +324,13 @@ void main() {
       expect(
         result,
         contains(
-          'synth_xilinx -top TopCell -flatten -nofsm -run begin:map_luts',
+          'setattr -set fsm_encoding "none" w:*\n'
+          'synth_xilinx -top TopCell -flatten -run begin:map_luts',
         ),
       );
       expect(result, contains('synth_xilinx -top TopCell -run finalize:\n'));
-      expect('-nofsm'.allMatches(result).length, 1);
+      expect('fsm_encoding'.allMatches(result).length, 1);
+      expect(result, isNot(contains('-nofsm')));
     });
 
     test('xilinxNoFsm has no effect on the Vivado and ECP5 scripts', () {
@@ -337,7 +349,7 @@ void main() {
           xilinxNoFsm: true,
         );
         expect(on.generateYosysTcl('TopCell'), off.generateYosysTcl('TopCell'));
-        expect(on.generateYosysTcl('TopCell'), isNot(contains('-nofsm')));
+        expect(on.generateYosysTcl('TopCell'), isNot(contains('fsm_encoding')));
       }
     });
 

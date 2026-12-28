@@ -490,8 +490,9 @@ class HarborFpgaTarget extends HarborDeviceTarget {
   /// ABC9. Null keeps the standard `synth_xilinx` flow unchanged.
   final int? xilinxLut6Cost;
 
-  /// Adds `-nofsm` to the open-XC7 `synth_xilinx` calls that run FSM
-  /// extraction. Other vendors ignore it.
+  /// Sets `fsm_encoding` to `none` on every wire before the open-XC7
+  /// `synth_xilinx` call that runs FSM extraction, so Yosys keeps the state
+  /// registers as they are. Other vendors ignore it.
   final bool xilinxNoFsm;
 
   /// Whether this FPGA supports eFuse OTP storage.
@@ -914,16 +915,16 @@ class HarborFpgaTarget extends HarborDeviceTarget {
         // synth-flow keep, or floorplan the controller).
         final lut6Cost = xilinxLut6Cost;
         final noFsm = vendor == HarborFpgaVendor.openXc7 && xilinxNoFsm;
-        final fsmFlag = noFsm ? ' -nofsm' : '';
+        if (noFsm) buf.writeln('setattr -set fsm_encoding "none" w:*');
         if (lut6Cost == null) {
-          buf.writeln('synth_xilinx -top $topCell -flatten$fsmFlag');
+          buf.writeln('synth_xilinx -top $topCell -flatten');
         } else {
           // This staged flow lets ABC9 run before Xilinx LUT mapping. The
           // abc9_lut cell attribute supplies the custom LUT6 cost. Keep the
           // `=LUT6` selector on setattr: ordinary selection patterns exclude
           // library modules and would leave their mapping cost unchanged.
           buf.writeln(
-            'synth_xilinx -top $topCell -flatten$fsmFlag -run begin:map_luts',
+            'synth_xilinx -top $topCell -flatten -run begin:map_luts',
           );
           buf.writeln('select -assert-any =LUT6');
           buf.writeln('setattr -mod -set abc9_lut $lut6Cost =LUT6');
