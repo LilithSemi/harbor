@@ -2062,11 +2062,16 @@ const _kc705 = HarborBoard(
 /// A design that changes VADJ with `set_vadj` and `vadj_en` must also change
 /// those standards.
 ///
+/// A Vivado build reads the DDR3 DQS pairs as DIFF_SSTL15 and keeps IN_TERM on
+/// DQ and DQS, since the xc7a200t has HR banks only and no DCI. The openXC7
+/// pin set does not change.
+///
 /// `sd_reset` is the power switch of the microSD slot. The top must drive it
 /// low to power the card, so it has no pull-up. `reset_n` is the active-low CPU
 /// reset button.
 const _nexysVideo = HarborBoard(
   name: 'nexys-video',
+  vivadoPins: true,
   ethernetPhy: HarborEthPhy.rgmii,
   sdPowerSwitch: HarborSdPowerSwitch(pin: 'sd_reset', activeLow: true),
   vendor: HarborFpgaVendor.openXc7,

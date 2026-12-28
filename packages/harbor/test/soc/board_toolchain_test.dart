@@ -53,9 +53,7 @@ void main() {
         'ulx3s-85f:toolchain=vivado',
         'ulx3s-85f:toolchain=openxc7',
         'nope:toolchain=vivado',
-        'arty-s7-50:toolchain=vivado',
         'ax7203:toolchain=vivado',
-        'nexys-video:toolchain=vivado',
       ]) {
         expect(() => HarborBoard.get(n), throwsArgumentError, reason: n);
       }
@@ -95,17 +93,17 @@ void main() {
 
     test('a preset with no Vivado pins names itself in the error', () {
       expect(
-        () => HarborBoard.get('arty-s7-50:toolchain=vivado'),
+        () => HarborBoard.get('ax7203:toolchain=vivado'),
         throwsA(
           isA<ArgumentError>().having(
             (e) => e.message,
             'message',
-            contains('arty-s7-50'),
+            contains('ax7203'),
           ),
         ),
       );
       expect(
-        HarborBoard.get('arty-s7-50:toolchain=openxc7').vendor,
+        HarborBoard.get('ax7203:toolchain=openxc7').vendor,
         HarborFpgaVendor.openXc7,
       );
     });

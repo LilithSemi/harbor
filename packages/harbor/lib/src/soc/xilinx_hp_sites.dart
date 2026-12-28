@@ -6,6 +6,8 @@
 /// A device and package with no entry here have no table, and a Vivado build
 /// then refuses IN_TERM on any pin.
 const _hpSites = <String, String>{
+  // Every bank of an Artix-7 is HR.
+  'xc7a200t/sbg484': '',
   'xc7k325t/ffg900':
       'AA10 AA11 AA12 AA13 AA15 AA16 AA17 AA18 AA8 AB10 AB12 AB13 AB14 AB15 '
       'AB17 AB18 AB19 AB7 AB8 AB9 AC1 AC10 AC11 AC12 AC14 AC15 AC16 AC17 '
@@ -22,5 +24,6 @@ const _hpSites = <String, String>{
 /// The HP balls of [device] in [package], or null when there is no table.
 Set<String>? harborXilinxHpSites(String device, String package) {
   final sites = _hpSites['$device/$package'];
-  return sites?.split(' ').toSet();
+  if (sites == null) return null;
+  return sites.isEmpty ? <String>{} : sites.split(' ').toSet();
 }
