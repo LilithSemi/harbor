@@ -1112,6 +1112,17 @@ class HarborDdr3 extends BridgeModule
       fabricClock: fabric,
     );
     final w = HarborRegisterWaist(addressWidth: 6, dataWidth: 32);
+    if (busDataWidth > 64) {
+      throw ArgumentError.value(
+        busDataWidth,
+        'busDataWidth',
+        'the register windows serve a 32-bit or 64-bit bus',
+      );
+    }
+    if (busDataWidth == 64) {
+      _steerLanes(port, w, ddrClk, ddrReset);
+      return (port, w);
+    }
     w.addr <= port.addr.getRange(0, 6);
     w.wdata <= port.dataIn.getRange(0, 32);
     w.stb <= port.stb;
@@ -1121,6 +1132,48 @@ class HarborDdr3 extends BridgeModule
     port.ack <= w.ack;
     port.err! <= w.err;
     return (port, w);
+  }
+
+  /// Serves a 64-bit bus access from the 32-bit register window, one
+  /// word for each selected half, low word first.
+  void _steerLanes(
+    BusSlavePort port,
+    HarborRegisterWaist w,
+    Logic clk,
+    Logic reset,
+  ) {
+    final sel = port.sel;
+    final selLo = sel.getRange(0, 4).or();
+    final selHi = sel.getRange(4, 8).or();
+    final none = ~(selLo | selHi);
+    final loAct = (selLo | none & ~port.addr[2]).named('lane_lo_act');
+    final hiAct = (selHi | none & port.addr[2]).named('lane_hi_act');
+    final loDone = Logic(name: 'lane_lo_done');
+    final loRd = Logic(name: 'lane_lo_rdata', width: 32);
+    final hi = (loDone | ~loAct).named('lane_hi_phase');
+    w.addr <= [port.addr.getRange(3, 6), hi, port.addr.getRange(0, 2)].concat();
+    w.wdata <=
+        mux(hi, port.dataIn.getRange(32, 64), port.dataIn.getRange(0, 32));
+    w.sel <= mux(hi, sel.getRange(4, 8), sel.getRange(0, 4));
+    w.stb <= port.stb;
+    w.we <= port.we;
+    final last = w.ack & (hi | ~hiAct | w.err);
+    Sequential(clk, reset: reset, [
+      If(
+        last,
+        then: [loDone < 0],
+        orElse: [
+          If(w.ack & ~hi, then: [loDone < 1, loRd < w.rdata]),
+        ],
+      ),
+    ]);
+    port.dataOut <=
+        [
+          mux(hi, w.rdata, Const(0, width: 32)),
+          mux(loAct, mux(hi, loRd, w.rdata), Const(0, width: 32)),
+        ].concat();
+    port.ack <= last;
+    port.err! <= w.err;
   }
 
   void _busError(Logic clk, Logic reset) {
