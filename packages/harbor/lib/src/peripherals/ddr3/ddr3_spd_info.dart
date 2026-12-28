@@ -22,7 +22,9 @@ enum Ddr3SpdInfoReg {
 
 /// The SPD results as read-only 32-bit words at byte offset 4 x
 /// [Ddr3SpdInfoReg] index:
-/// - `status` (0x00): [2:0] `spd_status` ([Ddr3SpdStatus]), [3] `spd_done`.
+/// - `status` (0x00): [2:0] `spd_status` ([Ddr3SpdStatus]), [3] `spd_done`,
+///   [7:4] `module_type`, SPD byte 3 bits 3:0 raw (0x2 UDIMM, 0x3 SO-DIMM).
+///   It reads 0 until the SPD read gets byte 3.
 /// - `geometry` (0x04): [7:0] column bits, [15:8] row bits, [19:16] ranks,
 ///   [23:20] bank bits, [31:24] device width in bits. These are the values
 ///   the controller runs with: from the SPD when it loaded, else the preset.
@@ -51,6 +53,7 @@ class Ddr3SpdInfo extends Module {
     required Logic ranks,
     required Logic sizeMb,
     required Logic deviceWidth,
+    required Logic moduleType,
     required Logic mfgId,
     required Logic serial,
     required Logic part,
@@ -76,6 +79,7 @@ class Ddr3SpdInfo extends Module {
     ranks = addInput('ranks', ranks, width: ranks.width);
     sizeMb = addInput('size_mb', sizeMb, width: sizeMb.width);
     deviceWidth = addInput('device_width', deviceWidth, width: 8);
+    moduleType = addInput('module_type', moduleType, width: 4);
     mfgId = addInput('mfg_id', mfgId, width: 16);
     serial = addInput('serial', serial, width: 32);
     part = addInput('part', part, width: 144);
@@ -90,7 +94,7 @@ class Ddr3SpdInfo extends Module {
 
     Logic word32(Logic v) => v.zeroExtend(32);
     final words = [
-      [status.zeroExtend(3), done].rconcat().zeroExtend(32),
+      [status.zeroExtend(3), done, moduleType].rconcat().zeroExtend(32),
       [
         colWidth.zeroExtend(8),
         rowWidth.zeroExtend(8),

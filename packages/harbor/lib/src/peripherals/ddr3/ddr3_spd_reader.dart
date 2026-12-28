@@ -113,7 +113,8 @@ class _Step {
 /// The module identity goes out with no check: `mfg_id` holds bytes 117
 /// (bits 7:0) and 118, `serial` bytes 122 (bits 7:0) to 125, and `part`
 /// the part number, bytes 128 (bits 7:0) to 145. `dev_code` is byte 7 bits
-/// 2:0, the device width code.
+/// 2:0, the device width code. `module_type` is byte 3 bits 3:0, the module
+/// type. It reads 0 until byte 3 is read.
 ///
 /// The timebase must be 125 ps (bytes 10 and 11) and the fine timebase
 /// divisor (byte 9) must not be 0. The module needs 8 banks, a bus width of
@@ -147,6 +148,7 @@ class Ddr3SpdReader extends Module {
   Logic get serial => output('serial');
   Logic get part => output('part');
   Logic get devCode => output('dev_code');
+  Logic get moduleType => output('module_type');
 
   /// The last SPD byte read, the end of the part number.
   static const int lastByte = 145;
@@ -306,6 +308,7 @@ class Ddr3SpdReader extends Module {
     final typeOk = reg('type_ok', 1);
     final mtb10 = reg('mtb_10_ok', 1);
     final mtb11 = reg('mtb_11_ok', 1);
+    final b3 = reg('b3', 4);
     final b4 = reg('b4', 7);
     final b5 = reg('b5', 6);
     final b7 = reg('b7', 6);
@@ -441,6 +444,7 @@ class Ddr3SpdReader extends Module {
       ),
     ];
     final captures = <Conditional>[
+      ...capture(3, b3),
       ...capture(4, b4),
       ...capture(5, b5),
       ...capture(7, b7),
@@ -983,6 +987,7 @@ class Ddr3SpdReader extends Module {
     addOutput('part', width: 8 * part.length) <=
         [for (final (_, r) in part) r].rconcat();
     addOutput('dev_code', width: 3) <= b7.getRange(0, 3);
+    addOutput('module_type', width: 4) <= b3;
   }
 
   static int _log2(int v) => v.bitLength - 1;

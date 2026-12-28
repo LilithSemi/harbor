@@ -376,6 +376,7 @@ class Ddr3Controller extends Module {
           Const(4, width: 8) << reader.devCode,
           Const(deviceWidth, width: 8),
         ),
+        moduleType: reader.moduleType,
         mfgId: reader.mfgId,
         serial: reader.serial,
         part: reader.part,
