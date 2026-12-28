@@ -7,6 +7,7 @@ import '../harbor_soc.dart';
 import 'device.dart';
 import 'device_context.dart';
 import 'devices_io.dart';
+import 'devices_memory.dart';
 import 'devices_simple.dart';
 
 final _nameRe = RegExp(r'^[a-z][a-z0-9_]*$');
@@ -25,6 +26,7 @@ class HarborDeviceSet {
     final set = HarborDeviceSet();
     registerSimpleDevices(set.register);
     registerIoDevices(set.register);
+    registerMemoryDevices(set.register);
     return set;
   }
 
