@@ -10,9 +10,6 @@ enum HarborSdCardDetect {
 
   /// The pin reads low with a card present.
   low,
-
-  /// The pin does not follow the card, so the controller ignores it.
-  broken,
 }
 
 /// The LEDs that one channel of a `HarborLedDriver` drives on a board.
@@ -133,6 +130,10 @@ class HarborBoard {
   /// How the SD card slot detect pin reads, null when it is not known.
   final HarborSdCardDetect? sdCardDetect;
 
+  /// Whether the card detect pin of the SD slot cannot be trusted, null when
+  /// it is not known. The OS polls the card when it is true.
+  final bool? sdCardDetectBroken;
+
   /// Name of the SPI flash part on the board, null when the part is not known.
   final String? spiFlashPart;
 
@@ -163,6 +164,7 @@ class HarborBoard {
     this.pinAliases = const {},
     this.vivadoPins = false,
     this.sdCardDetect,
+    this.sdCardDetectBroken,
     this.spiFlashPart,
     this.sdramPart,
     this.ethernetPhy,
@@ -311,6 +313,7 @@ class HarborBoard {
         pinAliases: pinAliases,
         vivadoPins: vivadoPins,
         sdCardDetect: sdCardDetect,
+        sdCardDetectBroken: sdCardDetectBroken,
         spiFlashPart: spiFlashPart,
         sdramPart: sdramPart,
         ethernetPhy: ethernetPhy,
@@ -1327,7 +1330,8 @@ const _ax7203 = HarborBoard(
 /// domains takes an active-low `reset_n`, so a top must invert `reset`.
 const _kc705 = HarborBoard(
   name: 'kc705',
-  sdCardDetect: HarborSdCardDetect.broken,
+  sdCardDetect: HarborSdCardDetect.low,
+  sdCardDetectBroken: true,
   spiFlashPart: 'n25q128',
   ethernetPhy: HarborEthPhy.gmii,
   vendor: HarborFpgaVendor.openXc7,

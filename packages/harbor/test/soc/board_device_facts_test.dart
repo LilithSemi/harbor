@@ -10,21 +10,22 @@ void main() {
   });
 
   group('device facts', () {
-    // name, flash, sdram, phy, sd card detect
+    // name, flash, sdram, phy, sd card detect, sd card detect broken
     final expected =
-        <String, (String?, String?, HarborEthPhy?, HarborSdCardDetect?)>{
-          'ulx3s-85f': ('is25lp128', 'as4c16m16sb6', null, null),
-          'orangecrab-25f': ('gd25q128', null, null, null),
-          'arty-s7-50': ('s25fl128s', null, null, null),
-          'ax7203': (null, null, HarborEthPhy.rgmii, null),
+        <String, (String?, String?, HarborEthPhy?, HarborSdCardDetect?, bool?)>{
+          'ulx3s-85f': ('is25lp128', 'as4c16m16sb6', null, null, null),
+          'orangecrab-25f': ('gd25q128', null, null, null, null),
+          'arty-s7-50': ('s25fl128s', null, null, null, null),
+          'ax7203': (null, null, HarborEthPhy.rgmii, null, null),
           'kc705': (
             'n25q128',
             null,
             HarborEthPhy.gmii,
-            HarborSdCardDetect.broken,
+            HarborSdCardDetect.low,
+            true,
           ),
-          'nexys-video': (null, null, HarborEthPhy.rgmii, null),
-          'bladerf-x40': (null, null, null, null),
+          'nexys-video': (null, null, HarborEthPhy.rgmii, null, null),
+          'bladerf-x40': (null, null, null, null, null),
         };
 
     for (final e in expected.entries) {
@@ -34,6 +35,7 @@ void main() {
         expect(b.sdramPart, e.value.$2);
         expect(b.ethernetPhy, e.value.$3);
         expect(b.sdCardDetect, e.value.$4);
+        expect(b.sdCardDetectBroken, e.value.$5);
       });
     }
 
@@ -46,7 +48,8 @@ void main() {
       expect(b.vendor, HarborFpgaVendor.vivado);
       expect(b.spiFlashPart, 'n25q128');
       expect(b.ethernetPhy, HarborEthPhy.gmii);
-      expect(b.sdCardDetect, HarborSdCardDetect.broken);
+      expect(b.sdCardDetect, HarborSdCardDetect.low);
+      expect(b.sdCardDetectBroken, isTrue);
       expect(b.sdramPart, isNull);
     });
 

@@ -50,6 +50,7 @@ HarborDevice _device(HarborDeviceSet set, String type) =>
 
 HarborBoard _board({
   HarborSdCardDetect? cd,
+  bool? cdBroken,
   Map<String, Map<String, String>>? ifaces,
   HarborEthPhy? phy,
 }) => HarborBoard(
@@ -60,6 +61,7 @@ HarborBoard _board({
   oscillatorHz: 100000000,
   pins: const {},
   sdCardDetect: cd,
+  sdCardDetectBroken: cdBroken,
   interfaces: ifaces ?? const {},
   ethernetPhy: phy,
 );
@@ -114,6 +116,8 @@ void main() {
         expect(_spec(set, 'sdio:0x1000', ctx).get<String>('cd'), cd.name);
       }
       expect(_parseIssues(set, 'sdio:0x1000:cd=sideways', _ctx()), isNotEmpty);
+      expect(_parseIssues(set, 'sdio:0x1000:cd=broken', _ctx()), isNotEmpty);
+      expect(_spec(set, 'sdio:0x1000').get<bool>('cdbroken'), isFalse);
     });
 
     test('ethernet phy comes from the board', () {
@@ -318,16 +322,47 @@ void main() {
       expect(sdio.config.maxBusWidth, HarborSdioBusWidth.four);
     });
 
-    test('sdio cd=broken sets the broken card detect', () {
-      final ctx = _ctx(board: _board(cd: HarborSdCardDetect.broken));
+    test('an explicit cdbroken against the board fact is an issue', () {
+      final ctx = _ctx(board: _board(cdBroken: true));
+      final s = _spec(set, 'sdio:0x1000', ctx);
+      expect(s.get<bool>('cdbroken'), isTrue);
+      expect(_device(set, 'sdio').check(s, ctx), isEmpty);
+      final off = HarborDeviceSpec(
+        name: 'sdio0',
+        type: 'sdio',
+        address: 0x1000,
+        values: {...s.values, 'cdbroken': false},
+      );
+      final issues = _device(set, 'sdio').check(off, ctx);
+      expect(issues, hasLength(1));
+      expect(issues.single.key, 'cdbroken');
+    });
+
+    test('sdio keeps the polarity when the card detect is broken', () {
       final sdio =
-          build('sdio:0x1000', ctx).peripheral! as HarborSdioController;
+          build(
+                'sdio:0x1000',
+                _ctx(board: HarborBoard.get('kc705')),
+              ).peripheral!
+              as HarborSdioController;
+      expect(sdio.config.cardDetectActiveLow, isTrue);
+      expect(sdio.config.cardDetectBroken, isTrue);
+      final plain = HarborSdioController(baseAddress: 0x1000);
+      expect(sdio.definitionName, isNot(equals(plain.definitionName)));
+    });
+
+    test('sdio cd=low alone does not mark the card detect broken', () {
+      final sdio =
+          build('sdio:0x1000:cd=low').peripheral! as HarborSdioController;
+      expect(sdio.config.cardDetectActiveLow, isTrue);
+      expect(sdio.config.cardDetectBroken, isFalse);
+    });
+
+    test('sdio cdbroken alone keeps the polarity high', () {
+      final sdio =
+          build('sdio:0x1000:cdbroken=1').peripheral! as HarborSdioController;
       expect(sdio.config.cardDetectBroken, isTrue);
       expect(sdio.config.cardDetectActiveLow, isFalse);
-      final high =
-          build('sdio:0x1000:cd=high').peripheral! as HarborSdioController;
-      expect(high.config.cardDetectBroken, isFalse);
-      expect(high.config.cardDetectActiveLow, isFalse);
     });
 
     test('the dma facts of the context reach the masters', () {

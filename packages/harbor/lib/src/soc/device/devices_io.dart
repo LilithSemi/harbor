@@ -143,9 +143,14 @@ class HarborSdioDevice extends HarborDevice {
       'cd',
       doc:
           'How the card detect input reads. high is high with a card in, '
-          'low is low with a card in, broken ignores the input.',
-      allowed: ['high', 'low', 'broken'],
+          'low is low with a card in.',
+      allowed: ['high', 'low'],
       defaultFrom: _cd,
+    ),
+    HarborDeviceParam.flag(
+      'cdbroken',
+      doc: 'Marks the card detect as broken, so the OS polls for the card.',
+      defaultFrom: _cdBroken,
     ),
     _outstandingParam,
     harborDeviceClockParam,
@@ -154,13 +159,16 @@ class HarborSdioDevice extends HarborDevice {
   static Object? _cd(HarborDeviceContext ctx) =>
       (ctx.board?.sdCardDetect ?? HarborSdCardDetect.high).name;
 
+  static Object? _cdBroken(HarborDeviceContext ctx) =>
+      ctx.board?.sdCardDetectBroken ?? false;
+
   HarborSdioConfig _config(HarborDeviceSpec spec) {
     final cd = spec.get<String>('cd');
     return HarborSdioConfig(
       maxBusWidth: HarborSdioBusWidth.four,
       sampleReadOnFall: spec.get<bool>('samplefall'),
       cardDetectActiveLow: cd == 'low',
-      cardDetectBroken: cd == 'broken',
+      cardDetectBroken: spec.get<bool>('cdbroken'),
     );
   }
 
@@ -170,6 +178,7 @@ class HarborSdioDevice extends HarborDevice {
     HarborDeviceContext ctx,
   ) {
     final fact = ctx.board?.sdCardDetect;
+    final brokenFact = ctx.board?.sdCardDetectBroken;
     final hz = _clockHz(ctx, spec.clock);
     final refusal = hz == null
         ? null
@@ -179,6 +188,12 @@ class HarborSdioDevice extends HarborDevice {
         spec.issue(
           'the board ${ctx.board!.name} has the card detect ${fact.name}',
           key: 'cd',
+        ),
+      if (brokenFact != null && brokenFact != spec.get<bool>('cdbroken'))
+        spec.issue(
+          'the board ${ctx.board!.name} has the card detect '
+          '${brokenFact ? "broken" : "working"}',
+          key: 'cdbroken',
         ),
       if (refusal != null) spec.issue(refusal, key: 'samplefall'),
     ];
