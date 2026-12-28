@@ -127,6 +127,10 @@ class HarborBoard {
   /// board with it takes `toolchain=vivado`.
   final bool vivadoPins;
 
+  /// Pin values that replace the catalog value of a signal in a Vivado build.
+  /// The openXC7 pin set does not change.
+  final Map<String, String> vivadoPinOverrides;
+
   /// How the SD card slot detect pin reads, null when it is not known.
   final HarborSdCardDetect? sdCardDetect;
 
@@ -163,6 +167,7 @@ class HarborBoard {
     this.bitstreamPatches = const [],
     this.pinAliases = const {},
     this.vivadoPins = false,
+    this.vivadoPinOverrides = const {},
     this.sdCardDetect,
     this.sdCardDetectBroken,
     this.spiFlashPart,
@@ -312,6 +317,7 @@ class HarborBoard {
         bitstreamPatches: bitstreamPatches,
         pinAliases: pinAliases,
         vivadoPins: vivadoPins,
+        vivadoPinOverrides: vivadoPinOverrides,
         sdCardDetect: sdCardDetect,
         sdCardDetectBroken: sdCardDetectBroken,
         spiFlashPart: spiFlashPart,
@@ -468,6 +474,11 @@ class HarborBoard {
         );
       }
       pinMap[signal] = site;
+    }
+    if (vendor == HarborFpgaVendor.vivado) {
+      for (final MapEntry(:key, :value) in vivadoPinOverrides.entries) {
+        if (pinMap.containsKey(key)) pinMap[key] = value;
+      }
     }
     // With no named pins every catalog entry is a candidate, and an extra pin
     // may take the site of one the design does not use. With named pins the
@@ -869,10 +880,17 @@ const _orangeCrab25f = HarborBoard(
 /// writer emits PACKAGE_PIN and IOSTANDARD only, so migen's IN_TERM and SLEW
 /// attributes are dropped.
 ///
+/// A Vivado build reads the DQS pair as DIFF_SSTL135, and the clock pin at R2
+/// as SSTL135, since bank 34 runs at 1.35 V.
+///
 /// The config SPI flash sites are still not here.
 const _artyS7_50 = HarborBoard(
   name: 'arty-s7-50',
   spiFlashPart: 's25fl128s',
+  // R2 is in bank 34, which runs at 1.35 V with the DDR3L. Vivado needs
+  // SSTL135 there. The openXC7 pin set keeps the default standard.
+  vivadoPins: true,
+  vivadoPinOverrides: {'clk': 'R2 SSTL135'},
   vendor: HarborFpgaVendor.openXc7,
   device: 'xc7s50',
   package: 'csga324',

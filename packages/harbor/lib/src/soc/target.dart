@@ -2230,7 +2230,9 @@ def require_net(net):
     final isDqs = RegExp(r'(^|_)dqs(_n)?(\[\d+\])?$').hasMatch(signal);
     final isData = isDqs || RegExp(r'(^|_)dq(\[\d+\])?$').hasMatch(signal);
     if (attrs.length > 1 && !attrs[1].contains('=')) {
-      if (isDqs && attrs[1] == 'SSTL15') attrs[1] = 'DIFF_SSTL15';
+      if (isDqs && (attrs[1] == 'SSTL15' || attrs[1] == 'SSTL135')) {
+        attrs[1] = 'DIFF_${attrs[1]}';
+      }
       final sstl = attrs[1] == 'SSTL15' || attrs[1] == 'DIFF_SSTL15';
       if (hp && sstl && (isData || hasTerm)) {
         attrs[1] = '${attrs[1]}_T_DCI';
