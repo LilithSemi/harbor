@@ -407,25 +407,38 @@ class HarborSdioController extends BridgeModule
 
   /// The fastest SD clock: the input clock over 2 at CLK_DIV 0, limited by
   /// `max-frequency`. With no input clock rate, only that limit applies.
-  int get maxSdClockHz =>
+  int get maxSdClockHz => sdClockLimit(config, clockFrequency);
+
+  /// [maxSdClockHz] of a [config] and an input clock of [clockFrequency] Hz.
+  static int sdClockLimit(HarborSdioConfig config, int clockFrequency) =>
       clockFrequency > 0 && clockFrequency ~/ 2 < config.maxFrequency
       ? clockFrequency ~/ 2
       : config.maxFrequency;
 
-  void _checkSampleEdge() {
+  /// The message that the controller throws when a fixed fall sample has no
+  /// margin, or null when [config] and the input clock of [clockFrequency] Hz
+  /// are valid.
+  static String? sampleEdgeRefusal(
+    HarborSdioConfig config,
+    int clockFrequency,
+  ) {
+    final maxHz = sdClockLimit(config, clockFrequency);
     if (!config.sampleReadOnFall ||
         config.maxSpeed == HarborSdioSpeed.defaultSpeed ||
-        maxSdClockHz <= fixedFallMaxHz) {
-      return;
+        maxHz <= fixedFallMaxHz) {
+      return null;
     }
-    throw ArgumentError(
-      'sampleReadOnFall fixes the read sample on the falling edge, but '
-      '${config.maxSpeed.name} lets the card launch DAT on the rising edge '
-      'at up to $maxSdClockHz Hz. Above $fixedFallMaxHz Hz that sample has '
-      'no timing margin. Remove sampleReadOnFall so the driver picks the '
-      'edge, set maxSpeed to defaultSpeed, or set maxFrequency to at most '
-      '$fixedFallMaxHz.',
-    );
+    return 'sampleReadOnFall fixes the read sample on the falling edge, but '
+        '${config.maxSpeed.name} lets the card launch DAT on the rising edge '
+        'at up to $maxHz Hz. Above $fixedFallMaxHz Hz that sample has '
+        'no timing margin. Remove sampleReadOnFall so the driver picks the '
+        'edge, set maxSpeed to defaultSpeed, or set maxFrequency to at most '
+        '$fixedFallMaxHz.';
+  }
+
+  void _checkSampleEdge() {
+    final message = sampleEdgeRefusal(config, clockFrequency);
+    if (message != null) throw ArgumentError(message);
   }
 
   /// The reset value of DATA_TIMEOUT: 4194304 SD clocks. A 25 MHz system clock

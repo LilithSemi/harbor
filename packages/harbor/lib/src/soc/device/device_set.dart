@@ -1,10 +1,12 @@
 import '../../bus/axi4/axi4_exclusive.dart' show HarborAxi4Exclusive;
+import '../../bus/bus.dart' show BusAddressRange;
 import '../../bus/port/fabric_kind.dart';
 import '../board.dart';
 import '../target.dart';
 import '../harbor_soc.dart';
 import 'device.dart';
 import 'device_context.dart';
+import 'devices_io.dart';
 import 'devices_simple.dart';
 
 final _nameRe = RegExp(r'^[a-z][a-z0-9_]*$');
@@ -22,6 +24,7 @@ class HarborDeviceSet {
   factory HarborDeviceSet.standard() {
     final set = HarborDeviceSet();
     registerSimpleDevices(set.register);
+    registerIoDevices(set.register);
     return set;
   }
 
@@ -508,6 +511,12 @@ class _SpecsContext implements HarborDeviceContext {
   int get memoryIdWidth => _inner.memoryIdWidth;
   @override
   HarborAxi4Exclusive? get memoryExclusive => _inner.memoryExclusive;
+  @override
+  int get dmaOutstanding => _inner.dmaOutstanding;
+  @override
+  int get dmaBurstBeats => _inner.dmaBurstBeats;
+  @override
+  List<BusAddressRange>? get dmaTargetRanges => _inner.dmaTargetRanges;
   @override
   HarborDevice? deviceFor(String type) => _devices[type];
 }

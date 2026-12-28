@@ -76,6 +76,7 @@ export 'src/soc/cpu.dart';
 export 'src/soc/device/device.dart';
 export 'src/soc/device/device_context.dart';
 export 'src/soc/device/device_set.dart';
+export 'src/soc/device/devices_io.dart' hide registerIoDevices;
 export 'src/soc/device/devices_simple.dart' hide registerSimpleDevices;
 export 'src/soc/device_tree.dart';
 export 'src/soc/ethernet_soc.dart';

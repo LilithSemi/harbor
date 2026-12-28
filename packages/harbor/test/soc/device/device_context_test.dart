@@ -347,5 +347,26 @@ void main() {
       expect(ctx.busAddressWidth, 40);
       expect(ctx.busDataWidth, 64);
     });
+
+    test('dma facts have defaults and pass through', () {
+      final wb = HarborDeviceContext.fromStrings(fabricHz: 50000000);
+      expect(wb.dmaOutstanding, 1);
+      expect(wb.dmaBurstBeats, 16);
+      expect(wb.dmaTargetRanges, isNull);
+      final axi = HarborDeviceContext.fromStrings(
+        fabricHz: 50000000,
+        fabric: HarborFabricKind.axi4,
+      );
+      expect(axi.dmaOutstanding, 4);
+      final set = HarborDeviceContext.fromStrings(
+        fabricHz: 50000000,
+        dmaOutstanding: 2,
+        dmaBurstBeats: 1,
+        dmaTargetRanges: const [BusAddressRange(0, 16)],
+      );
+      expect(set.dmaOutstanding, 2);
+      expect(set.dmaBurstBeats, 1);
+      expect(set.dmaTargetRanges!.single.size, 16);
+    });
   });
 }

@@ -1,0 +1,527 @@
+import 'package:rohd/rohd.dart';
+import 'package:harbor/harbor.dart';
+import 'package:test/test.dart';
+
+HarborDeviceContext _ctx({
+  HarborBoard? board,
+  HarborDeviceTarget? target = const HarborSimTarget(),
+  HarborFabricKind fabric = HarborFabricKind.wishbone,
+  int fabricHz = 50000000,
+  Map<String, int> clocks = const {},
+  int? dmaOutstanding,
+  int dmaBurstBeats = 16,
+  List<BusAddressRange>? dmaTargetRanges,
+}) => HarborDeviceContext.fromValues(
+  dmaOutstanding: dmaOutstanding,
+  dmaBurstBeats: dmaBurstBeats,
+  dmaTargetRanges: dmaTargetRanges,
+  board: board,
+  target: target,
+  fabricHz: fabricHz,
+  fabric: fabric,
+  busAddressWidth: 32,
+  busDataWidth: 32,
+  clocks: clocks,
+);
+
+HarborDeviceSpec _spec(
+  HarborDeviceSet set,
+  String text, [
+  HarborDeviceContext? ctx,
+]) {
+  final issues = <HarborDeviceIssue>[];
+  final specs = set.parseAll([text], ctx ?? _ctx(), issues);
+  expect(issues, isEmpty);
+  return specs.single;
+}
+
+List<HarborDeviceIssue> _parseIssues(
+  HarborDeviceSet set,
+  String text,
+  HarborDeviceContext ctx,
+) {
+  final issues = <HarborDeviceIssue>[];
+  set.parseAll([text], ctx, issues);
+  return issues;
+}
+
+HarborDevice _device(HarborDeviceSet set, String type) =>
+    set.devices.firstWhere((d) => d.type == type);
+
+HarborBoard _board({
+  HarborSdCardDetect? cd,
+  Map<String, Map<String, String>>? ifaces,
+  HarborEthPhy? phy,
+}) => HarborBoard(
+  name: 'test-board',
+  vendor: HarborFpgaVendor.openXc7,
+  device: 'xc7s50',
+  package: 'csga324',
+  oscillatorHz: 100000000,
+  pins: const {},
+  sdCardDetect: cd,
+  interfaces: ifaces ?? const {},
+  ethernetPhy: phy,
+);
+
+void main() {
+  final set = HarborDeviceSet.standard();
+
+  test('the standard set has the io devices', () {
+    expect(
+      set.devices.map((d) => d.type),
+      containsAll(['spi', 'sdio', 'ethernet']),
+    );
+  });
+
+  group('defaults', () {
+    test('sizes and interrupts', () {
+      expect(_device(set, 'ethernet').needsAddress, isTrue);
+      for (final t in ['spi', 'sdio', 'ethernet']) {
+        final s = _spec(set, '$t:0x1000');
+        expect(_device(set, t).interrupts(s), 1, reason: t);
+      }
+    });
+
+    test('outstanding follows the target and the fabric', () {
+      expect(
+        _parseIssues(set, 'spi:0x1000:outstanding=2', _ctx()),
+        hasLength(1),
+      );
+      expect(_spec(set, 'sdio:0x1000').get<int>('outstanding'), 1);
+      expect(_spec(set, 'ethernet:0x1000').get<int>('outstanding'), 1);
+      final wide = _ctx(dmaOutstanding: 6);
+      expect(_spec(set, 'ethernet:0x1000', wide).get<int>('outstanding'), 6);
+      final s7 = HarborDeviceTarget.parse(
+        'spartan7:xc7s50:csga324',
+        frequency: 50000000,
+      );
+      final ctx = _ctx(target: s7, fabric: HarborFabricKind.axi4);
+      expect(_spec(set, 'sdio:0x1000', ctx).get<int>('outstanding'), 4);
+      expect(
+        _spec(set, 'sdio:0x1000:outstanding=4', ctx).get<int>('outstanding'),
+        4,
+      );
+      expect(_parseIssues(set, 'sdio:0x1000:outstanding=9', ctx), isNotEmpty);
+    });
+
+    test('cd comes from the board fact', () {
+      expect(_spec(set, 'sdio:0x1000').get<String>('cd'), 'high');
+      final none = _ctx(board: _board());
+      expect(_spec(set, 'sdio:0x1000', none).get<String>('cd'), 'high');
+      for (final cd in HarborSdCardDetect.values) {
+        final ctx = _ctx(board: _board(cd: cd));
+        expect(_spec(set, 'sdio:0x1000', ctx).get<String>('cd'), cd.name);
+      }
+      expect(_parseIssues(set, 'sdio:0x1000:cd=sideways', _ctx()), isNotEmpty);
+    });
+
+    test('ethernet phy comes from the board', () {
+      final ctx = _ctx(board: HarborBoard.get('kc705'));
+      expect(_spec(set, 'ethernet:0x1000', ctx).get<String>('phy'), 'gmii');
+      expect(_spec(set, 'ethernet:0x1000:phy=mii').get<String>('phy'), 'mii');
+    });
+  });
+
+  group('check', () {
+    test('spi iface needs a board interface with every role', () {
+      final good = {
+        'pmod@ja': {'cs': 'A1', 'mosi': 'A2', 'miso': 'A3', 'sck': 'A4'},
+      };
+      final ctx = _ctx(board: _board(ifaces: good));
+      expect(_parseIssues(set, 'spi:0x1000:iface=pmod@ja', ctx), isEmpty);
+      expect(_parseIssues(set, 'spi:0x1000:iface=pmod@jb', ctx), hasLength(1));
+      expect(
+        _parseIssues(set, 'spi:0x1000:iface=pmod@ja', _ctx()),
+        hasLength(1),
+      );
+      final partial = _ctx(
+        board: _board(
+          ifaces: {
+            'pmod@ja': {'cs': 'A1', 'mosi': 'A2'},
+          },
+        ),
+      );
+      expect(
+        _parseIssues(set, 'spi:0x1000:iface=pmod@ja', partial),
+        hasLength(1),
+      );
+    });
+
+    test('samplefall above the limit is an issue', () {
+      final dev = _device(set, 'sdio');
+      List<HarborDeviceIssue> at(int hz) {
+        final ctx = _ctx(fabricHz: hz);
+        return dev.check(_spec(set, 'sdio:0x1000:samplefall=1', ctx), ctx);
+      }
+
+      final over = at(100000000);
+      expect(over, hasLength(1));
+      expect(over.single.message, contains('sampleReadOnFall'));
+      expect(over.single.message, contains('12500000'));
+      expect(at(25000000), isEmpty);
+      expect(at(100000000).single.key, 'samplefall');
+      final ctx = _ctx(fabricHz: 100000000);
+      expect(dev.check(_spec(set, 'sdio:0x1000', ctx), ctx), isEmpty);
+    });
+
+    test('an explicit cd against the board fact is an issue', () {
+      final ctx = _ctx(board: _board(cd: HarborSdCardDetect.low));
+      final s = _spec(set, 'sdio:0x1000', ctx);
+      expect(_device(set, 'sdio').check(s, ctx), isEmpty);
+      final off = HarborDeviceSpec(
+        name: 'sdio0',
+        type: 'sdio',
+        address: 0x1000,
+        values: {...s.values, 'cd': 'high'},
+      );
+      expect(_device(set, 'sdio').check(off, ctx), hasLength(1));
+    });
+
+    test('ethernet needs a phy and a target', () {
+      final noPhy = _spec(set, 'ethernet:0x1000');
+      expect(noPhy.get<String?>('phy'), isNull);
+      expect(_device(set, 'ethernet').check(noPhy, _ctx()), hasLength(1));
+      final s = _spec(set, 'ethernet:0x1000:phy=gmii,tx-clock=eth_tx');
+      expect(_device(set, 'ethernet').check(s, _ctx()), isEmpty);
+      expect(
+        _device(set, 'ethernet').check(s, _ctx(target: null)),
+        hasLength(1),
+      );
+    });
+
+    test('ethernet needs the clock keys of the phy', () {
+      final dev = _device(set, 'ethernet');
+      final gmii = _spec(set, 'ethernet:0x1000:phy=gmii');
+      expect(dev.check(gmii, _ctx()).single.key, 'tx-clock');
+      final rgmii = _spec(set, 'ethernet:0x1000:phy=rgmii,tx-clock=a');
+      expect(dev.check(rgmii, _ctx()).single.key, 'tx90-clock');
+      expect(dev.check(_spec(set, 'ethernet:0x1000:phy=mii'), _ctx()), isEmpty);
+      final s7 = HarborDeviceTarget.parse(
+        'spartan7:xc7s50:csga324',
+        frequency: 50000000,
+      );
+      final kc = _spec(set, 'ethernet:0x1000:phy=gmii,tx-clock=a');
+      expect(dev.check(kc, _ctx(target: s7)).single.key, 'ref-clock');
+      final withRef = _spec(
+        set,
+        'ethernet:0x1000:phy=gmii,tx-clock=a,ref-clock=b',
+      );
+      expect(dev.check(withRef, _ctx(target: s7)), isEmpty);
+      final kcBoard = _ctx(board: HarborBoard.get('kc705'), target: s7);
+      expect(dev.check(kc, kcBoard).single.key, 'ref-clock');
+    });
+
+    test('a gmii board other than the kc705 has no known delay taps', () {
+      final dev = _device(set, 'ethernet');
+      final other = _ctx(board: _board(phy: HarborEthPhy.gmii));
+      final s = _spec(set, 'ethernet:0x1000:tx-clock=a', other);
+      final issues = dev.check(s, other);
+      expect(issues.single.key, 'phy');
+      expect(issues.single.message, contains('no gmii delay taps'));
+      final kc = _ctx(board: HarborBoard.get('kc705'));
+      expect(
+        dev.check(_spec(set, 'ethernet:0x1000:tx-clock=a', kc), kc),
+        isEmpty,
+      );
+    });
+
+    test('ethernet phy against the board fact is an issue', () {
+      final ctx = _ctx(board: HarborBoard.get('kc705'));
+      final s = _spec(
+        set,
+        'ethernet:0x1000:phy=rgmii,tx-clock=a,tx90-clock=b',
+        ctx,
+      );
+      expect(_device(set, 'ethernet').check(s, ctx), hasLength(1));
+    });
+  });
+
+  group('build', () {
+    HarborDeviceParts build(String text, [HarborDeviceContext? ctx]) {
+      final c = ctx ?? _ctx();
+      final spec = _spec(set, text, c);
+      return _device(set, spec.type).build(spec, c);
+    }
+
+    test('spi has a master only with dma', () {
+      final plain = build('spi:0x1000');
+      expect(plain.peripheral, isA<HarborSpiController>());
+      expect(plain.masters, isEmpty);
+      expect(plain.pins, isEmpty);
+      final dma = build('spi:0x1000:dma=1');
+      expect(dma.masters, hasLength(1));
+      expect(dma.masters.single.busInterfaceName, 'dma');
+      expect(dma.masters.single.channel, 'dma');
+      expect(
+        build('spi:0x1000:dma=1,dmashared=1').masters.single.channel,
+        'primary',
+      );
+    });
+
+    test('spi iface gives four pins named like genip', () {
+      final ctx = _ctx(
+        board: _board(
+          ifaces: {
+            'pmod@ja': {'cs': 'A1', 'mosi': 'A2', 'miso': 'A3', 'sck': 'A4'},
+          },
+        ),
+      );
+      final parts = build('s=spi:0x1000:iface=pmod@ja', ctx);
+      expect(
+        {for (final p in parts.pins) p.port: p.pad},
+        {
+          'spi_cs_n': 's_cs',
+          'spi_mosi': 's_mosi',
+          'spi_miso': 's_miso',
+          'spi_clk': 's_sck',
+        },
+      );
+    });
+
+    test('sdio has a master only with dma and exposes the sd pads', () {
+      final plain = build('sdio:0x1000');
+      expect(plain.peripheral, isA<HarborSdioController>());
+      expect(plain.masters, isEmpty);
+      expect(plain.pins.map((p) => p.port), contains('sd_cmd_out'));
+      final dma = build('sdio:0x1000:dma=1,outstanding=3');
+      expect(dma.masters, hasLength(1));
+      final m = dma.masters.single;
+      expect(m.busInterfaceName, 'dma');
+      expect(m.memory, isTrue);
+      expect(m.outstanding, 3);
+      expect(m.pipeline, isTrue);
+    });
+
+    test('sdio on an fpga target uses the bidirectional pads', () {
+      final s7 = HarborDeviceTarget.parse(
+        'spartan7:xc7s50:csga324',
+        frequency: 50000000,
+      );
+      final parts = build('sdio:0x1000', _ctx(target: s7));
+      expect(
+        parts.pins.map((p) => p.pad),
+        containsAll(['sdio0_sd_clk', 'sdio0_sd_cmd', 'sdio0_sd_dat3']),
+      );
+    });
+
+    test('sdio takes the config from the keys', () {
+      final ctx = _ctx(
+        board: _board(cd: HarborSdCardDetect.low),
+        fabricHz: 20000000,
+      );
+      final parts = build('sdio:0x1000:samplefall=1', ctx);
+      final sdio = parts.peripheral! as HarborSdioController;
+      expect(sdio.config.sampleReadOnFall, isTrue);
+      expect(sdio.config.cardDetectActiveLow, isTrue);
+      expect(sdio.config.cardDetectBroken, isFalse);
+      expect(sdio.config.maxBusWidth, HarborSdioBusWidth.four);
+    });
+
+    test('sdio cd=broken sets the broken card detect', () {
+      final ctx = _ctx(board: _board(cd: HarborSdCardDetect.broken));
+      final sdio =
+          build('sdio:0x1000', ctx).peripheral! as HarborSdioController;
+      expect(sdio.config.cardDetectBroken, isTrue);
+      expect(sdio.config.cardDetectActiveLow, isFalse);
+      final high =
+          build('sdio:0x1000:cd=high').peripheral! as HarborSdioController;
+      expect(high.config.cardDetectBroken, isFalse);
+      expect(high.config.cardDetectActiveLow, isFalse);
+    });
+
+    test('the dma facts of the context reach the masters', () {
+      const ranges = [BusAddressRange(0x80000000, 0x1000)];
+      final ctx = _ctx(
+        dmaOutstanding: 3,
+        dmaBurstBeats: 1,
+        dmaTargetRanges: ranges,
+      );
+      final sdio = build('sdio:0x1000:dma=1', ctx);
+      expect(sdio.masters.single.outstanding, 3);
+      expect(sdio.masters.single.targetRanges, ranges);
+      expect((sdio.peripheral! as HarborSdioController).dmaBurstBeats, 1);
+      expect(build('sdio:0x1000', ctx).masters, isEmpty);
+      expect(build('spi:0x1000:dma=1', ctx).masters.single.outstanding, isNull);
+      expect(
+        build('spi:0x1000:dma=1', ctx).masters.single.targetRanges,
+        ranges,
+      );
+      final eth = build('ethernet:0x1000:phy=mii', ctx);
+      expect(eth.masters.single.outstanding, 3);
+      expect(eth.masters.single.channel, 'dma');
+      expect(eth.masters.single.targetRanges, ranges);
+      expect(eth.extra, isNotNull);
+      expect(
+        build('ethernet:0x1000:phy=mii,dmashared=1').masters.single.channel,
+        'primary',
+      );
+    });
+
+    test('ethernet on kc705 uses the kc705 config', () {
+      final ctx = _ctx(board: HarborBoard.get('kc705'));
+      final parts = build('ethernet:0x1000', ctx);
+      final mac = parts.peripheral! as HarborEthernetMac;
+      expect(mac.config.phyAddress, 7);
+      expect(mac.config.phy, HarborEthPhy.gmii);
+      expect(parts.masters, hasLength(1));
+      expect(parts.masters.single.busInterfaceName, 'dma');
+      expect(parts.masters.single.memory, isTrue);
+      expect(parts.pins.map((p) => p.pad), contains('ethernet0_rst_n'));
+      expect(parts.pins.map((p) => p.port), contains('gmii_txd'));
+    });
+
+    test('ethernet builds from the phy kind elsewhere', () {
+      for (final phy in HarborEthPhy.values) {
+        final parts = build('ethernet:0x1000:phy=${phy.name}');
+        final mac = parts.peripheral! as HarborEthernetMac;
+        expect(mac.config.phy, phy);
+        expect(parts.pins.map((p) => p.port), contains('mdc'));
+      }
+    });
+  });
+
+  group('apply ethernet clocks', () {
+    HarborSoC socWith(List<String> names) {
+      final soc = HarborSoC(name: 'eth', compatible: 'test,eth');
+      for (final n in names) {
+        soc.addClockDomainFromNet(
+          HarborClockConfig.fixed(name: n, frequency: 125000000),
+          soc.addInput('${n}_in', Logic()),
+        );
+      }
+      return soc;
+    }
+
+    HarborEthernetMac applyEth(
+      HarborSoC soc,
+      String text,
+      HarborDeviceContext ctx,
+    ) {
+      final specs = set.parseAll([text], ctx, []);
+      set.apply(soc, specs, ctx);
+      return soc.peripherals.whereType<HarborEthernetMac>().single;
+    }
+
+    test('gmii wires clk125 and clk200', () {
+      final s7 = HarborDeviceTarget.parse(
+        'kintex7:xc7k325t:ffg900',
+        frequency: 50000000,
+      );
+      final ctx = _ctx(
+        board: HarborBoard.get('kc705'),
+        target: s7,
+        clocks: {'eth_tx': 125000000, 'eth_ref': 200000000},
+      );
+      final soc = socWith(['eth_tx', 'eth_ref']);
+      final mac = applyEth(
+        soc,
+        'ethernet:0x1000:tx-clock=eth_tx,ref-clock=eth_ref',
+        ctx,
+      );
+      expect(soc.masters.single.name, mac.name);
+      expect(_driver(mac, 'clk125'), soc.clockDomain('eth_tx')!.clk);
+      expect(_driver(mac, 'clk200'), soc.clockDomain('eth_ref')!.clk);
+    });
+
+    test('rgmii wires clk125_90', () {
+      final ctx = _ctx(
+        board: HarborBoard.get('ax7203'),
+        clocks: {'tx': 125000000, 'tx90': 125000000},
+      );
+      final soc = socWith(['tx', 'tx90']);
+      final mac = applyEth(
+        soc,
+        'ethernet:0x1000:tx-clock=tx,tx90-clock=tx90',
+        ctx,
+      );
+      expect(_driver(mac, 'clk125'), soc.clockDomain('tx')!.clk);
+      expect(_driver(mac, 'clk125_90'), soc.clockDomain('tx90')!.clk);
+      expect(mac.inputs.containsKey('clk200'), isFalse);
+    });
+
+    test('a missing domain throws', () {
+      final ctx = _ctx(
+        board: HarborBoard.get('ax7203'),
+        clocks: {'tx': 125000000},
+      );
+      expect(
+        () => applyEth(
+          socWith(['tx']),
+          'ethernet:0x1000:tx-clock=tx,tx90-clock=nope',
+          ctx,
+        ),
+        throwsStateError,
+      );
+    });
+  });
+  group('clock names and windows', () {
+    test('an unknown clock name is an issue for every device with a clock', () {
+      final ctx = _ctx(
+        board: HarborBoard.get('ax7203'),
+        clocks: {'known': 100000000},
+      );
+      final cases = {
+        'sdio:0x1000:clock=nope': 'clock',
+        'ethernet:0x1000:tx-clock=nope,tx90-clock=known': 'tx-clock',
+        'ethernet:0x1000:tx-clock=known,tx90-clock=nope': 'tx90-clock',
+        'ethernet:0x1000:phy=rgmii,tx-clock=known,tx90-clock=known,'
+                'ref-clock=nope':
+            'ref-clock',
+      };
+      for (final MapEntry(key: text, value: key) in cases.entries) {
+        final specs = set.parseAll([text], ctx, []);
+        final issues = set.check(specs, ctx);
+        expect(issues.map((i) => i.key), contains(key), reason: text);
+      }
+      final ok = set.parseAll(['sdio:0x1000:clock=known'], ctx, []);
+      expect(set.check(ok, ctx), isEmpty);
+    });
+
+    test('a clock key that the MAC has no input for is an issue', () {
+      final ctx = _ctx(clocks: {'a': 125000000});
+      final specs = set.parseAll(
+        ['ethernet:0x1000:phy=mii,tx-clock=a'],
+        ctx,
+        [],
+      );
+      final issues = set.check(specs, ctx);
+      expect(issues.single.key, 'tx-clock');
+      expect(issues.single.message, contains('clk125'));
+    });
+
+    test('the ethernet window takes part in the overlap check', () {
+      final ctx = _ctx();
+      final specs = set.parseAll(
+        ['ethernet:0x1000:phy=mii', 'spi:0x1800'],
+        ctx,
+        [],
+      );
+      expect(specs.first.size, 0x1000);
+      final issues = set.check(specs, ctx);
+      expect(issues.single.key, 'address');
+      expect(issues.single.message, contains('ethernet0'));
+    });
+  });
+
+  group('other fabrics', () {
+    for (final fabric in [HarborFabricKind.axi4, HarborFabricKind.tilelink]) {
+      test('${fabric.name} builds spi, sdio and ethernet', () {
+        final ctx = _ctx(fabric: fabric);
+        for (final text in [
+          'spi:0x1000:dma=1',
+          'sdio:0x2000:dma=1',
+          'ethernet:0x3000:phy=mii',
+        ]) {
+          final spec = _spec(set, text, ctx);
+          final parts = _device(set, spec.type).build(spec, ctx);
+          expect(parts.peripheral, isNotNull, reason: text);
+          expect(parts.masters, hasLength(1), reason: text);
+        }
+      });
+    }
+  });
+}
+
+Logic? _driver(HarborEthernetMac mac, String port) =>
+    mac.input(port).srcConnection!.srcConnections.firstOrNull;

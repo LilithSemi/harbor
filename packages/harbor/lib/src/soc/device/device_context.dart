@@ -1,5 +1,6 @@
 import '../../bus/port/fabric_kind.dart';
 import '../../bus/axi4/axi4_exclusive.dart' show HarborAxi4Exclusive;
+import '../../bus/bus.dart' show BusAddressRange;
 import '../board.dart';
 import '../target.dart';
 import 'device.dart';
@@ -30,6 +31,16 @@ abstract interface class HarborDeviceContext {
   int get memoryIdWidth;
   HarborAxi4Exclusive? get memoryExclusive;
 
+  /// Requests that a DMA master keeps in flight. Wishbone takes one request
+  /// at a time, so the default is 1 there and 4 on the other fabrics.
+  int get dmaOutstanding;
+
+  /// Beats of one DMA burst.
+  int get dmaBurstBeats;
+
+  /// Address ranges that the DMA masters must reach, null when not known.
+  List<BusAddressRange>? get dmaTargetRanges;
+
   /// The registered device of [type], or null when the context has no set.
   HarborDevice? deviceFor(String type);
 
@@ -49,6 +60,9 @@ abstract interface class HarborDeviceContext {
     int interruptContexts = 1,
     int memoryIdWidth = 1,
     HarborAxi4Exclusive? memoryExclusive,
+    int? dmaOutstanding,
+    int dmaBurstBeats = 16,
+    List<BusAddressRange>? dmaTargetRanges,
     Iterable<HarborDeviceSpec> devices = const [],
   }) => _ValuesContext(
     board: board,
@@ -63,6 +77,9 @@ abstract interface class HarborDeviceContext {
     interruptContexts: interruptContexts,
     memoryIdWidth: memoryIdWidth,
     memoryExclusive: memoryExclusive,
+    dmaOutstanding: dmaOutstanding,
+    dmaBurstBeats: dmaBurstBeats,
+    dmaTargetRanges: dmaTargetRanges,
     devices: devices,
   );
 
@@ -88,6 +105,9 @@ abstract interface class HarborDeviceContext {
     int interruptContexts = 1,
     int memoryIdWidth = 1,
     HarborAxi4Exclusive? memoryExclusive,
+    int? dmaOutstanding,
+    int dmaBurstBeats = 16,
+    List<BusAddressRange>? dmaTargetRanges,
   }) {
     final boardValue = board == null ? null : HarborBoard.get(board);
     var targetValue = target == null
@@ -137,6 +157,9 @@ abstract interface class HarborDeviceContext {
       interruptContexts: interruptContexts,
       memoryIdWidth: memoryIdWidth,
       memoryExclusive: memoryExclusive,
+      dmaOutstanding: dmaOutstanding,
+      dmaBurstBeats: dmaBurstBeats,
+      dmaTargetRanges: dmaTargetRanges,
     );
   }
 }
@@ -201,6 +224,12 @@ class _ValuesContext implements HarborDeviceContext {
   @override
   final HarborAxi4Exclusive? memoryExclusive;
   @override
+  final int dmaOutstanding;
+  @override
+  final int dmaBurstBeats;
+  @override
+  final List<BusAddressRange>? dmaTargetRanges;
+  @override
   final Iterable<HarborDeviceSpec> devices;
   @override
   final int oscillatorHz;
@@ -221,9 +250,14 @@ class _ValuesContext implements HarborDeviceContext {
     this.interruptContexts = 1,
     this.memoryIdWidth = 1,
     this.memoryExclusive,
+    int? dmaOutstanding,
+    this.dmaBurstBeats = 16,
+    this.dmaTargetRanges,
     this.devices = const [],
   }) : _fabricHz = fabricHz,
        _clocks = Map.unmodifiable(clocks),
+       dmaOutstanding =
+           dmaOutstanding ?? (fabric == HarborFabricKind.wishbone ? 1 : 4),
        oscillatorHz = _oscillator(board, oscillatorHz, fabricHz);
 
   static int _oscillator(HarborBoard? board, int? explicit, int fabricHz) {
