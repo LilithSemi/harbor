@@ -637,7 +637,9 @@ class HarborGtxPciePhy extends Module {
 
     final cpllLocked = sync(gt.port('CPLLLOCK'), 'cpll_lock_s');
     final cdrLocked = sync(gt.port('RXCDRLOCK'), 'rx_cdr_lock_s');
-    final mmcmLocked = sync(clk.mmcmLock, 'mmcm_lock_s');
+    // The two flops of the power-on reset take the lock once. Both the reset
+    // counter and this state machine use the second stage.
+    final mmcmLocked = porLock1;
     final txResetDoneS = sync(gt.port('TXRESETDONE'), 'tx_resetdone_s');
     final rxResetDoneS = sync(gt.port('RXRESETDONE'), 'rx_resetdone_s');
     final dlySDoneS = sync(gt.port('TXDLYSRESETDONE'), 'tx_dlysresetdone_s');
@@ -1320,7 +1322,9 @@ class HarborGtxPciePhy extends Module {
       resetValues: {rIdle: Const(1)},
     );
 
-    final state = stateCode;
+    final state = Logic(name: 'reset_state_q', width: 4);
+    Sequential(pclk, [state < stateCode]);
+    harborSimPowerUp(pclk, [state]);
     addOutput('reset_state', width: 4) <= state;
     addOutput('reset_fail_state', width: 4) <= failState;
     addOutput('reset_retries', width: 8) <= retries;

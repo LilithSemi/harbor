@@ -689,7 +689,9 @@ class HarborGtpPciePhy extends Module {
     }
 
     final pllLocked = sync(com.port('PLL0LOCK'), 'pll0lock_s');
-    final mmcmLocked = sync(clk.mmcmLock, 'mmcm_lock_s');
+    // The two flops of the power-on reset take the lock once. Both the reset
+    // counter and this state machine use the second stage.
+    final mmcmLocked = porLock1;
 
     // Sequence outputs, registered from the next state.
     final pllRst = Logic(name: 'pll_reset');

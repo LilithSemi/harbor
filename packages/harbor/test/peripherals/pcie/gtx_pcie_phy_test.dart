@@ -845,9 +845,9 @@ void main() {
         b.model.cpllStuck = false;
         await b.waitFor(_S.txPhInit);
         b.perstN.inject(0);
-        await b.cycles(1);
+        await b.cycles(2);
         expect(b.state, _S.cfgWait);
-        await b.cycles(3);
+        await b.cycles(2);
         final ch = b.channel;
         expect(b.hi(ch.port('GTTXRESET')), isFalse);
         expect(b.hi(ch.port('TXUSERRDY')), isFalse);
@@ -1496,7 +1496,8 @@ void main() {
       void check() {
         final now = b.phy.resetState.value.isValid && b.state == _S.cpllReset;
         if (now && !inCpllReset) {
-          expect(hold.value.toInt(), 0, reason: 'cpll_hold_count');
+          // The state output is one cycle late, so the count has started.
+          expect(hold.value.toInt(), 1, reason: 'cpll_hold_count');
           holds++;
         }
         inCpllReset = now;
