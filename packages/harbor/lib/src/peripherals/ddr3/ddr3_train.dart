@@ -1242,7 +1242,10 @@ class Ddr3Train extends Module {
     final waitBusy = Logic(name: 'wait_busy');
     final waitOk = Logic(name: 'wait_ok');
     final startQ = Logic(name: 'wait_start_q');
-    final waitRise = (start & ~startQ).named('wait_rise');
+    // Fixed timers have no sequencer, so nothing reads the start edge.
+    final waitRise = fixedWait
+        ? Const(0)
+        : (start & ~startQ).named('wait_rise');
     // High when every wait register holds its value.
     final waitsReady = fixedWait
         ? Const(1)
