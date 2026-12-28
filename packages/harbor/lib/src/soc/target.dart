@@ -1906,9 +1906,25 @@ def require_net(net):
       final keys = width == 1
           ? [name]
           : [for (var i = 0; i < width; i++) '$name[$i]'];
-      missing.addAll(keys.where((k) => !pinMap.containsKey(k)));
+      missing.addAll(keys.where((k) => !_hasPin(k)));
     }
     return missing;
+  }
+
+  /// Whether [key] has a pin. A 1-bit port also takes the pin of `name[0]`.
+  bool _hasPin(String key) =>
+      pinMap.containsKey(key) || pinMap.containsKey('$key[0]');
+
+  /// The port a [pinMap] key constrains, or null when the port has no such
+  /// bit. A 1-bit port takes the pin `name[0]` when it has no pin `name`.
+  String? _portOf(String pinKey, Map<String, int> portWidths) {
+    if (_portHasBit(pinKey, portWidths)) return pinKey;
+    final base = _portBaseName(pinKey);
+    return pinKey == '$base[0]' &&
+            portWidths[base] == 1 &&
+            !pinMap.containsKey(base)
+        ? base
+        : null;
   }
 
   /// A pin key may carry a bus index (`sdram_dq[0]`); the port it belongs to is
@@ -2112,13 +2128,16 @@ def require_net(net):
     buf.writeln('# Auto-generated XDC for $name');
     for (final entry in pinMap.entries) {
       if (!_emitPin(entry.key, knownPorts)) continue;
-      if (vendor == HarborFpgaVendor.vivado &&
-          portWidths != null &&
-          !_portHasBit(entry.key, portWidths)) {
-        continue;
+      var key = entry.key;
+      if ((vendor == HarborFpgaVendor.vivado ||
+              vendor == HarborFpgaVendor.openXc7) &&
+          portWidths != null) {
+        final port = _portOf(key, portWidths);
+        if (port == null) continue;
+        key = port;
       }
       final value = vendor == HarborFpgaVendor.vivado
-          ? _vivadoIo(entry.key, entry.value)
+          ? _vivadoIo(key, entry.value)
           : entry.value;
       final attrs = _ioAttrs(value);
       final ioStandard = attrs.where((a) => !a.contains('=')).firstOrNull;
@@ -2129,18 +2148,18 @@ def require_net(net):
         if (extra != null) {
           throw ArgumentError.value(
             entry.value,
-            entry.key,
-            'pin ${entry.key} has attribute $extra, which nextpnr cyclone4 '
+            key,
+            'pin $key has attribute $extra, which nextpnr cyclone4 '
             'does not support',
           );
         }
         buf.writeln(
           'set_property PACKAGE_PIN ${_site(entry.value)} '
-          '[get_ports ${entry.key}]',
+          '[get_ports ${key}]',
         );
         buf.writeln(
           'set_property IOSTANDARD ${ioStandard ?? defaultIoStandard} '
-          '[get_ports ${entry.key}]',
+          '[get_ports ${key}]',
         );
         continue;
       }
@@ -2159,9 +2178,9 @@ def require_net(net):
       properties.write(extras);
       // A bus bit takes braces in Vivado, so the Tcl parser does not read the
       // index as a command.
-      final port = vendor == HarborFpgaVendor.vivado && entry.key.contains('[')
-          ? '{${entry.key}}'
-          : entry.key;
+      final port = vendor == HarborFpgaVendor.vivado && key.contains('[')
+          ? '{$key}'
+          : key;
       buf.writeln('set_property -dict {$properties} [get_ports $port]');
     }
     if (frequency > 0) {

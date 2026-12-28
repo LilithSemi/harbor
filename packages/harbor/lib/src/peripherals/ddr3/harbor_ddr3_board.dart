@@ -255,14 +255,17 @@ class HarborDdr3Board {
   /// -1.
   /// [deskewDump] (default true) adds the read deskew state of every DQ, on
   /// the diagnostic read port of `HarborDdr3`.
+  /// [ranks] (default 2) is 1 for a one rank module such as the
+  /// MT8JTF12864HZ-1G6G1. Other values throw an [ArgumentError].
   factory HarborDdr3Board.kc705({
     int tCkPs = 3000,
     bool runtimeTrain = false,
     bool alignedDqClkDiv = true,
     bool deskewDump = true,
+    int ranks = 2,
   }) => HarborDdr3Board._(
     name: 'kc705',
-    config: const HarborDdrConfig.kc705(),
+    config: _kc705Config(ranks),
     xilinx: Ddr3PhyXilinxConfig(
       bank: Ddr3XilinxBank.hp,
       tCkPs: tCkPs,
@@ -306,6 +309,15 @@ class HarborDdr3Board {
       train: _ecp5Train(p, runtimeTrain),
       sched: _sched,
     );
+  }
+
+  static HarborDdrConfig _kc705Config(int ranks) {
+    if (ranks != 1 && ranks != 2) {
+      throw ArgumentError.value(ranks, 'ranks', 'must be 1 or 2');
+    }
+    return ranks == 2
+        ? const HarborDdrConfig.kc705()
+        : HarborDdrConfig.kc705(ranks: ranks);
   }
 
   /// Two entries in each bank queue. A deeper queue gave the same cycles on

@@ -815,12 +815,13 @@ void main() {
       expect(has(x, 'uart_tx'), isTrue);
     });
 
-    test('openXC7 ignores the widths', () {
+    test('openXC7 drops a bit beyond the port width', () {
       final x = openxc7.generateConstraints(
         knownPorts: {'sdram_cke'},
         portWidths: {'sdram_cke': 1},
       );
-      expect(has(x, 'sdram_cke[1]'), isTrue);
+      expect(has(x, 'sdram_cke[1]'), isFalse);
+      expect(has(x, 'sdram_cke'), isTrue);
     });
   });
 }

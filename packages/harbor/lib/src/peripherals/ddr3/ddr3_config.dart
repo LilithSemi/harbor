@@ -252,7 +252,8 @@ class HarborDdrConfig with HarborPrettyString {
   /// reset IIC_MUX_RESET_B is on pin P23 (UG810, I2C Bus Switch).
   /// The module is MT8JTF12864HZ-1G6G1 (UG810 v1.9, J1): -1G6 is DDR3-1600,
   /// the 1600K bin, with x8 parts.
-  const HarborDdrConfig.kc705()
+  /// [ranks] is 2 for the preset. A one rank module sets it to 1.
+  const HarborDdrConfig.kc705({int ranks = 2})
     : this(
         speedBin: Ddr3SpeedBin.s1600k,
         deviceWidth: 8,
@@ -260,7 +261,7 @@ class HarborDdrConfig with HarborPrettyString {
         size: 1024 * 1024 * 1024,
         dataWidth: 64,
         frequency: 333333333,
-        ranks: 2,
+        ranks: ranks,
         banks: 8,
         rowWidth: 16,
         colWidth: 11,

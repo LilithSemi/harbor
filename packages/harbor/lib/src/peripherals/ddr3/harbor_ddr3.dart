@@ -472,10 +472,12 @@ class HarborDdr3 extends BridgeModule
     }
     final t = ckPeriodPs;
     // A part with a preset gets its board, never the generic one.
-    if (config == const HarborDdrConfig.kc705()) {
+    final kc705Ranks = config.ranks;
+    if ((kc705Ranks == 1 || kc705Ranks == 2) &&
+        config == HarborDdrConfig.kc705(ranks: kc705Ranks)) {
       return t == null
-          ? HarborDdr3Board.kc705()
-          : HarborDdr3Board.kc705(tCkPs: t);
+          ? HarborDdr3Board.kc705(ranks: kc705Ranks)
+          : HarborDdr3Board.kc705(tCkPs: t, ranks: kc705Ranks);
     }
     if (config == const HarborDdrConfig.ax7203()) {
       return t == null
