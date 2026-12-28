@@ -68,6 +68,7 @@ HarborBoard _board({
 
 void main() {
   final set = HarborDeviceSet.standard();
+  _sdPowerTests();
 
   test('the standard set has the io devices', () {
     expect(
@@ -560,3 +561,73 @@ void main() {
 
 Logic? _driver(HarborEthernetMac mac, String port) =>
     mac.input(port).srcConnection!.srcConnections.firstOrNull;
+
+void _sdPowerTests() {
+  final set = HarborDeviceSet.standard();
+
+  group('sdio card power switch', () {
+    test('the board fact gives the power key', () {
+      expect(_spec(set, 'sdio:0x1000').get<String>('power'), 'none');
+      final low = _ctx(board: _powerBoard(activeLow: true));
+      expect(_spec(set, 'sdio:0x1000', low).get<String>('power'), 'low');
+      final high = _ctx(board: _powerBoard(activeLow: false));
+      expect(_spec(set, 'sdio:0x1000', high).get<String>('power'), 'high');
+      final nexys = _ctx(board: HarborBoard.get('nexys-video'));
+      expect(_spec(set, 'sdio:0x1000', nexys).get<String>('power'), 'low');
+    });
+
+    test('a key that differs from the board fact is an issue', () {
+      final ctx = _ctx(board: _powerBoard(activeLow: true));
+      final s = _spec(set, 'sdio:0x1000:power=high', ctx);
+      expect(_device(set, 'sdio').check(s, ctx), hasLength(1));
+      expect(_parseIssues(set, 'sdio:0x1000:power=up', ctx), isNotEmpty);
+    });
+
+    test('the config follows the key and the pad is the board pin', () {
+      final ctx = _ctx(board: _powerBoard(activeLow: true));
+      final parts = _device(
+        set,
+        'sdio',
+      ).build(_spec(set, 'sdio:0x1000', ctx), ctx);
+      final sdio = parts.peripheral! as HarborSdioController;
+      expect(sdio.config.cardPowerSwitch, isTrue);
+      expect(sdio.config.cardPowerActiveLow, isTrue);
+      expect(sdio.outputs, contains('sd_power'));
+      final pin = parts.pins.singleWhere((p) => p.port == 'sd_power');
+      expect(pin.pad, 'sd_pwr_pin');
+    });
+
+    test('a board with no switch has no power pin or output', () {
+      final ctx = _ctx(board: _board());
+      final parts = _device(
+        set,
+        'sdio',
+      ).build(_spec(set, 'sdio:0x1000', ctx), ctx);
+      final sdio = parts.peripheral! as HarborSdioController;
+      expect(sdio.config.cardPowerSwitch, isFalse);
+      expect(sdio.outputs, isNot(contains('sd_power')));
+      expect(parts.pins.map((p) => p.port), isNot(contains('sd_power')));
+    });
+
+    test('the nexys-video top drives sd_reset', () {
+      final ctx = _ctx(board: HarborBoard.get('nexys-video'));
+      final specs = [_spec(set, 'sdio:0x1000', ctx)];
+      final soc = HarborSoC(name: 't', compatible: 't');
+      set.apply(soc, specs, ctx);
+      final sdio = soc.peripherals.single as HarborSdioController;
+      expect(sdio.config.cardPowerSwitch, isTrue);
+      expect(sdio.config.cardPowerActiveLow, isTrue);
+      expect(soc.exposedPinsOf(sdio)['sd_power'], 'sd_reset');
+    });
+  });
+}
+
+HarborBoard _powerBoard({required bool activeLow}) => HarborBoard(
+  name: 'power-board',
+  vendor: HarborFpgaVendor.openXc7,
+  device: 'xc7s50',
+  package: 'csga324',
+  oscillatorHz: 100000000,
+  pins: const {},
+  sdPowerSwitch: HarborSdPowerSwitch(pin: 'sd_pwr_pin', activeLow: activeLow),
+);

@@ -106,6 +106,13 @@ class HarborSdioConfig with HarborPrettyString {
   /// the card. STATUS[0] still follows the pin.
   final bool cardDetectBroken;
 
+  /// The board has a card power switch that the controller drives on the
+  /// `sd_power` output. CTRL[10] cuts the power and CTRL[11] reads 1.
+  final bool cardPowerSwitch;
+
+  /// The power switch turns the card on with `sd_power` low.
+  final bool cardPowerActiveLow;
+
   const HarborSdioConfig({
     this.maxBusWidth = HarborSdioBusWidth.four,
     this.maxSpeed = HarborSdioSpeed.highSpeed,
@@ -117,6 +124,8 @@ class HarborSdioConfig with HarborPrettyString {
     this.sampleReadOnFall = false,
     this.cardDetectActiveLow = false,
     this.cardDetectBroken = false,
+    this.cardPowerSwitch = false,
+    this.cardPowerActiveLow = false,
   });
 
   /// SD card controller (standard 4-bit, up to high speed).
@@ -130,7 +139,9 @@ class HarborSdioConfig with HarborPrettyString {
       maxIoFunctions = 0,
       sampleReadOnFall = false,
       cardDetectActiveLow = false,
-      cardDetectBroken = false;
+      cardDetectBroken = false,
+      cardPowerSwitch = false,
+      cardPowerActiveLow = false;
 
   /// SDIO WiFi/BT controller (4-bit, high speed, I/O functions).
   ///
@@ -145,7 +156,9 @@ class HarborSdioConfig with HarborPrettyString {
       maxIoFunctions = 2,
       sampleReadOnFall = false,
       cardDetectActiveLow = false,
-      cardDetectBroken = false;
+      cardDetectBroken = false,
+      cardPowerSwitch = false,
+      cardPowerActiveLow = false;
 
   /// SD 3.0 UHS-I controller with full SDIO support.
   const HarborSdioConfig.uhs()
@@ -158,7 +171,9 @@ class HarborSdioConfig with HarborPrettyString {
       maxIoFunctions = 7,
       sampleReadOnFall = false,
       cardDetectActiveLow = false,
-      cardDetectBroken = false;
+      cardDetectBroken = false,
+      cardPowerSwitch = false,
+      cardPowerActiveLow = false;
 
   /// eMMC controller (8-bit, HS200).
   const HarborSdioConfig.emmc()
@@ -171,14 +186,17 @@ class HarborSdioConfig with HarborPrettyString {
       maxIoFunctions = 0,
       sampleReadOnFall = false,
       cardDetectActiveLow = false,
-      cardDetectBroken = false;
+      cardDetectBroken = false,
+      cardPowerSwitch = false,
+      cardPowerActiveLow = false;
 
   @override
   String toString() =>
       'HarborSdioConfig(${maxBusWidth.width}-bit, ${maxSpeed.name}, '
       '${maxFrequency ~/ 1000000} MHz'
       '${cardDetectActiveLow ? ', active-low CD' : ''}'
-      '${cardDetectBroken ? ', broken CD' : ''})';
+      '${cardDetectBroken ? ', broken CD' : ''}'
+      '${cardPowerSwitch ? (cardPowerActiveLow ? ', power low' : ', power high') : ''})';
 
   @override
   String toPrettyString([
@@ -192,6 +210,11 @@ class HarborSdioConfig with HarborPrettyString {
     buf.writeln('${c}maxFrequency: ${maxFrequency ~/ 1000000} MHz,');
     if (cardDetectActiveLow) buf.writeln('${c}cardDetectActiveLow,');
     if (cardDetectBroken) buf.writeln('${c}cardDetectBroken,');
+    if (cardPowerSwitch) {
+      buf.writeln(
+        '${c}cardPower: ${cardPowerActiveLow ? "active low" : "active high"},',
+      );
+    }
     if (supportsIo) buf.writeln('${c}SDIO I/O,');
     if (supportsEmmc) buf.writeln('${c}eMMC,');
     if (supports1v8) buf.writeln('${c}1.8V signaling,');
@@ -208,7 +231,10 @@ class HarborSdioConfig with HarborPrettyString {
 ///   sampleReadOnFall holds it at 1), [9] DAT
 ///   reset, write 1. It also stops a command in flight. Wait for STATUS[8] to
 ///   clear before the buffer is used again, since memory writes already sent
-///   still finish.)
+///   still finish. [10] card power off, 0 after reset so the card is
+///   powered, only with a power switch. [11] reads 1 when the build has the
+///   power switch. A write of 1 to [10] cuts the power and a write of 0 turns
+///   it on again.)
 /// - 0x08: STATUS    ([0] card detect, [8] busy, [9] data ready, [15:12]
 ///   DAT engine state, 0 when idle, for diagnostics)
 /// - 0x10: CLK_DIV   (clock divider)
@@ -493,6 +519,8 @@ class HarborSdioController extends BridgeModule
            'sp${config.maxSpeed.name}',
            'sf${config.sampleReadOnFall}',
            if (config.cardDetectActiveLow) 'cdlow',
+           if (config.cardPowerSwitch)
+             'pw${config.cardPowerActiveLow ? 'l' : 'h'}',
            if (target is HarborFpgaTarget) 'tg${target.vendor.name}',
            if (ownPads) 'pads',
            if (padInputDelayTaps > 0)
@@ -567,6 +595,7 @@ class HarborSdioController extends BridgeModule
       createPort('sd_dat_in', PortDirection.input, width: maxBusW);
     }
     createPort('sd_cd', PortDirection.input); // card detect
+    if (config.cardPowerSwitch) addOutput('sd_power');
     addOutput('sd_diag', width: 32);
     addOutput('interrupt');
 
@@ -675,6 +704,8 @@ class HarborSdioController extends BridgeModule
     // so the card round-trip has more time to settle. Resets to the configured
     // default and is firmware-overridable.
     final sampleFall = Logic(name: 'sample_fall');
+    // CTRL[10]: 1 cuts the card power. It resets to 0, so the card is powered.
+    final powerOff = Logic(name: 'card_power_off');
     final clkDiv = Logic(name: 'clk_div', width: 16);
     final cmdIndex = Logic(name: 'cmd_index', width: 6);
     final cmdArg = Logic(name: 'cmd_arg', width: 32);
@@ -1668,13 +1699,24 @@ class HarborSdioController extends BridgeModule
                 (datOeQ.zeroExtend(32) << 16))
             .named('sd_diag_value');
     output('sd_diag') <= diag;
+    if (config.cardPowerSwitch) {
+      output('sd_power') <= (config.cardPowerActiveLow ? powerOff : ~powerOff);
+    }
 
     // Register read data, by register index. An index past the last
     // register reads 0.
+    var ctrlRead =
+        ctrlEnable.zeroExtend(32) |
+        (busWidthSel.zeroExtend(32) << 4) |
+        (sampleFall.zeroExtend(32) << 8);
+    if (config.cardPowerSwitch) {
+      ctrlRead =
+          ctrlRead |
+          (powerOff.zeroExtend(32) << 10) |
+          Const(1 << 11, width: 32);
+    }
     final readValues = <Logic>[
-      ctrlEnable.zeroExtend(32) |
-          (busWidthSel.zeroExtend(32) << 4) |
-          (sampleFall.zeroExtend(32) << 8),
+      ctrlRead,
       cardPresent.zeroExtend(32) |
           ((busy | dmaInFlight).zeroExtend(32) << 8) |
           (mux(cmdDataDir, ~rxEmpty, dataValid).zeroExtend(32) << 9) |
@@ -1768,6 +1810,7 @@ class HarborSdioController extends BridgeModule
         then: [
           ctrlEnable < Const(0),
           sampleFall < Const(config.sampleReadOnFall ? 1 : 0),
+          if (config.cardPowerSwitch) powerOff < Const(0),
           clkDiv < Const(124, width: 16), // ~400 kHz from 50 MHz
           cmdIndex < Const(0, width: 6),
           cmdArg < Const(0, width: 32),
@@ -3036,6 +3079,7 @@ class HarborSdioController extends BridgeModule
                               (config.sampleReadOnFall
                                   ? Const(1)
                                   : bus.dataIn[8]),
+                          if (config.cardPowerSwitch) powerOff < bus.dataIn[10],
                           // [9] DAT reset: a write of 1 stops the data engine,
                           // empties the RX FIFO and parks the ADMA walker.
                           // Memory accesses already sent still finish.

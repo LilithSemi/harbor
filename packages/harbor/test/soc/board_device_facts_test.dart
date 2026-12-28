@@ -43,6 +43,18 @@ void main() {
       expect(expected.keys.toSet(), HarborBoard.byName.keys.toSet());
     });
 
+    test('only the nexys-video has an SD power switch', () {
+      final withSwitch = [
+        for (final b in HarborBoard.byName.values)
+          if (b.sdPowerSwitch != null) b.name,
+      ];
+      expect(withSwitch, ['nexys-video']);
+      final s = HarborBoard.get('nexys-video').sdPowerSwitch!;
+      expect(s.pin, 'sd_reset');
+      expect(s.activeLow, isTrue);
+      expect(HarborBoard.get('nexys-video').pins, contains(s.pin));
+    });
+
     test('facts survive a toolchain field', () {
       final b = HarborBoard.get('kc705:toolchain=vivado');
       expect(b.vendor, HarborFpgaVendor.vivado);

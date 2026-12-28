@@ -12,6 +12,17 @@ enum HarborSdCardDetect {
   low,
 }
 
+/// The power switch of an SD card slot, driven by the controller.
+class HarborSdPowerSwitch {
+  /// Name of the board pin that drives the switch.
+  final String pin;
+
+  /// Whether the pin is low to power the card.
+  final bool activeLow;
+
+  const HarborSdPowerSwitch({required this.pin, this.activeLow = false});
+}
+
 /// The LEDs that one channel of a `HarborLedDriver` drives on a board.
 class HarborBoardLedChannel {
   /// The channel kind and pin map.
@@ -138,6 +149,10 @@ class HarborBoard {
   /// it is not known. The OS polls the card when it is true.
   final bool? sdCardDetectBroken;
 
+  /// The power switch of the SD card slot, null when the slot has none or
+  /// the switch is not known.
+  final HarborSdPowerSwitch? sdPowerSwitch;
+
   /// Name of the SPI flash part on the board, null when the part is not known.
   final String? spiFlashPart;
 
@@ -170,6 +185,7 @@ class HarborBoard {
     this.vivadoPinOverrides = const {},
     this.sdCardDetect,
     this.sdCardDetectBroken,
+    this.sdPowerSwitch,
     this.spiFlashPart,
     this.sdramPart,
     this.ethernetPhy,
@@ -320,6 +336,7 @@ class HarborBoard {
         vivadoPinOverrides: vivadoPinOverrides,
         sdCardDetect: sdCardDetect,
         sdCardDetectBroken: sdCardDetectBroken,
+        sdPowerSwitch: sdPowerSwitch,
         spiFlashPart: spiFlashPart,
         sdramPart: sdramPart,
         ethernetPhy: ethernetPhy,
@@ -2051,6 +2068,7 @@ const _kc705 = HarborBoard(
 const _nexysVideo = HarborBoard(
   name: 'nexys-video',
   ethernetPhy: HarborEthPhy.rgmii,
+  sdPowerSwitch: HarborSdPowerSwitch(pin: 'sd_reset', activeLow: true),
   vendor: HarborFpgaVendor.openXc7,
   device: 'xc7a200t',
   package: 'sbg484',

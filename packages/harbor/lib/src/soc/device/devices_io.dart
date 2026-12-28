@@ -152,6 +152,14 @@ class HarborSdioDevice extends HarborDevice {
       doc: 'Marks the card detect as broken, so the OS polls for the card.',
       defaultFrom: _cdBroken,
     ),
+    HarborDeviceParam.enumeration(
+      'power',
+      doc:
+          'Card power switch. none has no switch, low is low with the card '
+          'powered, high is high with the card powered.',
+      allowed: ['none', 'low', 'high'],
+      defaultFrom: _power,
+    ),
     _outstandingParam,
     harborDeviceClockParam,
   ];
@@ -162,6 +170,11 @@ class HarborSdioDevice extends HarborDevice {
   static Object? _cdBroken(HarborDeviceContext ctx) =>
       ctx.board?.sdCardDetectBroken ?? false;
 
+  static Object? _power(HarborDeviceContext ctx) {
+    final s = ctx.board?.sdPowerSwitch;
+    return s == null ? 'none' : (s.activeLow ? 'low' : 'high');
+  }
+
   HarborSdioConfig _config(HarborDeviceSpec spec) {
     final cd = spec.get<String>('cd');
     return HarborSdioConfig(
@@ -169,6 +182,8 @@ class HarborSdioDevice extends HarborDevice {
       sampleReadOnFall: spec.get<bool>('samplefall'),
       cardDetectActiveLow: cd == 'low',
       cardDetectBroken: spec.get<bool>('cdbroken'),
+      cardPowerSwitch: spec.get<String>('power') != 'none',
+      cardPowerActiveLow: spec.get<String>('power') == 'low',
     );
   }
 
@@ -179,6 +194,7 @@ class HarborSdioDevice extends HarborDevice {
   ) {
     final fact = ctx.board?.sdCardDetect;
     final brokenFact = ctx.board?.sdCardDetectBroken;
+    final powerFact = ctx.board?.sdPowerSwitch;
     final hz = _clockHz(ctx, spec.clock);
     final refusal = hz == null
         ? null
@@ -194,6 +210,11 @@ class HarborSdioDevice extends HarborDevice {
           'the board ${ctx.board!.name} has the card detect '
           '${brokenFact ? "broken" : "working"}',
           key: 'cdbroken',
+        ),
+      if (powerFact != null && _power(ctx) != spec.get<String>('power'))
+        spec.issue(
+          'the board ${ctx.board!.name} has the power switch ${_power(ctx)}',
+          key: 'power',
         ),
       if (refusal != null) spec.issue(refusal, key: 'samplefall'),
     ];
@@ -227,30 +248,37 @@ class HarborSdioDevice extends HarborDevice {
         if (dma)
           _dmaMaster(sdio, spec, ctx, memory: true, outstanding: outstanding),
       ],
-      pins: HarborDevicePin.all(
-        sdio,
-        ownPads
-            ? const [
-                'sd_clk',
-                'sd_cmd',
-                'sd_cd',
-                'sd_dat0',
-                'sd_dat1',
-                'sd_dat2',
-                'sd_dat3',
-              ]
-            : const [
-                'sd_clk',
-                'sd_cd',
-                'sd_cmd_out',
-                'sd_cmd_oe',
-                'sd_cmd_in',
-                'sd_dat_out',
-                'sd_dat_oe',
-                'sd_dat_in',
-              ],
-        device: spec.name,
-      ),
+      pins: [
+        ...HarborDevicePin.all(
+          sdio,
+          ownPads
+              ? const [
+                  'sd_clk',
+                  'sd_cmd',
+                  'sd_cd',
+                  'sd_dat0',
+                  'sd_dat1',
+                  'sd_dat2',
+                  'sd_dat3',
+                ]
+              : const [
+                  'sd_clk',
+                  'sd_cd',
+                  'sd_cmd_out',
+                  'sd_cmd_oe',
+                  'sd_cmd_in',
+                  'sd_dat_out',
+                  'sd_dat_oe',
+                  'sd_dat_in',
+                ],
+          device: spec.name,
+        ),
+        if (spec.get<String>('power') != 'none')
+          HarborDevicePin(
+            'sd_power',
+            ctx.board?.sdPowerSwitch?.pin ?? '${spec.name}_sd_power',
+          ),
+      ],
     );
   }
 }
