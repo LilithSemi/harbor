@@ -82,6 +82,136 @@ sealed class HarborDeviceTarget {
   bool get smallPart => false;
 
   const HarborDeviceTarget();
+
+  static const _forms =
+      'ecp5:device:package[:speed=6|7|8], ice40:device:package, '
+      'spartan7|artix7|kintex7:device:package[:speed=1|2|3|:lut6cost=N (Spartan-7 parts only)], '
+      'verilator[:trace][:threads=N]';
+
+  /// Parses a target string. The forms are `ecp5:device:package` with an
+  /// optional `speed=6|7|8`, `ice40:device:package`, and
+  /// `spartan7|artix7|kintex7:device:package` with an optional `speed=1|2|3`
+  /// or `lut6cost=N` (Spartan-7 only). The `spartan7` keyword takes any
+  /// 7-series part and the family comes from the part prefix. Also
+  /// `verilator` or `sim` with optional `trace` and `threads=N`.
+  ///
+  /// An FPGA target has no pins and takes [frequency], default 0. Throws
+  /// [ArgumentError] with the accepted forms on any other text.
+  static HarborDeviceTarget parse(String text, {int? frequency}) {
+    ArgumentError bad(String why) =>
+        ArgumentError.value(text, 'target', '$why. Accepted forms: $_forms');
+    final parts = text.split(':');
+    final keyword = parts.first;
+    if (keyword == 'verilator' || keyword == 'sim') {
+      var trace = false;
+      int? threads;
+      for (final option in parts.skip(1)) {
+        if (option == 'trace' && !trace) {
+          trace = true;
+        } else if (option.startsWith('threads=') && threads == null) {
+          threads = int.tryParse(option.substring('threads='.length));
+          if (threads == null || threads < 1) {
+            throw bad('threads must be a positive integer');
+          }
+        } else {
+          throw bad('unknown simulation option "$option"');
+        }
+      }
+      return HarborSimTarget(
+        frequency: frequency ?? 100000000,
+        trace: trace,
+        threads: threads ?? 1,
+      );
+    }
+    const fpgaKeywords = {'ecp5', 'ice40', 'spartan7', 'artix7', 'kintex7'};
+    if (!fpgaKeywords.contains(keyword)) throw bad('unknown target');
+    if (parts.length < 3 || parts.length > 4) {
+      throw bad('want vendor:device:package');
+    }
+    final device = parts[1];
+    final package = parts[2];
+    if (device.isEmpty || package.isEmpty) {
+      throw bad('the device and the package must not be empty');
+    }
+    final option = parts.length == 4 ? parts[3] : null;
+    String? speed;
+    int? lut6Cost;
+    if (option != null) {
+      if (keyword == 'ice40') throw bad('ice40 takes no option');
+      if (option.startsWith('speed=')) {
+        speed = option.substring('speed='.length);
+        final grades = keyword == 'ecp5'
+            ? const ['6', '7', '8']
+            : const ['1', '2', '3'];
+        if (!grades.contains(speed)) {
+          throw bad('speed must be ${grades.join(', ')}');
+        }
+      } else if (option.startsWith('lut6cost=') && keyword != 'ecp5') {
+        lut6Cost = int.tryParse(option.substring('lut6cost='.length));
+        if (lut6Cost == null || lut6Cost <= 0) {
+          throw bad('lut6cost must be a positive integer');
+        }
+      } else {
+        throw bad('unknown FPGA option "$option"');
+      }
+    }
+    switch (keyword) {
+      case 'ecp5':
+        return HarborFpgaTarget.ecp5(
+          device: device,
+          package: package,
+          speedGrade: speed ?? '6',
+          frequency: frequency ?? 0,
+        );
+      case 'ice40':
+        return HarborFpgaTarget.ice40(
+          device: device,
+          package: package,
+          frequency: frequency ?? 0,
+        );
+    }
+    final prefix = device.toLowerCase();
+    final family = prefix.startsWith('xc7s')
+        ? 'spartan7'
+        : prefix.startsWith('xc7a')
+        ? 'artix7'
+        : prefix.startsWith('xc7k')
+        ? 'kintex7'
+        : throw bad('the part must start with xc7s, xc7a or xc7k');
+    if (keyword != 'spartan7' && keyword != family) {
+      throw bad('the part $device is not a $keyword part');
+    }
+    if (lut6Cost != null && family != 'spartan7') {
+      throw bad('lut6cost is for Spartan-7 parts only');
+    }
+    return switch (family) {
+      'spartan7' => HarborFpgaTarget.spartan7(
+        device: device,
+        package: package,
+        speedGrade: speed ?? '1',
+        frequency: frequency ?? 0,
+        useOpenXc7: true,
+        useHimbaechel: true,
+        xilinxLut6Cost: lut6Cost,
+      ),
+      'artix7' => HarborFpgaTarget.artix7(
+        device: device,
+        package: package,
+        speedGrade: speed ?? '1',
+        frequency: frequency ?? 0,
+        useOpenXc7: true,
+        useHimbaechel: true,
+      ),
+      _ => HarborFpgaTarget.kintex7(
+        device: device,
+        package: package,
+        speedGrade: speed ?? '1',
+        frequency: frequency ?? 0,
+        useOpenXc7: true,
+        useHimbaechel: true,
+      ),
+    };
+  }
 }
 
 /// The dual-clock block RAM primitive of a device family.

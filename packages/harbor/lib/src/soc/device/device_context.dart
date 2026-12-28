@@ -42,6 +42,112 @@ abstract interface class HarborDeviceContext {
     busDataWidth: busDataWidth,
     devices: devices,
   );
+
+  /// Builds a context from option strings. [board] goes through
+  /// [HarborBoard.get]. With [board] and no [target], the target is the
+  /// FPGA part of the board. With both, an FPGA [target] must have the
+  /// vendor family, device and package of the board, else [ArgumentError].
+  /// The speed grade and the toolchain are not compared. A simulation
+  /// [target] goes with any board.
+  ///
+  /// Each of [clocks] is `name=hz`, and [oscillator] is `hz`. A frequency is
+  /// decimal Hz, with an optional `K`, `M` or `G` suffix (1e3, 1e6, 1e9).
+  factory HarborDeviceContext.fromStrings({
+    String? board,
+    String? target,
+    required int fabricHz,
+    List<String> clocks = const [],
+    String? oscillator,
+    HarborFabricKind fabric = HarborFabricKind.wishbone,
+    int? busAddressWidth,
+    int? busDataWidth,
+  }) {
+    final boardValue = board == null ? null : HarborBoard.get(board);
+    var targetValue = target == null
+        ? null
+        : HarborDeviceTarget.parse(target, frequency: fabricHz);
+    if (boardValue != null) {
+      if (targetValue == null) {
+        targetValue = boardValue.fpgaTarget(
+          pins: const [],
+          frequency: fabricHz,
+        );
+      } else if (targetValue is HarborFpgaTarget) {
+        _checkBoardPart(boardValue, targetValue);
+      }
+    }
+    final clockMap = <String, int>{};
+    for (final entry in clocks) {
+      final eq = entry.indexOf('=');
+      final name = eq < 0 ? entry : entry.substring(0, eq);
+      if (!RegExp(r'^[a-z][a-z0-9_]*$').hasMatch(name)) {
+        throw ArgumentError.value(
+          entry,
+          'clocks',
+          'the clock name "$name" must match [a-z][a-z0-9_]*',
+        );
+      }
+      if (eq < 0) {
+        throw ArgumentError.value(entry, 'clocks', 'want name=hz');
+      }
+      if (clockMap.containsKey(name)) {
+        throw ArgumentError.value(entry, 'clocks', 'the clock $name is twice');
+      }
+      clockMap[name] = _parseHz(entry.substring(eq + 1), 'clock $name');
+    }
+    return HarborDeviceContext.fromValues(
+      board: boardValue,
+      target: targetValue,
+      fabricHz: fabricHz,
+      clocks: clockMap,
+      oscillatorHz: oscillator == null
+          ? null
+          : _parseHz(oscillator, 'oscillator'),
+      fabric: fabric,
+      busAddressWidth: busAddressWidth,
+      busDataWidth: busDataWidth,
+    );
+  }
+}
+
+String _family(HarborFpgaVendor vendor) => switch (vendor) {
+  HarborFpgaVendor.vivado || HarborFpgaVendor.openXc7 => 'xilinx',
+  _ => vendor.name,
+};
+
+void _checkBoardPart(HarborBoard board, HarborFpgaTarget target) {
+  if (_family(board.vendor) != _family(target.vendor) ||
+      board.device.toLowerCase() != target.device.toLowerCase() ||
+      board.package.toLowerCase() != target.package.toLowerCase()) {
+    throw ArgumentError.value(
+      target.name,
+      'target',
+      'is not the part of board ${board.name} '
+          '(${board.device}, ${board.package})',
+    );
+  }
+}
+
+int _parseHz(String text, String what) {
+  final match = RegExp(r'^([0-9]+)([KMG]?)$').firstMatch(text);
+  final digits = match == null ? null : int.tryParse(match[1]!);
+  final hz = digits == null
+      ? 0
+      : digits *
+            switch (match![2]) {
+              'K' => 1000,
+              'M' => 1000000,
+              'G' => 1000000000,
+              _ => 1,
+            };
+  if (hz <= 0) {
+    throw ArgumentError.value(
+      text,
+      what,
+      'is not a frequency. Use decimal Hz with an optional K, M or G suffix.',
+    );
+  }
+  return hz;
 }
 
 class _ValuesContext implements HarborDeviceContext {
