@@ -170,6 +170,17 @@ void main() {
       ].join('\n');
       expect(delays, isNot(contains('lock_reset_sync_0_reg')));
       expect(delays, isNot(contains('perst_free_sync/sync_stage_0_reg')));
+      expect(
+        xdc,
+        contains(
+          RegExp(
+            r'set_clock_groups -physically_exclusive -group \[get_clocks '
+            r'-of_objects \[get_pins [^\]]*pclk_bufgctrl/I0\]\] -group '
+            r'\[get_clocks -of_objects \[get_pins [^\]]*pclk_bufgctrl/I1\]\]',
+          ),
+        ),
+      );
+      expect(xdc, isNot(contains('-id {CDC-12}')));
       final nets = RegExp(
         r'^create_clock[^\n]*\[get_nets ([^\]]*)\]',
         multiLine: true,

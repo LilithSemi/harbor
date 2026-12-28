@@ -584,6 +584,15 @@ extension HarborSoCVivado on HarborSoC {
     }
 
     void walk(Module m, String path) {
+      // The two inputs of a clock mux never run at the same time.
+      if (m is XilinxBufgctrl) {
+        lines.add(
+          'set_clock_groups -physically_exclusive '
+          '-group [get_clocks -of_objects [get_pins ${path}I0]] '
+          '-group [get_clocks -of_objects [get_pins ${path}I1]]',
+        );
+        return;
+      }
       final own = rtl[m.definitionName];
       if (own != null) asyncReset(path, own);
       if (m.definitionName.startsWith('HarborEth')) {
@@ -711,15 +720,27 @@ extension HarborSoCVivado on HarborSoC {
     }
     if (asyncPinNames.isNotEmpty) {
       final pins = asyncPinNames.map((n) => 'NAME =~ $n').join(' || ');
-      for (final id in ['CDC-7', 'CDC-10', 'CDC-11', 'CDC-12']) {
-        lines.add(
-          'create_waiver -type CDC -id {$id} -user harbor -description '
-          '{An asynchronous reset input of a reset synchronizer. It only '
-          'asserts, and the flops load the reset value, so its release is '
-          'timed by the synchronizer.} -from [get_pins -hierarchical -filter '
-          '{REF_PIN_NAME == C}] -to [get_pins -hierarchical -filter {$pins}]',
-        );
-      }
+      // The sources are the startpoints in the fanin of the reset pins, as
+      // the CDC report names them: flop clock pins, a hard block user clock
+      // pin and input ports. One get call makes each object list, because a
+      // waiver takes objects and not the names of a Tcl loop.
+      lines.add(
+        'set rstPins [get_pins -hierarchical -filter {$pins}]; '
+        'set rstPorts {}; set rstNames {}; '
+        'foreach p [all_fanin -startpoints_only -flat \$rstPins] {'
+        'if {[llength [get_ports -quiet \$p]] > 0} {lappend rstPorts \$p} '
+        'else {lappend rstNames \$p}}; '
+        'set rstFrom [get_pins \$rstNames]; '
+        'foreach id {CDC-7 CDC-10 CDC-11 CDC-12} {'
+        'create_waiver -type CDC -id \$id -user harbor -description '
+        '{An asynchronous reset input of a reset synchronizer. It only '
+        'asserts, and the flops load the reset value, so its release is '
+        'timed by the synchronizer.} -from \$rstFrom -to \$rstPins; '
+        'if {[llength \$rstPorts] > 0} {'
+        'create_waiver -type CDC -id \$id -user harbor -description '
+        '{An input port that drives an asynchronous reset of a reset '
+        'synchronizer.} -from [get_ports \$rstPorts] -to \$rstPins}}',
+      );
     }
     return (lines: lines, covered: covered);
   }

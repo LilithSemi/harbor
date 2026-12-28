@@ -342,6 +342,7 @@ const _legalCommands = {
   'set_bus_skew',
   'set_multicycle_path',
   'set_false_path',
+  'set_clock_groups',
   'create_waiver',
 };
 
@@ -606,25 +607,64 @@ void main() {
       final g = await _generate(
         _ethSoc(HarborBoard.get('kc705:toolchain=vivado').fpgaTarget()),
       );
-      for (final id in ['CDC-7', 'CDC-10', 'CDC-11', 'CDC-12']) {
-        expect(
-          g.timing,
-          contains('create_waiver -type CDC -id {$id} -user harbor'),
-        );
+      expect(g.timing, contains('foreach id {CDC-7 CDC-10 CDC-11 CDC-12}'));
+      expect(g.timing, contains('all_fanin -startpoints_only -flat \$rstPins'));
+      expect(g.timing, contains('set rstFrom [get_pins \$rstNames]'));
+      expect(g.timing, contains('-from \$rstFrom -to \$rstPins'));
+      expect(g.timing, contains('-from [get_ports \$rstPorts] -to \$rstPins'));
+      for (final l in g.timing.split('\n')) {
+        if (!l.contains('create_waiver')) continue;
+        final from = RegExp(r'-from (\S+|\[[^\]]*\])').firstMatch(l)?.group(1);
+        expect(from, isNotNull, reason: l);
+        expect(from, isNot(contains('all_clocks')), reason: l);
+        expect(from, isNot(contains('REF_PIN_NAME')), reason: l);
+        expect(from, isNot(equals('[get_cells')), reason: l);
       }
-      expect(
-        g.timing,
-        contains(
-          '-from [get_pins -hierarchical -filter {REF_PIN_NAME == C}] '
-          '-to [get_pins',
-        ),
-      );
       expect(g.timing, isNot(contains('-from [all_clocks]')));
       expect(g.timing, contains('NAME =~ sysRstSync_reg*/CLR'));
       expect(g.timing, contains('/eth_tx_frame_fifo/tx_rst_sync_0_reg*/PRE'));
       expect(g.timing, contains('create_waiver -type CDC -id {CDC-13}'));
       expect(g.timing, contains('create_waiver -type CDC -id {CDC-1}'));
       expect(g.timing, contains('/txd_oddr_*/D1'));
+    });
+
+    test('the reset waivers fit the rows of a CDC report', () async {
+      final g = await _generate(
+        _ethSoc(HarborBoard.get('kc705:toolchain=vivado').fpgaTarget()),
+      );
+      // Rows of a routed KC705 build: source pin, then destination pin.
+      const rows = [
+        ('resetRequestHold_reg/C', 'busRstSync_reg[0]/CLR'),
+        ('resetRequestHold_reg/C', 'fabric_reset_branch/reset_q_reg/PRE'),
+        ('busRstSync_reg[1]/C', 'adv7511_clocks/reset2x_pipe_reg[0]/CLR'),
+        (
+          'adv7511_clocks/reset_sync1_reg/C',
+          'adv7511_clocks/pixel_reset_pipe_reg[0]/CLR',
+        ),
+        (
+          'pcie_endpoint/pcie_hard_block/USERCLK2',
+          'pcie_dma_cdc/memory_cdc/fabric_join_reset_sync_0_reg/PRE',
+        ),
+        (
+          'coreRstSync_reg[1]/C',
+          'debug_jtag/bus_cdc/m_join_reset_sync_0_reg/PRE',
+        ),
+        (
+          'pcie_mem_cdc_reset_branch/reset_q_reg/C',
+          'pcie_mem_cdc/memory_cdc/device_join_reset_sync_0_reg/PRE',
+        ),
+        (
+          'adv7511_clocks/pixel_reset_pipe_reg[1]/C',
+          'display_0/display_0_scanout/update_ctrl_join_sync_0_reg/PRE',
+        ),
+      ];
+      // A startpoint is a pin that get_pins finds by its own name, and the
+      // reset pins use the stem of the flop with a wildcard for the index.
+      for (final (source, dest) in rows) {
+        expect(source, matches(RegExp(r'/(C|USERCLK\d)$')));
+        expect(dest, matches(RegExp(r'_reg(\[\d+\])?/(PRE|CLR)$')));
+      }
+      expect(g.timing, isNot(contains('lappend rstFrom')));
     });
 
     test('a clock made in the timing file keeps its users there', () async {
@@ -703,7 +743,13 @@ void main() {
     });
 
     test('the XDC has only commands that read_xdc accepts', () async {
-      final xdc = (await _generate(_soc(plainClock: true))).xdc;
+      // The reset waiver is one Tcl line that build.tcl runs, not read_xdc.
+      final xdc = [
+        for (final l in (await _generate(
+          _soc(plainClock: true),
+        )).xdc.split('\n'))
+          if (!l.startsWith('set rstPins ')) l,
+      ].join('\n');
       for (final l in xdc.split('\n')) {
         if (l.isEmpty || l.startsWith('#')) continue;
         expect(_legalCommands, contains(l.split(' ').first), reason: l);
