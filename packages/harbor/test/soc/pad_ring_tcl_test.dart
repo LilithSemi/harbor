@@ -721,6 +721,7 @@ void main() {
       target: HarborAsicTarget(
         provider: _gf180,
         topCell: 'PadSoc',
+        frequency: 50000000,
         padPlan: plan,
       ),
     )..addPeripheral(HarborUart(baseAddress: 0x10000000));
@@ -747,6 +748,11 @@ void main() {
       File('${dir.path}/klayout/def2gds.py').readAsStringSync(),
       contains('chip_top_final.def'),
     );
+    expect(
+      File('${dir.path}/chip_top.sdc').readAsStringSync(),
+      contains('[get_ports {clk_PAD}]'),
+    );
+    expect(File('${dir.path}/PadSoc.sdc').existsSync(), isFalse);
   });
 
   group('soc port coverage', () {

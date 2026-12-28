@@ -4259,7 +4259,7 @@ class HarborSoC extends BridgeModule {
               ),
             );
           }
-          File('$path/$name.sdc').writeAsStringSync(
+          File('$path/${t.flowTop}.sdc').writeAsStringSync(
             t.generateSdc(
               clockInputs: asicClockInputs,
               asyncResetInputs: asicAsyncResetInputs,
