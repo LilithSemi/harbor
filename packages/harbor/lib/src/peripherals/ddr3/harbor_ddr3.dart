@@ -75,7 +75,8 @@ export 'harbor_ddr3_board.dart';
 /// `sdram_dqs`, `sdram_odt` and `sdram_reset_n`, and on a 7-series board
 /// `sdram_dqs_n`. On ECP5 `sdram_ck_n` has its own ODDRX2F cell with the
 /// inverse pattern, and `sdram_dqs` is a differential pad. `sdram_ck`,
-/// `sdram_cke`, `sdram_cs_n` and `sdram_odt` have one bit per rank.
+/// `sdram_cke`, `sdram_cs_n` and `sdram_odt` have one bit per rank. A
+/// [HarborDdrConfig] with no [HarborDdrConfig.chipSelect] has no `sdram_cs_n`.
 ///
 /// On a [HarborSimTarget] the controller and PHY are replaced by a
 /// [HarborSimDram] on the bus, or by the `mem_*` ports with [simExternalMem].
@@ -1346,9 +1347,9 @@ class HarborDdr3 extends BridgeModule
     Logic rep(Logic l) => l.width == ranks ? l : l.replicate(ranks);
     addOutput('sdram_ck', width: ranks) <= rep(ck);
     addOutput('sdram_ck_n', width: ranks) <= rep(ckN);
-    const map = {
+    final map = {
       'cke': 'sdram_cke',
-      'cs_n': 'sdram_cs_n',
+      if (config.chipSelect) 'cs_n': 'sdram_cs_n',
       'odt': 'sdram_odt',
       'ras_n': 'sdram_ras_n',
       'cas_n': 'sdram_cas_n',

@@ -75,7 +75,11 @@ void main() {
         expect(ddr.output('sdram_dm').width, lanes);
         expect(ddr.output('sdram_ck').width, c.ranks);
         expect(ddr.output('sdram_ck_n').width, c.ranks);
-        expect(ddr.output('sdram_cs_n').width, c.ranks);
+        if (c.chipSelect) {
+          expect(ddr.output('sdram_cs_n').width, c.ranks);
+        } else {
+          expect(ddr.outputs, isNot(contains('sdram_cs_n')));
+        }
         expect(ddr.output('sdram_cke').width, c.ranks);
         expect(ddr.output('sdram_odt').width, c.ranks);
         expect(

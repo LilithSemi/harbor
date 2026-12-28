@@ -765,7 +765,11 @@ class HarborDramDevice extends HarborDevice {
     final ddrBoardPins = HarborBoard.get(_ddrBoardPreset[part]!).pins.keys;
     final vccio = ddrBoardPins.where((k) => k.startsWith('ddr_vccio[')).length;
     final gnd = ddrBoardPins.where((k) => k.startsWith('ddr_gnd[')).length;
-    final dramPorts = [..._ddrPads, if (!ecp5) 'sdram_dqs_n'];
+    final dramPorts = [
+      for (final p in _ddrPads)
+        if (board.config.chipSelect || p != 'sdram_cs_n') p,
+      if (!ecp5) 'sdram_dqs_n',
+    ];
     for (final p in dramPorts) {
       ddr.port(p);
     }

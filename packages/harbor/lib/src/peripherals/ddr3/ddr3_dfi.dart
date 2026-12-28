@@ -21,6 +21,10 @@ class Ddr3DfiConfig {
   final int ratio;
 
   final int ranks;
+
+  /// The memory has a chip select pin. Without it the PHY makes no pad and
+  /// gives a command of a slot with `dfi_cs_n` high as a NOP. [ranks] is 1.
+  final bool chipSelect;
   final int banks;
   final int rowWidth;
   final int colWidth;
@@ -103,6 +107,7 @@ class Ddr3DfiConfig {
   const Ddr3DfiConfig({
     this.ratio = 4,
     this.ranks = 1,
+    this.chipSelect = true,
     this.banks = 8,
     required this.rowWidth,
     required this.colWidth,
@@ -154,6 +159,7 @@ class Ddr3DfiConfig {
   }) => Ddr3DfiConfig(
     ratio: ratio,
     ranks: c.ranks,
+    chipSelect: c.chipSelect,
     banks: c.banks,
     rowWidth: c.rowWidth,
     colWidth: c.colWidth,
@@ -212,7 +218,8 @@ class Ddr3DfiConfig {
       '_pr${perBitRead ? 1 : 0}_pw${perBitWrite ? 1 : 0}_g$gateTaps'
       '_tw${tphyWrlat}_wd${wrdataLead}_tr${tphyRdlat}_dl${delayWidth}'
       '_u${tUpdMax}_p${tPhyupdResp}_k${rankGap}_t${rdWrGap}_${wrRdGap}_a$dlyAckMax'
-      '${writePhase ? '_wp$writePhaseTaps' : ''}${readBeat ? '_rb' : ''}';
+      '${writePhase ? '_wp$writePhaseTaps' : ''}${readBeat ? '_rb' : ''}'
+      '${chipSelect ? '' : '_ncs'}';
 
   void validate() {
     if (writePhase && writePhaseTaps < 1) {
@@ -230,6 +237,13 @@ class Ddr3DfiConfig {
     }
     if (ranks < 1 || ranks > 2) {
       throw ArgumentError.value(ranks, 'ranks', 'not 1 or 2');
+    }
+    if (!chipSelect && ranks != 1) {
+      throw ArgumentError.value(
+        ranks,
+        'ranks',
+        'a memory with no chip select has one rank',
+      );
     }
     if (colWidth > 12) throw ArgumentError.value(colWidth, 'colWidth');
     if (wrdataLead < 0 || wrdataLead > 1) {

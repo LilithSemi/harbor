@@ -118,6 +118,10 @@ class HarborDdrConfig with HarborPrettyString {
   /// SO-DIMM and leaves the fitted size to the SPD read at run time.
   final bool socketed;
 
+  /// The memory has a chip select pin. A board with one part and no chip
+  /// select wires the pin of the part low, so [ranks] must be 1.
+  final bool chipSelect;
+
   const HarborDdrConfig({
     required this.type,
     required this.size,
@@ -136,7 +140,12 @@ class HarborDdrConfig with HarborPrettyString {
     this.extendedTemp = false,
     this.rank1Mirrored = false,
     this.socketed = false,
+    this.chipSelect = true,
   }) : assert(
+         chipSelect || ranks == 1,
+         'a memory with no chip select has one rank',
+       ),
+       assert(
          size <=
              banks *
                  (1 << rowWidth) *
@@ -242,6 +251,7 @@ class HarborDdrConfig with HarborPrettyString {
          density: DdrDensity.gb4,
          dmRemapping: null,
          spd: null,
+         chipSelect: false,
        );
 
   /// Micron MT8JTF12864HZ-1G6 SODIMM on the KC705: 1 GB, 64-bit, one rank,
@@ -301,7 +311,8 @@ class HarborDdrConfig with HarborPrettyString {
       other.deviceWidth == deviceWidth &&
       other.extendedTemp == extendedTemp &&
       other.rank1Mirrored == rank1Mirrored &&
-      other.socketed == socketed;
+      other.socketed == socketed &&
+      other.chipSelect == chipSelect;
 
   @override
   int get hashCode => Object.hash(
@@ -322,6 +333,7 @@ class HarborDdrConfig with HarborPrettyString {
     extendedTemp,
     rank1Mirrored,
     socketed,
+    chipSelect,
   );
 
   static bool _sameList(List<int>? a, List<int>? b) {

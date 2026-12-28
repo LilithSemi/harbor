@@ -846,16 +846,19 @@ class Ddr3PhyXilinx extends Module {
     Logic andAll(List<Logic> l) =>
         l.isEmpty ? Const(1) : l.reduce((a, b) => a & b);
 
+    // With no chip select pin, a slot with `dfi_cs_n` high goes out as a NOP.
+    Logic nop(Logic n) => c.chipSelect ? n : n | d.csN;
+
     // Command group: a register, then each slot one later, so slot 3 of a
     // cycle goes out in slot 0 of the next.
     final cmdPins = <(String, Logic, int, bool)>[
       ('reset_n', [for (var s = 0; s < 4; s++) d.resetN].rconcat(), 1, false),
       ('cke', d.cke, ranks, false),
-      ('cs_n', d.csN, ranks, true),
+      if (c.chipSelect) ('cs_n', d.csN, ranks, true),
       ('odt', d.odt, ranks, false),
-      ('ras_n', d.rasN, 1, true),
-      ('cas_n', d.casN, 1, true),
-      ('we_n', d.weN, 1, true),
+      ('ras_n', nop(d.rasN), 1, true),
+      ('cas_n', nop(d.casN), 1, true),
+      ('we_n', nop(d.weN), 1, true),
       ('ba', d.bank, c.bankWidth, false),
       ('addr', d.address, c.addressWidth, false),
     ];
