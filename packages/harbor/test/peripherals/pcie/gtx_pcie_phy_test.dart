@@ -1320,7 +1320,7 @@ void main() {
         final sv = phy.dumpSystemVerilog();
         expect(count(sv, 'MMCME2_ADV'), 1);
         expect(count(sv, 'BUFGCTRL'), gen2 ? 1 : 0);
-        expect(count(sv, 'BUFG'), gen2 ? 3 : 4);
+        expect(count(sv, 'BUFG'), gen2 ? 5 : 4);
         String param(String name) {
           final m = RegExp('\\.$name\\(([^)]*)\\)').firstMatch(sv);
           expect(m, isNotNull, reason: name);

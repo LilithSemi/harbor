@@ -1,6 +1,7 @@
 import 'package:rohd/rohd.dart';
 
 import '../../blackbox/xilinx/xilinx.dart';
+import '../../clock/cdc.dart' show harborMarkSync, harborSimPowerUp;
 
 class HarborPipeClocks {
   final Logic pclk;
@@ -81,7 +82,8 @@ class HarborPipeClock extends Module {
   );
 
   /// With [gen2], [pclkSel] is 0 for 125 MHz and 1 for 250 MHz. It must come
-  /// from a flop on `pclk`.
+  /// from a flop on `pclk`. A change reaches each mux select through two sync
+  /// flops and a falling edge flop of that input clock.
   HarborPipeClock({
     required Logic txOutClk,
     required Logic reset,
@@ -151,11 +153,33 @@ class HarborPipeClock extends Module {
       pclkBuf.input('I').srcConnection! <= mmcm.output('CLKOUT0');
       pclk <= pclkBuf.output('O');
     } else {
+      // S0 and S1 each have a setup check against their own input clock.
+      // Each select takes two flops and a falling edge flop on a buffer of
+      // that clock. The buffer runs while the mux is on the other clock.
+      Logic select(Logic clkOut, Logic d, String n, int powerUp) {
+        final buf = XilinxBufg(name: '${n}_bufg');
+        buf.input('I').srcConnection! <= clkOut;
+        final clk = buf.output('O');
+        final s0 = Logic(name: '${n}_sync0');
+        final s1 = Logic(name: '${n}_sync1');
+        Sequential(clk, [s0 < d, s1 < s0]);
+        harborSimPowerUp(clk, [s0, s1], value: powerUp);
+        harborMarkSync(s0);
+        harborMarkSync(s1);
+        return XilinxFdre(
+          c: clk,
+          d: s1,
+          invertClock: true,
+          reserveName: true,
+          name: '${n}_nff',
+        ).q;
+      }
+
       final pclkMux = XilinxBufgctrl(
         i0: mmcm.output('CLKOUT0'),
         i1: mmcm.output('CLKOUT1'),
-        s0: ~pclkSel,
-        s1: pclkSel,
+        s0: select(mmcm.output('CLKOUT0'), ~pclkSel, 'sel0', 1),
+        s1: select(mmcm.output('CLKOUT1'), pclkSel, 'sel1', 0),
         name: 'pclk_bufgctrl',
       );
       pclk <= pclkMux.output('O');

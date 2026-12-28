@@ -447,7 +447,8 @@ void main() {
         RegExp(
           r"FDRE #\(\.INIT\(1'b0\),\.IS_C_INVERTED\(1'b1\)\) ",
         ).allMatches(sv),
-        hasLength(74 + 10 + 69 + 68),
+        // The two select flops of the pclk mux of a GTX PHY.
+        hasLength(74 + 10 + 69 + 68 + (label == 'GTX' ? 2 : 0)),
       );
     });
   }
