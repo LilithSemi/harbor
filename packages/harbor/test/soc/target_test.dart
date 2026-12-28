@@ -275,13 +275,13 @@ void main() {
       expect(result, isNot(contains('synth_xilinx -top TopCell -flatten\n')));
     });
 
-    test('xilinxNoFsm defaults to the unchanged script', () {
+    test('noFsm defaults to the unchanged script', () {
       const plain = HarborFpgaTarget.spartan7(
         device: 'xc7s50',
         package: 'csga324',
         useOpenXc7: true,
       );
-      expect(plain.xilinxNoFsm, isFalse);
+      expect(plain.noFsm, isFalse);
       expect(
         plain.generateYosysTcl('TopCell'),
         contains('synth_xilinx -top TopCell -flatten\nwrite_json'),
@@ -292,33 +292,30 @@ void main() {
       );
     });
 
-    test(
-      'xilinxNoFsm sets fsm_encoding before the plain synth_xilinx line',
-      () {
-        const target = HarborFpgaTarget.spartan7(
-          device: 'xc7s50',
-          package: 'csga324',
-          useOpenXc7: true,
-          xilinxNoFsm: true,
-        );
-        expect(
-          target.generateYosysTcl('TopCell'),
-          contains(
-            'setattr -set fsm_encoding "none" w:*\n'
-            'synth_xilinx -top TopCell -flatten\nwrite_json',
-          ),
-        );
-        expect(target.generateYosysTcl('TopCell'), isNot(contains('-nofsm')));
-      },
-    );
+    test('noFsm sets fsm_encoding before the plain synth_xilinx line', () {
+      const target = HarborFpgaTarget.spartan7(
+        device: 'xc7s50',
+        package: 'csga324',
+        useOpenXc7: true,
+        noFsm: true,
+      );
+      expect(
+        target.generateYosysTcl('TopCell'),
+        contains(
+          'setattr -set fsm_encoding "none" w:*\n'
+          'synth_xilinx -top TopCell -flatten\nwrite_json',
+        ),
+      );
+      expect(target.generateYosysTcl('TopCell'), isNot(contains('-nofsm')));
+    });
 
-    test('xilinxNoFsm sets fsm_encoding before the staged begin line', () {
+    test('noFsm sets fsm_encoding before the staged begin line', () {
       const target = HarborFpgaTarget.spartan7(
         device: 'xc7s50',
         package: 'csga324',
         useOpenXc7: true,
         xilinxLut6Cost: 3,
-        xilinxNoFsm: true,
+        noFsm: true,
       );
       final result = target.generateYosysTcl('TopCell');
       expect(
@@ -333,8 +330,12 @@ void main() {
       expect(result, isNot(contains('-nofsm')));
     });
 
-    test('xilinxNoFsm has no effect on the Vivado and ECP5 scripts', () {
-      for (final vendor in [HarborFpgaVendor.vivado, HarborFpgaVendor.ecp5]) {
+    test('noFsm has no effect on the Vivado, iCE40 and Cyclone IV scripts', () {
+      for (final vendor in [
+        HarborFpgaVendor.vivado,
+        HarborFpgaVendor.ice40,
+        HarborFpgaVendor.cyclone4,
+      ]) {
         final off = HarborFpgaTarget(
           name: 't',
           vendor: vendor,
@@ -346,11 +347,57 @@ void main() {
           vendor: vendor,
           device: 'xc7s50',
           package: 'csga324',
-          xilinxNoFsm: true,
+          noFsm: true,
         );
         expect(on.generateYosysTcl('TopCell'), off.generateYosysTcl('TopCell'));
         expect(on.generateYosysTcl('TopCell'), isNot(contains('fsm_encoding')));
       }
+    });
+
+    test('noFsm defaults to the unchanged ECP5 script', () {
+      const plain = HarborFpgaTarget.ecp5(
+        device: 'lfe5u-85f',
+        package: 'CABGA381',
+      );
+      expect(plain.noFsm, isFalse);
+      final result = plain.generateYosysTcl('TopCell');
+      expect(result, isNot(contains('fsm_encoding')));
+      expect(
+        result,
+        contains(
+          'synth_ecp5 -top TopCell -run begin:check\nhierarchy -check\n',
+        ),
+      );
+    });
+
+    test('noFsm sets fsm_encoding before the synth_ecp5 line', () {
+      const staged = HarborFpgaTarget.ecp5(
+        device: 'lfe5u-85f',
+        package: 'CABGA381',
+        noFsm: true,
+      );
+      final result = staged.generateYosysTcl('TopCell');
+      expect(
+        result,
+        contains(
+          'setattr -set fsm_encoding "none" w:*\n'
+          'synth_ecp5 -top TopCell -run begin:check\n',
+        ),
+      );
+      expect('fsm_encoding'.allMatches(result).length, 1);
+      const full = HarborFpgaTarget.ecp5(
+        device: 'lfe5u-85f',
+        package: 'CABGA381',
+        ecp5Autoname: true,
+        noFsm: true,
+      );
+      expect(
+        full.generateYosysTcl('TopCell'),
+        contains(
+          'setattr -set fsm_encoding "none" w:*\n'
+          'synth_ecp5 -top TopCell -json TopCell.json\n',
+        ),
+      );
     });
 
     test('xilinxLut6Cost must be positive', () {

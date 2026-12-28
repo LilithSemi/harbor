@@ -99,28 +99,43 @@ void main() {
 
     test('nofsm option', () {
       expect(
-        _fpga(
-          HarborDeviceTarget.parse('spartan7:xc7s50:csga324:nofsm'),
-        ).xilinxNoFsm,
+        _fpga(HarborDeviceTarget.parse('spartan7:xc7s50:csga324:nofsm')).noFsm,
         isTrue,
       );
       final both = _fpga(
         HarborDeviceTarget.parse('spartan7:xc7s50:csga324:lut6cost=3:nofsm'),
       );
-      expect(both.xilinxNoFsm, isTrue);
+      expect(both.noFsm, isTrue);
       expect(both.xilinxLut6Cost, 3);
       expect(
-        _fpga(
-          HarborDeviceTarget.parse('kintex7:xc7k325t:ffg900:nofsm'),
-        ).xilinxNoFsm,
+        _fpga(HarborDeviceTarget.parse('kintex7:xc7k325t:ffg900:nofsm')).noFsm,
         isTrue,
       );
       expect(
-        _fpga(HarborDeviceTarget.parse('artix7:xc7a35t:cpg236')).xilinxNoFsm,
+        _fpga(HarborDeviceTarget.parse('artix7:xc7a35t:cpg236')).noFsm,
+        isFalse,
+      );
+      final ecp5 = _fpga(
+        HarborDeviceTarget.parse('ecp5:lfe5u-85f:CABGA381:nofsm:speed=7'),
+      );
+      expect(ecp5.noFsm, isTrue);
+      expect(ecp5.speedGrade, '7');
+      expect(
+        _fpga(
+          HarborDeviceTarget.parse('ecp5:lfe5u-85f:CABGA381:speed=8:nofsm'),
+        ).noFsm,
+        isTrue,
+      );
+      expect(
+        _fpga(HarborDeviceTarget.parse('ecp5:lfe5u-85f:CABGA381')).noFsm,
         isFalse,
       );
       expect(
-        () => HarborDeviceTarget.parse('ecp5:lfe5u-85f:CABGA381:nofsm'),
+        () => HarborDeviceTarget.parse('ecp5:lfe5u-85f:CABGA381:nofsm:nofsm'),
+        throwsArgumentError,
+      );
+      expect(
+        () => HarborDeviceTarget.parse('ice40:up5k:sg48:nofsm'),
         throwsArgumentError,
       );
       expect(

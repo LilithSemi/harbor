@@ -84,12 +84,12 @@ sealed class HarborDeviceTarget {
   const HarborDeviceTarget();
 
   static const _forms =
-      'ecp5:device:package[:speed=6|7|8], ice40:device:package, '
+      'ecp5:device:package[:speed=6|7|8|:nofsm], ice40:device:package, '
       'spartan7|artix7|kintex7:device:package[:speed=1|2|3|:lut6cost=N (Spartan-7 parts only)|:nofsm], '
       'verilator[:trace][:threads=N]';
 
   /// Parses a target string. The forms are `ecp5:device:package` with an
-  /// optional `speed=6|7|8`, `ice40:device:package`, and
+  /// optional `speed=6|7|8` or `nofsm`, `ice40:device:package`, and
   /// `spartan7|artix7|kintex7:device:package` with an optional `speed=1|2|3`
   /// `lut6cost=N` (Spartan-7 only) or `nofsm`, each at most once. The `spartan7` keyword takes any
   /// 7-series part and the family comes from the part prefix. Also
@@ -153,7 +153,7 @@ sealed class HarborDeviceTarget {
         if (lut6Cost == null || lut6Cost <= 0) {
           throw bad('lut6cost must be a positive integer');
         }
-      } else if (option == 'nofsm' && keyword != 'ecp5' && !noFsm) {
+      } else if (option == 'nofsm' && !noFsm) {
         noFsm = true;
       } else {
         throw bad('unknown FPGA option "$option"');
@@ -166,6 +166,7 @@ sealed class HarborDeviceTarget {
           package: package,
           speedGrade: speed ?? '6',
           frequency: frequency ?? 0,
+          noFsm: noFsm,
         );
       case 'ice40':
         return HarborFpgaTarget.ice40(
@@ -197,7 +198,7 @@ sealed class HarborDeviceTarget {
         useOpenXc7: true,
         useHimbaechel: true,
         xilinxLut6Cost: lut6Cost,
-        xilinxNoFsm: noFsm,
+        noFsm: noFsm,
       ),
       'artix7' => HarborFpgaTarget.artix7(
         device: device,
@@ -205,6 +206,7 @@ sealed class HarborDeviceTarget {
         speedGrade: speed ?? '1',
         frequency: frequency ?? 0,
         useOpenXc7: true,
+        noFsm: noFsm,
         useHimbaechel: true,
       ),
       _ => HarborFpgaTarget.kintex7(
@@ -214,7 +216,7 @@ sealed class HarborDeviceTarget {
         frequency: frequency ?? 0,
         useOpenXc7: true,
         useHimbaechel: true,
-        xilinxNoFsm: noFsm,
+        noFsm: noFsm,
       ),
     };
   }
@@ -490,10 +492,10 @@ class HarborFpgaTarget extends HarborDeviceTarget {
   /// ABC9. Null keeps the standard `synth_xilinx` flow unchanged.
   final int? xilinxLut6Cost;
 
-  /// Sets `fsm_encoding` to `none` on every wire before the open-XC7
-  /// `synth_xilinx` call that runs FSM extraction, so Yosys keeps the state
-  /// registers as they are. Other vendors ignore it.
-  final bool xilinxNoFsm;
+  /// Sets `fsm_encoding` to `none` on every wire before the `synth_xilinx` or
+  /// `synth_ecp5` call that runs FSM extraction, so Yosys keeps the state
+  /// registers as they are. Vivado, iCE40 and Cyclone IV ignore it.
+  final bool noFsm;
 
   /// Whether this FPGA supports eFuse OTP storage.
   ///
@@ -562,7 +564,7 @@ class HarborFpgaTarget extends HarborDeviceTarget {
     this.progCommand,
     this.ecp5Autoname = false,
     this.xilinxLut6Cost,
-    this.xilinxNoFsm = false,
+    this.noFsm = false,
     bool? useHimbaechel,
     HarborPlacer? placer,
     this.bitstreamPatches = const [],
@@ -598,7 +600,7 @@ class HarborFpgaTarget extends HarborDeviceTarget {
        _placer = null,
        ecp5Autoname = false,
        xilinxLut6Cost = null,
-       xilinxNoFsm = false;
+       noFsm = false;
 
   /// Lattice ECP5 target using Yosys + nextpnr-ecp5.
   const HarborFpgaTarget.ecp5({
@@ -611,6 +613,7 @@ class HarborFpgaTarget extends HarborDeviceTarget {
     this.speedGrade = '6',
     this.progCommand,
     this.ecp5Autoname = false,
+    this.noFsm = false,
   }) : bitstreamPatches = const [],
        name = 'ecp5-$device',
        vendor = HarborFpgaVendor.ecp5,
@@ -618,8 +621,7 @@ class HarborFpgaTarget extends HarborDeviceTarget {
        useHimbaechel = false,
        _placer = null,
        _xilinxFamily = null,
-       xilinxLut6Cost = null,
-       xilinxNoFsm = false;
+       xilinxLut6Cost = null;
 
   /// Xilinx Spartan-7 target using Vivado or openXC7.
   ///
@@ -640,7 +642,7 @@ class HarborFpgaTarget extends HarborDeviceTarget {
     bool? useHimbaechel,
     HarborPlacer? placer,
     this.xilinxLut6Cost,
-    this.xilinxNoFsm = false,
+    this.noFsm = false,
     this.bitstreamPatches = const [],
   }) : _placer = placer,
        useHimbaechel = useHimbaechel ?? useOpenXc7,
@@ -670,7 +672,7 @@ class HarborFpgaTarget extends HarborDeviceTarget {
     bool useOpenXc7 = false,
     bool? useHimbaechel,
     HarborPlacer? placer,
-    this.xilinxNoFsm = false,
+    this.noFsm = false,
     this.bitstreamPatches = const [],
   }) : _placer = placer,
        useHimbaechel = useHimbaechel ?? useOpenXc7,
@@ -700,7 +702,7 @@ class HarborFpgaTarget extends HarborDeviceTarget {
     bool useOpenXc7 = false,
     bool? useHimbaechel,
     HarborPlacer? placer,
-    this.xilinxNoFsm = false,
+    this.noFsm = false,
     this.bitstreamPatches = const [],
   }) : _placer = placer,
        useHimbaechel = useHimbaechel ?? useOpenXc7,
@@ -735,7 +737,7 @@ class HarborFpgaTarget extends HarborDeviceTarget {
        _xilinxFamily = null,
        ecp5Autoname = false,
        xilinxLut6Cost = null,
-       xilinxNoFsm = false;
+       noFsm = false;
 
   /// The nextpnr device string of a Cyclone IV E target, for example
   /// `EP4CE40F23C8`.
@@ -890,6 +892,7 @@ class HarborFpgaTarget extends HarborDeviceTarget {
           'synth_ice40 -abc2 -relut -top $topCell -json $topCell.json',
         );
       case HarborFpgaVendor.ecp5:
+        if (noFsm) buf.writeln('setattr -set fsm_encoding "none" w:*');
         if (ecp5Autoname) {
           buf.writeln('synth_ecp5 -top $topCell -json $topCell.json');
         } else {
@@ -914,8 +917,9 @@ class HarborFpgaTarget extends HarborDeviceTarget {
         // that path a targeted way instead (register-duplicate s2_bank with a
         // synth-flow keep, or floorplan the controller).
         final lut6Cost = xilinxLut6Cost;
-        final noFsm = vendor == HarborFpgaVendor.openXc7 && xilinxNoFsm;
-        if (noFsm) buf.writeln('setattr -set fsm_encoding "none" w:*');
+        if (vendor == HarborFpgaVendor.openXc7 && noFsm) {
+          buf.writeln('setattr -set fsm_encoding "none" w:*');
+        }
         if (lut6Cost == null) {
           buf.writeln('synth_xilinx -top $topCell -flatten');
         } else {
