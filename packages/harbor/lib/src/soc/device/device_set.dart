@@ -1,6 +1,7 @@
 import '../../bus/axi4/axi4_exclusive.dart' show HarborAxi4Exclusive;
 import '../../bus/bus.dart' show BusAddressRange;
 import '../../bus/port/fabric_kind.dart';
+import '../../bus/port/port_cdc.dart' show harborCrossedPorts;
 import '../board.dart';
 import '../target.dart';
 import '../harbor_soc.dart';
@@ -336,6 +337,10 @@ class HarborDeviceSet {
   /// in the same order. Returning an input element keeps the device master. A
   /// list of another length is a [StateError]. The caller wires the stage to
   /// the device masters.
+  ///
+  /// A stage master gets the clock of the device port that it takes. When the
+  /// device port crosses to the fabric clock, the stage master is on the
+  /// fabric clock. Otherwise it is on the clock domain of the device.
   HarborSoC apply(
     HarborSoC soc,
     List<HarborDeviceSpec> allSpecs,
@@ -377,12 +382,17 @@ class HarborDeviceSet {
     for (final (_, parts) in built) {
       final p = parts.peripheral;
       if (p != null) soc.addPeripheral(p, clockDomainName: parts.clockDomain);
-      for (final _ in parts.masters) {
+      for (final device in parts.masters) {
         final m = joined[next++];
+        final staged =
+            !identical(m.module, device.module) ||
+            m.busInterfaceName != device.busInterfaceName;
+        final crossed =
+            harborCrossedPorts(device.module)[device.busInterfaceName] != null;
         soc.addMaster(
           m.module,
           busInterfaceName: m.busInterfaceName,
-          clockDomainName: parts.clockDomain,
+          clockDomainName: staged && crossed ? null : parts.clockDomain,
           pipeline: m.pipeline,
           channel: m.channel,
           memory: m.memory,
