@@ -1,9 +1,11 @@
+import '../../bus/axi4/axi4_exclusive.dart' show HarborAxi4Exclusive;
 import '../../bus/port/fabric_kind.dart';
 import '../board.dart';
 import '../target.dart';
 import '../harbor_soc.dart';
 import 'device.dart';
 import 'device_context.dart';
+import 'devices_simple.dart';
 
 final _nameRe = RegExp(r'^[a-z][a-z0-9_]*$');
 final _keyRe = RegExp(r'^[a-z][a-z0-9-]*$');
@@ -17,7 +19,11 @@ class HarborDeviceSet {
   HarborDeviceSet();
 
   /// Every built-in Harbor device.
-  factory HarborDeviceSet.standard() => HarborDeviceSet();
+  factory HarborDeviceSet.standard() {
+    final set = HarborDeviceSet();
+    registerSimpleDevices(set.register);
+    return set;
+  }
 
   void register(HarborDevice d) {
     final seen = <String>{};
@@ -70,7 +76,8 @@ class HarborDeviceSet {
         ],
       );
     }
-    final name = given ?? '$type$index';
+    final pctx = _SpecsContext(ctx, ctx.devices, _devices);
+    final name = given ?? '${type.replaceAll('-', '_')}$index';
     final issues = <HarborDeviceIssue>[];
     HarborDeviceIssue issue(String m, {String? key}) =>
         HarborDeviceIssue(name, m, key: key);
@@ -150,10 +157,10 @@ class HarborDeviceSet {
         v = parsed;
       } else {
         if (p.defaultFrom != null) derived.add(p.name);
-        v = p.defaultFrom != null ? p.defaultFrom!(ctx) : p.defaultValue;
+        v = p.defaultFrom != null ? p.defaultFrom!(pctx) : p.defaultValue;
       }
       if (v != null) {
-        final msg = _checkRange(p, v, ctx);
+        final msg = _checkRange(p, v, pctx);
         if (msg != null) {
           issues.add(issue(msg, key: p.name));
           continue;
@@ -214,7 +221,7 @@ class HarborDeviceSet {
     List<HarborDeviceIssue> issues, {
     Iterable<HarborDeviceSpec>? visible,
   }) {
-    final sctx = _SpecsContext(ctx, visible ?? specs);
+    final sctx = _SpecsContext(ctx, visible ?? specs, _devices);
     return [
       for (final s in specs)
         if (s.derived.isEmpty || !_devices.containsKey(s.type))
@@ -258,7 +265,7 @@ class HarborDeviceSet {
     List<HarborDeviceSpec> specs,
     HarborDeviceContext ctx,
   ) {
-    final sctx = _SpecsContext(ctx, specs);
+    final sctx = _SpecsContext(ctx, specs, _devices);
     final issues = <HarborDeviceIssue>[];
     final names = <String>{};
     for (final s in specs) {
@@ -335,7 +342,7 @@ class HarborDeviceSet {
     if (issues.isNotEmpty) {
       throw StateError('device issues:\n${issues.join('\n')}');
     }
-    final sctx = _SpecsContext(ctx, specs);
+    final sctx = _SpecsContext(ctx, specs, _devices);
     final built = [
       for (final s in specs) (s, _devices[s.type]!.build(s, sctx)),
     ];
@@ -383,6 +390,8 @@ class HarborDeviceSet {
       for (final pin in parts.pins) {
         soc.exposePin(p!, pin.port, externalName: pin.pad);
       }
+    }
+    for (final (_, parts) in built) {
       parts.extra?.call(soc);
     }
     return soc;
@@ -471,10 +480,11 @@ class HarborDeviceSet {
 
 class _SpecsContext implements HarborDeviceContext {
   final HarborDeviceContext _inner;
+  final Map<String, HarborDevice> _devices;
   @override
   final Iterable<HarborDeviceSpec> devices;
 
-  _SpecsContext(this._inner, this.devices);
+  _SpecsContext(this._inner, this.devices, this._devices);
 
   @override
   HarborBoard? get board => _inner.board;
@@ -490,4 +500,14 @@ class _SpecsContext implements HarborDeviceContext {
   int? get busAddressWidth => _inner.busAddressWidth;
   @override
   int? get busDataWidth => _inner.busDataWidth;
+  @override
+  int get hartCount => _inner.hartCount;
+  @override
+  int get interruptContexts => _inner.interruptContexts;
+  @override
+  int get memoryIdWidth => _inner.memoryIdWidth;
+  @override
+  HarborAxi4Exclusive? get memoryExclusive => _inner.memoryExclusive;
+  @override
+  HarborDevice? deviceFor(String type) => _devices[type];
 }

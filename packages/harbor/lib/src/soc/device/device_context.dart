@@ -1,4 +1,5 @@
 import '../../bus/port/fabric_kind.dart';
+import '../../bus/axi4/axi4_exclusive.dart' show HarborAxi4Exclusive;
 import '../board.dart';
 import '../target.dart';
 import 'device.dart';
@@ -18,6 +19,20 @@ abstract interface class HarborDeviceContext {
   int? get busAddressWidth;
   int? get busDataWidth;
 
+  /// Harts that the CLINT serves.
+  int get hartCount;
+
+  /// PLIC contexts of the SoC.
+  int get interruptContexts;
+
+  /// ID width and exclusive monitor of the memory bus, see
+  /// `HarborSoC.memoryBusShape`.
+  int get memoryIdWidth;
+  HarborAxi4Exclusive? get memoryExclusive;
+
+  /// The registered device of [type], or null when the context has no set.
+  HarborDevice? deviceFor(String type);
+
   /// The oscillator is the board value when [board] is given. An explicit
   /// [oscillatorHz] that differs is an [ArgumentError]. Without a board it
   /// is the explicit value, else [fabricHz].
@@ -30,6 +45,10 @@ abstract interface class HarborDeviceContext {
     HarborFabricKind fabric = HarborFabricKind.wishbone,
     int? busAddressWidth,
     int? busDataWidth,
+    int hartCount = 1,
+    int interruptContexts = 1,
+    int memoryIdWidth = 1,
+    HarborAxi4Exclusive? memoryExclusive,
     Iterable<HarborDeviceSpec> devices = const [],
   }) => _ValuesContext(
     board: board,
@@ -40,6 +59,10 @@ abstract interface class HarborDeviceContext {
     fabric: fabric,
     busAddressWidth: busAddressWidth,
     busDataWidth: busDataWidth,
+    hartCount: hartCount,
+    interruptContexts: interruptContexts,
+    memoryIdWidth: memoryIdWidth,
+    memoryExclusive: memoryExclusive,
     devices: devices,
   );
 
@@ -61,6 +84,10 @@ abstract interface class HarborDeviceContext {
     HarborFabricKind fabric = HarborFabricKind.wishbone,
     int? busAddressWidth,
     int? busDataWidth,
+    int hartCount = 1,
+    int interruptContexts = 1,
+    int memoryIdWidth = 1,
+    HarborAxi4Exclusive? memoryExclusive,
   }) {
     final boardValue = board == null ? null : HarborBoard.get(board);
     var targetValue = target == null
@@ -106,6 +133,10 @@ abstract interface class HarborDeviceContext {
       fabric: fabric,
       busAddressWidth: busAddressWidth,
       busDataWidth: busDataWidth,
+      hartCount: hartCount,
+      interruptContexts: interruptContexts,
+      memoryIdWidth: memoryIdWidth,
+      memoryExclusive: memoryExclusive,
     );
   }
 }
@@ -162,6 +193,14 @@ class _ValuesContext implements HarborDeviceContext {
   @override
   final int? busDataWidth;
   @override
+  final int hartCount;
+  @override
+  final int interruptContexts;
+  @override
+  final int memoryIdWidth;
+  @override
+  final HarborAxi4Exclusive? memoryExclusive;
+  @override
   final Iterable<HarborDeviceSpec> devices;
   @override
   final int oscillatorHz;
@@ -178,6 +217,10 @@ class _ValuesContext implements HarborDeviceContext {
     this.fabric = HarborFabricKind.wishbone,
     this.busAddressWidth,
     this.busDataWidth,
+    this.hartCount = 1,
+    this.interruptContexts = 1,
+    this.memoryIdWidth = 1,
+    this.memoryExclusive,
     this.devices = const [],
   }) : _fabricHz = fabricHz,
        _clocks = Map.unmodifiable(clocks),
@@ -194,6 +237,9 @@ class _ValuesContext implements HarborDeviceContext {
     }
     return board.oscillatorHz;
   }
+
+  @override
+  HarborDevice? deviceFor(String type) => null;
 
   @override
   int clockHz(String? domain) {

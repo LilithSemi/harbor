@@ -194,6 +194,9 @@ abstract class HarborDevice {
   bool get needsAddress => true;
   int? get defaultSize => null;
 
+  /// Interrupt lines that the peripheral of [spec] gives to the PLIC.
+  int interrupts(HarborDeviceSpec spec) => 0;
+
   List<HarborDeviceIssue> check(
     HarborDeviceSpec spec,
     HarborDeviceContext ctx,

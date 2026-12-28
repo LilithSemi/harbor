@@ -166,7 +166,7 @@ void main() {
   });
 
   test('standard set builds', () {
-    expect(HarborDeviceSet.standard().devices, isEmpty);
+    expect(HarborDeviceSet.standard().devices, isNotEmpty);
   });
 
   test('default names count by type', () {

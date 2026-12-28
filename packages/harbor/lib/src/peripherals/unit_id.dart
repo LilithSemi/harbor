@@ -77,6 +77,13 @@ class HarborUnitId extends BridgeModule
     return divide < minClockDivide ? minClockDivide : divide;
   }
 
+  /// Whether [target] has an identifier source. Only a Xilinx 7-series FPGA
+  /// target has one.
+  static bool hasSource(HarborDeviceTarget target) =>
+      target is HarborFpgaTarget &&
+      (target.vendor == HarborFpgaVendor.vivado ||
+          target.vendor == HarborFpgaVendor.openXc7);
+
   /// Creates the block for [target], or returns null when the target has no
   /// identifier source.
   ///
@@ -91,17 +98,10 @@ class HarborUnitId extends BridgeModule
     int? busDataWidth,
     String? name,
   }) {
-    final source = switch (target) {
-      HarborFpgaTarget(vendor: HarborFpgaVendor.vivado) ||
-      HarborFpgaTarget(
-        vendor: HarborFpgaVendor.openXc7,
-      ) => HarborUnitIdSource.dna57,
-      _ => null,
-    };
-    if (source == null) return null;
+    if (!hasSource(target)) return null;
     return HarborUnitId(
       baseAddress: baseAddress,
-      source: source,
+      source: HarborUnitIdSource.dna57,
       clockDivide: clockDivideFor(busClockHz),
       fabricKind: fabricKind,
       crossFabricClock: crossFabricClock,
