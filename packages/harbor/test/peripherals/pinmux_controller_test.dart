@@ -253,4 +253,16 @@ void main() {
     expect((d.out & 1, d.oe & 1), (0, 0), reason: 'an input pad');
     await Simulator.endSimulation();
   });
+
+  test('the window size sets the map, DT and SVD sizes', () {
+    final pm = HarborPinmux(baseAddress: 0x4000, banks: _banks, size: 0x100);
+    expect(harborPinmuxMap(_banks, size: 0x100).size, 0x100);
+    expect(pm.dtNode.reg.size, 0x100);
+    expect(pm.svdPeripheral.size, 0x100);
+    expect(pm.svdPeripheral.registers!.size, 0x100);
+    expect(
+      pm.definitionName,
+      isNot(HarborPinmux(baseAddress: 0x4000, banks: _banks).definitionName),
+    );
+  });
 }

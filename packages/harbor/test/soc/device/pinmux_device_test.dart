@@ -138,4 +138,23 @@ void main() {
       contains("input 'uart1.rx' is also in the mux of pa"),
     );
   });
+
+  test('the spec size sets the pinmux window', () {
+    final found = <HarborDeviceIssue>[];
+    final specs = set.parseAll(
+      [...uarts, 'pinmux:0x4000:0x100:banks=1,mux=0@uart1.tx'],
+      _ctx(),
+      found,
+    );
+    expect(found, isEmpty);
+    final soc = HarborSoC(name: 't', compatible: 't');
+    set.apply(soc, specs, _ctx(specs));
+    final pm = soc.peripherals.whereType<HarborPinmux>().single;
+    expect(pm.size, 0x100);
+    expect(pm.dtNode.reg.size, 0x100);
+    expect(
+      issues([...uarts, 'pinmux:0x4000:0x180:banks=1,mux=0@uart1.tx']).single,
+      contains('is not a power of two'),
+    );
+  });
 }

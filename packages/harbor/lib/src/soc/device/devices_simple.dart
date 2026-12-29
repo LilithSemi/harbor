@@ -287,6 +287,10 @@ class HarborPinmuxDevice extends HarborDevice {
     final mux = spec.get<String?>('mux');
     if (banks == null) return [spec.issue('needs banks', key: 'banks')];
     if (mux == null) return [spec.issue('needs a mux', key: 'mux')];
+    final size = spec.size ?? defaultSize!;
+    if (size & (size - 1) != 0) {
+      return [spec.issue('size $size is not a power of two', key: 'size')];
+    }
     return harborMuxIssues(
       spec,
       ctx,
@@ -308,6 +312,7 @@ class HarborPinmuxDevice extends HarborDevice {
     final pinmux = HarborPinmux(
       baseAddress: spec.address!,
       banks: plan.banks,
+      size: spec.size ?? defaultSize!,
       busAddressWidth: ctx.busAddressWidth ?? 12,
       busDataWidth: ctx.busDataWidth ?? 32,
       fabricKind: ctx.fabric,

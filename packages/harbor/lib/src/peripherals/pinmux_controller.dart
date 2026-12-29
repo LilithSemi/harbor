@@ -10,16 +10,18 @@ import 'pinmux.dart';
 import 'register_map.dart';
 
 /// The registers of a pinmux controller: the FUNC registers of [banks] from
-/// 0x00, each in its own 64-bit slot.
-HarborRegisterMap harborPinmuxMap(List<HarborPinmuxBank> banks) =>
-    HarborRegisterMap(
-      name: 'pinmux',
-      description:
-          'Pin function select. FUNC value k of a pad selects its function '
-          'k + 1. The value 0 selects the first function.',
-      size: 0x1000,
-      registers: harborPinmuxRegisters(banks, offset: 0),
-    );
+/// 0x00, each in its own 64-bit slot. The window is [size] bytes.
+HarborRegisterMap harborPinmuxMap(
+  List<HarborPinmuxBank> banks, {
+  int size = 0x1000,
+}) => HarborRegisterMap(
+  name: 'pinmux',
+  description:
+      'Pin function select. FUNC value k of a pad selects its function '
+      'k + 1. The value 0 selects the first function.',
+  size: size,
+  registers: harborPinmuxRegisters(banks, offset: 0),
+);
 
 /// A pinmux controller with no GPIO. Each pad has only device functions,
 /// and FUNC 0 after reset selects the first function of the pad.
@@ -31,6 +33,9 @@ class HarborPinmux extends BridgeModule
     with HarborDeviceTreeNodeProvider, HarborSvdPeripheralProvider {
   final int baseAddress;
   final List<HarborPinmuxBank> banks;
+
+  /// The window size in bytes, a power of two.
+  final int size;
   late final BusSlavePort bus;
 
   /// The pinmux signals in port order.
@@ -43,6 +48,7 @@ class HarborPinmux extends BridgeModule
   HarborPinmux({
     required this.baseAddress,
     required this.banks,
+    this.size = 0x1000,
     int busAddressWidth = 12,
     int busDataWidth = 32,
     HarborFabricKind fabricKind = HarborFabricKind.wishbone,
@@ -57,6 +63,7 @@ class HarborPinmux extends BridgeModule
              cross: crossFabricClock,
            ),
            'h${HarborPinmuxBank.hash(banks)}',
+           's${size.toRadixString(16)}',
          ]),
          name: name ?? 'pinmux',
        ) {
@@ -90,7 +97,7 @@ class HarborPinmux extends BridgeModule
       ),
     );
     final clk = input('clk');
-    final regs = harborPinmuxMap(banks).build(bus, clk, bus.reset);
+    final regs = harborPinmuxMap(banks, size: size).build(bus, clk, bus.reset);
     final selects = harborPinmuxSelects(regs, banks, clk, bus.reset);
     regs.checkDriven();
 
@@ -114,7 +121,7 @@ class HarborPinmux extends BridgeModule
   @override
   HarborDeviceTreeNode get dtNode => HarborDeviceTreeNode(
     compatible: ['harbor,pinmux'],
-    reg: BusAddressRange(baseAddress, 0x1000),
+    reg: BusAddressRange(baseAddress, size),
     properties: {'harbor,pads': padCount},
   );
 
@@ -124,7 +131,7 @@ class HarborPinmux extends BridgeModule
     groupName: 'PINMUX',
     description: 'Pin function select',
     baseAddress: baseAddress,
-    size: 0x1000,
-    registers: harborPinmuxMap(banks),
+    size: size,
+    registers: harborPinmuxMap(banks, size: size),
   );
 }
