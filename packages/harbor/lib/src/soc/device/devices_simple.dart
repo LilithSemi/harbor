@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import '../../bus/port/fabric_kind.dart';
 import '../../peripherals/clint.dart';
 import '../../peripherals/gpio.dart';
@@ -183,7 +185,8 @@ class HarborGpioDevice extends HarborDevice {
           'Pinmux functions, joined by +. Each is '
           '[b<bank>.]<pad>[-<pad>]@<device>.<port>, for example '
           '24-31@geyser.out+8@uart1.tx. The bank prefix is needed with more '
-          'than one bank.',
+          'than one bank. A muxed output also keeps its own pad. A muxed '
+          'input has no pad of its own, because the pinmux drives it.',
     ),
   ];
 
@@ -218,7 +221,10 @@ class HarborGpioDevice extends HarborDevice {
           ctx,
           mux: mux,
           bankSizes: sizes,
-          funcRegisters: (0x1000 - harborGpioFuncOffset) ~/ 8,
+          funcRegisters: math.max(
+            0,
+            ((spec.size ?? defaultSize!) - harborGpioFuncOffset) ~/ 8,
+          ),
         ),
     ];
   }

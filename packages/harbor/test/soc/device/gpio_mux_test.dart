@@ -2,19 +2,29 @@ import 'package:harbor/harbor.dart';
 import 'package:rohd/rohd.dart';
 import 'package:test/test.dart';
 
-HarborDeviceContext _ctx([Iterable<HarborDeviceSpec> devices = const []]) =>
-    HarborDeviceContext.fromValues(
-      fabricHz: 50000000,
-      busAddressWidth: 32,
-      busDataWidth: 32,
-      devices: devices,
-    );
+HarborDeviceContext _ctx([
+  Iterable<HarborDeviceSpec> devices = const [],
+  HarborBoard? board,
+]) => HarborDeviceContext.fromValues(
+  board: board,
+  fabricHz: 50000000,
+  busAddressWidth: 32,
+  busDataWidth: 32,
+  devices: devices,
+);
 
 // A device with an 8-bit output bus with an output enable and a 2-bit input.
 class _Bus extends HarborDevice {
   final bool fillInExtra;
   final int givenWidth;
-  _Bus({this.fillInExtra = false, this.givenWidth = 8});
+  final bool dropSense;
+  final bool dropOe;
+  _Bus({
+    this.fillInExtra = false,
+    this.givenWidth = 8,
+    this.dropSense = false,
+    this.dropOe = false,
+  });
 
   @override
   String get type => 'busdev';
@@ -34,8 +44,9 @@ class _Bus extends HarborDevice {
     void fill() {
       nets['out'] = (
         signal: Logic(name: '${spec.name}_out', width: givenWidth),
-        oe: Logic(name: '${spec.name}_oe', width: givenWidth),
+        oe: dropOe ? null : Logic(name: '${spec.name}_oe', width: givenWidth),
       );
+      if (dropSense) return;
       nets['sense'] = (
         signal: Logic(name: '${spec.name}_sense', width: 2),
         oe: null,
@@ -211,8 +222,8 @@ void main() {
       final gpio = soc.peripherals.whereType<HarborGpio>().single;
       expect(
         soc.exposedPinsOf(uart),
-        isEmpty,
-        reason: 'muxed uart ports have no pad of their own',
+        {'tx': 'uart1_tx'},
+        reason: 'a muxed output keeps its pad, a muxed input has none',
       );
       final tx = gpio.pinSignals.indexWhere((f) => f.name == 'uart1.tx');
       expect(gpio.input('fn_out_$tx').srcConnection!.srcConnection, uart.tx);
@@ -251,5 +262,81 @@ void main() {
     expect(gpio.hasPinmux, isFalse);
     expect(gpio.definitionName, isNot(contains('mux')));
     expect(parts.pinmux, isEmpty);
+  });
+
+  test('a board pad of a muxed input is an issue, of an output it is not', () {
+    final board = HarborBoard(
+      name: 'test-board',
+      vendor: HarborFpgaVendor.openXc7,
+      device: 'xc7s50',
+      package: 'csga324',
+      oscillatorHz: 100000000,
+      pins: const {'uart1_tx': 'A1 LVCMOS33', 'uart1_rx': 'A2 LVCMOS33'},
+    );
+    List<String> run(String mux) {
+      final s = set();
+      final specs = s.parseAll(
+        ['uart1=uart:0x10000000', 'gpio:0x3000:pins=32,mux=$mux'],
+        _ctx(const [], board),
+        [],
+      );
+      return [for (final i in s.check(specs, _ctx(specs, board))) i.toString()];
+    }
+
+    expect(run('8@uart1.tx'), isEmpty);
+    expect(
+      run('9@uart1.rx').single,
+      contains('the board binds the pad uart1_rx'),
+    );
+  });
+
+  test('a window with no FUNC space is an issue', () {
+    final found = muxIssues('gpio:0x3000:0x38:pins=32,mux=8@uart1.tx');
+    expect(
+      found.single,
+      contains('needs 1 FUNC registers, the window has space for 0'),
+    );
+    expect(muxIssues('gpio:0x3000:0x40:pins=32,mux=8@uart1.tx'), isEmpty);
+  });
+
+  test('a declared source with no net at apply is a state error', () {
+    final s = HarborDeviceSet.standard()..register(_Bus(dropSense: true));
+    final specs = s.parseAll(['geyser=busdev'], _ctx(), []);
+    expect(
+      () => s.apply(HarborSoC(name: 't', compatible: 't'), specs, _ctx(specs)),
+      throwsA(
+        isA<StateError>().having(
+          (e) => e.message,
+          'message',
+          contains('pin source sense is not driven'),
+        ),
+      ),
+    );
+  });
+
+  test('a missing output enable at apply is a state error', () {
+    final s = HarborDeviceSet.standard()..register(_Bus(dropOe: true));
+    final specs = s.parseAll(['geyser=busdev'], _ctx(), []);
+    expect(
+      () => s.apply(HarborSoC(name: 't', compatible: 't'), specs, _ctx(specs)),
+      throwsA(
+        isA<StateError>().having(
+          (e) => e.message,
+          'message',
+          contains('out has no output enable, the declaration has one'),
+        ),
+      ),
+    );
+  });
+
+  test('the mux device name follows the instance name rule', () {
+    for (final name in ['Uart1', '1uart', 'uart-1']) {
+      expect(
+        muxIssues('gpio:0x3000:pins=32,mux=8@$name.tx').single,
+        contains('is not [b<bank>.]'),
+        reason: name,
+      );
+    }
+    expect(muxIssues('gpio:0x3000:pins=32,mux=8@uart1.tx'), isEmpty);
   });
 }

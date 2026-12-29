@@ -6,6 +6,9 @@ import '../../peripherals/pinmux.dart' show HarborPinDirection;
 import '../harbor_soc.dart';
 import 'device_context.dart';
 
+/// The pattern of a device instance name.
+const harborDeviceNamePattern = '[a-z][a-z0-9_]*';
+
 enum HarborDeviceParamKind { flag, integer, size, enumeration, string, clock }
 
 /// One key of a device. The schema drives parsing, defaults and checks.

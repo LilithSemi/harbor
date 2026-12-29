@@ -25,7 +25,9 @@ class HarborMuxEntry {
 }
 
 final _entryRe = RegExp(
-  r'^(?:b([0-9]+)\.)?([0-9]+)(?:-([0-9]+))?@([a-z][a-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_]*)$',
+  r'^(?:b([0-9]+)\.)?([0-9]+)(?:-([0-9]+))?@('
+  '$harborDeviceNamePattern'
+  r')\.([A-Za-z_][A-Za-z0-9_]*)$',
 );
 final _emptyRe = RegExp(r'^(?:b[0-9]+\.)?(?:-[0-9]*|[0-9]*-)@');
 final _banksRe = RegExp(r'^[0-9]+(?:\+[0-9]+)*$');
@@ -184,6 +186,14 @@ List<HarborDeviceIssue> harborMuxIssues(
       add(
         "'${e.text}': ${e.device}.${e.port} is ${src.width} bits wide, the "
         'range has ${e.length} pads',
+      );
+      continue;
+    }
+    final pad = '${e.device}_${e.port}';
+    if (src.isInput && (ctx.board?.pins.containsKey(pad) ?? false)) {
+      add(
+        "'${e.text}': the board binds the pad $pad, a muxed input has no "
+        'pad of its own',
       );
       continue;
     }

@@ -14,7 +14,7 @@ import 'devices_io.dart';
 import 'devices_memory.dart';
 import 'devices_simple.dart';
 
-final _nameRe = RegExp(r'^[a-z][a-z0-9_]*$');
+final _nameRe = RegExp('^$harborDeviceNamePattern\$');
 final _keyRe = RegExp(r'^[a-z][a-z0-9-]*$');
 final _numberRe = RegExp(r'^[0-9]');
 
@@ -380,10 +380,17 @@ class HarborDeviceSet {
         '${deviceMasters.length}',
       );
     }
-    // A muxed source reaches its pads only through the pinmux.
+    // A muxed input has no pad of its own, because the pinmux drives it. A
+    // muxed output keeps its pad.
+    final inputs = {
+      for (final s in specs)
+        for (final d in _devices[s.type]!.pinSources(s))
+          if (d.isInput) '${s.name}.${d.port}',
+    };
     final muxed = {
       for (final (_, parts) in built)
-        for (final l in parts.pinmux) '${l.device}.${l.port}',
+        for (final l in parts.pinmux)
+          if (inputs.contains('${l.device}.${l.port}')) '${l.device}.${l.port}',
     };
     var next = 0;
     for (final (s, parts) in built) {

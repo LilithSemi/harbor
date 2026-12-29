@@ -299,13 +299,17 @@ void main() {
     expect(d.out & 0xffffff, 0xffffff);
     expect(d.dir >> 24, 0xff, reason: 'odd pins have no output enable');
     expect(d.dir & 0xffffff, 0);
+    await d.bus.write(0x08, 0xffffffff);
+    await d.clk.nextPosedge;
+    expect(d.out >> 24, 0xaa, reason: 'OUTPUT has no effect on muxed pins');
+    expect(d.out & 0xffffff, 0xffffff);
     await d.bus.write(0x38, 0xff000100);
     await d.clk.nextPosedge;
     expect((d.out >> 8) & 1, 0, reason: 'uart1.tx is 0');
     expect((d.dir >> 8) & 1, 1);
     await d.bus.write(0x38, 0);
     await d.clk.nextPosedge;
-    expect(d.out >> 24, 0);
+    expect(d.out >> 24, 0xff, reason: 'OUTPUT has the pins again');
     expect(d.dir, 0);
     await Simulator.endSimulation();
   });
