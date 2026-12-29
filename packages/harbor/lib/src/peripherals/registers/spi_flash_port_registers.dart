@@ -176,6 +176,7 @@ HarborRegisterMap harborSpiFlashPortRegisters() {
           HarborField(
             'FREE',
             bit: 0,
+            reset: 1,
             source: live,
             hook: HarborHook.both,
             description:

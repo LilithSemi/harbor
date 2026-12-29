@@ -120,9 +120,74 @@ void main() {
       harborClintRegisters(hartCount: 1),
       harborClintRegisters(hartCount: 4),
       harborSpiFlashPortRegisters(),
+      harborJtagUartRegisters(regShift: 0),
+      harborJtagUartRegisters(regShift: 2),
       HarborUnitId(baseAddress: 0x1000).registerMap,
     ]) {
       expect(m.check(), isEmpty, reason: m.name);
     }
+  });
+
+  test('the JTAG UART map follows its RTL', () {
+    for (final shift in [0, 2]) {
+      final map = harborJtagUartRegisters(regShift: shift);
+      final svd = HarborSvdGenerator(
+        vendor: 'v',
+        name: 'n',
+        peripherals: [
+          _P(
+            HarborSvdPeripheral(
+              name: 'JU',
+              baseAddress: 0,
+              size: 0x1000,
+              registers: map,
+            ),
+          ),
+        ],
+      ).generate();
+      final lsr = map.register('LSR');
+      expect(lsr.fields.map((f) => f.name), ['DR', 'THRE', 'TEMT']);
+      expect(map.resolve('IIR.IID').field.values.map((v) => v.name), [
+        'NONE',
+        'RX',
+        'THRE',
+      ]);
+      expect(map.resetOf(map.register('MSR')), BigInt.from(0x90));
+      expect(map.register('FCR').fields.map((f) => f.name), ['FIFOEN', 'TRIG']);
+      expect(svd, isNot(contains('<name>OE</name>')));
+      expect(svd, contains('<readAction>modify</readAction>'));
+    }
+  });
+
+  test('CLAIM resets to 1 and registers carry their access', () {
+    final map = harborSpiFlashPortRegisters();
+    expect(map.resetOf(map.register('CLAIM')), BigInt.one);
+    final svd = HarborSvdGenerator(
+      vendor: 'v',
+      name: 'n',
+      peripherals: [
+        _P(
+          HarborSvdPeripheral(
+            name: 'PORT',
+            baseAddress: 0,
+            size: 0x1000,
+            registers: map,
+          ),
+        ),
+        _P(
+          HarborSvdPeripheral(
+            name: 'UART',
+            baseAddress: 0,
+            size: 0x1000,
+            registers: harborUartRegisters(regShift: 0, dataWidth: 8),
+          ),
+        ),
+      ],
+    ).generate();
+    final regs = {for (final r in svdRegisters(svd)) r.$1: r};
+    expect(regs['CLAIM']!.$4, 'read-write');
+    expect(regs['MSR']!.$4, 'read-only');
+    expect(regs['THR']!.$4, 'write-only');
+    expect(svd, contains('<readAction>modify</readAction>'));
   });
 }

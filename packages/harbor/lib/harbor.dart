@@ -397,6 +397,7 @@ export 'src/peripherals/sdram_memory_port.dart';
 export 'src/peripherals/sdram_wishbone_port.dart';
 export 'src/peripherals/sim_dram.dart';
 export 'src/peripherals/registers/clint_registers.dart';
+export 'src/peripherals/registers/jtag_uart_registers.dart';
 export 'src/peripherals/registers/spi_flash_port_registers.dart';
 export 'src/peripherals/registers/uart_registers.dart';
 export 'src/peripherals/register_map.dart';

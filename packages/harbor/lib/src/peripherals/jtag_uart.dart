@@ -10,7 +10,7 @@ import '../soc/acpi.dart';
 import '../soc/device_tree.dart';
 import '../soc/svd.dart';
 import '../soc/target.dart';
-import 'registers/uart_registers.dart';
+import 'registers/jtag_uart_registers.dart';
 
 /// A console on the USER0 register of the Cyclone IV config JTAG.
 ///
@@ -109,6 +109,14 @@ class HarborJtagUart extends BridgeModule
         dataWidth,
         'busDataWidth',
         'must be 32 or more when regShift is 2',
+      );
+    }
+    // Without byte strobes on a read, only AXI4 keeps RBR and IIR apart.
+    if (regShift == 2 && dataWidth > 64 && kind != HarborFabricKind.axi4) {
+      throw ArgumentError.value(
+        dataWidth,
+        'busDataWidth',
+        'must be 64 or less when regShift is 2, except on AXI4',
       );
     }
     return harborStableDefinitionName('HarborJtagUart', [
@@ -549,9 +557,6 @@ class HarborJtagUart extends BridgeModule
     description: '16550-compatible console on the config JTAG',
     baseAddress: baseAddress,
     size: 0x1000,
-    registers: harborUartRegisters(
-      regShift: regShift,
-      dataWidth: busDataWidth ?? 8,
-    ),
+    registers: harborJtagUartRegisters(regShift: regShift),
   );
 }

@@ -958,19 +958,22 @@ class HarborScanoutDisplay extends BridgeModule
       String name,
       int offset,
       String description, {
+      required String value,
       int reset = 0,
       bool live = false,
+      int width = 32,
+      String field = 'VALUE',
     }) => HarborRegister(
       name,
       offset: offset,
       description: description,
       fields: [
         HarborField(
-          'VALUE',
+          field,
           bit: 0,
-          width: 32,
+          width: width,
           reset: reset,
-          description: 'The value of the register.',
+          description: value,
           access: live ? HarborAccess.ro : HarborAccess.rw,
           source: live ? HarborFieldSource.live : HarborFieldSource.storage,
         ),
@@ -981,18 +984,37 @@ class HarborScanoutDisplay extends BridgeModule
       description: 'Scanout display controller.',
       size: windowBytes,
       registers: [
-        reg('CTRL', ctrlOffset, 'Control.', reset: enableOnReset ? 1 : 0),
-        reg('STATUS', statusOffset, 'Status.', live: true),
+        reg(
+          'CTRL',
+          ctrlOffset,
+          'Control.',
+          value:
+              'Set to 1 to run the display. The display takes the value at the next frame start.',
+          reset: enableOnReset ? 1 : 0,
+          width: 1,
+          field: 'ENABLE',
+        ),
+        reg(
+          'STATUS',
+          statusOffset,
+          'Status.',
+          live: true,
+          value:
+              'Bit 0 running, bit 1 update pending, bit 2 underrun, bit 3 memory ready, bit 4 bus error.',
+        ),
         reg(
           'FB_BASE',
           fbBaseOffset,
           'Frame buffer base address.',
+          value: 'Byte address of the frame buffer in use. Bits 1:0 read 0.',
           reset: framebufferBase & 0xffffffff,
         ),
         reg(
           'FB_STRIDE',
           fbStrideOffset,
           'Frame buffer stride.',
+          value:
+              'Bytes from one line to the next, for the pixel format in use.',
           reset: strides.first,
           live: true,
         ),
@@ -1000,6 +1022,7 @@ class HarborScanoutDisplay extends BridgeModule
           'H_ACTIVE',
           hActiveOffset,
           'Active pixels of a line.',
+          value: 'Number of active pixels in a line.',
           reset: timing.hActive,
           live: true,
         ),
@@ -1007,6 +1030,8 @@ class HarborScanoutDisplay extends BridgeModule
           'H_TIMING',
           hTimingOffset,
           'Horizontal timing.',
+          value:
+              'Bits 9:0 front porch, bits 19:10 sync width, bits 29:20 back porch, bit 30 sync polarity, all in pixels.',
           reset: _timingWord(
             timing.hFrontPorch,
             timing.hSyncWidth,
@@ -1019,6 +1044,7 @@ class HarborScanoutDisplay extends BridgeModule
           'V_ACTIVE',
           vActiveOffset,
           'Active lines of a frame.',
+          value: 'Number of active lines in a frame.',
           reset: timing.vActive,
           live: true,
         ),
@@ -1026,6 +1052,7 @@ class HarborScanoutDisplay extends BridgeModule
           'V_TIMING',
           vTimingOffset,
           'Vertical timing.',
+          value: 'Same layout as H_TIMING, counted in lines.',
           reset: _timingWord(
             timing.vFrontPorch,
             timing.vSyncWidth,
@@ -1034,12 +1061,46 @@ class HarborScanoutDisplay extends BridgeModule
           ),
           live: true,
         ),
-        reg('INT_STATUS', intStatusOffset, 'Interrupt status.'),
-        reg('INT_ENABLE', intEnableOffset, 'Interrupt enable.'),
+        HarborRegister(
+          'INT_STATUS',
+          offset: intStatusOffset,
+          description: 'Interrupt status.',
+          fields: const [
+            HarborField(
+              'VBLANK',
+              bit: 0,
+              access: HarborAccess.w1c,
+              description:
+                  'Sets at the start of each vertical blank. Write 1 to clear.',
+            ),
+            HarborField(
+              'UNDERRUN',
+              bit: 1,
+              access: HarborAccess.w1c,
+              description:
+                  'Sets when the display reports an underrun. Write 1 to clear.',
+            ),
+            HarborField(
+              'BUS_ERROR',
+              bit: 2,
+              access: HarborAccess.w1c,
+              description:
+                  'Sets on a bus error of a framebuffer read. Write 1 to clear.',
+            ),
+          ],
+        ),
+        reg(
+          'INT_ENABLE',
+          intEnableOffset,
+          'Interrupt enable.',
+          value: 'Bit n lets INT_STATUS bit n raise the interrupt.',
+          width: 3,
+        ),
         reg(
           'PIXEL_CLOCK',
           pixelClockOffset,
           'Pixel clock in hertz.',
+          value: 'Pixel clock frequency in hertz.',
           reset: timing.pixelClock,
           live: true,
         ),
@@ -1047,15 +1108,68 @@ class HarborScanoutDisplay extends BridgeModule
           'FORMAT',
           formatOffset,
           'Pixel format.',
+          value:
+              'Code of the pixel format the display uses, see the format list of the build.',
           reset: harborPixelFormatBitOrder.indexOf(formats.first),
+          width: 8,
         ),
         reg(
           'FORMATS',
           formatsOffset,
           'Mask of the supported pixel formats.',
+          value: 'Bit n is 1 when pixel format code n is supported.',
           reset: HarborDualClockDisplay.formatMask(formats),
           live: true,
         ),
+        reg(
+          'UNDERRUN_COUNT',
+          underrunCountOffset,
+          'Underruns since reset, saturating.',
+          value: 'Count of underruns since reset. It stops at 0xFFFF.',
+          live: true,
+          width: 16,
+          field: 'COUNT',
+        ),
+        if (initializer != null)
+          HarborRegister(
+            'ADV7511_STATUS',
+            offset: adv7511StatusOffset,
+            description: 'Status of the ADV7511 initializer.',
+            fields: const [
+              HarborField(
+                'STATUS',
+                bit: 0,
+                width: 8,
+                access: HarborAccess.ro,
+                source: HarborFieldSource.live,
+                description: 'Status of the initializer.',
+              ),
+              HarborField(
+                'PASSES',
+                bit: 8,
+                width: 8,
+                access: HarborAccess.ro,
+                source: HarborFieldSource.live,
+                description: 'Count of finished passes.',
+              ),
+              HarborField(
+                'VIC',
+                bit: 16,
+                width: 8,
+                access: HarborAccess.ro,
+                source: HarborFieldSource.live,
+                description: 'Register 0x3E of the ADV7511.',
+              ),
+              HarborField(
+                'TIMING',
+                bit: 24,
+                width: 8,
+                access: HarborAccess.ro,
+                source: HarborFieldSource.live,
+                description: 'Register 0x3D of the ADV7511.',
+              ),
+            ],
+          ),
       ],
     );
   }

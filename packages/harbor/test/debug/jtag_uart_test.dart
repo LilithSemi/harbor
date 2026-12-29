@@ -319,6 +319,38 @@ void main() {
     expect(sized.dtNode.properties['clock-frequency'], 64000000);
   });
 
+  test('regShift 2 needs a bus of 32 bits or more', () {
+    expect(
+      () => HarborJtagUart(
+        baseAddress: 0x10000000,
+        hostTimeoutCycles: 100,
+        busDataWidth: 16,
+        regShift: 2,
+      ),
+      throwsArgumentError,
+    );
+  });
+
+  test('regShift 2 above 64 bits needs AXI4', () {
+    HarborJtagUart(
+      baseAddress: 0x10000000,
+      hostTimeoutCycles: 100,
+      busDataWidth: 128,
+      regShift: 2,
+      fabricKind: HarborFabricKind.axi4,
+    );
+    expect(
+      () => HarborJtagUart(
+        baseAddress: 0x10000000,
+        hostTimeoutCycles: 100,
+        busDataWidth: 128,
+        regShift: 2,
+        fabricKind: HarborFabricKind.tilelink,
+      ),
+      throwsArgumentError,
+    );
+  });
+
   test('other vendors refuse the console', () {
     final uart = HarborJtagUart(
       baseAddress: 0x10000000,

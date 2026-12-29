@@ -512,6 +512,23 @@ void main() {
       expect(acpi.memory, hasLength(1));
       final svd = d.svdPeripheral;
       expect(svd.registers!.check(), isEmpty);
+      final map = svd.registers!;
+      final intStatus = map.register('INT_STATUS');
+      expect(
+        intStatus.fields.map((f) => f.access),
+        everyElement(HarborAccess.w1c),
+      );
+      expect(
+        intStatus.fields.map((f) => f.access.svdModifiedWriteValues),
+        everyElement('oneToClear'),
+      );
+      expect(
+        map.register('UNDERRUN_COUNT').offset,
+        HarborScanoutDisplay.underrunCountOffset,
+      );
+      expect(map.registers.any((r) => r.name == 'ADV7511_STATUS'), isFalse);
+      expect(map.register('CTRL').fields.single.width, 1);
+      expect(map.register('FORMAT').fields.single.width, 8);
       expect(
         svd.registers!.register('FB_BASE').offset,
         HarborScanoutDisplay.fbBaseOffset,
