@@ -19,7 +19,17 @@ typedef _Elem = ({HarborRegister reg, int index, int offset, String key});
 /// lane is selected. A strobe fires only when a selected lane holds a field
 /// bit of its register, so a side effect never reaches a second register.
 /// The hardware set and clear of a field act first, and a bus write in the
-/// same clock acts on their result.
+/// same clock acts on their result. On a w1c field a hardware set wins over
+/// a bus clear in the same clock.
+///
+/// An rc or rs field byte acts only when the read selects its lane. A read
+/// whose lanes reach two or more registers with a read side effect (a read
+/// hook, rc or rs) changes nothing, fires no strobe and gives `err` when the
+/// port has one. With [HarborRegisterMap.splitWriteError], a write whose
+/// lanes reach two or more writable registers does the same.
+///
+/// The strobes are combinational. They are valid only in the request clock,
+/// so sample them on `clk`.
 class HarborRegisterBlock {
   final HarborRegisterMap map;
   final BusSlavePort port;
@@ -60,20 +70,61 @@ class HarborRegisterBlock {
         'register map ${map.name} needs a bus port with an error output',
       );
     }
-    for (final e in [...hwSet.entries, ...hwClear.entries]) {
-      final f = map.resolve(e.key).field;
-      if (!f.hasStorage) {
-        throw ArgumentError.value(e.key, 'hwSet', 'is a live field');
-      }
-      if (e.value.width != f.width) {
+    final bytes = port.dataIn.width ~/ 8;
+    for (final w in map.windows) {
+      if (w.offset % bytes != 0 || w.size % bytes != 0) {
         throw ArgumentError.value(
-          e.key,
-          'hwSet',
-          'is ${e.value.width} bits, the field has ${f.width}',
+          w.name,
+          'window',
+          'offset 0x${w.offset.toRadixString(16)} and size '
+              '0x${w.size.toRadixString(16)} must be multiples of the '
+              '$bytes-byte bus word',
         );
       }
     }
-    return HarborRegisterBlock._(map, port).._build(clk, reset, hwSet, hwClear);
+    return HarborRegisterBlock._(map, port).._build(
+      clk,
+      reset,
+      _byField(map, hwSet, 'hwSet'),
+      _byField(map, hwClear, 'hwClear'),
+    );
+  }
+
+  // Gives [bits] by the field key of the element. An array register needs
+  // the REG[i].FIELD form.
+  static Map<String, Logic> _byField(
+    HarborRegisterMap map,
+    Map<String, Logic> bits,
+    String what,
+  ) {
+    final out = <String, Logic>{};
+    for (final MapEntry(:key, :value) in bits.entries) {
+      final r = map.resolve(key);
+      final f = r.field;
+      if (r.register.count > 1 && !key.contains('[')) {
+        throw ArgumentError.value(
+          key,
+          what,
+          'names an array, use ${r.register.name}[i].${f.name}',
+        );
+      }
+      if (!f.hasStorage) {
+        throw ArgumentError.value(key, what, 'is a live field');
+      }
+      if (value.width != f.width) {
+        throw ArgumentError.value(
+          key,
+          what,
+          'is ${value.width} bits, the field has ${f.width}',
+        );
+      }
+      final k = _fkey(map.keyOf(r.register, r.index), f);
+      if (out.containsKey(k)) {
+        throw ArgumentError.value(key, what, 'names a field a second time');
+      }
+      out[k] = value;
+    }
+    return out;
   }
 
   String _sig(String s) =>
@@ -165,13 +216,22 @@ class HarborRegisterBlock {
         for (var k = f.bit ~/ 8; k <= f.msb ~/ 8; k++) k,
     };
 
-    // The split error: two or more elements with selected lanes in one word.
-    Logic split = Const(0);
-    if (map.splitWriteError) {
+    // Bytes of an element that have a read side effect.
+    Set<int> effectBytes(_Elem e) => {
+      if (e.reg.readHook) ...fieldBytes(e, (f) => f.access.readable),
+      ...fieldBytes(
+        e,
+        (f) => f.access == HarborAccess.rc || f.access == HarborAccess.rs,
+      ),
+    };
+
+    // High when the selected lanes of one word reach two or more elements
+    // that have [bytesOf] bytes in that word, in their bank.
+    Logic splitOf(String name, Set<int> Function(_Elem e) bytesOf) {
       final byWord = <int, List<Logic>>{};
       for (final e in elems) {
         final perWord = <int, List<Logic>>{};
-        for (var k = 0; k < map.bytesOf(e.reg); k++) {
+        for (final k in bytesOf(e)) {
           perWord
               .putIfAbsent(wordOf(e, k), () => [])
               .add(port.sel[laneOf(e, k)]);
@@ -179,7 +239,7 @@ class HarborRegisterBlock {
         perWord.forEach(
           (w, lanes) => byWord
               .putIfAbsent(w, () => [])
-              .add(lanes.reduce((a, b) => a | b)),
+              .add(lanes.reduce((a, b) => a | b) & inBank(e.reg)),
         );
       }
       final terms = <Logic>[];
@@ -190,10 +250,18 @@ class HarborRegisterBlock {
           }
         }
       });
-      if (terms.isNotEmpty)
-        split = terms.reduce((a, b) => a | b).named(_sig('split'));
+      return terms.isEmpty
+          ? Const(0)
+          : terms.reduce((a, b) => a | b).named(_sig(name));
     }
+
+    final split = map.splitWriteError
+        ? splitOf('split', (e) => fieldBytes(e, (f) => f.access.writable))
+        : Const(0);
+    final readSplit = splitOf('read_split', effectBytes);
     final wrOk = (wr & ~split).named(_sig('wr_ok'));
+    final rdOk = (rd & ~readSplit).named(_sig('rd_ok'));
+    final readLanes = <String, List<Logic>>{};
 
     for (final e in elems) {
       final n = map.bytesOf(e.reg);
@@ -205,6 +273,12 @@ class HarborRegisterBlock {
           ),
       ];
       _lanes[e.key] = lanes;
+      readLanes[e.key] = [
+        for (var k = 0; k < n; k++)
+          (rdOk & hit(wordOf(e, k)) & port.sel[laneOf(e, k)] & ok).named(
+            _sig('${e.key}_rl$k'),
+          ),
+      ];
       _raw[e.key] = [
         for (var k = 0; k < n; k++)
           port.dataIn.getRange(laneOf(e, k) * 8, laneOf(e, k) * 8 + 8),
@@ -218,11 +292,11 @@ class HarborRegisterBlock {
         Const(0),
       ].reduce((a, b) => a | b);
       _read[e.key] = [
-        for (final w in words) rd & hit(w) & ok & readIn(w),
+        for (final w in words) rdOk & hit(w) & ok & readIn(w),
       ].reduce((a, b) => a | b).named(_sig('${e.key}_rs'));
       _readExact[e.key] = [
         for (final w in words)
-          rd &
+          rdOk &
               hit(w) &
               ok &
               port.sel.eq(
@@ -272,8 +346,8 @@ class HarborRegisterBlock {
                   ? above
                   : above & off.lt(Const(end, width: off.width)))
               .named(_sig('win_${win.name}'));
-      _winRead[win.name] = (rd & inWin).named(_sig('win_${win.name}_rd'));
-      _winWrite[win.name] = (wr & inWin).named(_sig('win_${win.name}_wr'));
+      _winRead[win.name] = (rdOk & inWin).named(_sig('win_${win.name}_rd'));
+      _winWrite[win.name] = (wrOk & inWin).named(_sig('win_${win.name}_wr'));
       final data = Logic(
         name: _sig('win_${win.name}_data'),
         width: port.dataOut.width,
@@ -287,8 +361,8 @@ class HarborRegisterBlock {
         ? Const(0, width: port.dataOut.width)
         : readTerms.reduce((a, b) => a | b).named(_sig('read_next'));
     final inSpan = port.inSpan(map.span, map.size);
-    anyRead = (rd & inSpan).named(_sig('any_read'));
-    anyWrite = (wr & inSpan).named(_sig('any_write'));
+    anyRead = (rdOk & inSpan).named(_sig('any_read'));
+    anyWrite = (wrOk & inSpan).named(_sig('any_write'));
 
     // Next value of each flop.
     final resets = <Conditional>[];
@@ -297,36 +371,62 @@ class HarborRegisterBlock {
       for (final f in e.reg.fields.where((f) => f.hasStorage)) {
         final k = _fkey(e.key, f);
         final q = _q[k]!;
-        final path = e.reg.count > 1
-            ? '${e.reg.name}[${e.index}].${f.name}'
-            : '${e.reg.name}.${f.name}';
-        var next = q;
-        if (hwSet[path] case final s?) next = next | s;
-        if (hwClear[path] case final c?) next = next & ~c;
-        if (f.access == HarborAccess.rc) {
-          next = mux(_read[e.key]!, Const(0, width: f.width), next);
-        } else if (f.access == HarborAccess.rs) {
-          next = mux(_read[e.key]!, Const(1, width: f.width, fill: true), next);
+        final set = hwSet[k];
+        final clear = hwClear[k];
+        // On w1c the hardware set acts after the bus, so it wins.
+        final setLast = f.access == HarborAccess.w1c;
+        Logic hardware(Logic v) {
+          if (set != null) v = v | set;
+          if (clear != null) v = v & ~clear;
+          return v;
         }
-        if (f.access.writable) {
+
+        // Applies [g] to each byte of the field where [lane] is high.
+        Logic perByte(
+          Logic v,
+          List<Logic> lane,
+          Logic Function(Logic cur, Logic d, int width) g,
+        ) {
           final raw = _raw[e.key]!;
           final chunks = <Logic>[];
           for (var lo = f.bit; lo <= f.msb; lo = (lo ~/ 8 + 1) * 8) {
             final hi = math.min(f.msb + 1, (lo ~/ 8 + 1) * 8);
-            final cur = next.getRange(lo - f.bit, hi - f.bit);
-            final d = raw.getRange(lo, hi);
-            final w = hi - lo;
-            final written = switch (f.access) {
+            final cur = v.getRange(lo - f.bit, hi - f.bit);
+            chunks.add(
+              mux(lane[lo ~/ 8], g(cur, raw.getRange(lo, hi), hi - lo), cur),
+            );
+          }
+          return chunks.rconcat();
+        }
+
+        var next = setLast ? q : hardware(q);
+        if (f.access == HarborAccess.rc) {
+          next = perByte(
+            next,
+            readLanes[e.key]!,
+            (_, _, w) => Const(0, width: w),
+          );
+        } else if (f.access == HarborAccess.rs) {
+          next = perByte(
+            next,
+            readLanes[e.key]!,
+            (_, _, w) => Const(1, width: w, fill: true),
+          );
+        }
+        if (f.access.writable) {
+          next = perByte(
+            next,
+            _lanes[e.key]!,
+            (cur, d, w) => switch (f.access) {
               HarborAccess.w1c => cur & ~d,
               HarborAccess.w1s => cur | d,
               HarborAccess.wc => Const(0, width: w),
               HarborAccess.ws => Const(1, width: w, fill: true),
               _ => d,
-            };
-            chunks.add(mux(_lanes[e.key]![lo ~/ 8], written, cur));
-          }
-          next = chunks.rconcat();
+            },
+          );
         }
+        if (setLast) next = hardware(next);
         resets.add(q < _const(BigInt.from(f.reset), f.width));
         nexts.add(q < next);
       }
@@ -345,7 +445,7 @@ class HarborRegisterBlock {
         orElse: [
           port.ack < access,
           port.dataOut < mux(rd, readNext, Const(0, width: port.dataOut.width)),
-          if (err != null) err < (wr & split),
+          if (err != null) err < ((wr & split) | (rd & readSplit)),
           ...nexts,
         ],
       ),
@@ -361,12 +461,23 @@ class HarborRegisterBlock {
         'has no ${read ? 'read' : 'write'} hook',
       );
     }
+    return _keyAt(r, index);
+  }
+
+  String _keyAt(HarborRegister r, int index) {
+    if (index < 0 || index >= r.count) {
+      throw ArgumentError.value(
+        index,
+        'index',
+        'is outside the ${r.count} elements of ${r.name}',
+      );
+    }
     return map.keyOf(r, index);
   }
 
   Logic field(String path, {int index = 0}) {
     final r = map.resolve(path);
-    final q = _q[_fkey(map.keyOf(r.register, index), r.field)];
+    final q = _q[_fkey(_keyAt(r.register, index), r.field)];
     if (q == null)
       throw ArgumentError.value(
         path,
@@ -378,7 +489,7 @@ class HarborRegisterBlock {
 
   Logic live(String path, {int index = 0}) {
     final r = map.resolve(path);
-    final l = _live[_fkey(map.keyOf(r.register, index), r.field)];
+    final l = _live[_fkey(_keyAt(r.register, index), r.field)];
     if (l == null)
       throw ArgumentError.value(path, 'path', 'is not a readable live field');
     return l;

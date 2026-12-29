@@ -150,6 +150,56 @@ const _map = HarborRegisterMap(
         HarborField('V', bit: 0, width: 64, reset: -1, description: 'Value.'),
       ],
     ),
+    HarborRegister(
+      'RC2',
+      offset: 0x20,
+      description: 'Two read clears.',
+      fields: [
+        HarborField(
+          'LO',
+          bit: 0,
+          width: 8,
+          access: HarborAccess.rc,
+          description: 'Low.',
+        ),
+        HarborField(
+          'HI',
+          bit: 8,
+          width: 8,
+          access: HarborAccess.rc,
+          description: 'High.',
+        ),
+      ],
+    ),
+    HarborRegister(
+      'RS',
+      offset: 0x24,
+      description: 'Read set.',
+      fields: [
+        HarborField(
+          'V',
+          bit: 0,
+          width: 8,
+          access: HarborAccess.rs,
+          description: 'Sets on read.',
+        ),
+      ],
+    ),
+    HarborRegister(
+      'RC64',
+      offset: 0x208,
+      width: 64,
+      description: 'Wide read clear.',
+      fields: [
+        HarborField(
+          'V',
+          bit: 0,
+          width: 64,
+          access: HarborAccess.rc,
+          description: 'Clears on read.',
+        ),
+      ],
+    ),
   ],
   windows: [
     HarborRegisterWindow(
@@ -201,13 +251,130 @@ const _packed = HarborRegisterMap(
   ],
 );
 
+// A 16550-style word: RBR, THR and the banked DLL share byte 0, IIR is a
+// popping register in byte 2.
+const _uart = HarborRegisterMap(
+  name: 'ua',
+  description: 'Packed UART word.',
+  size: 0x1000,
+  splitWriteError: true,
+  banks: [
+    HarborRegisterBank(
+      'RX',
+      select: 'LCR.DLAB',
+      value: 0,
+      description: 'DLAB is 0.',
+    ),
+    HarborRegisterBank(
+      'DL',
+      select: 'LCR.DLAB',
+      value: 1,
+      description: 'DLAB is 1.',
+    ),
+  ],
+  registers: [
+    HarborRegister(
+      'RBR',
+      offset: 0,
+      width: 8,
+      bank: 'RX',
+      description: 'Receive.',
+      fields: [
+        HarborField(
+          'DATA',
+          bit: 0,
+          width: 8,
+          access: HarborAccess.ro,
+          source: HarborFieldSource.live,
+          hook: HarborHook.read,
+          description: 'Pops.',
+        ),
+      ],
+    ),
+    HarborRegister(
+      'THR',
+      offset: 0,
+      width: 8,
+      bank: 'RX',
+      description: 'Transmit.',
+      fields: [
+        HarborField(
+          'DATA',
+          bit: 0,
+          width: 8,
+          access: HarborAccess.wo,
+          source: HarborFieldSource.hooked,
+          hook: HarborHook.write,
+          description: 'Pushes.',
+        ),
+      ],
+    ),
+    HarborRegister(
+      'DLL',
+      offset: 0,
+      width: 8,
+      bank: 'DL',
+      description: 'Divisor low.',
+      fields: [
+        HarborField('V', bit: 0, width: 8, description: 'Divisor low byte.'),
+      ],
+    ),
+    HarborRegister(
+      'IER',
+      offset: 1,
+      width: 8,
+      description: 'Interrupt enable.',
+      fields: [HarborField('V', bit: 0, width: 4, description: 'Enables.')],
+    ),
+    HarborRegister(
+      'IIR',
+      offset: 2,
+      width: 8,
+      description: 'Interrupt identity.',
+      fields: [
+        HarborField(
+          'ID',
+          bit: 0,
+          width: 4,
+          access: HarborAccess.ro,
+          source: HarborFieldSource.live,
+          hook: HarborHook.read,
+          description: 'Pops.',
+        ),
+      ],
+    ),
+    HarborRegister(
+      'LCR',
+      offset: 3,
+      width: 8,
+      description: 'Line control.',
+      fields: [HarborField('DLAB', bit: 7, description: 'Divisor access.')],
+    ),
+  ],
+  windows: [
+    HarborRegisterWindow(
+      'BUF',
+      offset: 0x100,
+      size: 0x100,
+      description: 'Buffer.',
+    ),
+  ],
+);
+
 Future<(RegisterMapDut, RegBus, Logic)> _start(
   HarborRegisterMap map, {
   int dataWidth = 32,
   HarborFabricKind kind = HarborFabricKind.wishbone,
   List<String> sets = const [],
+  List<String> clears = const [],
 }) async {
-  final dut = RegisterMapDut(map, dataWidth: dataWidth, kind: kind, sets: sets);
+  final dut = RegisterMapDut(
+    map,
+    dataWidth: dataWidth,
+    kind: kind,
+    sets: sets,
+    clears: clears,
+  );
   final clk = SimpleClockGenerator(10).clk;
   final reset = Logic(name: 'reset');
   dut.input('clk').srcConnection! <= clk;
@@ -216,6 +383,7 @@ Future<(RegisterMapDut, RegBus, Logic)> _start(
   for (final e in dut.inputs.entries) {
     if (e.key.startsWith('live_') ||
         e.key.startsWith('set_') ||
+        e.key.startsWith('clr_') ||
         e.key.startsWith('win_')) {
       final l = Logic(name: 'drv_${e.key}', width: e.value.width);
       dut.input(e.key).srcConnection! <= l;
@@ -410,4 +578,157 @@ void main() {
       await Simulator.endSimulation();
     });
   }
+
+  test('a hardware set on a w1c field wins over a bus clear', () async {
+    final (dut, bus, clk) = await _start(_map, sets: ['STAT.DONE']);
+    final set = _drv(dut, 'set_stat_done');
+    await clk.nextPosedge;
+    // The write starts now and takes effect at the next rising edge.
+    final write = bus.write(0x08, 0x100);
+    set.inject(1);
+    await clk.nextPosedge;
+    set.inject(0);
+    await write;
+    expect(await bus.read(0x08) & 0x100, 0x100);
+    await bus.write(0x08, 0x100);
+    expect(await bus.read(0x08) & 0x100, 0);
+    await Simulator.endSimulation();
+  });
+
+  test('rc and rs act only on the selected lanes', () async {
+    final (dut, bus, clk) = await _start(
+      _map,
+      sets: ['RC2.LO', 'RC2.HI', 'RC64.V'],
+    );
+    _drv(dut, 'set_rc2_lo').inject(0x11);
+    _drv(dut, 'set_rc2_hi').inject(0x22);
+    _drv(dut, 'set_rc64_v').inject(0x1122334455667788);
+    await clk.nextPosedge;
+    _drv(dut, 'set_rc2_lo').inject(0);
+    _drv(dut, 'set_rc2_hi').inject(0);
+    _drv(dut, 'set_rc64_v').inject(0);
+    await clk.nextPosedge;
+    expect(await bus.read(0x20, sel: 0x1) & 0xff, 0x11);
+    expect(await bus.read(0x20), 0x2200, reason: 'byte 1 was not read');
+    expect(await bus.read(0x20), 0);
+    expect(await bus.read(0x208), 0x55667788);
+    expect(await bus.read(0x20c), 0x11223344, reason: 'high word not read');
+    expect(await bus.read(0x208), 0);
+    expect(await bus.read(0x20c), 0);
+    expect(await bus.read(0x24, sel: 0x2), 0);
+    expect(await bus.read(0x24), 0, reason: 'lane 0 was not read');
+    expect(await bus.read(0x24), 0xff);
+    await Simulator.endSimulation();
+  });
+
+  test('exact read, write data, write lanes and a hardware clear', () async {
+    final (dut, bus, clk) = await _start(_map, clears: ['STAT.MARK']);
+    var exact = 0;
+    _onHigh(clk, dut.output('rx_fifo'), () => exact++);
+    await bus.read(0x10);
+    await bus.read(0x10, sel: 0x1);
+    expect(exact, 1, reason: 'only the full word is exact');
+    final seen = <(int, int)>[];
+    clk.negedge.listen((_) {
+      final lanes = dut.output('wl_push').value;
+      if (lanes.isValid && lanes.toInt() != 0) {
+        seen.add((lanes.toInt(), dut.output('wd_push').value.toInt()));
+      }
+    });
+    await bus.write(0x10, 0xaabbccdd, sel: 0x6);
+    expect(seen, [(0x6, 0x00bbcc00)]);
+    await bus.write(0x08, 0x0f0000);
+    _drv(dut, 'clr_stat_mark').inject(0x3);
+    await clk.nextPosedge;
+    _drv(dut, 'clr_stat_mark').inject(0);
+    await clk.nextPosedge;
+    expect(await bus.read(0x08) >> 16 & 0xff, 0x0c);
+    await Simulator.endSimulation();
+  });
+
+  test('hardware bits of an array register need an index', () async {
+    expect(() => RegisterMapDut(_map, sets: ['ARR.V']), throwsArgumentError);
+    final (dut, bus, clk) = await _start(_map, sets: ['ARR[2].V']);
+    _drv(dut, 'set_arr_2_v').inject(0x81);
+    await clk.nextPosedge;
+    _drv(dut, 'set_arr_2_v').inject(0);
+    await clk.nextPosedge;
+    expect(await bus.read(0x108), 0x81);
+    expect(await bus.read(0x100), 0);
+    await Simulator.endSimulation();
+  });
+
+  test(
+    'a packed UART word: one register per access with a side effect',
+    () async {
+      final (dut, bus, clk) = await _start(_uart);
+      _drv(dut, 'live_rbr_data').inject(0x41);
+      _drv(dut, 'live_iir_id').inject(0x2);
+      var thr = 0, rbr = 0, iir = 0, anyWr = 0, win = 0;
+      _onHigh(clk, dut.output('wr_thr'), () => thr++);
+      _onHigh(clk, dut.output('rd_rbr'), () => rbr++);
+      _onHigh(clk, dut.output('rd_iir'), () => iir++);
+      _onHigh(clk, dut.output('any_wr'), () => anyWr++);
+      _onHigh(clk, dut.output('win_buf_wr'), () => win++);
+
+      var r = await bus.access(0, data: 0x55, sel: 0x1, write: true);
+      expect(r.err, isFalse, reason: 'THR alone, RBR is read only');
+      expect((thr, anyWr), (1, 1));
+      r = await bus.access(0, data: 0x0355, sel: 0x3, write: true);
+      expect(r.err, isTrue, reason: 'THR and IER in one write');
+      expect((thr, anyWr, win), (1, 1, 0));
+      expect(await bus.read(0, sel: 0x2) >> 8 & 0xf, 0, reason: 'IER kept');
+
+      r = await bus.access(0, sel: 0xf, write: false);
+      expect(r.err, isTrue, reason: 'RBR and IIR in one read');
+      expect((rbr, iir), (0, 0));
+      r = await bus.access(0, sel: 0x3, write: false);
+      expect(r.err, isFalse, reason: 'IER has no read side effect');
+      expect((r.data & 0xff, rbr), (0x41, 1));
+      r = await bus.access(0, sel: 0xa, write: false);
+      expect(r.err, isFalse);
+
+      await bus.write(0, 0x80000000, sel: 0x8);
+      r = await bus.access(0, data: 0x07, sel: 0x1, write: true);
+      expect(r.err, isFalse, reason: 'DLL alone in bank DL');
+      expect(thr, 1);
+      r = await bus.access(0, sel: 0xf, write: false);
+      expect(r.err, isFalse, reason: 'RBR is not in bank DL');
+      expect((r.data, iir), (0x80020007, 1));
+      await Simulator.endSimulation();
+    },
+  );
+
+  test('build refuses a window off the bus word and an index past the end', () {
+    const win = HarborRegisterMap(
+      name: 'wn',
+      description: 'Window off the word.',
+      size: 0x100,
+      registers: [
+        HarborRegister(
+          'R',
+          offset: 0,
+          description: 'R.',
+          fields: [HarborField('V', bit: 0, description: 'V.')],
+        ),
+      ],
+      windows: [
+        HarborRegisterWindow(
+          'BUF',
+          offset: 0x84,
+          size: 0x8,
+          description: 'Buffer.',
+        ),
+      ],
+    );
+    expect(
+      () => RegisterMapDut(win, dataWidth: 64),
+      throwsA(
+        isA<ArgumentError>().having((e) => '$e', 'text', contains('BUF')),
+      ),
+    );
+    final dut = RegisterMapDut(_map);
+    expect(() => dut.block.readStrobe('FIFO', index: 1), throwsArgumentError);
+    expect(() => dut.block.field('ARR.V', index: 4), throwsArgumentError);
+  });
 }
