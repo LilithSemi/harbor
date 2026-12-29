@@ -190,6 +190,25 @@ void main() {
     expect(clint, contains('((0, 0, "MSIP"),)'));
   });
 
+  test('a two hart CLINT gives the hart stride and one MTIME', () {
+    final clint = HarborTypstGenerator(
+      buildDocTwoHartSoc().docFacts(),
+    ).generate()['peripherals/clint.typ']!;
+    expect(clint, contains('("0x0000 + n * 0x4", "MSIP[n]", "rw", '));
+    expect(clint, contains('("0x4000 + n * 0x8", "MTIMECMP[n]", "rw", '));
+    expect(clint, contains('("0xbff8", "MTIME", "ro", '));
+    expect(clint, contains('n is 0 to 1.'));
+    expect(clint, contains('#register("MSIP", "0x0000 + n * 0x4", '));
+  });
+
+  test('the ASIC clock page gives the clock pad', () {
+    final page = HarborTypstGenerator(
+      buildDocAsicSoc().docFacts(),
+    ).generate()['clocks.typ']!;
+    expect(page, contains('("sys", "12 MHz", "pad clk_PAD", "yes", '));
+    expect(page, isNot(contains('"pll"')));
+  });
+
   group('alternate functions', () {
     HarborDocFacts facts(HarborGpio gpio, List<HarborDocPad> pads) =>
         HarborDocFacts(

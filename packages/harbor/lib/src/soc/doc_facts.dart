@@ -116,8 +116,11 @@ class HarborDocClock {
   final String name;
   final int frequency;
 
-  /// The name of the clock source enum value.
+  /// Where the clock comes from, such as `pad clk_PAD` or `PLL EHXPLLL`.
   final String source;
+
+  /// True when the clock comes from a top input port with no PLL or divider
+  /// in the path. A simulator clock port is such a port.
   final bool primary;
 
   /// Names of the devices on the domain, in device order.

@@ -177,3 +177,128 @@ HarborSoC buildDocOwnClockSoc() {
   soc.buildFabric();
   return soc;
 }
+
+class _DocAsicPorts extends Module {
+  _DocAsicPorts() : super(name: 'doc_asic') {
+    addInput('clk', Logic());
+    addInput('reset', Logic());
+    addInput('uart0_rx', Logic());
+    addOutput('uart0_tx');
+  }
+}
+
+/// A GF180 SoC with a pad ring, one hart, a CLINT and a UART. The sys clock
+/// is 12 MHz from the clock pad. The periph clock asks for 24 MHz, but an
+/// ASIC has no PLL, so it runs on the clock pad too. The fabric is built.
+HarborSoC buildDocAsicSoc() {
+  final pdk = Gf180mcuProvider(pdkRoot: '/pdk/gf180mcuD');
+  final soc = HarborSoC(
+    name: 'DocAsicSoc',
+    compatible: 'test,doc-asic',
+    target: HarborAsicTarget(
+      provider: pdk,
+      topCell: 'DocAsicSoc',
+      frequency: 12000000,
+      padPlan: HarborPadPlan.build(
+        ports: HarborPadPort.fromModule(_DocAsicPorts(), clocks: {'clk'}),
+        library: pdk.padLibrary,
+      ),
+    ),
+    cpus: [HarborCpu(hartId: 0, isa: 'rv32imac')],
+    clocks: [
+      HarborClockConfig.fixed(
+        name: 'sys',
+        frequency: 12000000,
+        sourceFrequency: 12000000,
+      ),
+      HarborClockConfig.fixed(
+        name: 'periph',
+        frequency: 24000000,
+        sourceFrequency: 12000000,
+      ),
+    ],
+  );
+  final cpu = soc.addMaster(DocCpu());
+  soc.addPeripheral(
+    HarborClint(baseAddress: 0x02000000, busAddressWidth: 32, name: 'clint'),
+  );
+  final uart = soc.addPeripheral(
+    HarborUart(
+      baseAddress: 0x10000000,
+      busAddressWidth: 32,
+      busDataWidth: 32,
+      name: 'uart0',
+    ),
+  );
+  soc.exposePin(uart, 'tx', externalName: 'uart0_tx');
+  soc.exposePin(uart, 'rx', externalName: 'uart0_rx');
+  cpu.pullUp(soc);
+  soc.buildFabric();
+  return soc;
+}
+
+/// A KC705 SoC with two harts, a CLINT for both, a PLIC, a UART and a GPIO
+/// on the board pins. The sys clock is 100 MHz from a PLL on the 200 MHz
+/// board clock. The fabric is built.
+HarborSoC buildDocTwoHartSoc() {
+  final board = HarborBoard.get('kc705');
+  final soc = HarborSoC(
+    name: 'DocTwoHartSoc',
+    compatible: 'test,doc-two-hart',
+    target: board.fpgaTarget(
+      pins: [for (final g in board.gpioGroups.values) ...g.pins],
+    ),
+    cpus: [
+      HarborCpu(hartId: 0, isa: 'rv64imac'),
+      HarborCpu(hartId: 1, isa: 'rv64imac'),
+    ],
+    interruptContexts: const [
+      HarborInterruptContext.machine(0),
+      HarborInterruptContext.machine(1),
+    ],
+    clocks: [
+      HarborClockConfig.fixed(
+        name: 'sys',
+        frequency: 100000000,
+        sourceFrequency: board.oscillatorHz,
+      ),
+    ],
+  );
+  final cpu = soc.addMaster(DocCpu());
+  soc.addPeripheral(
+    HarborClint(
+      baseAddress: 0x02000000,
+      hartCount: 2,
+      busAddressWidth: 32,
+      name: 'clint',
+    ),
+  );
+  soc.addPeripheral(
+    HarborPlic(
+      baseAddress: 0x0C000000,
+      sources: 32,
+      busAddressWidth: 32,
+      name: 'plic',
+    ),
+  );
+  soc.addPeripheral(
+    HarborUart(
+      baseAddress: 0x10000000,
+      busAddressWidth: 32,
+      busDataWidth: 32,
+      name: 'uart0',
+    ),
+  );
+  final gpio = soc.addPeripheral(
+    HarborGpio(
+      baseAddress: 0x10002000,
+      pinCount: 32,
+      busAddressWidth: 32,
+      name: 'gpio0',
+    ),
+  );
+  soc.bindBoardGpio(gpio, board);
+  cpu.pullUp(soc);
+  soc.buildFabric();
+  return soc;
+}

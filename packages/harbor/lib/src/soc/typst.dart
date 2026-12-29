@@ -110,11 +110,11 @@ class HarborTypstGenerator {
     b.writeln(_c(map.description));
     final rows = <String>[
       for (final r in map.registers)
-        '(${_s(_hex(r.offset, 4))}, '
-            '${_s(r.count > 1 ? '${r.name}[${r.count}]' : r.name)}, '
+        '(${_s(_where(r))}, '
+            '${_s(r.count > 1 ? '${r.name}[n]' : r.name)}, '
             '${_s(_regAccess(r))}, '
             '${_s(_bigHex(map.resetOf(r), map.widthOf(r) ~/ 4))}, '
-            '${_c(r.description)})',
+            '${_c(r.count > 1 ? '${r.description} n is 0 to ${r.count - 1}.' : r.description)})',
       for (final w in map.windows)
         '(${_s(_hex(w.offset, 4))}, ${_s(w.name)}, ${_s(w.access.label)}, "-", '
             '${_c('${w.description} Size ${w.size} bytes.')})',
@@ -136,11 +136,8 @@ class HarborTypstGenerator {
               '${_c(f.description)}, '
               '${_list([for (final v in f.values) '(${_s(v.name)}, ${_s(_hex(v.value, 1))}, ${_c(v.description)})'])})',
       ];
-      final where = r.count > 1
-          ? '${_hex(r.offset, 4)} + n * ${_hex(r.stride, 1)}'
-          : _hex(r.offset, 4);
       b.writeln(
-        '#register(${_s(r.name)}, ${_s(where)}, ${_c(r.description)}, '
+        '#register(${_s(r.name)}, ${_s(_where(r))}, ${_c(r.description)}, '
         '${_list(strip)}, ${_list(fields)}, width: ${map.widthOf(r)})',
       );
     }
@@ -171,6 +168,10 @@ class HarborTypstGenerator {
     }
     return b.toString();
   }
+
+  static String _where(HarborRegister r) => r.count > 1
+      ? '${_hex(r.offset, 4)} + n * ${_hex(r.stride, 1)}'
+      : _hex(r.offset, 4);
 
   static String _regAccess(HarborRegister r) =>
       !r.writable ? 'ro' : (!r.readable ? 'wo' : 'rw');

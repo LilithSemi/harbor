@@ -59,7 +59,7 @@ void main() {
       facts.interrupts.where((i) => i.device == 'uart0').single.line,
       uart.irqs.single,
     );
-    expect(facts.clocks.where((c) => c.primary), hasLength(1));
+    expect(facts.clocks.map((c) => c.primary), [true, true]);
     expect(facts.clocks.firstWhere((c) => c.name == 'sys').devices, [
       'clint',
       'plic',
@@ -135,6 +135,97 @@ void main() {
         .where((p) => p.signal.startsWith('led['))
         .map((p) => p.signal);
     expect(leds, [for (var i = 0; i < 8; i++) 'led[$i]']);
+  });
+
+  test('an ASIC clock comes from the clock pad at the pad rate', () {
+    final clocks = buildDocAsicSoc().docFacts().clocks;
+    expect(clocks.map((c) => (c.name, c.source, c.primary, c.frequency)), [
+      ('periph', 'pad clk_PAD', true, 12000000),
+      ('sys', 'pad clk_PAD', true, 12000000),
+    ]);
+  });
+
+  test('an FPGA clock gives its PLL and a sim clock its port', () async {
+    final pll = buildDocTwoHartSoc().docFacts().clocks.single;
+    expect(pll.source, 'PLL MMCME2_ADV');
+    expect(pll.primary, isFalse);
+    expect(pll.frequency, 100000000);
+    Simulator.reset();
+    final sim = (await buildDocSoc()).docFacts().clocks;
+    expect(sim.map((c) => (c.name, c.source, c.primary)), [
+      ('periph', 'simulator port periph_clk', true),
+      ('sys', 'simulator port clk', true),
+    ]);
+  });
+
+  test('a Cyclone IV clock names its PLL', () {
+    final board = HarborBoard.get('bladerf-x40');
+    final soc = HarborSoC(
+      name: 'CycloneSoc',
+      compatible: 'test,cyclone',
+      target: board.fpgaTarget(),
+      clocks: [
+        HarborClockConfig.fixed(
+          name: 'sys',
+          frequency: 76800000,
+          sourceFrequency: board.oscillatorHz,
+        ),
+      ],
+    );
+    soc.addMaster(DocCpu()).pullUp(soc);
+    soc.buildFabric();
+    final c = soc.docFacts().clocks.single;
+    expect((c.source, c.primary), ('PLL cycloneive_pll', false));
+  });
+
+  test('a net clock from a flop divider says so', () {
+    final soc = HarborSoC(
+      name: 'DivSoc',
+      compatible: 'test,div',
+      target: const HarborSimTarget(frequency: 50000000),
+      clocks: [
+        HarborClockConfig.fixed(
+          name: 'sys',
+          frequency: 50000000,
+          isPrimary: true,
+        ),
+      ],
+    );
+    final (clk, _) = soc.defaultClock;
+    final slow = Logic(name: 'slow_clk');
+    Sequential(clk, [slow < ~slow]);
+    soc.addClockDomainFromNet(
+      HarborClockConfig.fixed(name: 'slow', frequency: 25000000),
+      slow,
+    );
+    final cpu = soc.addMaster(DocCpu());
+    cpu.pullUp(soc);
+    soc.buildFabric();
+    final c = soc.docFacts().clocks.firstWhere((c) => c.name == 'slow');
+    expect((c.source, c.primary), ('flop divider, net slow_clk', false));
+  });
+
+  test('a board pin clock is primary and names the pin', () {
+    final board = HarborBoard.get('kc705');
+    final soc = HarborSoC(
+      name: 'PinSoc',
+      compatible: 'test,pin',
+      target: board.fpgaTarget(),
+      clocks: [
+        HarborClockConfig.fixed(
+          name: 'sys',
+          frequency: board.oscillatorHz,
+          isPrimary: true,
+        ),
+      ],
+    );
+    final cpu = soc.addMaster(DocCpu());
+    cpu.pullUp(soc);
+    soc.buildFabric();
+    final c = soc.docFacts().clocks.single;
+    expect(c.source, 'pin clk (AD12)');
+    expect(c.primary, isTrue);
+    expect(c.frequency, board.oscillatorHz);
   });
 
   test('docFacts before the fabric is built throws', () {

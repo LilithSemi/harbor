@@ -21,6 +21,9 @@ import '../bus/tilelink/tilelink_interface.dart';
 import '../bus/wishbone/wishbone_arbiter.dart';
 import '../bus/wishbone/wishbone_interface.dart';
 import '../bus/wishbone/wishbone_register_stage.dart';
+import '../blackbox/cyclone4/cyclone4.dart';
+import '../blackbox/ecp5/ecp5.dart';
+import '../blackbox/ice40/ice40.dart';
 import '../blackbox/xilinx/xilinx.dart';
 import '../clock/cdc.dart';
 import '../clock/clock_buffer.dart';
@@ -3881,6 +3884,142 @@ class HarborSoC extends BridgeModule {
     _ => 'cause $cause',
   };
 
+  // The source, primary flag and rate of [d] for the manual. A clock is
+  // primary when it comes from a top input port with no PLL or divider in
+  // the path.
+  ({String source, bool primary, int hz}) _docClockOf(HarborClockDomain d) {
+    final hz = realHzOf(d.name).round();
+    switch (d.config.source) {
+      case HarborClockSource.ddr3Core:
+        return (source: 'DDR3 core PLL', primary: false, hz: hz);
+      case HarborClockSource.ddr3Controller:
+        return (source: 'DDR3 controller clock', primary: false, hz: hz);
+      case HarborClockSource.pll:
+        break;
+    }
+    final dividers = <String>[];
+    String? port;
+    String? pll;
+    String? other;
+    Logic? x = d.clk;
+    final seen = <Logic>{};
+    while (x != null && seen.add(x)) {
+      final at = x;
+      port = inputs.entries
+          .where((e) => identical(e.value, at))
+          .firstOrNull
+          ?.key;
+      if (port != null) break;
+      final b = _bufferOf(x);
+      if (b != null) {
+        x = b.clockBufferInput;
+        continue;
+      }
+      final m = x.parentModule;
+      if (m == null || identical(m, this) || !x.isOutput) {
+        x = x.srcConnection;
+        continue;
+      }
+      final step = _docClockStep(m);
+      if (step == null) {
+        other = m is Sequential ? 'flop divider' : null;
+        break;
+      }
+      switch (step.kind) {
+        case 'pll':
+          pll = m.definitionName;
+        case 'divider':
+          dividers.add(step.label);
+      }
+      if (pll != null) break;
+      x = step.input;
+    }
+    final via = dividers.isEmpty ? '' : '${dividers.join(' of ')} of ';
+    if (pll != null) {
+      return (source: '${via}PLL $pll', primary: false, hz: hz);
+    }
+    if (port == null) {
+      return (
+        source: other == null
+            ? 'net ${d.clk.name}'
+            : '$other, net ${d.clk.name}',
+        primary: false,
+        hz: hz,
+      );
+    }
+    final t = target;
+    var rate = hz;
+    final String pin;
+    switch (t) {
+      case HarborAsicTarget():
+        // Harbor builds no PLL on an ASIC, so a domain on `clk` runs at the
+        // input rate.
+        if (port == 'clk' && dividers.isEmpty) {
+          rate = t.frequency > 0 ? t.frequency : d.config.sourceFrequency ?? hz;
+        }
+        final pad = t.padPlan?.all.any((p) => p.port?.name == port) ?? false;
+        pin = pad ? 'pad ${port}_PAD' : 'port $port';
+      case HarborFpgaTarget():
+        final site = t
+            .padFacts(knownPorts: inputs.keys.toSet())
+            .where((p) => p.signal == port)
+            .firstOrNull
+            ?.site;
+        pin = site == null ? 'pin $port' : 'pin $port ($site)';
+      case HarborSimTarget():
+        pin = 'simulator port $port';
+      case null:
+        pin = 'port $port';
+    }
+    return (source: '$via$pin', primary: dividers.isEmpty, hz: rate);
+  }
+
+  // How a clock goes through the cell [m]: a PLL, a buffer that passes it,
+  // or a divider. Gives the input to follow, or null for an unknown cell.
+  static ({String kind, String label, Logic? input})? _docClockStep(Module m) {
+    String bufr() => m is BridgeModule
+        ? (m.instantiationParameters['BUFR_DIVIDE'] ?? '').replaceAll('"', '')
+        : '';
+    return switch (m) {
+      XilinxMmcme2Adv() ||
+      XilinxPlle2Adv() ||
+      Ecp5Ehxplll() ||
+      Ice40SbPll40Core() ||
+      Ice40SbPll40Pad() ||
+      Cyclone4Pll() => (kind: 'pll', label: '', input: null),
+      XilinxIbufds() ||
+      XilinxBufh() ||
+      XilinxBufio() => (kind: 'buffer', label: '', input: m.input('I')),
+      XilinxBufr() when bufr() == 'BYPASS' || bufr().isEmpty => (
+        kind: 'buffer',
+        label: '',
+        input: m.input('I'),
+      ),
+      XilinxBufr() => (
+        kind: 'divider',
+        label: 'BUFR divide ${bufr()}',
+        input: m.input('I'),
+      ),
+      Ecp5Eclksyncb() => (kind: 'buffer', label: '', input: m.input('ECLKI')),
+      Ecp5Clkdivf() => (
+        kind: 'divider',
+        label:
+            'CLKDIVF divide '
+            '${m.instantiationParameters['DIV']?.replaceAll('"', '') ?? ''}',
+        input: m.input('CLKI'),
+      ),
+      Cyclone4Clkctrl() => (kind: 'buffer', label: '', input: m.input('inclk')),
+      BusSubset() => (kind: 'buffer', label: '', input: m.inputs.values.first),
+      Concat() => switch (m.inputs.values
+          .where((p) => p.srcConnection is! Const)
+          .toList()) {
+        [final only] => (kind: 'buffer', label: '', input: only),
+        _ => null,
+      },
+      _ => null,
+    };
+  }
+
   /// The facts of this SoC that the generated manual pages print. Every list
   /// has a fixed order, so the pages do not depend on map order. Call it after
   /// [buildFabric], since the clock crossings of the ports are known then.
@@ -3980,16 +4119,17 @@ class HarborSoC extends BridgeModule {
 
     final clocks = [
       for (final d in _clockDomains.values)
-        HarborDocClock(
-          name: d.name,
-          frequency: d.config.frequency,
-          source: d.config.source.name,
-          primary: d.config.isPrimary,
-          devices: [
-            for (final dev in devices)
-              if (dev.domain == d.name) dev.name,
-          ],
-        ),
+        if (_docClockOf(d) case (:final source, :final primary, :final hz))
+          HarborDocClock(
+            name: d.name,
+            frequency: hz,
+            source: source,
+            primary: primary,
+            devices: [
+              for (final dev in devices)
+                if (dev.domain == d.name) dev.name,
+            ],
+          ),
     ]..sort((a, b) => harborNaturalCompare(a.name, b.name));
 
     final interrupts = <HarborDocIrq>[];
