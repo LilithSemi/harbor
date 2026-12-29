@@ -339,27 +339,27 @@ void main() {
     expect(block, contains('<baseAddress>0x10008000</baseAddress>'));
     expect(block, contains('<value>1</value>'));
     const regs = {
-      'ctrl': 0x00,
-      'status': 0x08,
-      'fb_base': 0x10,
-      'fb_stride': 0x18,
-      'h_active': 0x20,
-      'h_timing': 0x28,
-      'v_active': 0x30,
-      'v_timing': 0x38,
-      'int_status': 0x40,
-      'int_enable': 0x48,
-      'pixel_clock': 0x50,
-      'format': 0x58,
-      'formats': 0x60,
+      'CTRL': 0x00,
+      'STATUS': 0x08,
+      'FB_BASE': 0x10,
+      'FB_STRIDE': 0x18,
+      'H_ACTIVE': 0x20,
+      'H_TIMING': 0x28,
+      'V_ACTIVE': 0x30,
+      'V_TIMING': 0x38,
+      'INT_STATUS': 0x40,
+      'INT_ENABLE': 0x48,
+      'PIXEL_CLOCK': 0x50,
+      'FORMAT': 0x58,
+      'FORMATS': 0x60,
     };
     for (final e in regs.entries) {
       expect(
-        block,
-        contains(
-          '<name>${e.key}</name>\n          <addressOffset>'
-          '0x${e.value.toRadixString(16)}</addressOffset>',
-        ),
+        RegExp(
+          '<name>${e.key}</name>\\s*(<description>[^<]*</description>\\s*)?'
+          '<addressOffset>0x${e.value.toRadixString(16)}</addressOffset>',
+        ).hasMatch(block),
+        isTrue,
         reason: e.key,
       );
     }
