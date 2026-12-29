@@ -2,6 +2,8 @@ import 'dart:math';
 
 import 'package:rohd/rohd.dart';
 
+import '../../memory/zero_init.dart';
+
 /// [d1] when [control] is 1, else [d0], with each bit kept apart.
 ///
 /// A ROHD mux makes every bit X when one bit of the chosen input is X, so an
@@ -297,7 +299,7 @@ class HarborFifoRam extends Module with SystemVerilog {
   @override
   String? definitionVerilog(String definitionType) {
     final init = zeroInit
-        ? "  initial for (int i = 0; i < $depth; i++) mem[i] = '0;\n"
+        ? harborZeroInitLoops(depth, indent: '  ', prefix: 'initial ')
         : '';
     return '''
 module $definitionType (

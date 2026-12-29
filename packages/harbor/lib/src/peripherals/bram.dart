@@ -4,6 +4,7 @@ import 'dart:async';
 
 import 'package:rohd/rohd.dart';
 
+import '../memory/zero_init.dart';
 import '../soc/target.dart';
 import 'register_file.dart' show HarborReadDuringWrite;
 
@@ -179,7 +180,7 @@ module $definitionType (
   // (readLatency == 1). yosys infers this as a block RAM (DP16KD on ECP5,
   // RAMB on Xilinx).
   logic [${width - 1}:0] mem [0:${depth - 1}];
-${zeroInit ? "  initial for (int i = 0; i < $depth; i++) mem[i] = '0;\n" : ''}  always_ff @(posedge clk) begin
+${zeroInit ? harborZeroInitLoops(depth, indent: '  ', prefix: 'initial ') : ''}  always_ff @(posedge clk) begin
     if (wr_en) mem[wr_addr] <= wr_data;
     ${_readStatement}
   end

@@ -4,6 +4,7 @@ import 'package:rohd/rohd.dart';
 
 import '../arith/fpu_config.dart' show harborStableDefinitionName;
 import '../blackbox/ecp5/ecp5.dart';
+import '../memory/zero_init.dart';
 import '../soc/target.dart';
 
 /// A block RAM with one read port (A) and one read/write port (B) on one
@@ -207,7 +208,7 @@ module $definitionType (
 );
   logic [${width - 1}:0] mem [0:${depth - 1}];
   initial begin
-    for (int i = 0; i < $depth; i++) mem[i] = '0;
+${harborZeroInitLoops(depth)}\
     a_rdata = '0;
     b_rdata = '0;
   end

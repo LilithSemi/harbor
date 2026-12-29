@@ -9,6 +9,7 @@ import '../bus/bus.dart';
 import '../bus/port/fabric_kind.dart';
 import '../bus/port/memory_port.dart';
 import '../bus/port/memory_waist.dart';
+import '../memory/zero_init.dart';
 import '../pdk/analog_block.dart';
 import '../soc/acpi.dart';
 import '../soc/device_tree.dart';
@@ -1040,7 +1041,7 @@ module $definitionName (
 );
   logic [${dataWidth - 1}:0] mem [0:${words - 1}];
   initial begin
-    for (int i = 0; i < $words; i++) mem[i] = '0;
+${harborZeroInitLoops(words)}\
   end
   always_ff @(posedge clk) begin
     ack <= 1'b0;
