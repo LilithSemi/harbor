@@ -1530,12 +1530,33 @@ class HarborSoC extends BridgeModule {
       }
     }
     for (final domain in domains) {
+      _checkAsicPadRate(domain);
       _clockDomains[domain.name] = domain;
       final pll = domain.pllClock;
       if (pll == null) continue;
       _xilinxPllClockMhz[pll.net] = pll.hz / 1e6;
       _domainClockNet[domain.name] = pll.net;
     }
+  }
+
+  // Harbor builds no PLL on an ASIC, so a domain on the clock pad runs at the
+  // pad rate. Throws when the nominal rate of [d] is another rate.
+  void _checkAsicPadRate(HarborClockDomain d) {
+    final t = target;
+    if (t is! HarborAsicTarget || d.isDynamic || !identical(d.clk, _boardClk)) {
+      return;
+    }
+    final pad = t.frequency > 0
+        ? t.frequency
+        : d.config.sourceFrequency ?? d.frequency;
+    if (d.frequency == pad) return;
+    String mhz(int hz) => (hz / 1e6).toStringAsFixed(3);
+    final port = t.padPlan == null ? 'clk' : 'clk_PAD';
+    throw ArgumentError(
+      'clock domain "${d.name}" is ${mhz(d.frequency)} MHz, but the ASIC '
+      'target builds no PLL and the clock pad $port '
+      'runs at ${mhz(pad)} MHz. Give the domain the pad rate.',
+    );
   }
 
   void _addSimGroupClocks(
@@ -3954,15 +3975,9 @@ class HarborSoC extends BridgeModule {
       );
     }
     final t = target;
-    var rate = hz;
     final String pin;
     switch (t) {
       case HarborAsicTarget():
-        // Harbor builds no PLL on an ASIC, so a domain on `clk` runs at the
-        // input rate.
-        if (port == 'clk' && dividers.isEmpty) {
-          rate = t.frequency > 0 ? t.frequency : d.config.sourceFrequency ?? hz;
-        }
         final pad = t.padPlan?.all.any((p) => p.port?.name == port) ?? false;
         pin = pad ? 'pad ${port}_PAD' : 'port $port';
       case HarborFpgaTarget():
@@ -3977,7 +3992,7 @@ class HarborSoC extends BridgeModule {
       case null:
         pin = 'port $port';
     }
-    return (source: '$via$pin', primary: dividers.isEmpty, hz: rate);
+    return (source: '$via$pin', primary: dividers.isEmpty, hz: hz);
   }
 
   // How a clock goes through the cell [m]: a PLL, a buffer that passes it,

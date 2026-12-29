@@ -1046,8 +1046,8 @@ void main() {
           clocks: [
             HarborClockConfig.fixed(
               name: 'sys',
-              frequency: 24000000,
-              sourceFrequency: 48000000,
+              frequency: 48000000,
+              sourceFrequency: 24000000,
             ),
           ],
         );

@@ -187,9 +187,9 @@ class _DocAsicPorts extends Module {
   }
 }
 
-/// A GF180 SoC with a pad ring, one hart, a CLINT and a UART. The sys clock
-/// is 12 MHz from the clock pad. The periph clock asks for 24 MHz, but an
-/// ASIC has no PLL, so it runs on the clock pad too. The fabric is built.
+/// A GF180 SoC with a pad ring, one hart, a CLINT and a UART. The sys and
+/// periph clocks are 12 MHz from the clock pad, since an ASIC has no PLL.
+/// The fabric is built.
 HarborSoC buildDocAsicSoc() {
   final pdk = Gf180mcuProvider(pdkRoot: '/pdk/gf180mcuD');
   final soc = HarborSoC(
@@ -214,7 +214,7 @@ HarborSoC buildDocAsicSoc() {
       ),
       HarborClockConfig.fixed(
         name: 'periph',
-        frequency: 24000000,
+        frequency: 12000000,
         sourceFrequency: 12000000,
       ),
     ],

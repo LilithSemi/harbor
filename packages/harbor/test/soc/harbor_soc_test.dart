@@ -432,6 +432,41 @@ void main() {
         expect(tcl, contains('detailed_route'));
       });
 
+      test('an ASIC clock domain off its pad rate is refused', () {
+        HarborSoC soc(int hz, {int? source}) => HarborSoC(
+          name: 'RateSoc',
+          compatible: 'test,rate',
+          target: HarborAsicTarget(
+            provider: Gf180mcuProvider(pdkRoot: '/pdk/gf180mcuD'),
+            topCell: 'RateSoc',
+            frequency: 12000000,
+          ),
+          clocks: [
+            HarborClockConfig.fixed(
+              name: 'periph',
+              frequency: hz,
+              sourceFrequency: source ?? hz,
+            ),
+          ],
+        );
+        expect(
+          () => soc(24000000, source: 12000000),
+          throwsA(
+            isA<ArgumentError>().having(
+              (e) => e.message,
+              'message',
+              allOf(
+                contains('"periph"'),
+                contains('24.000 MHz'),
+                contains('clock pad clk runs at 12.000 MHz'),
+              ),
+            ),
+          ),
+        );
+        expect(() => soc(24000000), throwsArgumentError);
+        expect(soc(12000000).clockDomain('periph')!.frequency, 12000000);
+      });
+
       test('gf180mcu target', () {
         final target = HarborAsicTarget(
           provider: Gf180mcuProvider(pdkRoot: '/pdk/gf180mcuD'),
