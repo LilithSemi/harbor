@@ -1,6 +1,8 @@
+import 'package:rohd/rohd.dart';
 import 'package:rohd_bridge/rohd_bridge.dart';
 
 import '../../bus/bus.dart' show BusAddressRange;
+import '../../peripherals/pinmux.dart' show HarborPinDirection;
 import '../harbor_soc.dart';
 import 'device_context.dart';
 
@@ -169,6 +171,53 @@ class HarborDevicePin {
   }
 }
 
+/// A device port that a pinmux can give to a pad. An output goes to the pad,
+/// and an input takes the pad level. The low bit of the port goes to the
+/// lowest pad of a range.
+class HarborPinSource {
+  final String port;
+  final int width;
+  final HarborPinDirection direction;
+
+  /// The output also drives the output enable of the pad.
+  final bool hasOe;
+
+  /// The value of an input when no pad selects it.
+  final int idle;
+
+  const HarborPinSource.output(this.port, {this.width = 1, this.hasOe = false})
+    : direction = HarborPinDirection.output,
+      idle = 0;
+
+  const HarborPinSource.input(this.port, {this.width = 1, this.idle = 0})
+    : direction = HarborPinDirection.input,
+      hasOe = false;
+
+  bool get isInput => direction == HarborPinDirection.input;
+}
+
+/// One pinmux signal of a host that [HarborDeviceSet.apply] joins to bit
+/// [bit] of the pin source [port] of [device].
+class HarborPinmuxLink {
+  final String device;
+  final String port;
+  final int bit;
+
+  /// The host net that takes an output bit, or that drives an input bit.
+  final Logic host;
+
+  /// The host net that takes the output enable bit.
+  final Logic? hostOe;
+
+  const HarborPinmuxLink(
+    this.device,
+    this.port,
+    this.bit,
+    this.host, {
+    this.hostOe,
+  });
+}
+
 class HarborDeviceParts {
   final BridgeModule? peripheral;
   final String? clockDomain;
@@ -182,6 +231,14 @@ class HarborDeviceParts {
   /// Runs [extra] at the place of the spec in the list, not after all devices.
   final bool extraAtPosition;
 
+  /// The net of each pin source by port. For an output it is the output and
+  /// its output enable. For an input it is the net that the pinmux drives.
+  /// The device can fill the map in [extra].
+  final Map<String, ({Logic signal, Logic? oe})> pinSources;
+
+  /// The pinmux signals of a host device.
+  final List<HarborPinmuxLink> pinmux;
+
   const HarborDeviceParts({
     this.peripheral,
     this.clockDomain,
@@ -189,6 +246,8 @@ class HarborDeviceParts {
     this.pins = const [],
     this.extra,
     this.extraAtPosition = false,
+    this.pinSources = const {},
+    this.pinmux = const [],
   });
 }
 
@@ -200,6 +259,9 @@ abstract class HarborDevice {
 
   /// Interrupt lines that the peripheral of [spec] gives to the PLIC.
   int interrupts(HarborDeviceSpec spec) => 0;
+
+  /// The ports of [spec] that a pinmux can give to a pad.
+  List<HarborPinSource> pinSources(HarborDeviceSpec spec) => const [];
 
   List<HarborDeviceIssue> check(
     HarborDeviceSpec spec,

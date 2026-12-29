@@ -1,6 +1,8 @@
 import '../../bus/port/fabric_kind.dart';
 import '../../peripherals/clint.dart';
 import '../../peripherals/gpio.dart';
+import '../../peripherals/registers/gpio_registers.dart'
+    show harborGpioFuncOffset;
 import '../../peripherals/plic.dart';
 import '../../peripherals/reset_controller.dart';
 import '../../peripherals/sram.dart';
@@ -9,6 +11,7 @@ import '../../peripherals/unit_id.dart';
 import '../../peripherals/watchdog.dart';
 import 'device.dart';
 import 'device_context.dart';
+import 'pinmux_grammar.dart';
 
 class HarborSramDevice extends HarborDevice {
   @override
@@ -49,6 +52,11 @@ class HarborUartDevice extends HarborDevice {
   List<HarborDeviceParam> get params => const [harborDeviceClockParam];
   @override
   int interrupts(HarborDeviceSpec spec) => 1;
+  @override
+  List<HarborPinSource> pinSources(HarborDeviceSpec spec) => const [
+    HarborPinSource.output('tx'),
+    HarborPinSource.input('rx', idle: 1),
+  ];
 
   @override
   HarborDeviceParts build(HarborDeviceSpec spec, HarborDeviceContext ctx) {
@@ -67,6 +75,10 @@ class HarborUartDevice extends HarborDevice {
       peripheral: uart,
       clockDomain: spec.clock,
       pins: HarborDevicePin.all(uart, ['tx', 'rx'], device: spec.name),
+      pinSources: {
+        'tx': (signal: uart.tx, oe: null),
+        'rx': (signal: uart.input('rx').srcConnection!, oe: null),
+      },
     );
   }
 }
@@ -157,20 +169,91 @@ class HarborGpioDevice extends HarborDevice {
       min: 1,
       max: 32,
     ),
+    HarborDeviceParam.string(
+      'banks',
+      doc:
+          'Pad count of each pinmux bank, joined by +, for example 8+24. The '
+          'banks take the pins in order from pin 0. One bank of all pins '
+          'when not given.',
+      validate: _banksValid,
+    ),
+    HarborDeviceParam.string(
+      'mux',
+      doc:
+          'Pinmux functions, joined by +. Each is '
+          '[b<bank>.]<pad>[-<pad>]@<device>.<port>, for example '
+          '24-31@geyser.out+8@uart1.tx. The bank prefix is needed with more '
+          'than one bank.',
+    ),
   ];
+
+  static String? _banksValid(Object v, HarborDeviceContext ctx) =>
+      harborParseBanks(v as String) == null
+      ? "'$v' is not pad counts joined by +"
+      : null;
+
+  static List<int> _bankSizes(HarborDeviceSpec spec) {
+    final text = spec.get<String?>('banks');
+    return text == null ? [spec.get<int>('pins')] : harborParseBanks(text)!;
+  }
+
+  @override
+  List<HarborDeviceIssue> check(
+    HarborDeviceSpec spec,
+    HarborDeviceContext ctx,
+  ) {
+    final sizes = _bankSizes(spec);
+    final pads = sizes.fold(0, (n, s) => n + s);
+    final pins = spec.get<int>('pins');
+    final mux = spec.get<String?>('mux');
+    return [
+      if (pads > pins)
+        spec.issue(
+          'the banks have $pads pads, the gpio has $pins',
+          key: 'banks',
+        ),
+      if (mux != null && pads <= pins)
+        ...harborMuxIssues(
+          spec,
+          ctx,
+          mux: mux,
+          bankSizes: sizes,
+          funcRegisters: (0x1000 - harborGpioFuncOffset) ~/ 8,
+        ),
+    ];
+  }
 
   @override
   HarborDeviceParts build(HarborDeviceSpec spec, HarborDeviceContext ctx) {
+    final sizes = _bankSizes(spec);
+    final mux = spec.get<String?>('mux');
+    final entries = mux == null
+        ? const <HarborMuxEntry>[]
+        : harborParseMux(mux, bankCount: sizes.length).$1;
+    final plan = harborMuxBanks(entries, sizes, ctx);
     final gpio = HarborGpio(
       baseAddress: spec.address!,
       pinCount: spec.get<int>('pins'),
       busAddressWidth: ctx.busAddressWidth ?? 12,
       busDataWidth: ctx.busDataWidth ?? 32,
       fabricKind: ctx.fabric,
+      banks: plan.banks,
       name: spec.name,
     );
     return HarborDeviceParts(
       peripheral: gpio,
+      pinmux: [
+        for (final (k, s) in gpio.pinSignals.indexed)
+          HarborPinmuxLink(
+            plan.bits[s.name]!.$1,
+            plan.bits[s.name]!.$2,
+            plan.bits[s.name]!.$3,
+            s.isInput
+                ? gpio.output('fn_in_$k')
+                : gpio.input('fn_out_$k').srcConnection!,
+            hostOe: s.hasOe ? gpio.input('fn_oe_$k').srcConnection! : null,
+          ),
+      ],
       pins: HarborDevicePin.all(gpio, [
         'gpio_in',
         'gpio_out',

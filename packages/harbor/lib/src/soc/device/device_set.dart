@@ -1,3 +1,5 @@
+import 'package:rohd/rohd.dart';
+
 import '../../bus/axi4/axi4_exclusive.dart' show HarborAxi4Exclusive;
 import '../../bus/bus.dart' show BusAddressRange;
 import '../../bus/port/fabric_kind.dart';
@@ -378,8 +380,13 @@ class HarborDeviceSet {
         '${deviceMasters.length}',
       );
     }
+    // A muxed source reaches its pads only through the pinmux.
+    final muxed = {
+      for (final (_, parts) in built)
+        for (final l in parts.pinmux) '${l.device}.${l.port}',
+    };
     var next = 0;
-    for (final (_, parts) in built) {
+    for (final (s, parts) in built) {
       final p = parts.peripheral;
       if (p != null) soc.addPeripheral(p, clockDomainName: parts.clockDomain);
       for (final device in parts.masters) {
@@ -407,6 +414,7 @@ class HarborDeviceSet {
         );
       }
       for (final pin in parts.pins) {
+        if (muxed.contains('${s.name}.${pin.port}')) continue;
         soc.exposePin(p!, pin.port, externalName: pin.pad);
       }
       if (parts.extraAtPosition) parts.extra?.call(soc);
@@ -414,7 +422,65 @@ class HarborDeviceSet {
     for (final (_, parts) in built) {
       if (!parts.extraAtPosition) parts.extra?.call(soc);
     }
+    _joinPinmux(built);
     return soc;
+  }
+
+  /// Checks the pin source nets of every device against its declaration and
+  /// joins each pinmux signal to its source.
+  void _joinPinmux(List<(HarborDeviceSpec, HarborDeviceParts)> built) {
+    final nets = <String, (HarborPinSource, ({Logic signal, Logic? oe}))>{};
+    for (final (s, parts) in built) {
+      final declared = _devices[s.type]!.pinSources(s);
+      for (final key in parts.pinSources.keys) {
+        if (!declared.any((d) => d.port == key)) {
+          throw StateError('${s.name}: pin source $key is not declared');
+        }
+      }
+      for (final d in declared) {
+        final net = parts.pinSources[d.port];
+        if (net == null) {
+          throw StateError('${s.name}: pin source ${d.port} is not driven');
+        }
+        if (net.signal.width != d.width ||
+            (net.oe != null && net.oe!.width != d.width)) {
+          throw StateError(
+            '${s.name}: pin source ${d.port} is ${net.signal.width} bits, '
+            'the declaration has ${d.width}',
+          );
+        }
+        if ((net.oe != null) != d.hasOe) {
+          throw StateError(
+            '${s.name}: pin source ${d.port} '
+            '${d.hasOe ? 'has no' : 'has an'} output enable, the declaration '
+            '${d.hasOe ? 'has one' : 'has none'}',
+          );
+        }
+        nets['${s.name}.${d.port}'] = (d, net);
+      }
+    }
+    final inputs = <String, Map<int, Logic>>{};
+    for (final (_, parts) in built) {
+      for (final l in parts.pinmux) {
+        final key = '${l.device}.${l.port}';
+        final (d, net) =
+            nets[key] ?? (throw StateError('no pin source named $key'));
+        if (d.isInput) {
+          inputs.putIfAbsent(key, () => {})[l.bit] = l.host;
+        } else {
+          Logic bit(Logic v) => v.width == 1 ? v : v[l.bit];
+          l.host <= bit(net.signal);
+          if (l.hostOe case final oe?) oe <= bit(net.oe!);
+        }
+      }
+    }
+    inputs.forEach((key, bits) {
+      final (d, net) = nets[key]!;
+      final v = [
+        for (var i = 0; i < d.width; i++) bits[i] ?? Const((d.idle >> i) & 1),
+      ];
+      net.signal <= (v.length == 1 ? v.single : v.rconcat());
+    });
   }
 
   static (String?, String) _splitName(String text) {

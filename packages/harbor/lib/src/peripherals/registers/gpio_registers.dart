@@ -1,9 +1,18 @@
+import '../pinmux.dart';
 import '../register_map.dart';
+
+/// The first FUNC register of a GPIO with pinmux banks.
+const harborGpioFuncOffset = 0x38;
 
 /// The registers of the GPIO block with [pinCount] pins. Each register is in
 /// its own 64-bit slot. Bit n of each register is pin n. The registers are 32
-/// bits wide with up to 32 pins and 64 bits wide with more.
-HarborRegisterMap harborGpioRegisters({required int pinCount}) {
+/// bits wide with up to 32 pins and 64 bits wide with more. The FUNC
+/// registers of [banks] follow IRQ_FALL, each in its own 64-bit slot. The
+/// banks take the pins in order from pin 0.
+HarborRegisterMap harborGpioRegisters({
+  required int pinCount,
+  List<HarborPinmuxBank> banks = const [],
+}) {
   HarborRegister reg(
     String name,
     int offset,
@@ -83,6 +92,14 @@ HarborRegisterMap harborGpioRegisters({required int pinCount}) {
         0x30,
         'Interrupt edge.',
         pins('1 sets the falling edge. 0 sets the rising edge.'),
+      ),
+      ...harborPinmuxRegisters(
+        banks,
+        offset: harborGpioFuncOffset,
+        firstPins: [
+          for (var b = 0, pin = 0; b < banks.length; pin += banks[b++].padCount)
+            pin,
+        ],
       ),
     ],
   );

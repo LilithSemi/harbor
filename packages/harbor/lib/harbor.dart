@@ -429,6 +429,7 @@ export 'src/peripherals/ethernet/eth_rx_filter.dart';
 export 'src/peripherals/flash.dart';
 export 'src/peripherals/tdp_bram.dart';
 export 'src/peripherals/gpio.dart';
+export 'src/peripherals/pinmux.dart';
 export 'src/peripherals/hpm.dart';
 export 'src/peripherals/i2c.dart';
 export 'src/peripherals/i2c_arbiter.dart';

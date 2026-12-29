@@ -9,6 +9,7 @@ import '../soc/acpi.dart';
 import '../soc/device_tree.dart';
 import '../soc/svd.dart';
 import 'pcie/device_table.dart';
+import 'pinmux.dart';
 import 'registers/gpio_registers.dart';
 
 /// General-Purpose I/O (GPIO) peripheral.
@@ -30,6 +31,12 @@ import 'registers/gpio_registers.dart';
 /// A pin takes its trigger from the IRQ_EDGE and IRQ_FALL bits together:
 /// both 0 is high level, IRQ_EDGE only is rising edge, IRQ_FALL only is
 /// falling edge, and both 1 is both edges. There is no low level trigger.
+///
+/// With pinmux [banks], FUNC k of a pin gives the pad out and output enable
+/// to its k-th function. An output function with no output enable makes the
+/// pad an output, and an input function makes it an input. INPUT and the
+/// interrupts still see every pad. A device input takes the level of the
+/// lowest pad that selects it, or its idle value when no pad selects it.
 class HarborGpio extends BridgeModule
     with
         HarborDeviceTreeNodeProvider,
@@ -59,6 +66,18 @@ class HarborGpio extends BridgeModule
   /// it is null. `HarborSoC.bindBoardGpio` sets it.
   List<String>? lineNames;
 
+  /// The pinmux banks. They take the pins in order from pin 0.
+  final List<HarborPinmuxBank> banks;
+
+  /// The pinmux signals in port order. Signal k of an output has the input
+  /// `fn_out_<k>` and, with an output enable, `fn_oe_<k>`. Signal k of an
+  /// input has the output `fn_in_<k>`.
+  late final List<HarborPinFunction> pinSignals = HarborPinmuxBank.signals(
+    banks,
+  );
+
+  bool get hasPinmux => banks.any((b) => b.functions.isNotEmpty);
+
   /// Bus slave port.
   late final BusSlavePort bus;
 
@@ -76,6 +95,7 @@ class HarborGpio extends BridgeModule
     this.busAddressWidth = 12,
     this.busDataWidth = 32,
     this.dtLabel = 'gpio',
+    this.banks = const [],
     HarborFabricKind fabricKind = HarborFabricKind.wishbone,
     bool crossFabricClock = false,
     String? name,
@@ -88,6 +108,8 @@ class HarborGpio extends BridgeModule
              cross: crossFabricClock,
            ),
            'p$pinCount',
+           if (banks.any((b) => b.functions.isNotEmpty))
+             'mux${_hash(HarborPinmuxBank.signature(banks))}',
          ]),
          name: name ?? 'gpio',
        ) {
@@ -98,6 +120,15 @@ class HarborGpio extends BridgeModule
         'must not exceed busDataWidth ($busDataWidth) or 64',
       );
     }
+    HarborPinmuxBank.validate(banks);
+    final bankPins = banks.fold(0, (n, b) => n + b.padCount);
+    if (bankPins > pinCount) {
+      throw ArgumentError.value(
+        bankPins,
+        'banks',
+        'have more pads than the $pinCount pins',
+      );
+    }
 
     createPort('clk', PortDirection.input);
     createPort('reset', PortDirection.input);
@@ -106,6 +137,14 @@ class HarborGpio extends BridgeModule
     addOutput('gpio_out', width: pinCount);
     addOutput('gpio_dir', width: pinCount);
     addOutput('interrupt');
+    for (final (k, s) in pinSignals.indexed) {
+      if (s.isInput) {
+        addOutput('fn_in_$k');
+      } else {
+        createPort('fn_out_$k', PortDirection.input);
+        if (s.hasOe) createPort('fn_oe_$k', PortDirection.input);
+      }
+    }
 
     // Bus read-data width. A register narrower than the bus is zero-extended
     // into the low lanes.
@@ -137,8 +176,10 @@ class HarborGpio extends BridgeModule
 
     final regs = harborGpioRegisters(
       pinCount: pinCount,
+      banks: banks,
     ).build(bus, clk, reset, hwSet: {'IRQ_STATUS.PINS': irqDetect});
     regs.live('INPUT.PINS') <= gpioIn;
+    final selects = harborPinmuxSelects(regs, banks, clk, reset);
     regs.checkDriven();
     final output = regs.field('OUTPUT.PINS');
     final dir = regs.field('DIR.PINS');
@@ -152,8 +193,12 @@ class HarborGpio extends BridgeModule
             (irqFall & ~gpioIn & prevInput) |
             (~irqEdge & ~irqFall & gpioIn));
 
-    gpioOut <= output;
-    gpioDir <= dir;
+    if (hasPinmux) {
+      _buildPinmux(selects, output, dir);
+    } else {
+      gpioOut <= output;
+      gpioDir <= dir;
+    }
 
     // Interrupt: OR of all enabled, active interrupts
     interrupt <=
@@ -171,6 +216,60 @@ class HarborGpio extends BridgeModule
         orElse: [prevInput < gpioIn],
       ),
     ]);
+  }
+
+  void _buildPinmux(List<List<Logic>> selects, Logic out, Logic dir) {
+    final index = {for (final (k, s) in pinSignals.indexed) s.name: k};
+    final outBits = [for (var p = 0; p < pinCount; p++) out[p]];
+    final oeBits = [for (var p = 0; p < pinCount; p++) dir[p]];
+    final taps = <int, List<(int, Logic)>>{};
+    var first = 0;
+    for (final (b, bank) in banks.indexed) {
+      for (var j = 0; j < bank.padCount && selects[b].isNotEmpty; j++) {
+        final fns = bank.functionsOf(j);
+        if (fns.isEmpty) continue;
+        final p = first + j;
+        final sel = selects[b][j];
+        final host = sel.eq(Const(0, width: sel.width));
+        final outs = [out[p] & host];
+        final oes = [dir[p] & host];
+        for (final (n, f) in fns.indexed) {
+          final k = index[f.name]!;
+          final hit = sel
+              .eq(Const(n + 1, width: sel.width))
+              .named('func_hit_p${p}_${n + 1}');
+          if (f.isInput) {
+            taps.putIfAbsent(k, () => []).add((p, hit));
+          } else {
+            outs.add(input('fn_out_$k') & hit);
+            oes.add((f.hasOe ? input('fn_oe_$k') : Const(1)) & hit);
+          }
+        }
+        outBits[p] = outs.reduce((a, c) => a | c);
+        oeBits[p] = oes.reduce((a, c) => a | c);
+      }
+      first += bank.padCount;
+    }
+    gpioOut <= outBits.rconcat();
+    gpioDir <= oeBits.rconcat();
+
+    // The lowest pad that selects an input wins.
+    for (final (k, s) in pinSignals.indexed) {
+      if (!s.isInput) continue;
+      Logic v = Const(s.idle);
+      for (final (p, hit) in (taps[k] ?? const <(int, Logic)>[]).reversed) {
+        v = mux(hit, gpioIn[p], v);
+      }
+      output('fn_in_$k') <= v;
+    }
+  }
+
+  static String _hash(String text) {
+    var h = 0x811c9dc5;
+    for (final c in text.codeUnits) {
+      h = ((h ^ c) * 0x01000193) & 0xffffffff;
+    }
+    return h.toRadixString(16).padLeft(8, '0');
   }
 
   @override
