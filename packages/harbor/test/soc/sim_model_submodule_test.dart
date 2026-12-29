@@ -34,7 +34,7 @@ class _SimModelMock extends BridgeModule with HarborSimModelProvider {
 Future<Directory> _generate(HarborSoC soc) async {
   final dir = Directory.systemTemp.createTempSync('harbor_sim_model_sub_');
   addTearDown(() => dir.deleteSync(recursive: true));
-  await soc.generateAll(dir);
+  await soc.generateAll(dir, docs: false);
   return dir;
 }
 

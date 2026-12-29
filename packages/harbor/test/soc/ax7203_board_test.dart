@@ -372,7 +372,7 @@ void main() {
         await Simulator.reset();
       });
       final target = board.fpgaTarget(useHimbaechel: true);
-      await _soc(target, withEth: false).generateAll(dir);
+      await _soc(target, withEth: false).generateAll(dir, docs: false);
 
       expect(
         File('${dir.path}/support/nextpnr/clocks.py').existsSync(),
@@ -439,7 +439,11 @@ void main() {
       await Simulator.reset();
     });
     final target = board.fpgaTarget(useHimbaechel: true);
-    await _soc(target, withEth: false, ddrGearRatio: 2).generateAll(dir);
+    await _soc(
+      target,
+      withEth: false,
+      ddrGearRatio: 2,
+    ).generateAll(dir, docs: false);
 
     final generatedRtl = Directory('${dir.path}/rtl')
         .listSync(recursive: true)
@@ -559,7 +563,7 @@ void main() {
     setUpAll(() async {
       dir = Directory.systemTemp.createTempSync('harbor_ax7203_');
       final soc = _soc(board.fpgaTarget());
-      await soc.generateAll(dir);
+      await soc.generateAll(dir, docs: false);
       xdc = {};
       xdcExtra = {};
       for (final line in File('${dir.path}/Ax7203Soc.xdc').readAsLinesSync()) {
@@ -794,7 +798,7 @@ void main() {
     final dir = Directory.systemTemp.createTempSync('harbor_ax7203_miss_');
     addTearDown(() => dir.deleteSync(recursive: true));
     await expectLater(
-      soc.generateAll(dir),
+      soc.generateAll(dir, docs: false),
       throwsA(
         isA<StateError>().having(
           (e) => e.message,

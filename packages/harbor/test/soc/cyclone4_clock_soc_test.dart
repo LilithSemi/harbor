@@ -63,7 +63,7 @@ HarborSoC _soc(List<HarborClockConfig> clocks, {List<String>? uartOn}) {
 Future<String> _generate(HarborSoC soc) async {
   final dir = Directory.systemTemp.createTempSync('harbor_cyclone4_clock_');
   try {
-    await soc.generateAll(dir);
+    await soc.generateAll(dir, docs: false);
     return File('${dir.path}/rtl/${soc.name}.sv').readAsStringSync();
   } finally {
     dir.deleteSync(recursive: true);
@@ -130,7 +130,7 @@ void main() {
     soc.addMaster(_JtagCpu());
     final dir = Directory.systemTemp.createTempSync('harbor_cyclone4_jtag_');
     try {
-      await soc.generateAll(dir);
+      await soc.generateAll(dir, docs: false);
       final cfg = File('${dir.path}/openocd.cfg').readAsStringSync();
       expect(cfg, contains('adapter driver usb_blaster'));
       expect(cfg, contains('riscv set_bscan_tunnel_ir 0x00e'));

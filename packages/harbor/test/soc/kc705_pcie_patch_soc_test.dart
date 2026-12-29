@@ -26,7 +26,7 @@ Future<String> _makefile({required bool pcie}) async {
   soc.exposePin(uart, 'rx', externalName: 'uart_rx');
   final dir = Directory.systemTemp.createTempSync('harbor_patch_soc_');
   addTearDown(() => dir.deleteSync(recursive: true));
-  await soc.generateAll(dir);
+  await soc.generateAll(dir, docs: false);
   return File('${dir.path}/Makefile').readAsStringSync();
 }
 

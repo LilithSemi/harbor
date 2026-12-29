@@ -74,7 +74,7 @@ Future<(Directory, String)> _generate({
   soc.exposePin(uart, 'tx', externalName: 'uart_tx');
   soc.exposePin(uart, 'rx', externalName: 'uart_rx');
   final dir = Directory.systemTemp.createTempSync('harbor_pcie_rates_');
-  await soc.generateAll(dir);
+  await soc.generateAll(dir, docs: false);
   return (dir, uart.name);
 }
 
@@ -155,7 +155,7 @@ Future<Directory> _generateDirect({
   soc.exposePin(uart, 'tx', externalName: 'uart_tx');
   soc.exposePin(uart, 'rx', externalName: 'uart_rx');
   final dir = Directory.systemTemp.createTempSync('harbor_pcie_direct_');
-  await soc.generateAll(dir);
+  await soc.generateAll(dir, docs: false);
   return dir;
 }
 

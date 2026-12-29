@@ -39,7 +39,7 @@ void main() {
     soc.addResetController(HarborResetController(baseAddress: 0x10005000));
     final dir = Directory.systemTemp.createTempSync('harbor_soft_xilinx_');
     addTearDown(() => dir.deleteSync(recursive: true));
-    await soc.generateAll(dir);
+    await soc.generateAll(dir, docs: false);
     final sv = File('${dir.path}/rtl/ArtySoft.sv').readAsStringSync();
 
     // The core reset has the soft request in its asserting source.

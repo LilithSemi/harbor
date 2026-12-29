@@ -48,7 +48,7 @@ Future<Directory> _generate({
   soc.exposePin(uart, 'tx', externalName: 'uart_tx');
   soc.exposePin(uart, 'rx', externalName: 'uart_rx');
   final dir = Directory.systemTemp.createTempSync('harbor_pass_clock_');
-  await soc.generateAll(dir);
+  await soc.generateAll(dir, docs: false);
   return dir;
 }
 
@@ -277,7 +277,7 @@ void main() {
     soc.addPeripheral(HarborUart(baseAddress: 0x10000000));
     final dir = Directory.systemTemp.createTempSync('harbor_pass_vivado_');
     addTearDown(() => dir.deleteSync(recursive: true));
-    await soc.generateAll(dir);
+    await soc.generateAll(dir, docs: false);
     final sv = _sv(dir);
     expect(_pinBufgs(sv), 1);
     expect(_padLoads(sv), hasLength(1));
@@ -306,7 +306,7 @@ void main() {
     );
     final dir = Directory.systemTemp.createTempSync('harbor_pass_adv_');
     addTearDown(() => dir.deleteSync(recursive: true));
-    await soc.generateAll(dir);
+    await soc.generateAll(dir, docs: false);
     final sv = _sv(dir);
     expect(_pinBufgs(sv), 1);
     expect(_padLoads(sv), hasLength(1));
@@ -358,7 +358,7 @@ void main() {
     soc.exposePin(uart, 'rx', externalName: 'uart_rx');
     final dir = Directory.systemTemp.createTempSync('harbor_ecp_primary_');
     addTearDown(() => dir.deleteSync(recursive: true));
-    await soc.generateAll(dir);
+    await soc.generateAll(dir, docs: false);
     expect(
       _read(dir, 'EcpPrimary.lpf'),
       contains('FREQUENCY PORT "clk" 48.0 MHz;'),

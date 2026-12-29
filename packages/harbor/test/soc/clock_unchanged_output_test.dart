@@ -236,7 +236,7 @@ Future<Map<String, (int, int)>> _files(HarborSoC soc) async {
   }
   final dir = Directory.systemTemp.createTempSync('harbor_clock_same_');
   try {
-    await soc.generateAll(dir);
+    await soc.generateAll(dir, docs: false);
     final files = dir.listSync(recursive: true).whereType<File>().toList()
       ..sort((a, b) => a.path.compareTo(b.path));
     return {

@@ -189,7 +189,7 @@ void main() {
     ddr.input('ddr_ck90_fast').srcConnection! <= tree.ddrCk90;
     final dir = Directory.systemTemp.createTempSync('harbor_aligned_div_');
     addTearDown(() => dir.deleteSync(recursive: true));
-    await soc.generateAll(dir);
+    await soc.generateAll(dir, docs: false);
     final xdc = File('${dir.path}/AlignedDiv.xdc').readAsStringSync();
     expect(
       xdc,

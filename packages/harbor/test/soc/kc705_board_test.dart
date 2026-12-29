@@ -548,7 +548,7 @@ void main() {
         dir.deleteSync(recursive: true);
         await Simulator.reset();
       });
-      await soc.generateAll(dir);
+      await soc.generateAll(dir, docs: false);
       final top = File('${dir.path}/rtl/Kc705DqDiv.sv').readAsStringSync();
       // VCO 1000 MHz: /12 is the 83.33 MHz controller rate.
       expect(top, contains('.CLKFBOUT_MULT(5)'));
@@ -624,7 +624,7 @@ void main() {
       final (soc, ddr) = await build('Kc705DbgSelTie');
       final dir = Directory.systemTemp.createTempSync('harbor_kc705_dbg_sel_');
       addTearDown(() => dir.deleteSync(recursive: true));
-      await soc.generateAll(dir);
+      await soc.generateAll(dir, docs: false);
       expect(soc.tryInput('${ddr.name}_dbg_sel'), isNull);
       final sel = ddr.input('dbg_sel');
       expect(sel.value.isValid, isTrue);

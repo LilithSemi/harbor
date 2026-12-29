@@ -36,7 +36,7 @@ void main() {
       );
       final dir = Directory.systemTemp.createTempSync('harbor_vivado_reset_');
       try {
-        await soc.generateAll(dir);
+        await soc.generateAll(dir, docs: false);
         final branch = dir
             .listSync(recursive: true)
             .whereType<File>()
@@ -84,7 +84,7 @@ void main() {
     );
     final dir = Directory.systemTemp.createTempSync('harbor_open_reset_');
     try {
-      await soc.generateAll(dir);
+      await soc.generateAll(dir, docs: false);
       final all = dir
           .listSync(recursive: true)
           .whereType<File>()
@@ -122,7 +122,7 @@ void main() {
     );
     final dir = Directory.systemTemp.createTempSync('harbor_vivado_req_');
     try {
-      await soc.generateAll(dir);
+      await soc.generateAll(dir, docs: false);
       final top = File('${dir.path}/rtl/RequestSoc.sv').readAsStringSync();
       expect(top, contains('resetRequestSync'));
       expect(top, isNot(contains('resetRequestQ')));

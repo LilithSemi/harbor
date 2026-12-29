@@ -4165,10 +4165,20 @@ class HarborSoC extends BridgeModule {
   ///
   /// [openocdAdapterSerial] pins the generated `openocd.cfg` to one USB
   /// adapter when several share the host.
+  ///
+  /// [docs] writes the Typst manual into `doc/`. The manual needs the fabric,
+  /// so with [docs] true it throws until [buildFabric] ran.
   Future<void> generateAll(
     Directory directory, {
     String? openocdAdapterSerial,
+    bool docs = true,
   }) async {
+    if (docs && !_fabricBuilt) {
+      throw StateError(
+        '$name: generateAll writes the manual and needs the fabric. Call '
+        'buildFabric first or pass docs: false.',
+      );
+    }
     directory.createSync(recursive: true);
     final path = directory.path;
 
@@ -4318,7 +4328,7 @@ class HarborSoC extends BridgeModule {
 
     // CMSIS-SVD
     File('$path/$name.svd').writeAsStringSync(generateSvd());
-    if (_fabricBuilt) generateDocs(Directory('$path/doc'));
+    if (docs) generateDocs(Directory('$path/doc'));
 
     // Graphs
     File('$path/$name.dot').writeAsStringSync(generateDot());

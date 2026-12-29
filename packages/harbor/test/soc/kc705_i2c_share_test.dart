@@ -77,7 +77,7 @@ void main() {
     dir = Directory.systemTemp.createTempSync('harbor_kc705_i2c_');
     final built = _soc();
     i2c = built.i2c;
-    await built.soc.generateAll(dir);
+    await built.soc.generateAll(dir, docs: false);
     dts = File('${dir.path}/Kc705I2c.dts').readAsStringSync();
     asl = File('${dir.path}/Kc705I2c.asl').readAsStringSync();
     xdc = {

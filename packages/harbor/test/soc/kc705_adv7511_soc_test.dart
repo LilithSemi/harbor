@@ -138,7 +138,7 @@ void main() {
   setUpAll(() async {
     dir = Directory.systemTemp.createTempSync('harbor_kc705_adv7511_');
     final target = board.fpgaTarget(useHimbaechel: true, extraPins: _ddrExtra);
-    await _soc(target).generateAll(dir);
+    await _soc(target).generateAll(dir, docs: false);
     xdcText = File('${dir.path}/Kc705Adv.xdc').readAsStringSync();
     xdc = {
       for (final line in xdcText.split('\n'))
@@ -235,7 +235,7 @@ void main() {
     );
     final plain = Directory.systemTemp.createTempSync('harbor_kc705_adv_py_');
     addTearDown(() => plain.deleteSync(recursive: true));
-    await soc.generateAll(plain);
+    await soc.generateAll(plain, docs: false);
     return plain;
   }
 

@@ -152,7 +152,7 @@ void main() {
     final soc = _soc(_target(board), HarborFabricKind.axi4);
     final dir = Directory.systemTemp.createTempSync('harbor_vivado_pcie_');
     try {
-      await soc.generateAll(dir);
+      await soc.generateAll(dir, docs: false);
       final xdc =
           File('${dir.path}/PcieHelperSoc.xdc').readAsStringSync() +
           File('${dir.path}/PcieHelperSoc_timing.xdc').readAsStringSync();

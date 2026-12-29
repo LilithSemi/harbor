@@ -735,7 +735,7 @@ void main() {
     final padSoc = soc(plan);
     final dir = await Directory.systemTemp.createTemp('harbor_pad_ring');
     addTearDown(() => dir.delete(recursive: true));
-    await padSoc.generateAll(dir);
+    await padSoc.generateAll(dir, docs: false);
 
     final top = File('${dir.path}/chip_top.v').readAsStringSync();
     expect(top, contains('module chip_top ('));
@@ -777,7 +777,7 @@ void main() {
       );
       final dir = await Directory.systemTemp.createTemp('harbor_pad_cover');
       addTearDown(() => dir.delete(recursive: true));
-      await padSoc.generateAll(dir);
+      await padSoc.generateAll(dir, docs: false);
     }
 
     test('a soc port without a pad throws', () {

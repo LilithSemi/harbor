@@ -323,7 +323,7 @@ Future<({String pre, String timing, String xdc, String rtl, String tcl})>
 _generate(HarborSoC soc) async {
   final dir = Directory.systemTemp.createTempSync('harbor_vivado_xdc_');
   try {
-    await soc.generateAll(dir);
+    await soc.generateAll(dir, docs: false);
     final pre = File('${dir.path}/${soc.name}.xdc').readAsStringSync();
     final timingFile = File('${dir.path}/${soc.name}_timing.xdc');
     final timing = timingFile.existsSync() ? timingFile.readAsStringSync() : '';

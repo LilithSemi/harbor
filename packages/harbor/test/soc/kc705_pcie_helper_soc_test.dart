@@ -163,7 +163,7 @@ void main() {
     setUpAll(() async {
       final soc = _soc(_target(board), HarborFabricKind.axi4);
       dir = Directory.systemTemp.createTempSync('harbor_kc705_pcie_');
-      await soc.generateAll(dir);
+      await soc.generateAll(dir, docs: false);
       xdc = File('${dir.path}/PcieHelperSoc.xdc').readAsStringSync();
       dts = soc.generateDts();
     });
@@ -222,7 +222,7 @@ void main() {
       );
       final out = Directory.systemTemp.createTempSync('harbor_kc705_pcie_py_');
       addTearDown(() => out.deleteSync(recursive: true));
-      await soc.generateAll(out);
+      await soc.generateAll(out, docs: false);
       final py = File(
         '${out.path}/support/nextpnr/pll_clocks.py',
       ).readAsStringSync();
@@ -271,7 +271,7 @@ void main() {
     final soc = _soc(_target(board), HarborFabricKind.axi4);
     final dir = Directory.systemTemp.createTempSync('harbor_kc705_pcie_m_');
     addTearDown(() => dir.deleteSync(recursive: true));
-    await soc.generateAll(dir);
+    await soc.generateAll(dir, docs: false);
     // Each master joins through its crossing and a fabric slave port.
     final crossings = soc.subModules.whereType<HarborPcieMemoryCrossing>();
     expect(crossings.map((m) => m.name), ['pcie_dma_cdc', 'pcie_mem_cdc']);
@@ -290,7 +290,7 @@ void main() {
       final soc = _soc(_target(board), kind);
       final dir = Directory.systemTemp.createTempSync('harbor_kc705_pcie_k_');
       addTearDown(() => dir.deleteSync(recursive: true));
-      await soc.generateAll(dir);
+      await soc.generateAll(dir, docs: false);
       expect(File('${dir.path}/PcieHelperSoc.xdc').existsSync(), isTrue);
     });
   }
@@ -305,7 +305,7 @@ void main() {
     );
     final dir = Directory.systemTemp.createTempSync('harbor_kc705_pcie_o_');
     addTearDown(() => dir.deleteSync(recursive: true));
-    await soc.generateAll(dir);
+    await soc.generateAll(dir, docs: false);
     final dts = soc.generateDts();
     expect(dts, isNot(contains('harbor,dma')));
     expect(dts, isNot(contains('harbor,bar2-bytes')));

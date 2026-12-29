@@ -285,7 +285,7 @@ void main() {
       soc.exposePin(uart, 'rx', externalName: 'uart_rx');
       final dir = Directory.systemTemp.createTempSync('harbor_aligned_');
       addTearDown(() => dir.deleteSync(recursive: true));
-      await soc.generateAll(dir);
+      await soc.generateAll(dir, docs: false);
       expect(
         File('${dir.path}/AlignedSoc.xdc').readAsStringSync(),
         contains('create_clock -period 10.000 [get_nets bus_aligned_clk]'),
@@ -320,7 +320,7 @@ void main() {
       soc.exposePin(uart, 'rx', externalName: 'uart_rx');
       final dir = Directory.systemTemp.createTempSync('harbor_aligned_ce_');
       addTearDown(() => dir.deleteSync(recursive: true));
-      await soc.generateAll(dir);
+      await soc.generateAll(dir, docs: false);
       expect(
         File('${dir.path}/AlignedSoc.xdc').readAsStringSync(),
         contains('create_clock -period 10.000 [get_nets bus_aligned_clk]'),

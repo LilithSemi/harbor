@@ -32,7 +32,7 @@ Future<Directory> _generate({
   soc.exposePin(uart, 'tx', externalName: 'uart_tx');
   soc.exposePin(uart, 'rx', externalName: 'uart_rx');
   final dir = Directory.systemTemp.createTempSync('harbor_pll_clock_');
-  await soc.generateAll(dir);
+  await soc.generateAll(dir, docs: false);
   return dir;
 }
 

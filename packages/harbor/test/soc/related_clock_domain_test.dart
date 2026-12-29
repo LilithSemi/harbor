@@ -25,7 +25,7 @@ Future<Map<String, String>> _generate(
   }
   final dir = Directory.systemTemp.createTempSync('harbor_related_clock_');
   try {
-    await soc.generateAll(dir);
+    await soc.generateAll(dir, docs: false);
     return {
       for (final f in dir.listSync(recursive: true).whereType<File>())
         f.path.substring(dir.path.length + 1): f.readAsStringSync(),

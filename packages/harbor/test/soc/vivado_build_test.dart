@@ -358,7 +358,7 @@ Row  ID      Severity  Description                                         Depth
     );
     final dir = Directory.systemTemp.createTempSync('harbor_vivado_build_');
     try {
-      await soc.generateAll(dir);
+      await soc.generateAll(dir, docs: false);
       final tcl = File('${dir.path}/build.tcl').readAsStringSync();
       expect(tcl, contains('set top VivadoBuild'));
       expect(tcl, contains('set part xc7s50csga324-1'));

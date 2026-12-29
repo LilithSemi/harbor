@@ -256,7 +256,7 @@ void main() {
       dir = Directory.systemTemp.createTempSync('harbor_kc705_bus_domain_');
       final target = board.fpgaTarget(useHimbaechel: true);
       soc = _kc705Soc(target);
-      await soc.generateAll(dir);
+      await soc.generateAll(dir, docs: false);
       xdcText = File('${dir.path}/Kc705BusDomain.xdc').readAsStringSync();
       rtl = Directory('${dir.path}/rtl')
           .listSync(recursive: true)
@@ -356,7 +356,7 @@ void main() {
         'harbor_kc705_local_rst_',
       );
       addTearDown(() => dir.deleteSync(recursive: true));
-      await soc.generateAll(dir);
+      await soc.generateAll(dir, docs: false);
       final top = File('${dir.path}/rtl/Kc705BusDomain.sv').readAsStringSync();
       for (final name in ['ddr3_reset_branch', 'uart_reset_branch']) {
         expect(

@@ -381,7 +381,7 @@ void main() {
       for (final p in _sdramPins) {
         soc.exposePin(b.sdram, p, externalName: p);
       }
-      await soc.generateAll(dir);
+      await soc.generateAll(dir, docs: false);
       final top = File('${dir.path}/rtl/DeltaSoC.sv').readAsStringSync();
       expect(top, matches(RegExp(r'output\s+logic\s+\[3:0\]\s+gpdi_dp\b')));
       final lpf = dir

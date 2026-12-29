@@ -115,7 +115,7 @@ void main() {
     dir = Directory.systemTemp.createTempSync('harbor_kc705_eth_');
     soc = _soc(board.fpgaTarget(useHimbaechel: true));
     mac = soc.peripherals.whereType<HarborEthernetMac>().single;
-    await soc.generateAll(dir);
+    await soc.generateAll(dir, docs: false);
     xdc = File('${dir.path}/Kc705Eth.xdc').readAsStringSync();
     rtl = Directory('${dir.path}/rtl')
         .listSync(recursive: true)
@@ -354,7 +354,7 @@ void _sharedTests(HarborBoard board) {
         dir.deleteSync(recursive: true);
         await Simulator.reset();
       });
-      await soc.generateAll(dir);
+      await soc.generateAll(dir, docs: false);
       final rtl = readRtl(dir);
       expect(count(rtl, 'IDELAYCTRL'), 1);
       final top = File('${dir.path}/rtl/Kc705EthDdr.sv').readAsStringSync();

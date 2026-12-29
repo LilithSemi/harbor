@@ -52,7 +52,7 @@ void main() {
 
     final dir = Directory.systemTemp.createTempSync('harbor_sdram_ulx3s_');
     addTearDown(() => dir.deleteSync(recursive: true));
-    await soc.generateAll(dir);
+    await soc.generateAll(dir, docs: false);
 
     final lpfFile = dir.listSync().whereType<File>().singleWhere(
       (f) => f.path.endsWith('.lpf'),

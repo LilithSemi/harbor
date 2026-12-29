@@ -69,7 +69,7 @@ Map<String, int> _params(String sv, String cell, String instance) {
 Future<String> _sv(HarborSoC soc) async {
   final dir = Directory.systemTemp.createTempSync('harbor_clock_dt_');
   try {
-    await soc.generateAll(dir);
+    await soc.generateAll(dir, docs: false);
     return File('${dir.path}/rtl/${soc.name}.sv').readAsStringSync();
   } finally {
     dir.deleteSync(recursive: true);

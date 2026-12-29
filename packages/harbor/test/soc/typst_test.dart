@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:harbor/harbor.dart';
+import 'package:rohd/rohd.dart' show Simulator;
 import 'package:test/test.dart';
 
 import '../util/soc_fixtures.dart';
@@ -160,6 +161,36 @@ void main() {
     expect(out['x.typ'], isNot(contains('0-bit')));
     expect(out['block-diagram.typ'], isNot(contains('0-bit')));
     expect(out['pinout.typ'], contains('The target has no pin map.'));
+  });
+
+  test('generateAll needs the fabric unless docs is false', () async {
+    Simulator.reset();
+    HarborSoC bare() {
+      final b = HarborSoC(
+        name: 'Bare',
+        compatible: 'test,bare',
+        target: const HarborSimTarget(frequency: 50000000),
+      );
+      b.addPeripheral(HarborUart(baseAddress: 0x10000000));
+      return b;
+    }
+
+    final dir = Directory.systemTemp.createTempSync('harbor_nodoc');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    await expectLater(
+      bare().generateAll(dir),
+      throwsA(
+        isA<StateError>().having(
+          (e) => e.message,
+          'message',
+          contains('docs: false'),
+        ),
+      ),
+    );
+    Simulator.reset();
+    await bare().generateAll(dir, docs: false);
+    expect(Directory('${dir.path}/doc').existsSync(), isFalse);
+    Simulator.reset();
   });
 
   test('generateDocs writes the files', () {

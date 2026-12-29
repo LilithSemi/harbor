@@ -89,7 +89,7 @@ Future<Directory> _generate({
     dir.deleteSync(recursive: true);
     await Simulator.reset();
   });
-  await soc.generateAll(dir);
+  await soc.generateAll(dir, docs: false);
   return dir;
 }
 

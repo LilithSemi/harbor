@@ -83,7 +83,7 @@ Future<(String, String)> _build(String boardName, int ranks) async {
   }
   final dir = Directory.systemTemp.createTempSync('harbor_kc705_one_rank_');
   try {
-    await soc.generateAll(dir);
+    await soc.generateAll(dir, docs: false);
     final sv = [
       for (final f in Directory("${dir.path}/rtl").listSync().whereType<File>())
         if (f.path.endsWith(".sv")) f.readAsStringSync(),
