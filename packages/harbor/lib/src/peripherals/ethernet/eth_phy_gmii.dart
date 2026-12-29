@@ -393,7 +393,8 @@ class HarborEthPhyGmii extends Module {
   ///
   /// `gmii_tx_clk` gets a 40 ns clock for 100 Mbps. On Xilinx the list has
   /// a generated clock `<rx_clk>_bufr` on the BUFR output that clocks the
-  /// receive domain. The SoC must time the [clk125] and [clk200] nets.
+  /// receive domain. The SoC must time the [clk125] net, and the
+  /// [clk200] net when the front end builds its own IDELAYCTRL.
   List<HarborEthClockConstraint> constraints({
     String Function(String pin)? topPort,
     String? instance,

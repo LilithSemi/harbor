@@ -11,6 +11,9 @@ abstract interface class HarborIdelayCtrlUser {
   /// Input for the IDELAYCTRL RDY.
   static const rdyPort = 'idelayctrl_rdy';
 
+  /// The flop on REFCLK in the SoC top that drives [rdyPort] of every user.
+  static const rdyFlop = 'idelayctrl_rdy_r';
+
   /// IODELAY_GROUP of the SoC IDELAYCTRL and of the delay lines of its users.
   static const group = 'harbor_iodelay';
 

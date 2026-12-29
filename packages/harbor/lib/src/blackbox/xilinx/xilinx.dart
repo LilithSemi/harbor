@@ -575,7 +575,7 @@ XilinxDdr3Clocks buildXilinxDdr3ClockTree(
       ? sol.vco / sol.ctrlDivide / 1e6
       : sol.vco / ctrlGearDivide / 1e6;
   ddr3ControllerClockHz[controllerClk] = controllerClkMhz * 1e6;
-  final clocks = XilinxDdr3Clocks(
+  return XilinxDdr3Clocks(
     ddrCk: bufOut('CLKOUT0', 'ck'),
     controller: ctrlNet,
     // gearRatio 1: the sequencer clock IS CK/4 (same net, byte-identical).
@@ -601,18 +601,7 @@ XilinxDdr3Clocks buildXilinxDdr3ClockTree(
         ? bufOut('CLKOUT5', 'clkdiv90').named('ddr_clkdiv90')
         : null,
   );
-  xilinxDdr3IdelayRef[parent] = (
-    clk: clocks.idelayRef,
-    mhz: clocks.idelayRefMhz,
-  );
-  return clocks;
 }
-
-/// The IDELAYCTRL reference of the last [buildXilinxDdr3ClockTree] in each
-/// parent module. A `HarborSoC` clocks its IDELAYCTRL from it.
-final xilinxDdr3IdelayRef = Expando<({Logic clk, double mhz})>(
-  'xilinxDdr3IdelayRef',
-);
 
 /// A standalone core/sys clock PLL for the single-oscillator DDR3 boards: a
 /// SECOND PLLE2_ADV off the SAME oscillator as the DDR MMCM (both fed from one

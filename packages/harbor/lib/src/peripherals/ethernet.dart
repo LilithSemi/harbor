@@ -976,7 +976,21 @@ class HarborEthernetMac extends BridgeModule
       const f = '${gmii}tx_slow_fifo/';
       cross(['${gmii}tx_mode*'], ['tx_ack_speed_sync/sync_stage_0*'], phyNs);
       cross(['${gmii}tx_stall_r*'], ['tx_stall_sync/sync_stage_0*'], phyNs);
-      cross(['${gmii}idelay_rdy_r*'], ['idelay_rdy_sync/sync_stage_0*'], 5.0);
+      if (idelayRefMhz != null) {
+        // The RDY flop of the SoC IDELAYCTRL is in the SoC top.
+        list.add(
+          HarborEthClockConstraint(
+            kind: HarborEthClockConstraintKind.maxDelay,
+            clock: '',
+            ports: const [],
+            fromCells: const ['${HarborIdelayCtrlUser.rdyFlop}*'],
+            toCells: [at('idelay_rdy_sync/sync_stage_0*')],
+            maxNs: 5.0,
+          ),
+        );
+      } else if (ownIdelayCtrl) {
+        cross(['${gmii}idelay_rdy_r*'], ['idelay_rdy_sync/sync_stage_0*'], 5.0);
+      }
       // Between clk125 and gmii_tx_clk. The I/O registers on clk125 sample
       // the nibble path, and a short path keeps the pins in the MII output
       // window of 25 ns after the gmii_tx_clk rise.

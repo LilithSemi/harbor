@@ -361,14 +361,21 @@ class HarborSdioController extends BridgeModule
   /// [target]) and a config below SDR50.
   final int padInputDelayTaps;
 
-  /// Whether a Xilinx input delay builds its own IDELAYCTRL on the `clk200`
-  /// input. With false the controller gives the RST that it needs on
+  /// Whether the Xilinx input delays, on the pads or on the UHS read path,
+  /// build their own IDELAYCTRL on the `clk200` input. With false the controller gives the RST that it needs on
   /// [HarborIdelayCtrlUser.rstPort] for an IDELAYCTRL with a 200 MHz
   /// reference, and its delay lines are in the group
   /// [HarborIdelayCtrlUser.group].
   final bool padIdelayCtrl;
 
-  bool get _delayLines => padInputDelayTaps > 0 && _ioReg == _SdIoReg.xilinx;
+  // Xilinx delay lines on the pads or on the UHS read path.
+  bool get _delayLines =>
+      target is HarborFpgaTarget &&
+      switch ((target as HarborFpgaTarget).vendor) {
+        HarborFpgaVendor.vivado || HarborFpgaVendor.openXc7 =>
+          (padInputDelayTaps > 0 && ownPads) || _uhsTuned,
+        _ => false,
+      };
 
   @override
   int? get idelayRefMhz => _delayLines && !padIdelayCtrl ? 200 : null;
@@ -542,6 +549,7 @@ class HarborSdioController extends BridgeModule
            if (ownPads) 'pads',
            if (padInputDelayTaps > 0)
              'id$padInputDelayTaps${padIdelayCtrl ? 'c' : ''}',
+           if (!padIdelayCtrl && padInputDelayTaps == 0) 'nc',
            'ma$dmaAddressWidth',
            'md$dmaDataWidth',
            'mo$dmaOutstanding',
@@ -666,14 +674,14 @@ class HarborSdioController extends BridgeModule
     // Every pad input goes through one register in the IO tile, so no logic
     // reads a pad directly and the capture point does not change with the
     // route.
-    if (ioReg == _SdIoReg.xilinx && delayTaps > 0 && padIdelayCtrl) {
+    if (_delayLines && padIdelayCtrl) {
       createPort('clk200', PortDirection.input);
       XilinxIdelayctrl(
         refclk: input('clk200'),
         rst: input('reset'),
         name: 'sd_idelayctrl',
       );
-    } else if (ioReg == _SdIoReg.xilinx && delayTaps > 0) {
+    } else if (_delayLines) {
       addOutput(HarborIdelayCtrlUser.rstPort) <= input('reset');
     }
     Logic padDelay(Logic d, String n) => switch (ioReg) {
@@ -3378,6 +3386,7 @@ class HarborSdioController extends BridgeModule
         delayed = XilinxIdelaye2(
           idatain: raw,
           idelayValue: 8,
+          iodelayGroup: padIdelayCtrl ? null : HarborIdelayCtrlUser.group,
           name: 'sd_idelay_$tag',
         ).dataout;
       case HarborFpgaVendor.ecp5:

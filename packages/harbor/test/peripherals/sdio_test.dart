@@ -2369,6 +2369,36 @@ void main() {
       expect(sv, isNot(contains('IDDR'))); // SDR104 is not DDR
     });
 
+    test('the Xilinx UHS delay lines need an IDELAYCTRL', () async {
+      final own = HarborSdioController(
+        baseAddress: 0x60000000,
+        config: const HarborSdioConfig.uhs(),
+        target: spartan7,
+      );
+      expect(own.ownIdelayCtrl, isTrue);
+      expect(own.idelayRefMhz, isNull);
+      await own.build();
+      final ownSv = own.dumpSystemVerilog();
+      expect(ownSv, contains('IDELAYCTRL'));
+      expect(own.inputs, contains('clk200'));
+      await Simulator.reset();
+
+      final shared = HarborSdioController(
+        baseAddress: 0x60000000,
+        config: const HarborSdioConfig.uhs(),
+        target: spartan7,
+        padIdelayCtrl: false,
+      );
+      expect(shared.ownIdelayCtrl, isFalse);
+      expect(shared.idelayRefMhz, 200);
+      await shared.build();
+      final sv = shared.dumpSystemVerilog();
+      expect(sv, isNot(contains('IDELAYCTRL')));
+      expect(sv, contains('IODELAY_GROUP = "harbor_iodelay"'));
+      expect(shared.inputs, isNot(contains('clk200')));
+      expect(shared.outputs, contains(HarborIdelayCtrlUser.rstPort));
+    });
+
     test('ECP5 UHS config conditions inputs with DELAYG', () async {
       final sdio = HarborSdioController(
         baseAddress: 0x60000000,

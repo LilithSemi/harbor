@@ -155,23 +155,20 @@ class _Jtag extends BridgeModule with HarborDeviceTreeNodeProvider {
   );
 }
 
-/// A PLL that makes the 125 MHz GMII TX clock and the 200 MHz IDELAYCTRL
-/// reference from the 100 MHz sys clock.
+/// A PLL that makes the 125 MHz GMII TX clock from the 100 MHz sys clock.
 class _EthIo extends BridgeModule
     with HarborDeviceTreeNodeProvider, HarborClockRateProvider {
   Logic get clk125 => output('clk125');
-  Logic get clk200 => output('clk200');
 
   _EthIo() : super('Kc705EthIo', name: 'io') {
     final clk = createPort('clk', PortDirection.input).port;
     final reset = createPort('reset', PortDirection.input).port;
-    // VCO 1000 MHz, CLKOUT0 is 125 MHz and CLKOUT1 is 200 MHz.
+    // VCO 1000 MHz, CLKOUT0 is 125 MHz.
     final pll = XilinxPlle2Adv(
       clkfboutMult: 10,
       divclkDivide: 1,
       clkinPeriod: 10.0,
       clkout0Divide: 8,
-      clkout1Divide: 5,
       name: 'eth_pll',
     );
     pll.input('CLKIN1').srcConnection! <= clk;
@@ -180,17 +177,14 @@ class _EthIo extends BridgeModule
     pll.input('CLKFBIN').srcConnection! <= pll.output('CLKFBOUT');
     pll.input('RST').srcConnection! <= reset;
     pll.input('PWRDWN').srcConnection! <= Const(0);
-    for (final (out, n) in [('CLKOUT0', 'clk125'), ('CLKOUT1', 'clk200')]) {
-      final b = XilinxBufg(name: '${n}_bufg');
-      b.input('I').srcConnection! <= pll.output(out);
-      addOutput(n) <= b.output('O').named('${n}_net');
-    }
+    final b = XilinxBufg(name: 'clk125_bufg');
+    b.input('I').srcConnection! <= pll.output('CLKOUT0');
+    addOutput('clk125') <= b.output('O').named('clk125_net');
   }
 
   @override
   Map<String, double> clockRates(String instance) => {
     '$instance.clk125_net': 125.0,
-    '$instance.clk200_net': 200.0,
   };
 
   @override
@@ -225,6 +219,12 @@ HarborSoC _ethSoc(HarborFpgaTarget target) {
         rate: HarborFixedClockRate(100000000),
         sourceFrequency: 200000000,
       ),
+      // The reference of the IDELAYCTRL of the SoC.
+      HarborClockConfig(
+        name: 'ref',
+        rate: HarborFixedClockRate(200000000),
+        sourceFrequency: 200000000,
+      ),
     ],
   );
   final io = soc.addPeripheral(_EthIo());
@@ -242,7 +242,6 @@ HarborSoC _ethSoc(HarborFpgaTarget target) {
     HarborSram(baseAddress: 0x80000000, size: 0x1000, busAddressWidth: 32),
   );
   mac.input('clk125').srcConnection! <= io.clk125;
-  mac.input('clk200').srcConnection! <= io.clk200;
   for (final p in [..._gmiiPorts, 'mdc', 'mdio']) {
     soc.exposePin(mac, p, externalName: 'eth0_$p');
   }
@@ -602,6 +601,34 @@ void main() {
         );
       },
     );
+
+    test('the shared IDELAYCTRL RDY crossing names real flops', () async {
+      final g = await _generate(
+        _ethSoc(HarborBoard.get('kc705:toolchain=vivado').fpgaTarget()),
+      );
+      expect(
+        g.timing,
+        contains(
+          'set_max_delay -datapath_only -from [get_cells -hierarchical '
+          '-filter {(REF_NAME =~ FD* || REF_NAME == ODDR) && '
+          '(NAME =~ idelayctrl_rdy_r*)}] -to [get_cells -hierarchical '
+          '-filter {(REF_NAME =~ FD* || REF_NAME == ODDR) && '
+          '(NAME =~ *eth0/*idelay_rdy_sync/sync_stage_0*)}] 5.000',
+        ),
+      );
+      expect(g.timing, isNot(contains('eth_phy_gmii/idelay_rdy_r')));
+      // The source is a flop of the SoC top, the destination the first
+      // stage of the MAC synchronizer.
+      final top = RegExp(
+        r'module Kc705Eth\b.*?endmodule',
+        dotAll: true,
+      ).firstMatch(g.rtl)!.group(0)!;
+      expect(top, contains(RegExp(r'logic\s+idelayctrl_rdy_r;')));
+      expect(top, contains(RegExp(r'idelayctrl_rdy_r <=')));
+      expect(top, contains(RegExp(r'^\s*IDELAYCTRL\s', multiLine: true)));
+      expect(g.rtl, contains(RegExp(r'HarborCdcSync\w*\s+idelay_rdy_sync\b')));
+      expect(g.rtl, contains('sync_stage_0'));
+    });
 
     test('reset synchronizers and the eth TX path have CDC waivers', () async {
       final g = await _generate(

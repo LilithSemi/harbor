@@ -1103,6 +1103,7 @@ class HarborSoC extends BridgeModule {
       if (xilinxDdr3Clocks!.ddrClkDiv90 != null) {
         _xilinxPllClockMhz['ddr_clkdiv90'] = xilinxDdr3Clocks!.controllerMhz;
       }
+      _idelayTree = xilinxDdr3Clocks;
     } else {
       xilinxDdr3Clocks = null;
     }
@@ -1893,10 +1894,26 @@ class HarborSoC extends BridgeModule {
     }
   }
 
+  XilinxDdr3Clocks? _idelayTree;
+
+  /// Clocks the SoC IDELAYCTRL from the reference of [tree]. The DDR3 tree of
+  /// the SoC sets it. A second tree throws.
+  void useDdr3IdelayRef(XilinxDdr3Clocks tree) {
+    if (_idelayTree != null && !identical(_idelayTree, tree)) {
+      throw StateError(
+        '$name has an IDELAYCTRL reference from a DDR3 tree already.',
+      );
+    }
+    _idelayTree = tree;
+  }
+
   // One IDELAYCTRL for all blocks that take one from the SoC. Its REFCLK is
   // the reference of the DDR3 clock tree, else a clock domain at the rate
   // that the blocks expect. Its RST holds while the RST of any block holds,
   // and for 16 REFCLK edges after.
+  // With more than one user the cell has no LOC, so the tools copy it into
+  // every clock region with delay lines. RDY goes to the users through a
+  // flop on REFCLK.
   void _buildIdelayCtrl() {
     final users = [
       for (final p in _peripherals)
@@ -1925,23 +1942,16 @@ class HarborSoC extends BridgeModule {
         'The SoC has one IDELAYCTRL with one reference.',
       );
     }
-    final locs = {for (final e in users) ?e.user.idelayLoc};
-    if (locs.length > 1) {
-      throw StateError(
-        '$name: the IDELAYCTRL users give different LOCs '
-        '(${locs.join(', ')}). The SoC has one IDELAYCTRL.',
-      );
-    }
     final mhz = mhzs.single;
     final Logic refClk;
-    if (xilinxDdr3IdelayRef[this] case final tree?) {
-      if ((tree.mhz - mhz).abs() > 2) {
+    if (_idelayTree case final tree?) {
+      if ((tree.idelayRefMhz - mhz).abs() > 2) {
         throw StateError(
-          '$name: the DDR3 clock tree gives a ${tree.mhz} MHz IDELAYCTRL '
-          'reference, and the IDELAYCTRL users expect $mhz MHz.',
+          '$name: the DDR3 clock tree gives a ${tree.idelayRefMhz} MHz '
+          'IDELAYCTRL reference, and the IDELAYCTRL users expect $mhz MHz.',
         );
       }
-      refClk = tree.clk;
+      refClk = tree.idelayRef;
     } else {
       final domain = _clockDomains.values
           .where((d) => (realHzOf(d.name) / 1e6 - mhz).abs() <= 2)
@@ -1969,12 +1979,14 @@ class HarborSoC extends BridgeModule {
         refclk: refClk,
         rst: rst,
         iodelayGroup: HarborIdelayCtrlUser.group,
-        loc: locs.firstOrNull,
+        loc: users.length == 1 ? users.single.user.idelayLoc : null,
       ),
     );
+    final rdy = Logic(name: HarborIdelayCtrlUser.rdyFlop);
+    Sequential(refClk, [rdy < cell.rdy], reset: rst);
     for (final e in users) {
-      if (e.module.tryInput(HarborIdelayCtrlUser.rdyPort) case final rdy?) {
-        rdy.srcConnection! <= cell.rdy;
+      if (e.module.tryInput(HarborIdelayCtrlUser.rdyPort) case final port?) {
+        port.srcConnection! <= rdy;
       }
     }
   }

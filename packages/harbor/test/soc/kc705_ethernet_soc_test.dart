@@ -207,8 +207,8 @@ void main() {
       same(soc.clockDomain('ref')!.clk),
     );
     expect(
-      _drivenBy(mac.input(HarborIdelayCtrlUser.rdyPort), cell.rdy),
-      isTrue,
+      _rdyFlop(mac.input(HarborIdelayCtrlUser.rdyPort))?.parentModule,
+      same(soc),
     );
   });
 
@@ -228,14 +228,15 @@ void main() {
   });
 
   group('shared IDELAYCTRL', () => _sharedTests(board));
+  group('the IDELAYCTRL cell', () => _cellTests(board));
 }
 
-/// [net] has [src] in its chain of drivers.
-bool _drivenBy(Logic net, Logic src) {
+/// The SoC RDY flop in the chain of drivers of [net], or null.
+Logic? _rdyFlop(Logic net) {
   for (Logic? l = net; l != null; l = l.srcConnection) {
-    if (identical(l, src)) return true;
+    if (l.name == HarborIdelayCtrlUser.rdyFlop) return l;
   }
-  return false;
+  return null;
 }
 
 /// A block that takes the SoC IDELAYCTRL at [mhz].
@@ -243,8 +244,15 @@ class _RefUser extends BridgeModule
     with HarborDeviceTreeNodeProvider
     implements HarborIdelayCtrlUser {
   final int mhz;
+  final String? loc;
+  final int base;
 
-  _RefUser(this.mhz) : super('RefUser$mhz', name: 'ref_user') {
+  _RefUser(
+    this.mhz, {
+    this.loc,
+    this.base = 0x20001000,
+    String name = 'ref_user',
+  }) : super('RefUser$mhz', name: name) {
     createPort('clk', PortDirection.input);
     createPort('reset', PortDirection.input);
     addInput(HarborIdelayCtrlUser.rdyPort, Logic());
@@ -258,12 +266,12 @@ class _RefUser extends BridgeModule
   bool get ownIdelayCtrl => false;
 
   @override
-  String? get idelayLoc => null;
+  String? get idelayLoc => loc;
 
   @override
   HarborDeviceTreeNode get dtNode => HarborDeviceTreeNode(
     compatible: ['test,ref-user'],
-    reg: BusAddressRange(0x20001000, 0x1000),
+    reg: BusAddressRange(base, 0x1000),
   );
 }
 
@@ -358,7 +366,12 @@ void _sharedTests(HarborBoard board) {
       expect(ref, same(soc.xilinxDdr3Clocks!.idelayRef));
       for (final m in [ddr, mac]) {
         final rdy = m.input(HarborIdelayCtrlUser.rdyPort);
-        expect(_drivenBy(rdy, cell.rdy), isTrue, reason: m.name);
+        expect(
+          _rdyFlop(rdy),
+          same(_rdyFlop(mac.input(HarborIdelayCtrlUser.rdyPort))),
+          reason: m.name,
+        );
+        expect(_rdyFlop(rdy), isNotNull, reason: m.name);
         expect((m as HarborIdelayCtrlUser).idelayRefMhz, 200, reason: m.name);
       }
       expect(ddr.inputs.containsKey('ddr_idelay_ref'), isFalse);
@@ -430,6 +443,104 @@ void _sharedTests(HarborBoard board) {
         ),
       ),
       throwsArgumentError,
+    );
+  });
+}
+
+/// A block that builds two IDELAYCTRL cells of its own.
+class _TwoCells extends BridgeModule with HarborDeviceTreeNodeProvider {
+  _TwoCells() : super('TwoCells', name: 'two_cells') {
+    final clk = createPort('clk', PortDirection.input).port;
+    final reset = createPort('reset', PortDirection.input).port;
+    for (var i = 0; i < 2; i++) {
+      final c = addSubModule(
+        XilinxIdelayctrl(refclk: clk, rst: reset, name: 'cell_$i'),
+      );
+      addOutput('rdy_$i') <= c.rdy;
+    }
+  }
+
+  @override
+  HarborDeviceTreeNode get dtNode => HarborDeviceTreeNode(
+    compatible: ['test,two-cells'],
+    reg: BusAddressRange(0x20003000, 0x1000),
+  );
+}
+
+/// A SoC with a 200 MHz domain and [users].
+HarborSoC _refSoc(HarborDeviceTarget target, List<BridgeModule> users) {
+  final soc = HarborSoC(
+    name: 'RefSoc',
+    compatible: 'test,ref-soc',
+    target: target,
+    clocks: const [
+      HarborClockConfig(
+        name: 'sys',
+        rate: HarborFixedClockRate(100000000),
+        sourceFrequency: 200000000,
+      ),
+      HarborClockConfig(
+        name: 'ref',
+        rate: HarborFixedClockRate(200000000),
+        sourceFrequency: 200000000,
+      ),
+    ],
+  );
+  for (final u in users) {
+    soc.addPeripheral(u);
+  }
+  return soc;
+}
+
+void _cellTests(HarborBoard board) {
+  tearDown(Simulator.reset);
+
+  XilinxIdelayctrl cellOf(HarborSoC soc) =>
+      soc.subModules.whereType<XilinxIdelayctrl>().single;
+
+  test('one user keeps its LOC', () async {
+    final soc = _refSoc(board.fpgaTarget(useHimbaechel: true), [
+      _RefUser(200, loc: 'IDELAYCTRL_X1Y0'),
+    ]);
+    await soc.build();
+    expect(cellOf(soc).loc, 'IDELAYCTRL_X1Y0');
+    expect(cellOf(soc).iodelayGroup, HarborIdelayCtrlUser.group);
+  });
+
+  test('two users drop the LOC', () async {
+    final soc = _refSoc(board.fpgaTarget(useHimbaechel: true), [
+      _RefUser(200, loc: 'IDELAYCTRL_X1Y0'),
+      _RefUser(200, loc: 'IDELAYCTRL_X0Y2', base: 0x20002000, name: 'ref_b'),
+    ]);
+    await soc.build();
+    expect(cellOf(soc).loc, isNull);
+  });
+
+  test('a SoC with two IDELAYCTRL cells throws', () async {
+    final soc = _refSoc(board.fpgaTarget(useHimbaechel: true), [_TwoCells()]);
+    await expectLater(
+      soc.build(),
+      throwsA(
+        isA<StateError>().having(
+          (e) => e.message,
+          'message',
+          contains('has 2 IDELAYCTRL cells'),
+        ),
+      ),
+    );
+  });
+
+  test('a user on a target that is not Xilinx 7-series throws', () async {
+    final soc = _refSoc(const HarborSimTarget(), [_RefUser(200)]);
+    await expectLater(
+      soc.build(),
+      throwsA(
+        isA<StateError>().having(
+          (e) => e.message,
+          'message',
+          contains('only a Xilinx 7-series target has'),
+        ),
+      ),
     );
   });
 }

@@ -848,6 +848,7 @@ class HarborDramDevice extends HarborDevice {
               alignedDqClkDiv: board.xilinx?.alignedDqClkDiv ?? false,
               name: 'ddr3clk',
             );
+        soc.useDdr3IdelayRef(tree);
         ddr.input('ddr_clk').srcConnection! <= tree.controllerClk;
         ddr.input('ddr_reset').srcConnection! <=
             harborCdcJoinReset(
