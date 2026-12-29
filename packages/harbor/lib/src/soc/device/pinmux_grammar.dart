@@ -1,3 +1,5 @@
+import 'package:rohd_bridge/rohd_bridge.dart';
+
 import '../../peripherals/pinmux.dart';
 import 'device.dart';
 import 'device_context.dart';
@@ -103,13 +105,15 @@ String harborPinSignalName(String device, HarborPinSource src, int bit) =>
 
 /// The banks of [entries] on banks of [bankSizes] pads, and the device, port
 /// and bit of each signal name. Each entry adds the next function to each
-/// of its pads. A source that is not found is a [StateError].
+/// of its pads. A source that is not found is a [StateError]. [hosted]
+/// gives banks with a host.
 ({List<HarborPinmuxBank> banks, Map<String, (String, String, int)> bits})
 harborMuxBanks(
   List<HarborMuxEntry> entries,
   List<int> bankSizes,
-  HarborDeviceContext ctx,
-) {
+  HarborDeviceContext ctx, {
+  bool hosted = true,
+}) {
   final fns = [for (final _ in bankSizes) <HarborPinFunction>[]];
   final bits = <String, (String, String, int)>{};
   for (final e in entries) {
@@ -132,7 +136,7 @@ harborMuxBanks(
   return (
     banks: [
       for (final (b, n) in bankSizes.indexed)
-        HarborPinmuxBank(n, functions: fns[b]),
+        HarborPinmuxBank(n, functions: fns[b], hosted: hosted),
     ],
     bits: bits,
   );
@@ -151,13 +155,15 @@ Set<String> _muxInputs(HarborDeviceSpec spec, HarborDeviceContext ctx) {
 }
 
 /// The issues of the `mux` value [mux] of host [spec] with banks of
-/// [bankSizes] pads and room for [funcRegisters] FUNC registers.
+/// [bankSizes] pads and room for [funcRegisters] FUNC registers. With no
+/// [hosted] banks, a pad with no function is an issue.
 List<HarborDeviceIssue> harborMuxIssues(
   HarborDeviceSpec spec,
   HarborDeviceContext ctx, {
   required String mux,
   required List<int> bankSizes,
   required int funcRegisters,
+  bool hosted = true,
 }) {
   final issues = <HarborDeviceIssue>[];
   void add(String m) => issues.add(spec.issue(m, key: 'mux'));
@@ -190,9 +196,15 @@ List<HarborDeviceIssue> harborMuxIssues(
       continue;
     }
     final pad = '${e.device}_${e.port}';
-    if (src.isInput && (ctx.board?.pins.containsKey(pad) ?? false)) {
+    final bound = !src.isInput
+        ? null
+        : [
+            pad,
+            for (var i = 0; i < src.width; i++) '$pad[$i]',
+          ].where((k) => ctx.board?.pins.containsKey(k) ?? false).firstOrNull;
+    if (bound != null) {
       add(
-        "'${e.text}': the board binds the pad $pad, a muxed input has no "
+        "'${e.text}': the board binds the pad $bound, a muxed input has no "
         'pad of its own',
       );
       continue;
@@ -210,7 +222,15 @@ List<HarborDeviceIssue> harborMuxIssues(
   }
   if (issues.isNotEmpty) return issues;
 
-  final banks = harborMuxBanks(good, bankSizes, ctx).banks;
+  final banks = harborMuxBanks(good, bankSizes, ctx, hosted: hosted).banks;
+  if (!hosted) {
+    for (final (b, bank) in banks.indexed) {
+      for (var j = 0; j < bank.padCount; j++) {
+        if (bank.functionsOf(j).isEmpty)
+          add('pad $j of bank $b has no function');
+      }
+    }
+  }
   final need = banks.fold(0, (n, b) => n + b.registerCount);
   if (need > funcRegisters) {
     add('needs $need FUNC registers, the window has space for $funcRegisters');
@@ -225,3 +245,26 @@ List<HarborDeviceIssue> harborMuxIssues(
   }
   return issues;
 }
+
+/// The pinmux links of a host [m] with [signals] in port order, and the
+/// device, port and bit of each signal name in [bits].
+List<HarborPinmuxLink> harborPinmuxLinks(
+  BridgeModule m,
+  List<HarborPinFunction> signals,
+  Map<String, (String, String, int)> bits,
+) => [
+  for (final (k, s) in signals.indexed)
+    HarborPinmuxLink(
+      bits[s.name]!.$1,
+      bits[s.name]!.$2,
+      bits[s.name]!.$3,
+      s.isInput ? m.output('fn_in_$k') : m.input('fn_out_$k').srcConnection!,
+      hostOe: s.hasOe ? m.input('fn_oe_$k').srcConnection! : null,
+    ),
+];
+
+/// The `validate` of a `banks` param.
+String? harborBanksValid(Object v, HarborDeviceContext ctx) =>
+    harborParseBanks(v as String) == null
+    ? "'$v' is not pad counts joined by +"
+    : null;

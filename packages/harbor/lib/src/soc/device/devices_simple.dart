@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import '../../bus/port/fabric_kind.dart';
 import '../../peripherals/clint.dart';
 import '../../peripherals/gpio.dart';
+import '../../peripherals/pinmux_controller.dart';
 import '../../peripherals/registers/gpio_registers.dart'
     show harborGpioFuncOffset;
 import '../../peripherals/plic.dart';
@@ -177,7 +178,7 @@ class HarborGpioDevice extends HarborDevice {
           'Pad count of each pinmux bank, joined by +, for example 8+24. The '
           'banks take the pins in order from pin 0. One bank of all pins '
           'when not given.',
-      validate: _banksValid,
+      validate: harborBanksValid,
     ),
     HarborDeviceParam.string(
       'mux',
@@ -189,11 +190,6 @@ class HarborGpioDevice extends HarborDevice {
           'input has no pad of its own, because the pinmux drives it.',
     ),
   ];
-
-  static String? _banksValid(Object v, HarborDeviceContext ctx) =>
-      harborParseBanks(v as String) == null
-      ? "'$v' is not pad counts joined by +"
-      : null;
 
   static List<int> _bankSizes(HarborDeviceSpec spec) {
     final text = spec.get<String?>('banks');
@@ -248,22 +244,82 @@ class HarborGpioDevice extends HarborDevice {
     );
     return HarborDeviceParts(
       peripheral: gpio,
-      pinmux: [
-        for (final (k, s) in gpio.pinSignals.indexed)
-          HarborPinmuxLink(
-            plan.bits[s.name]!.$1,
-            plan.bits[s.name]!.$2,
-            plan.bits[s.name]!.$3,
-            s.isInput
-                ? gpio.output('fn_in_$k')
-                : gpio.input('fn_out_$k').srcConnection!,
-            hostOe: s.hasOe ? gpio.input('fn_oe_$k').srcConnection! : null,
-          ),
-      ],
+      pinmux: harborPinmuxLinks(gpio, gpio.pinSignals, plan.bits),
       pins: HarborDevicePin.all(gpio, [
         'gpio_in',
         'gpio_out',
         'gpio_dir',
+      ], device: spec.name),
+    );
+  }
+}
+
+class HarborPinmuxDevice extends HarborDevice {
+  @override
+  String get type => 'pinmux';
+  @override
+  int? get defaultSize => 0x1000;
+  @override
+  List<HarborDeviceParam> get params => const [
+    HarborDeviceParam.string(
+      'banks',
+      doc:
+          'Pad count of each bank, joined by +, for example 4+8. The banks '
+          'take the pads in order from pad 0.',
+      validate: harborBanksValid,
+    ),
+    HarborDeviceParam.string(
+      'mux',
+      doc:
+          'Pad functions, joined by +, with the grammar of the gpio mux key. '
+          'Every pad needs a function. FUNC 0 is the first function of a '
+          'pad. A muxed output also keeps its own pad. A muxed input has no '
+          'pad of its own, because the pinmux drives it.',
+    ),
+  ];
+
+  @override
+  List<HarborDeviceIssue> check(
+    HarborDeviceSpec spec,
+    HarborDeviceContext ctx,
+  ) {
+    final banks = spec.get<String?>('banks');
+    final mux = spec.get<String?>('mux');
+    if (banks == null) return [spec.issue('needs banks', key: 'banks')];
+    if (mux == null) return [spec.issue('needs a mux', key: 'mux')];
+    return harborMuxIssues(
+      spec,
+      ctx,
+      mux: mux,
+      bankSizes: harborParseBanks(banks)!,
+      funcRegisters: (spec.size ?? defaultSize!) ~/ 8,
+      hosted: false,
+    );
+  }
+
+  @override
+  HarborDeviceParts build(HarborDeviceSpec spec, HarborDeviceContext ctx) {
+    final sizes = harborParseBanks(spec.get<String>('banks'))!;
+    final entries = harborParseMux(
+      spec.get<String>('mux'),
+      bankCount: sizes.length,
+    ).$1;
+    final plan = harborMuxBanks(entries, sizes, ctx, hosted: false);
+    final pinmux = HarborPinmux(
+      baseAddress: spec.address!,
+      banks: plan.banks,
+      busAddressWidth: ctx.busAddressWidth ?? 12,
+      busDataWidth: ctx.busDataWidth ?? 32,
+      fabricKind: ctx.fabric,
+      name: spec.name,
+    );
+    return HarborDeviceParts(
+      peripheral: pinmux,
+      pinmux: harborPinmuxLinks(pinmux, pinmux.pinSignals, plan.bits),
+      pins: HarborDevicePin.all(pinmux, [
+        'pad_in',
+        'pad_out',
+        'pad_oe',
       ], device: spec.name),
     );
   }
@@ -403,6 +459,7 @@ void registerSimpleDevices(void Function(HarborDevice) register) {
   register(HarborClintDevice());
   register(HarborPlicDevice());
   register(HarborGpioDevice());
+  register(HarborPinmuxDevice());
   register(HarborResetDevice());
   register(HarborWatchdogDevice());
   register(HarborUnitIdDevice());

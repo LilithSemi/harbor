@@ -109,7 +109,7 @@ class HarborGpio extends BridgeModule
            ),
            'p$pinCount',
            if (banks.any((b) => b.functions.isNotEmpty))
-             'mux${_hash(HarborPinmuxBank.signature(banks))}',
+             'mux${HarborPinmuxBank.hash(banks)}',
          ]),
          name: name ?? 'gpio',
        ) {
@@ -121,6 +121,9 @@ class HarborGpio extends BridgeModule
       );
     }
     HarborPinmuxBank.validate(banks);
+    if (banks.any((b) => !b.hosted)) {
+      throw ArgumentError.value(banks, 'banks', 'must be hosted banks');
+    }
     final bankPins = banks.fold(0, (n, b) => n + b.padCount);
     if (bankPins > pinCount) {
       throw ArgumentError.value(
@@ -137,14 +140,7 @@ class HarborGpio extends BridgeModule
     addOutput('gpio_out', width: pinCount);
     addOutput('gpio_dir', width: pinCount);
     addOutput('interrupt');
-    for (final (k, s) in pinSignals.indexed) {
-      if (s.isInput) {
-        addOutput('fn_in_$k');
-      } else {
-        createPort('fn_out_$k', PortDirection.input);
-        if (s.hasOe) createPort('fn_oe_$k', PortDirection.input);
-      }
-    }
+    harborPinmuxPorts(this, pinSignals);
 
     // Bus read-data width. A register narrower than the bus is zero-extended
     // into the low lanes.
@@ -222,54 +218,18 @@ class HarborGpio extends BridgeModule
     final index = {for (final (k, s) in pinSignals.indexed) s.name: k};
     final outBits = [for (var p = 0; p < pinCount; p++) out[p]];
     final oeBits = [for (var p = 0; p < pinCount; p++) dir[p]];
-    final taps = <int, List<(int, Logic)>>{};
-    var first = 0;
-    for (final (b, bank) in banks.indexed) {
-      for (var j = 0; j < bank.padCount && selects[b].isNotEmpty; j++) {
-        final fns = bank.functionsOf(j);
-        if (fns.isEmpty) continue;
-        final p = first + j;
-        final sel = selects[b][j];
-        final host = sel.eq(Const(0, width: sel.width));
-        final outs = [out[p] & host];
-        final oes = [dir[p] & host];
-        for (final (n, f) in fns.indexed) {
-          final k = index[f.name]!;
-          final hit = sel
-              .eq(Const(n + 1, width: sel.width))
-              .named('func_hit_p${p}_${n + 1}');
-          if (f.isInput) {
-            taps.putIfAbsent(k, () => []).add((p, hit));
-          } else {
-            outs.add(input('fn_out_$k') & hit);
-            oes.add((f.hasOe ? input('fn_oe_$k') : Const(1)) & hit);
-          }
-        }
-        outBits[p] = outs.reduce((a, c) => a | c);
-        oeBits[p] = oes.reduce((a, c) => a | c);
-      }
-      first += bank.padCount;
-    }
+    harborPinmuxPads(
+      banks,
+      selects,
+      padIn: gpioIn,
+      out: outBits,
+      oe: oeBits,
+      fnOut: (n) => input('fn_out_${index[n]}'),
+      fnOe: (n) => input('fn_oe_${index[n]}'),
+      fnIn: (n, v) => output('fn_in_${index[n]}') <= v,
+    );
     gpioOut <= outBits.rconcat();
     gpioDir <= oeBits.rconcat();
-
-    // The lowest pad that selects an input wins.
-    for (final (k, s) in pinSignals.indexed) {
-      if (!s.isInput) continue;
-      Logic v = Const(s.idle);
-      for (final (p, hit) in (taps[k] ?? const <(int, Logic)>[]).reversed) {
-        v = mux(hit, gpioIn[p], v);
-      }
-      output('fn_in_$k') <= v;
-    }
-  }
-
-  static String _hash(String text) {
-    var h = 0x811c9dc5;
-    for (final c in text.codeUnits) {
-      h = ((h ^ c) * 0x01000193) & 0xffffffff;
-    }
-    return h.toRadixString(16).padLeft(8, '0');
   }
 
   @override

@@ -1,4 +1,7 @@
+import 'dart:math' as math;
+
 import 'package:rohd/rohd.dart';
+import 'package:rohd_bridge/rohd_bridge.dart';
 
 import 'register_block.dart';
 import 'register_map.dart';
@@ -41,13 +44,25 @@ class HarborPinFunction {
 }
 
 /// A group of pads with one FUNC field width. The functions of a pad are in
-/// list order. FUNC value k of a pad selects its k-th function, and 0 keeps
-/// the pad on its host.
+/// list order. In a [hosted] bank, FUNC value k selects the k-th function and
+/// 0 keeps the pad on its host. In a bank with no host, FUNC value k selects
+/// function k + 1, and 0 selects the first function.
 class HarborPinmuxBank {
   final int padCount;
   final List<HarborPinFunction> functions;
+  final bool hosted;
 
-  const HarborPinmuxBank(this.padCount, {this.functions = const []});
+  const HarborPinmuxBank(
+    this.padCount, {
+    this.functions = const [],
+    this.hosted = true,
+  });
+
+  /// The FUNC value of function [n] of a pad, counted from 0.
+  int valueOf(int n) => hosted ? n + 1 : n;
+
+  /// The largest FUNC value that [pad] stores.
+  int maxValue(int pad) => functionsOf(pad).length - (hosted ? 0 : 1);
 
   List<HarborPinFunction> functionsOf(int pad) => [
     for (final f in functions)
@@ -63,7 +78,12 @@ class HarborPinmuxBank {
     return counts.values.fold(0, (a, b) => a > b ? a : b);
   }
 
-  int get fieldWidth => choices.bitLength;
+  /// A bank with no host has at least 1 bit, so FUNC shows the selection.
+  int get fieldWidth => choices == 0
+      ? 0
+      : hosted
+      ? choices.bitLength
+      : math.max(1, (choices - 1).bitLength);
 
   int get padsPerRegister => fieldWidth == 0 ? 0 : 32 ~/ fieldWidth;
 
@@ -77,6 +97,13 @@ class HarborPinmuxBank {
     for (final (b, bank) in banks.indexed) {
       if (bank.padCount < 1) {
         throw ArgumentError.value(bank.padCount, 'padCount', 'bank $b');
+      }
+      if (!bank.hosted) {
+        for (var j = 0; j < bank.padCount; j++) {
+          if (bank.functionsOf(j).isEmpty) {
+            throw ArgumentError.value(j, 'pad', 'of bank $b has no function');
+          }
+        }
       }
       final seen = <(int, String)>{};
       for (final f in bank.functions) {
@@ -118,11 +145,20 @@ class HarborPinmuxBank {
     return out.values.toList();
   }
 
+  /// An 8-digit FNV-1a hash of [signature], for definition names.
+  static String hash(List<HarborPinmuxBank> banks) {
+    var h = 0x811c9dc5;
+    for (final c in signature(banks).codeUnits) {
+      h = ((h ^ c) * 0x01000193) & 0xffffffff;
+    }
+    return h.toRadixString(16).padLeft(8, '0');
+  }
+
   /// A short text that is the same for two equal configurations.
   static String signature(List<HarborPinmuxBank> banks) => [
     for (final bank in banks)
       [
-        bank.padCount,
+        bank.hosted ? bank.padCount : '${bank.padCount}f',
         for (final f in bank.functions)
           '${f.pad}:${f.name}:${f.direction.name}:${f.hasOe}:${f.idle}',
       ].join(','),
@@ -183,16 +219,16 @@ String _padText(HarborPinmuxBank bank, int pad, int? firstPin) {
   final fns = bank.functionsOf(pad);
   final where = firstPin == null ? 'pad $pad' : 'pin ${firstPin + pad}';
   final list = [
-    '0 is GPIO',
-    for (final (k, f) in fns.indexed) '${k + 1} is ${f.name}',
+    if (bank.hosted) '0 is GPIO',
+    for (final (k, f) in fns.indexed) '${bank.valueOf(k)} is ${f.name}',
   ].join(', ');
-  return 'Function of $where: $list. A write of a value above ${fns.length} '
-      'is not stored.';
+  return 'Function of $where: $list. A write of a value above '
+      '${bank.maxValue(pad)} is not stored.';
 }
 
 /// Builds the FUNC flops of [banks] behind [regs], which holds the registers
-/// of [harborPinmuxRegisters]. A write of a value above the function count
-/// of a pad keeps the old value. Gives the FUNC value of each pad by bank,
+/// of [harborPinmuxRegisters]. A write of a value above [HarborPinmuxBank.maxValue]
+/// keeps the old value. Gives the FUNC value of each pad by bank,
 /// with no values for a bank that has no functions.
 List<List<Logic>> harborPinmuxSelects(
   HarborRegisterBlock regs,
@@ -212,13 +248,13 @@ List<List<Logic>> harborPinmuxSelects(
       final strobe = regs.writeStrobe(name);
       final data = regs.writeData(name);
       for (var j = r * per; j < (r + 1) * per && j < bank.padCount; j++) {
-        final count = bank.functionsOf(j).length;
+        final top = bank.maxValue(j);
         final q = Logic(name: 'func_b${b}_pad$j', width: w);
         final lo = (j - r * per) * w;
         final d = data.getRange(lo, lo + w);
-        final ok = count >= (1 << w) - 1
+        final ok = top >= (1 << w) - 1
             ? strobe
-            : strobe & d.lte(Const(count, width: w));
+            : strobe & d.lte(Const(top, width: w));
         resets.add(q < Const(0, width: w));
         writes.add(If(ok, then: [q < d]));
         regs.live('$name.PAD$j') <= q;
@@ -231,4 +267,77 @@ List<List<Logic>> harborPinmuxSelects(
     Sequential(clk, [If(reset, then: resets, orElse: writes)]);
   }
   return out;
+}
+
+/// Builds the pad nets of [banks] from the FUNC values [selects]. [out] and
+/// [oe] hold one net for each pad, banks in order from pad 0, and give the
+/// host value of a hosted pad. A pad with functions gets new nets. An input
+/// function makes the pad out and oe 0. [fnIn] gets the level of each input
+/// signal: the lowest pad that selects it, else its idle value.
+void harborPinmuxPads(
+  List<HarborPinmuxBank> banks,
+  List<List<Logic>> selects, {
+  required Logic padIn,
+  required List<Logic> out,
+  required List<Logic> oe,
+  required Logic Function(String name) fnOut,
+  required Logic Function(String name) fnOe,
+  required void Function(String name, Logic level) fnIn,
+}) {
+  final taps = <String, List<(int, Logic)>>{};
+  var first = 0;
+  for (final (b, bank) in banks.indexed) {
+    for (var j = 0; j < bank.padCount && selects[b].isNotEmpty; j++) {
+      final fns = bank.functionsOf(j);
+      if (fns.isEmpty) continue;
+      final p = first + j;
+      final sel = selects[b][j];
+      final outs = <Logic>[];
+      final oes = <Logic>[];
+      if (bank.hosted) {
+        final host = sel.eq(Const(0, width: sel.width));
+        outs.add(out[p] & host);
+        oes.add(oe[p] & host);
+      }
+      for (final (n, f) in fns.indexed) {
+        final v = bank.valueOf(n);
+        final hit = sel
+            .eq(Const(v, width: sel.width))
+            .named('func_hit_p${p}_$v');
+        if (f.isInput) {
+          taps.putIfAbsent(f.name, () => []).add((p, hit));
+        } else {
+          outs.add(fnOut(f.name) & hit);
+          oes.add((f.hasOe ? fnOe(f.name) : Const(1)) & hit);
+        }
+      }
+      out[p] = outs.isEmpty ? Const(0) : outs.reduce((a, c) => a | c);
+      oe[p] = oes.isEmpty ? Const(0) : oes.reduce((a, c) => a | c);
+    }
+    first += bank.padCount;
+  }
+
+  // The lowest pad that selects an input wins.
+  for (final s in HarborPinmuxBank.signals(banks)) {
+    if (!s.isInput) continue;
+    Logic v = Const(s.idle);
+    for (final (p, hit) in (taps[s.name] ?? const <(int, Logic)>[]).reversed) {
+      v = mux(hit, padIn[p], v);
+    }
+    fnIn(s.name, v);
+  }
+}
+
+/// Adds the pinmux ports of [signals] to [m]. Signal k of an output has the
+/// inputs `fn_out_<k>` and, with an output enable, `fn_oe_<k>`. Signal k of
+/// an input has the output `fn_in_<k>`.
+void harborPinmuxPorts(BridgeModule m, List<HarborPinFunction> signals) {
+  for (final (k, s) in signals.indexed) {
+    if (s.isInput) {
+      m.addOutput('fn_in_$k');
+    } else {
+      m.createPort('fn_out_$k', PortDirection.input);
+      if (s.hasOe) m.createPort('fn_oe_$k', PortDirection.input);
+    }
+  }
 }

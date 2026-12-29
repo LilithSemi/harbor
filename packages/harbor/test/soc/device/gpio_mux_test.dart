@@ -290,6 +290,30 @@ void main() {
     );
   });
 
+  test('a board pad bound per bit of a muxed input is an issue', () {
+    final board = HarborBoard(
+      name: 'test-board',
+      vendor: HarborFpgaVendor.openXc7,
+      device: 'xc7s50',
+      package: 'csga324',
+      oscillatorHz: 100000000,
+      pins: const {
+        'geyser_sense[0]': 'A1 LVCMOS33',
+        'geyser_sense[1]': 'A2 LVCMOS33',
+      },
+    );
+    final s = set();
+    final specs = s.parseAll(
+      ['geyser=busdev', 'gpio:0x3000:pins=32,mux=12-13@geyser.sense'],
+      _ctx(const [], board),
+      [],
+    );
+    expect(
+      [for (final i in s.check(specs, _ctx(specs, board))) i.toString()].single,
+      contains('the board binds the pad geyser_sense[0]'),
+    );
+  });
+
   test('a window with no FUNC space is an issue', () {
     final found = muxIssues('gpio:0x3000:0x38:pins=32,mux=8@uart1.tx');
     expect(
