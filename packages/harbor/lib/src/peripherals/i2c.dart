@@ -10,6 +10,7 @@ import '../soc/device_tree.dart';
 import '../soc/svd.dart';
 import 'i2c_arbiter.dart' show HarborI2cArbiter;
 import 'pcie/device_table.dart';
+import 'registers/i2c_registers.dart';
 
 /// I2C master controller (slave mode is not implemented: ADDR is reserved
 /// for it and otherwise unused).
@@ -185,12 +186,14 @@ class HarborI2cController extends BridgeModule
     final sdaIn = input('sda_in');
 
     // Registers
-    final enable = Logic(name: 'enable');
-    final irqEn = Logic(name: 'irq_en');
-    final prescale = Logic(name: 'prescale', width: 16);
-    final txData = Logic(name: 'tx_data', width: 8);
+    final regs = harborI2cRegisters(
+      arbitrated: arbitrated,
+    ).build(bus, clk, reset);
+    final enable = regs.field('CTRL.EN');
+    final irqEn = regs.field('CTRL.IE');
+    final prescale = regs.field('PRESCALE.PRESCALE');
+    final txData = regs.field('TXDATA.DATA');
     final rxData = Logic(name: 'rx_data', width: 8);
-    final slaveAddr = Logic(name: 'slave_addr', width: 7);
     final shiftReg = Logic(name: 'shift_reg', width: 8);
     final bitCount = Logic(name: 'bit_count', width: 4);
     final divCount = Logic(name: 'div_count', width: 16);
@@ -238,11 +241,10 @@ class HarborI2cController extends BridgeModule
     final abortSettle = Logic(name: 'abort_settle', width: 2);
 
     // A transaction is open from its START command to the end of its STOP.
-    final hold = Logic(name: 'hold');
     final txnOpen = Logic(name: 'txn_open');
     List<Conditional> arb(List<Conditional> c) => arbitrated ? c : const [];
     final request = arbitrated
-        ? (busy | txnOpen | hold).named('request')
+        ? (busy | txnOpen | regs.field('CTRL.HOLD')).named('request')
         : null;
     final grant = arbitrated ? input('i2c_grant') : null;
     if (request != null) output('i2c_request') <= request;
@@ -381,34 +383,28 @@ class HarborI2cController extends BridgeModule
       ),
     ];
 
-    var status =
-        busy.zeroExtend(dw) |
-        (ackReceived.zeroExtend(dw) << Const(1, width: dw)) |
-        (arbLost.zeroExtend(dw) << Const(2, width: dw)) |
-        (rxReady.zeroExtend(dw) << Const(4, width: dw)) |
-        (cmdDone.zeroExtend(dw) << Const(5, width: dw)) |
-        (cmdRejected.zeroExtend(dw) << Const(6, width: dw)) |
-        (abortDone.zeroExtend(dw) << Const(7, width: dw)) |
-        (busStuck.zeroExtend(dw) << Const(8, width: dw));
-    if (request != null && grant != null) {
-      status =
-          status |
-          ((request & ~grant).zeroExtend(dw) << Const(9, width: dw)) |
-          ((request & grant).zeroExtend(dw) << Const(10, width: dw));
+    regs.live('STATUS.BUSY') <= busy;
+    regs.live('STATUS.ACK') <= ackReceived;
+    regs.live('STATUS.ARB_LOST') <= arbLost;
+    regs.live('STATUS.RX_READY') <= rxReady;
+    regs.live('STATUS.CMD_DONE') <= cmdDone;
+    regs.live('STATUS.CMD_REJECTED') <= cmdRejected;
+    regs.live('STATUS.ABORT_DONE') <= abortDone;
+    regs.live('STATUS.BUS_STUCK') <= busStuck;
+    regs.live('RXDATA.DATA') <= rxData;
+    if (arbitrated) {
+      regs.live('STATUS.GRANT_WAIT') <= request! & ~grant!;
+      regs.live('STATUS.GRANTED') <= request & grant;
+      regs.live('ARB_STATUS.STATUS') <= input('arb_status');
     }
+    regs.checkDriven();
+    final cmd = regs.writeData('CMD');
 
     Sequential(clk, [
       If(
         reset,
         then: [
-          enable < Const(0),
-          irqEn < Const(0),
-          // Default ~104 kHz at a 10 MHz input clock: PRESCALE = 24 per
-          // the class doc formula (SCL period = 4 x PRESCALE cycles).
-          prescale < Const(24, width: 16),
-          txData < Const(0, width: 8),
           rxData < Const(0, width: 8),
-          slaveAddr < Const(0, width: 7),
           shiftReg < Const(0xFF, width: 8),
           bitCount < Const(0, width: 4),
           divCount < Const(0, width: 16),
@@ -435,14 +431,9 @@ class HarborI2cController extends BridgeModule
           sclInSync < Const(1),
           sdaSync0 < Const(1),
           sdaInSync < Const(1),
-          ...arb([hold < Const(0), txnOpen < Const(0)]),
-          bus.ack < Const(0),
-          bus.dataOut < Const(0, width: dw),
+          ...arb([txnOpen < Const(0)]),
         ],
         orElse: [
-          bus.ack < Const(0),
-          bus.dataOut < Const(0, width: dw),
-
           // 2-flop synchronizer on the async pad inputs, sampled every
           // cycle regardless of state. sclInSync/sdaInSync lag the pads
           // by exactly 2 clk cycles.
@@ -450,6 +441,24 @@ class HarborI2cController extends BridgeModule
           sclInSync < sclSync0,
           sdaSync0 < sdaIn,
           sdaInSync < sdaSync0,
+
+          // The clears come before the engine, so a hardware set in the
+          // same clock wins over a clearing write or read.
+          If(
+            regs.writeStrobe('STATUS') & regs.writeLane('STATUS', 0),
+            then: [
+              cmdDone < Const(0),
+              cmdRejected < Const(0),
+              If(regs.writeData('STATUS')[7], then: [abortDone < Const(0)]),
+            ],
+          ),
+          If(
+            regs.writeStrobe('STATUS') &
+                regs.writeLane('STATUS', 1) &
+                regs.writeData('STATUS')[8],
+            then: [busStuck < Const(0)],
+          ),
+          If(regs.readStrobe('RXDATA'), then: [rxReady < Const(0)]),
 
           // I2C bit engine: steps the current START/STOP condition or data
           // byte one quarter-bit at a time. A CMD write (below) picks the
@@ -758,193 +767,92 @@ class HarborI2cController extends BridgeModule
             ],
           ),
 
-          // Bus access
           If(
-            bus.stb & ~bus.ack,
+            regs.writeStrobe('CMD'),
             then: [
-              bus.ack < Const(1),
-
-              // Registers sit 8 bytes apart (see the map above). Decode every
-              // address bit of the 0x1000 window and ignore the bits above it,
-              // so absolute and relative addresses both work. An unused offset
-              // reads 0 and ignores writes.
-              Case(bus.windowAddr(0x1000), [
-                // 0x00: CTRL
-                CaseItem(Const(0x00, width: 12), [
+              // A write while a sequence is in flight, or before
+              // the controller is enabled, is ignored outright
+              // rather than tearing a byte apart mid-flight or
+              // sticking busy forever with enable still 0. ABORT
+              // is the one command accepted while busy.
+              If(
+                ~enable | (busy & ~cmd[5]),
+                then: [cmdRejected < Const(1)],
+                orElse: [
                   If(
-                    bus.we & bus.selAny(0x00, 1),
+                    cmd[5],
                     then: [
-                      enable < bus.dataIn[0],
-                      irqEn < bus.dataIn[1],
-                      ...arb([hold < bus.dataIn[2]]),
+                      busy < Const(1),
+                      i2cState < Const(stAbort, width: 4),
+                      subPhase < Const(0, width: 2),
+                      divCount < prescale,
+                      stopPending < Const(0),
+                      abortDone < Const(0),
+                      busStuck < Const(0),
+                      abortPulses < Const(0, width: 4),
+                      abortStretch < Const(0, width: 10),
+                      abortSclLow < Const(0),
                     ],
                     orElse: [
-                      if (arbitrated)
-                        bus.dataOut <
-                            enable.zeroExtend(dw) |
-                                (irqEn.zeroExtend(dw) << Const(1, width: dw)) |
-                                (hold.zeroExtend(dw) << Const(2, width: dw))
-                      else
-                        bus.dataOut <
-                            enable.zeroExtend(dw) |
-                                (irqEn.zeroExtend(dw) << Const(1, width: dw)),
-                    ],
-                  ),
-                ]),
-                if (arbitrated)
-                  CaseItem(Const(arbStatusOffset, width: 12), [
-                    If(
-                      ~bus.we,
-                      then: [bus.dataOut < input('arb_status').zeroExtend(dw)],
-                    ),
-                  ]),
-                // 0x08: STATUS
-                CaseItem(Const(0x08, width: 12), [
-                  bus.dataOut < status,
-                  // Any write that selects the low byte clears cmd_done and
-                  // cmd_rejected, whatever the value. abort_done and
-                  // bus_stuck are write-1-to-clear.
-                  If(
-                    bus.we,
-                    then: [
                       If(
-                        bus.selAny(0x08, 1),
+                        cmd[0],
                         then: [
-                          cmdDone < Const(0),
-                          cmdRejected < Const(0),
-                          If(bus.dataIn[7], then: [abortDone < Const(0)]),
+                          // START (or repeated START if already open).
+                          busy < Const(1),
+                          ...arb([txnOpen < Const(1)]),
+                          arbLost < Const(0),
+                          bitCount < Const(0, width: 4),
+                          subPhase < Const(0, width: 2),
+                          i2cState < Const(stStart, width: 4),
+                          readDir < cmd[3],
+                          nackBit < cmd[4],
+                          stopPending < cmd[1],
+                          If(
+                            cmd[3],
+                            then: [shiftReg < Const(0xFF, width: 8)],
+                            orElse: [shiftReg < txData],
+                          ),
                         ],
-                      ),
-                      If(
-                        bus.selAny(0x09, 1) & bus.dataIn[8],
-                        then: [busStuck < Const(0)],
-                      ),
-                    ],
-                  ),
-                ]),
-                // 0x10: DATA. A read pops the RX byte, so it only does that
-                // when its own lane is selected.
-                CaseItem(Const(0x10, width: 12), [
-                  If(
-                    bus.we,
-                    then: [txData < bus.selMerge(txData, 0x10)],
-                    orElse: [
-                      bus.dataOut < rxData.zeroExtend(dw),
-                      If(bus.selAny(0x10, 1), then: [rxReady < Const(0)]),
-                    ],
-                  ),
-                ]),
-                // 0x18: ADDR
-                CaseItem(Const(0x18, width: 12), [
-                  If(
-                    bus.we,
-                    then: [slaveAddr < bus.selMerge(slaveAddr, 0x18)],
-                    orElse: [bus.dataOut < slaveAddr.zeroExtend(dw)],
-                  ),
-                ]),
-                // 0x20: PRESCALE
-                CaseItem(Const(0x20, width: 12), [
-                  If(
-                    bus.we,
-                    then: [prescale < bus.selMerge(prescale, 0x20)],
-                    orElse: [bus.dataOut < prescale.zeroExtend(dw)],
-                  ),
-                ]),
-                // 0x28: CMD (write-only: trigger I2C operations). Bits
-                // combine in one write, for example START with WRITE to
-                // send an address byte. See the class doc for the map.
-                CaseItem(Const(0x28, width: 12), [
-                  If(
-                    bus.we & bus.selAny(0x28, 1),
-                    then: [
-                      // A write while a sequence is in flight, or before
-                      // the controller is enabled, is ignored outright
-                      // rather than tearing a byte apart mid-flight or
-                      // sticking busy forever with enable still 0. ABORT
-                      // is the one command accepted while busy.
-                      If(
-                        ~enable | (busy & ~bus.dataIn[5]),
-                        then: [cmdRejected < Const(1)],
                         orElse: [
                           If(
-                            bus.dataIn[5],
+                            cmd[3],
                             then: [
+                              // READ byte, continuing an open
+                              // transaction.
                               busy < Const(1),
-                              i2cState < Const(stAbort, width: 4),
+                              arbLost < Const(0),
+                              bitCount < Const(0, width: 4),
                               subPhase < Const(0, width: 2),
-                              divCount < prescale,
-                              stopPending < Const(0),
-                              abortDone < Const(0),
-                              busStuck < Const(0),
-                              abortPulses < Const(0, width: 4),
-                              abortStretch < Const(0, width: 10),
-                              abortSclLow < Const(0),
+                              i2cState < Const(stData, width: 4),
+                              readDir < Const(1),
+                              nackBit < cmd[4],
+                              stopPending < cmd[1],
+                              shiftReg < Const(0xFF, width: 8),
                             ],
                             orElse: [
                               If(
-                                bus.dataIn[0],
+                                cmd[2],
                                 then: [
-                                  // START (or repeated START if already open).
+                                  // WRITE byte, continuing an open
+                                  // transaction.
                                   busy < Const(1),
-                                  ...arb([txnOpen < Const(1)]),
                                   arbLost < Const(0),
                                   bitCount < Const(0, width: 4),
                                   subPhase < Const(0, width: 2),
-                                  i2cState < Const(stStart, width: 4),
-                                  readDir < bus.dataIn[3],
-                                  nackBit < bus.dataIn[4],
-                                  stopPending < bus.dataIn[1],
-                                  If(
-                                    bus.dataIn[3],
-                                    then: [shiftReg < Const(0xFF, width: 8)],
-                                    orElse: [shiftReg < txData],
-                                  ),
+                                  i2cState < Const(stData, width: 4),
+                                  readDir < Const(0),
+                                  shiftReg < txData,
+                                  stopPending < cmd[1],
                                 ],
                                 orElse: [
                                   If(
-                                    bus.dataIn[3],
+                                    cmd[1],
                                     then: [
-                                      // READ byte, continuing an open
+                                      // STOP alone, closing an open
                                       // transaction.
                                       busy < Const(1),
-                                      arbLost < Const(0),
-                                      bitCount < Const(0, width: 4),
                                       subPhase < Const(0, width: 2),
-                                      i2cState < Const(stData, width: 4),
-                                      readDir < Const(1),
-                                      nackBit < bus.dataIn[4],
-                                      stopPending < bus.dataIn[1],
-                                      shiftReg < Const(0xFF, width: 8),
-                                    ],
-                                    orElse: [
-                                      If(
-                                        bus.dataIn[2],
-                                        then: [
-                                          // WRITE byte, continuing an open
-                                          // transaction.
-                                          busy < Const(1),
-                                          arbLost < Const(0),
-                                          bitCount < Const(0, width: 4),
-                                          subPhase < Const(0, width: 2),
-                                          i2cState < Const(stData, width: 4),
-                                          readDir < Const(0),
-                                          shiftReg < txData,
-                                          stopPending < bus.dataIn[1],
-                                        ],
-                                        orElse: [
-                                          If(
-                                            bus.dataIn[1],
-                                            then: [
-                                              // STOP alone, closing an open
-                                              // transaction.
-                                              busy < Const(1),
-                                              subPhase < Const(0, width: 2),
-                                              i2cState <
-                                                  Const(stStop, width: 4),
-                                            ],
-                                          ),
-                                        ],
-                                      ),
+                                      i2cState < Const(stStop, width: 4),
                                     ],
                                   ),
                                 ],
@@ -955,8 +863,8 @@ class HarborI2cController extends BridgeModule
                       ),
                     ],
                   ),
-                ]),
-              ]),
+                ],
+              ),
             ],
           ),
         ],
