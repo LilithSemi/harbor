@@ -28,10 +28,18 @@ extension HarborSoCVivado on HarborSoC {
     r'_sync_?\d+$|(^|_)sync\d*$|^sync_stage_\d+$|_tck\d+$|RstSync$|LockSync$|reset2?x?_pipe$',
   );
 
+  // The reset chain of the SoC IDELAYCTRL. Vivado copies the cell into each
+  // clock region with delay lines, and a DONT_TOUCH on the RST net stops it
+  // from connecting RST of the copies (Place 30-1113).
+  static final _vivadoIdelayRstChain = RegExp(
+    '^${HarborIdelayCtrlUser.rstPort}_sync_\\d+\$',
+  );
+
   /// Puts `(* ASYNC_REG = "TRUE" *)` and `(* DONT_TOUCH = "TRUE" *)` on each
   /// flop of [sv] that has a synchronizer name, or that the module marked
   /// with [harborMarkSync] under a name of [marked]. Vivado then keeps the
   /// stages and their names, and does not pack them into a shift register.
+  /// The IDELAYCTRL reset chain gets ASYNC_REG only.
   String _vivadoAsyncReg(String sv, Set<String> marked) => sv.replaceAllMapped(
     RegExp(r'^(\s*)logic(\s+\[[^\]]*\])?\s+(\w+)\s*;', multiLine: true),
     (m) {
@@ -40,7 +48,10 @@ extension HarborSoCVivado on HarborSoC {
           !RegExp('\\b$flop\\s*<=').hasMatch(sv)) {
         return m.group(0)!;
       }
-      return '${m.group(1)}(* ASYNC_REG = "TRUE" *) (* DONT_TOUCH = "TRUE" *) '
+      final keep = _vivadoIdelayRstChain.hasMatch(flop)
+          ? ''
+          : '(* DONT_TOUCH = "TRUE" *) ';
+      return '${m.group(1)}(* ASYNC_REG = "TRUE" *) $keep'
           'logic${m.group(2) ?? ''} $flop;';
     },
   );

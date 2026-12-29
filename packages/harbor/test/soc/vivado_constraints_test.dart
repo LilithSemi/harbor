@@ -700,6 +700,38 @@ void main() {
       expect(g.rtl, contains('sync_stage_0'));
     });
 
+    test('the shared IDELAYCTRL RST and RDY nets have no DONT_TOUCH, '
+        'MARK_DEBUG or KEEP', () async {
+      final g = await _generate(_ddrSoc());
+      final cell = RegExp(
+        r'^\s*IDELAYCTRL\s+\w+\(\.REFCLK\(\w+\),\.RST\((\w+)\),\.RDY\((\w+)\)\);',
+        multiLine: true,
+      ).firstMatch(g.rtl)!;
+      final rst = cell.group(1)!;
+      final rdy = cell.group(2)!;
+      final driver = RegExp(
+        'assign $rst = (\\w+);',
+      ).firstMatch(g.rtl)!.group(1)!;
+      final chain = [
+        for (var i = 0; i < 16; i++) '${HarborIdelayCtrlUser.rstPort}_sync_$i',
+      ];
+      expect(driver, chain.last);
+      final marks = RegExp(r'DONT_TOUCH|MARK_DEBUG|\bkeep\b|KEEP');
+      for (final net in [rst, rdy, ...chain, HarborIdelayCtrlUser.rdyFlop]) {
+        final decl = RegExp(
+          '^.*logic(\\s+\\[[^\\]]*\\])?\\s+$net;',
+          multiLine: true,
+        ).firstMatch(g.rtl);
+        expect(decl, isNotNull, reason: net);
+        expect(decl!.group(0), isNot(contains(marks)), reason: net);
+        for (final l in '${g.xdc}\n${g.timing}'.split('\n')) {
+          if (l.contains(net)) expect(l, isNot(contains(marks)), reason: l);
+        }
+      }
+      // The first stages still take ASYNC_REG.
+      expect(g.rtl, contains('(* ASYNC_REG = "TRUE" *) logic ${chain.first};'));
+    }, timeout: const Timeout(Duration(minutes: 3)));
+
     test('the shared IDELAYCTRL RDY crossing into the DDR3 PHY has ASYNC_REG '
         'and one delay line', () async {
       final g = await _generate(_ddrSoc());
