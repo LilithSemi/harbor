@@ -37,6 +37,7 @@ class _Port {
     int clockHz = 100000000,
     int eraseMs = 3000,
     int programMs = 50,
+    HarborFabricKind kind = HarborFabricKind.wishbone,
     this.model,
   }) {
     clk = SimpleClockGenerator(10).clk;
@@ -52,6 +53,7 @@ class _Port {
       busDataWidth: width,
       clockHz: clockHz,
       cpuPortBase: 0x30000000,
+      fabricKind: kind,
     );
     flash.input('clk').srcConnection! <= clk;
     flash.input('reset').srcConnection! <= reset;
@@ -155,9 +157,11 @@ Future<_Port> _rig({
   int eraseMs = 3000,
   int programMs = 50,
   bool stuckWip = false,
+  HarborFabricKind kind = HarborFabricKind.wishbone,
 }) async {
   final port = _Port(
     width,
+    kind: kind,
     clockHz: clockHz,
     eraseMs: eraseMs,
     programMs: programMs,
@@ -356,13 +360,25 @@ void main() {
       var armed = false;
       var doneAt = -1;
       var ackAt = -1;
+      var goAt = -1;
       r.clk.posedge.listen((_) => cycle++);
       r.clk.negedge.listen((_) {
         if (watching && doneAt < 0 && done.value.toInt() == 1) doneAt = cycle;
         if (armed && ackAt < 0 && ack.value.toInt() == 1) ackAt = cycle;
       });
+      // One erase first gives the clocks from the go ack to the engine done.
+      await r.cpu.write(_addr, 0x1000);
+      armed = true;
+      watching = true;
+      await r.cpu.write(_ctrl, _erase | _go);
+      armed = false;
+      goAt = ackAt;
+      await r.waitIdle();
+      watching = false;
+      expect(doneAt, greaterThan(goAt));
+      final span = doneAt - goAt;
       final rows = <(int, int, int)>[];
-      for (var n = 108; n < 126; n++) {
+      for (var n = span - 6; n < span + 6; n++) {
         await r.cpu.write(_status, _err);
         await r.cpu.write(_addr, 0x1000);
         await r.cpu.write(_ctrl, _erase | _go);
@@ -390,5 +406,50 @@ void main() {
       }
       await r.stop();
     });
+
+    test(
+      'a refused go keeps err over a clear in the same 128-bit store',
+      () async {
+        final r = await _rig(width: 128, kind: HarborFabricKind.axi4);
+        Future<void> put(int off, int value, {int bytes = 4}) =>
+            r.cpu.accessWide(
+              off - off % 16,
+              data: BigInt.from(value) << (8 * (off % 16)),
+              sel: ((1 << bytes) - 1) << (off % 16),
+              write: true,
+            );
+        Future<int> status() async {
+          final w = await r.cpu.accessWide(0, sel: 0xf000, write: false);
+          return ((w.data >> 96) & BigInt.from(0xf)).toInt();
+        }
+
+        // One store carries the go in lane 3 and the err clear in lane 12.
+        Future<void> both() => r.cpu.accessWide(
+          0,
+          data: BigInt.from(_go | _erase) | (BigInt.from(_err) << 96),
+          sel: (1 << 3) | (1 << 12),
+          write: true,
+        );
+
+        await put(_page, 0x04030201);
+        await put(_addr, 0x2000);
+        await put(_len, 4);
+        await put(_ctrl, _program | _go);
+        expect(await status() & _busy, _busy);
+        await both();
+        var s = await status();
+        while (s & _busy != 0) {
+          s = await status();
+        }
+        expect(s & _err, _err, reason: 'a go while busy');
+        await put(_status, _err);
+        expect(await status() & _err, 0);
+        await put(_lockMask, 2);
+        await put(_addr, 0x20000);
+        await both();
+        expect(await status(), _err | _locked | _done, reason: 'a refused go');
+        await r.stop();
+      },
+    );
   });
 }

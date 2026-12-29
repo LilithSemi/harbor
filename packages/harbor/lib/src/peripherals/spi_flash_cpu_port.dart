@@ -30,8 +30,8 @@ import 'registers/spi_flash_port_registers.dart';
 /// or locked. A go while err or locked is set is still accepted. A go while
 /// busy sets err and changes nothing. A refused op sets err, and locked when
 /// the lock refused it, and never reaches the engine. A write of 1 to status
-/// bit 2 clears err and locked together. Nothing else clears them. An engine
-/// error in the clock of that write keeps err set.
+/// bit 2 clears err and locked together. Nothing else clears them. A refused go
+/// or an engine error in the clock of that write keeps err set.
 ///
 /// A program sends page bytes 0 to len-1 whatever addr[7:0] is. Byte 0 is
 /// the low byte of the word at offset 0x100 and goes out first. The lock
@@ -53,9 +53,6 @@ import 'registers/spi_flash_port_registers.dart';
 class HarborSpiFlashCpuPort {
   /// Size of the register window in bytes.
   static const windowBytes = 0x1000;
-
-  /// Offset of the claim register.
-  static const claimOffset = 0x1c;
 
   /// A request waits for the engine.
   final Logic req;
@@ -206,6 +203,9 @@ class HarborSpiFlashCpuPort {
 
     final goHit = regs.writeLane('CTRL', 3) & regs.writeData('CTRL')[31];
 
+    final refuse =
+        regs.writeStrobe('CTRL') & goHit & (busy | ~(formed & ~overlap));
+
     Sequential(clk, [
       If(
         reset,
@@ -233,16 +233,11 @@ class HarborSpiFlashCpuPort {
                   If(
                     formed & ~overlap,
                     then: [pend < Const(1), done < Const(0)],
-                    orElse: [
-                      err < Const(1),
-                      If(formed, then: [locked < Const(1)]),
-                    ],
                   ),
                 ],
               ),
             ],
           ),
-          If(regs.writeStrobe('CTRL') & busy & goHit, then: [err < Const(1)]),
           If(
             regs.writeStrobe('ADDR') & ~busy,
             then: [addrR < regs.writeData('ADDR', base: addrR)],
@@ -260,9 +255,10 @@ class HarborSpiFlashCpuPort {
             regs.writeStrobe('CLAIM') & regs.writeData('CLAIM')[0],
             then: [claimed < Const(0)],
           ),
-          // An engine error sets err last, so it wins over a clearing write
-          // in the same clock.
-          If(engDone & run & engErr, then: [err < Const(1)]),
+          // A set of err comes last, so it wins over a clearing write in the
+          // same clock.
+          If(refuse | (engDone & run & engErr), then: [err < Const(1)]),
+          If(refuse & ~busy & formed, then: [locked < Const(1)]),
         ],
       ),
     ]);
