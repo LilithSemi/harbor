@@ -172,6 +172,43 @@ void main() {
       await Simulator.endSimulation();
     });
   }
+  group('plic map', () {
+    test('only source 0 has no priority register', () async {
+      final map = harborPlicRegisters(sources: 1, contexts: 1, priorityBits: 3);
+      expect(map.registers.map((r) => r.name), isNot(contains('PRIORITY')));
+      final plic = HarborPlic(baseAddress: 0x0C000000, sources: 1);
+      await plic.build();
+    });
+
+    for (final (sources, last) in [(8, false), (32, false), (40, true)]) {
+      test('enable names with $sources sources', () {
+        final map = harborPlicRegisters(
+          sources: sources,
+          contexts: 2,
+          priorityBits: 3,
+        );
+        final names = map.registers.map((r) => r.name).toSet();
+        expect(names.contains('ENABLE_C0'), isTrue);
+        expect(names.contains('ENABLE_C1'), isTrue);
+        expect(names.contains('ENABLE_C0_LAST'), last);
+        expect(names.contains('ENABLE_C1_LAST'), last);
+      });
+    }
+
+    test('priority starts at source 1', () {
+      final map = harborPlicRegisters(sources: 8, contexts: 1, priorityBits: 3);
+      final pri = map.register('PRIORITY');
+      expect(pri.offset, 0x4);
+      expect(pri.count, 7);
+    });
+
+    test('the address of source 0 reads 0 and ignores a write', () async {
+      final d = await _start(32, 8, 1);
+      await d.write(_pri, 7);
+      expect(await d.read(_pri), 0);
+      await Simulator.endSimulation();
+    });
+  });
   group('plic side effects', () {
     test('a source is claimed, completed and pending again', () async {
       final d = await _start(32, 8, 2);

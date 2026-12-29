@@ -136,10 +136,16 @@ class HarborPlic extends BridgeModule
           ].concat().zeroExtend(32);
     }
 
-    Logic priority(int src) => regs.field('PRIORITY.PRIORITY', index: src);
+    Logic priority(int src) => src == 0
+        ? Const(0, width: priorityBits)
+        : regs.field('PRIORITY.PRIORITY', index: src - 1);
     Logic enable(int ctx, int src) => src ~/ 32 < sources ~/ 32
         ? regs.field('ENABLE_C$ctx.ENABLE', index: src ~/ 32)[src % 32]
-        : regs.field('ENABLE_C${ctx}_LAST.ENABLE')[src % 32];
+        : regs.field(
+            sources ~/ 32 > 0
+                ? 'ENABLE_C${ctx}_LAST.ENABLE'
+                : 'ENABLE_C$ctx.ENABLE',
+          )[src % 32];
 
     // The source a claim of each context takes: the highest priority over the
     // threshold, and the lowest id of equal priorities. Source 0 does not

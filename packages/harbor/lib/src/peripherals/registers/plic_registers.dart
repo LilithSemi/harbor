@@ -3,9 +3,13 @@ import '../register_map.dart';
 /// The registers of the RISC-V PLIC with [sources] sources, source 0 included,
 /// and [contexts] contexts.
 ///
+/// Source 0 has no priority register. A read of its address gives 0 and a
+/// write does nothing.
+///
 /// The enable bits of a context start at one word per 32 sources. A last word
 /// that holds fewer than 32 sources is its own register, so the bits of
-/// sources that do not exist are not storage.
+/// sources that do not exist are not storage. That register is named
+/// ENABLE_C<c>_LAST when the context has full words too.
 HarborRegisterMap harborPlicRegisters({
   required int sources,
   required int contexts,
@@ -22,21 +26,22 @@ HarborRegisterMap harborPlicRegisters({
         'Source 0 is not an interrupt.',
     size: 0x4000000,
     registers: [
-      HarborRegister(
-        'PRIORITY',
-        offset: 0x000000,
-        count: sources,
-        stride: 4,
-        description: 'Priority of one source.',
-        fields: [
-          HarborField(
-            'PRIORITY',
-            bit: 0,
-            width: priorityBits,
-            description: 'Priority. 0 turns the source off.',
-          ),
-        ],
-      ),
+      if (sources > 1)
+        HarborRegister(
+          'PRIORITY',
+          offset: 0x000004,
+          count: sources - 1,
+          stride: 4,
+          description: 'Priority of one source.',
+          fields: [
+            HarborField(
+              'PRIORITY',
+              bit: 0,
+              width: priorityBits,
+              description: 'Priority. 0 turns the source off.',
+            ),
+          ],
+        ),
       HarborRegister(
         'PENDING',
         offset: 0x001000,
@@ -73,7 +78,7 @@ HarborRegisterMap harborPlicRegisters({
           ),
         if (tailBits > 0)
           HarborRegister(
-            'ENABLE_C${c}_LAST',
+            fullWords > 0 ? 'ENABLE_C${c}_LAST' : 'ENABLE_C$c',
             offset: 0x002000 + c * 0x80 + fullWords * 4,
             description:
                 'Enable bits of context $c for the last $tailBits sources.',
