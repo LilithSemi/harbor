@@ -115,20 +115,22 @@ void main() {
     }
   });
 
-  test('a hostile description stays a string', () {
+  test('hostile text stays a string on every page', () {
+    const bad = '"] #eval("1") [\\';
     const evil = HarborDocFacts(
       name: 'x',
-      title: 'X',
+      title: bad,
       fabricKind: 'wishbone',
       fabricDataWidth: 32,
       fabricDomain: 'sys',
+      harts: [(id: 0, isa: bad)],
       masters: [],
       memoryMap: [],
       clocks: [
         HarborDocClock(
           name: 'sys',
           frequency: 50000000,
-          source: 'fixed',
+          source: bad,
           primary: true,
           devices: ['d'],
         ),
@@ -139,7 +141,7 @@ void main() {
         HarborDocDevice(
           name: 'd',
           title: 'D',
-          description: '"] #eval("1") [\\',
+          description: bad,
           compatible: null,
           base: 0,
           size: 0x1000,
@@ -149,12 +151,28 @@ void main() {
           irqs: [],
           controller: null,
           svd: [],
+          sections: [
+            HarborDocSection(title: bad, text: bad, rows: [(bad, bad)]),
+          ],
         ),
       ],
     );
-    final page = HarborTypstGenerator(evil).generate()['peripherals/d.typ']!;
-    expect(page, contains(harborTypstString('"] #eval("1") [\\')));
-    expect(page, isNot(contains('#eval("1")]')));
+    final out = HarborTypstGenerator(evil).generate();
+    for (final p in [
+      'x.typ',
+      'clocks.typ',
+      'block-diagram.typ',
+      'peripherals/d.typ',
+    ]) {
+      expect(out[p], contains(harborTypstString(bad)), reason: p);
+    }
+    for (final e in out.entries) {
+      expect(e.value, isNot(contains('#eval("1")]')), reason: e.key);
+    }
+    expect(
+      out['peripherals/d.typ'],
+      contains('(${harborTypstString(bad)}, [#${harborTypstString(bad)}])'),
+    );
   });
 
   test('no master and no pads print no zero width', () {
@@ -164,6 +182,7 @@ void main() {
       fabricKind: 'wishbone',
       fabricDataWidth: null,
       fabricDomain: 'sys',
+      harts: [],
       masters: [],
       memoryMap: [],
       clocks: [],
@@ -233,13 +252,61 @@ void main() {
         buildDocTwoHartSoc().docFacts(),
       ).generate();
       final page = out['peripherals/flash.typ']!;
-      expect(page, contains('#heading(level: 2, "XIP window")'));
+      expect(page, contains('#heading(level: 3, "XIP window")'));
       expect(page, contains('("Access", [#"read only"])'));
-      expect(page, contains('#heading(level: 2, "Partitions")'));
+      expect(page, contains('#heading(level: 3, "Partitions")'));
       final port = out['peripherals/flash-spiflash_port.typ']!;
       expect(port, contains('#register("CTRL", "0x0000", '));
     },
   );
+
+  test('the block diagram has the cores, bases and clock sources', () {
+    Simulator.reset();
+    final out = HarborTypstGenerator(
+      buildDocTwoHartSoc().docFacts(),
+    ).generate();
+    final page = out['block-diagram.typ']!;
+    expect(
+      page,
+      contains(
+        '#block-diagram(cores: (("hart 0", "rv64imac"), '
+        '("hart 1", "rv64imac"),), masters: (("cpu", none),), ',
+      ),
+    );
+    expect(page, contains('("uart0", "dev", "0x10000000", "'));
+    expect(page, contains('("flash", "dev", "0x20000000", none)'));
+    expect(page, contains('("sys", "100 MHz", "PLL MMCME2_ADV", none, '));
+  });
+
+  test('the peripherals chapter comes before the peripheral pages', () {
+    final top = pages['${soc.name}.typ']!.split('\n');
+    final chapter = top.indexOf('#include "peripherals.typ"');
+    expect(chapter, greaterThan(top.indexOf('#include "pinout.typ"')));
+    expect(chapter, lessThan(top.indexOf('#include "peripherals/uart0.typ"')));
+    expect(
+      pages['peripherals.typ'],
+      contains('#heading(level: 1, "Peripherals")'),
+    );
+    expect(
+      pages['peripherals.typ'],
+      contains('("uart0", [#"UART"], "0x10000000", "0x1000", "sys", "'),
+    );
+    expect(pages['peripherals/uart0.typ'], contains('#heading(level: 2, '));
+    expect(
+      pages['peripherals/uart0.typ'],
+      contains('#heading(level: 3, "Registers")'),
+    );
+  });
+
+  test('a paragraph at the top of a page is no bracket text', () {
+    for (final e in pages.entries.where((e) => e.key.endsWith('.typ'))) {
+      if (e.key == 'harbor.typ') continue;
+      for (final line in e.value.split('\n')) {
+        expect(line, isNot(startsWith('[')), reason: e.key);
+      }
+    }
+    expect(pages['peripherals/uart0.typ'], contains('\n#par("'));
+  });
 
   group('alternate functions', () {
     HarborDocFacts facts(HarborGpio gpio, List<HarborDocPad> pads) =>
@@ -249,6 +316,7 @@ void main() {
           fabricKind: 'wishbone',
           fabricDataWidth: 32,
           fabricDomain: 'sys',
+          harts: const [],
           masters: const [],
           memoryMap: const [],
           clocks: const [
@@ -327,7 +395,7 @@ void main() {
           ),
         ]),
       ).generate()['peripherals/gpio.typ']!;
-      expect(page, contains('#heading(level: 2, "Alternate functions")'));
+      expect(page, contains('#heading(level: 3, "Alternate functions")'));
       expect(
         page,
         contains(
@@ -341,7 +409,7 @@ void main() {
       final page = HarborTypstGenerator(
         facts(make(), const []),
       ).generate()['peripherals/gpio.typ']!;
-      expect(page, contains('#heading(level: 2, "Alternate functions")'));
+      expect(page, contains('#heading(level: 3, "Alternate functions")'));
       expect(page, contains('#info-table((("FUNC0.'));
       expect(page, isNot(contains('#pin-table')));
     });
@@ -354,6 +422,7 @@ void main() {
       fabricKind: 'wishbone',
       fabricDataWidth: 32,
       fabricDomain: 'sys',
+      harts: [],
       masters: [],
       memoryMap: [],
       clocks: [],

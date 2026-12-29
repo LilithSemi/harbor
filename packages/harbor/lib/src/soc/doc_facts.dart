@@ -29,7 +29,7 @@ String harborTypstString(String s) {
   return b.toString();
 }
 
-/// A bus master of the SoC, or a hart when the SoC has no master entry.
+/// A bus master of the SoC.
 class HarborDocMaster {
   final String name;
   final String domain;
@@ -227,6 +227,9 @@ class HarborDocFacts {
   /// The data width of the primary fabric channel, or null with no master.
   final int? fabricDataWidth;
   final String fabricDomain;
+
+  /// The harts, by hart ID.
+  final List<({int id, String isa})> harts;
   final List<HarborDocMaster> masters;
   final List<HarborDocDevice> devices;
   final List<HarborDocMemoryRow> memoryMap;
@@ -240,6 +243,7 @@ class HarborDocFacts {
     required this.fabricKind,
     required this.fabricDataWidth,
     required this.fabricDomain,
+    required this.harts,
     required this.masters,
     required this.devices,
     required this.memoryMap,

@@ -27,6 +27,9 @@ void main() {
       'clock-table',
       'pin-table',
       'info-table',
+      'dev-box',
+      'block-diagram',
+      'device-table',
     ]) {
       expect(harborTypstTemplate, contains('#let $f('), reason: f);
     }
@@ -410,6 +413,21 @@ void main() {
     expect(flash.sections.last.rows, [
       ('river-fsbl', 'Offset 0x0, size 0x10000'),
     ]);
+  });
+
+  test('the template draws with no package and has a contents outline', () {
+    expect(harborTypstTemplate, isNot(contains('@preview')));
+    expect(harborTypstTemplate, isNot(contains('#import')));
+    expect(
+      harborTypstTemplate,
+      contains('outline(title: [Contents], depth: 2, indent: auto)'),
+    );
+  });
+
+  test('the harts are in the facts by hart ID', () {
+    final facts = buildDocTwoHartSoc().docFacts();
+    expect(facts.harts, [(id: 0, isa: 'rv64imac'), (id: 1, isa: 'rv64imac')]);
+    expect(facts.masters.map((m) => m.name), ['cpu']);
   });
 
   test('docFacts before the fabric is built throws', () {

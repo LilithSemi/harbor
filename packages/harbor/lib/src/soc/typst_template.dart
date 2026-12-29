@@ -28,7 +28,15 @@ const String harborTypstTemplate = r'''
     it
     v(0.4em)
   }
-  show heading.where(level: 2): set text(12pt, fill: accent)
+  // A level 2 heading starts the page of one peripheral.
+  show heading.where(level: 2): it => {
+    if breaks { pagebreak(weak: true) } else { v(0.4em) }
+    set text(14pt, fill: accent)
+    it
+    v(0.3em)
+  }
+  show heading.where(level: 3): set text(12pt, fill: accent)
+  show heading.where(level: 4): set text(10pt, fill: accent)
   show raw: set text(font: "DejaVu Sans Mono", size: 9pt)
 
   align(center + horizon)[
@@ -39,7 +47,13 @@ const String harborTypstTemplate = r'''
     #text(10pt, fill: gray)[#version]
   ]
   pagebreak()
-  if breaks { outline(depth: 2) }
+  if breaks {
+    show outline.entry.where(level: 1): it => {
+      v(0.6em, weak: true)
+      strong(it)
+    }
+    outline(title: [Contents], depth: 2, indent: auto)
+  }
   body
 }
 
@@ -132,7 +146,7 @@ const String harborTypstTemplate = r'''
 
 #let register(name, offset, desc, strip, fields, width: 32) = {
   block(breakable: false)[
-    === #name (offset #raw(offset))
+    ==== #name (offset #raw(offset))
     #desc
     #v(0.3em)
     #bit-strip(strip, width: width)
@@ -141,77 +155,100 @@ const String harborTypstTemplate = r'''
   ]
 }
 
-#let dev-box(name, kind: "dev", irq: none) = {
-  let fill = if kind == "master" { rgb("#d6e4f0") } else if kind == "irqc" { rgb("#fde9d9") } else if kind == "mem" { rgb("#e2efda") } else { white }
-  box(
-    width: 100%,
-    inset: 4pt,
-    radius: 2pt,
-    stroke: 0.6pt + accent,
-    fill: fill,
-  )[
-    #align(center)[
-      #text(8pt, weight: "bold")[#name]
-      \ #text(6pt, fill: gray)[#if irq != none [IRQ #irq] else [#sym.space.nobreak]]
-    ]
-  ]
-}
+#let kind-fill(kind) = if kind == "core" { rgb("#e8e0f4") } else if kind == "master" { rgb("#d6e4f0") } else if kind == "irqc" { rgb("#fde9d9") } else if kind == "mem" { rgb("#e2efda") } else { white }
 
-#let stub(label: none) = align(center)[
-  #stack(
-    dir: ttb,
-    line(length: 6mm, angle: 90deg, stroke: 1pt + accent),
-    if label != none { text(6pt, fill: rgb("#c00000"), weight: "bold")[#label] },
-  )
+// A box of one block. note is a line under the name, such as the base address.
+#let dev-box(name, kind: "dev", note: none, irq: none) = rect(
+  width: 100%,
+  inset: 4pt,
+  radius: 2pt,
+  stroke: 0.6pt + accent,
+  fill: kind-fill(kind),
+)[
+  #set align(center)
+  #set par(leading: 0.4em)
+  #text(8pt, weight: "bold")[#name]
+  #if note != none [\ #text(6pt, font: "DejaVu Sans Mono")[#note]]
+  #if irq != none [\ #text(6pt, fill: gray)[IRQ #irq]]
 ]
 
+// A vertical bus line with an optional crossing label.
+#let stub(label: none) = align(center, stack(
+  dir: ttb,
+  line(length: 6mm, angle: 90deg, stroke: 1pt + accent),
+  if label != none { text(6pt, fill: rgb("#c00000"), weight: "bold")[#label] },
+))
+
+// A row of equal boxes, each with a bus line to the bar below.
+#let box-row(boxes, labels) = {
+  grid(columns: (1fr,) * boxes.len(), column-gutter: 12pt, ..boxes)
+  grid(columns: (1fr,) * boxes.len(), ..labels.map(l => stub(label: l)))
+}
+
+// cores: array of (name, isa)
 // masters: array of (name, cdc), cdc is a label or none
 // fabric: label of the fabric bar
-// domains: array of (name, clock, crossing label or none, devices)
-//   device: (name, kind, irq)
-#let block-diagram(masters: (), fabric: "", domains: ()) = {
+// domains: array of (name, clock, source, crossing label or none, devices)
+//   device: (name, kind, base, irq or none)
+#let block-diagram(cores: (), masters: (), fabric: "", domains: ()) = {
   set block(spacing: 0pt)
+  if cores.len() > 0 {
+    rect(width: 100%, inset: 6pt, radius: 3pt, stroke: (paint: gray, dash: "dashed"))[
+      #text(7pt, fill: gray)[cores]
+      #v(3pt)
+      #grid(
+        columns: (1fr,) * calc.min(cores.len(), 4),
+        gutter: 4pt,
+        ..cores.map(c => dev-box(c.at(0), kind: "core", note: c.at(1))),
+      )
+    ]
+    if masters.len() == 0 { stub() }
+  }
   if masters.len() > 0 {
-    grid(
-      columns: (1fr,) * masters.len(),
-      column-gutter: 12pt,
-      ..masters.map(m => dev-box(m.at(0), kind: "master")),
-    )
-    grid(columns: (1fr,) * masters.len(), ..masters.map(m => stub(label: m.at(1))))
+    if cores.len() > 0 { stub() }
+    box-row(masters.map(m => dev-box(m.at(0), kind: "master")), masters.map(m => m.at(1)))
   }
   rect(width: 100%, inset: 5pt, fill: accent, radius: 2pt)[
     #align(center)[#text(8pt, fill: white, weight: "bold")[#fabric]]
   ]
-  let weights = domains.map(d => calc.max(calc.min(d.at(3).len(), 3), 2) * 1fr)
+  let weights = domains.map(d => calc.max(calc.min(d.at(4).len(), 3), 2) * 1fr)
   grid(
     columns: weights,
     column-gutter: 10pt,
-    ..domains.map(d => stub(label: d.at(2))),
+    ..domains.map(d => stub(label: d.at(3))),
     ..domains.map(d => rect(
       width: 100%,
       inset: 6pt,
       radius: 3pt,
       stroke: (paint: gray, dash: "dashed"),
     )[
-      #text(7pt, fill: gray)[clock domain #strong(d.at(0)), #d.at(1)]
+      #text(7pt, fill: gray)[clock domain #strong(d.at(0)), #d.at(1) \ #d.at(2)]
       #v(3pt)
       #grid(
-        columns: (1fr,) * calc.min(d.at(3).len(), if d.at(3).len() > 4 { 4 } else { 2 }),
+        columns: (1fr,) * calc.min(d.at(4).len(), if d.at(4).len() > 4 { 4 } else { 2 }),
         gutter: 4pt,
-        ..d.at(3).map(x => dev-box(x.at(0), kind: x.at(1), irq: x.at(2))),
+        ..d.at(4).map(x => dev-box(x.at(0), kind: x.at(1), note: x.at(2), irq: x.at(3))),
       )
     ]),
   )
-  v(4pt)
+  v(8pt)
   grid(
-    columns: 4,
-    column-gutter: 10pt,
+    columns: 5,
+    column-gutter: 8pt,
+    dev-box("core", kind: "core"),
     dev-box("bus master", kind: "master"),
     dev-box("interrupt controller", kind: "irqc"),
     dev-box("memory", kind: "mem"),
     text(7pt)[#text(fill: rgb("#c00000"), weight: "bold")[CDC] = clock crossing on the fabric port],
   )
 }
+
+// rows: array of (name, title, base, size, domain, interrupts)
+#let device-table(rows) = grid-table(
+  columns: (auto, 1fr, auto, auto, auto, auto),
+  header: ("Name", "Title", "Base", "Size", "Clock domain", "Interrupts"),
+  rows: rows.map(r => (strong(r.at(0)), r.at(1), raw(r.at(2)), raw(r.at(3)), r.at(4), r.at(5))),
+)
 
 // rows: array of (base, end, size, name, compatible, domain)
 #let memory-map(rows) = grid-table(

@@ -4101,13 +4101,6 @@ class HarborSoC extends BridgeModule {
           domain: domainOf(e.clockDomainName),
           crossed: harborCrossedPorts(e.module)[e.busInterfaceName] != null,
         ),
-      if (_masters.isEmpty)
-        for (final c in cpus)
-          HarborDocMaster(
-            name: 'hart ${c.hartId} (${c.isa})',
-            domain: fabricName,
-            crossed: false,
-          ),
     ];
 
     HarborDeviceTreeNode dtOf(BridgeModule m) =>
@@ -4387,6 +4380,8 @@ class HarborSoC extends BridgeModule {
       fabricKind: fabricKind.name,
       fabricDataWidth: channelWidths()?.dataWidth,
       fabricDomain: fabricName,
+      harts: [for (final c in cpus) (id: c.hartId, isa: c.isa)]
+        ..sort((a, b) => a.id.compareTo(b.id)),
       masters: masters,
       devices: devices,
       memoryMap: memoryMap,

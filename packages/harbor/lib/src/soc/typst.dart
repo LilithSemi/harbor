@@ -5,6 +5,9 @@ import 'typst_template.dart';
 
 String _s(String v) => harborTypstString(v);
 String _c(String v) => '[#${_s(v)}]';
+
+// A paragraph at the top level of a page.
+String _p(String v) => '#par(${_s(v)})';
 String _hex(int v, int digits) =>
     '0x${v.toRadixString(16).padLeft(digits, '0')}';
 String _bigHex(BigInt v, int digits) =>
@@ -48,6 +51,7 @@ class HarborTypstGenerator {
     pages['interrupts.typ'] = _interrupts();
     pages['clocks.typ'] = _clocks();
     pages['pinout.typ'] = _pinout();
+    pages['peripherals.typ'] = _peripherals();
     final width = facts.fabricDataWidth;
     final version = width == null
         ? facts.fabricKind
@@ -64,6 +68,7 @@ class HarborTypstGenerator {
       'interrupts.typ',
       'clocks.typ',
       'pinout.typ',
+      'peripherals.typ',
       ...order,
     ]) {
       top.writeln('#include ${_s(p)}');
@@ -72,9 +77,10 @@ class HarborTypstGenerator {
     return pages;
   }
 
+  // A chapter page, or with [nested] the page of one peripheral.
   String _head(String title, {bool nested = false}) =>
       '#import "${nested ? '../' : ''}harbor.typ": *\n'
-      '#heading(level: 1, ${_s(title)})\n';
+      '#heading(level: ${nested ? 2 : 1}, ${_s(title)})\n';
 
   String _device(HarborDocDevice d, HarborSvdPeripheral? svd, bool info) {
     final b = StringBuffer(
@@ -86,7 +92,7 @@ class HarborTypstGenerator {
       ),
     );
     if (info) {
-      b.writeln(_c(d.description));
+      if (d.description.isNotEmpty) b.writeln(_p(d.description));
       final rows = [
         ('Compatible', d.compatible ?? '-'),
         ('Base', _hex(d.base, 8)),
@@ -104,8 +110,8 @@ class HarborTypstGenerator {
         '#info-table(${_list([for (final r in rows) '(${_s(r.$1)}, ${_c(r.$2)})'])})',
       );
       for (final s in d.sections) {
-        b.writeln('#heading(level: 2, ${_s(s.title)})');
-        b.writeln(_c(s.text));
+        b.writeln('#heading(level: 3, ${_s(s.title)})');
+        b.writeln(_p(s.text));
         if (s.rows.isEmpty) continue;
         b.writeln(
           '#info-table(${_list([for (final r in s.rows) '(${_s(r.$1)}, ${_c(r.$2)})'])})',
@@ -114,8 +120,8 @@ class HarborTypstGenerator {
     }
     final map = svd?.registers;
     if (map == null) return b.toString();
-    b.writeln('#heading(level: 2, "Registers")');
-    b.writeln(_c(map.description));
+    b.writeln('#heading(level: 3, "Registers")');
+    b.writeln(_p(map.description));
     final rows = <String>[
       for (final r in map.registers)
         '(${_s(_where(r))}, '
@@ -129,7 +135,7 @@ class HarborTypstGenerator {
     ];
     b.writeln('#register-table(${_list(rows)})');
     for (final bank in map.banks) {
-      b.writeln(_c('Bank ${bank.name}: ${bank.description}'));
+      b.writeln(_p('Bank ${bank.name}: ${bank.description}'));
     }
     for (final r in map.registers) {
       final strip = [
@@ -154,7 +160,7 @@ class HarborTypstGenerator {
         if (_altRegister.hasMatch(r.name)) r,
     ];
     if (alt.isNotEmpty) {
-      b.writeln('#heading(level: 2, "Alternate functions")');
+      b.writeln('#heading(level: 3, "Alternate functions")');
       // A pin with no alternate function has no label and is left out.
       final own = {...d.lineNames};
       final pads = [
@@ -198,10 +204,16 @@ class HarborTypstGenerator {
         );
       }
     }
+    final cores = [
+      for (final h in facts.harts) '(${_s('hart ${h.id}')}, ${_s(h.isa)})',
+    ];
     final masters = [
       for (final m in facts.masters)
         '(${_s(m.name)}, ${m.crossed ? '"CDC"' : 'none'})',
     ];
+    final digits = facts.devices.any((d) => d.base + d.size - 1 > 0xffffffff)
+        ? 16
+        : 8;
     final domains = <String>[];
     for (final c in facts.clocks) {
       final ds = facts.devices.where((d) => d.domain == c.name).toList();
@@ -209,19 +221,33 @@ class HarborTypstGenerator {
       final cdc = ds.any((d) => d.crossed) ? '"CDC"' : 'none';
       final devs = [
         for (final d in ds)
-          '(${_s(d.name)}, ${_s(d.kind)}, '
+          '(${_s(d.name)}, ${_s(d.kind)}, ${_s(_hex(d.base, digits))}, '
               '${d.irqs.isEmpty ? 'none' : _s(d.irqs.join(','))})',
       ];
       domains.add(
-        '(${_s(c.name)}, ${_s(_mhz(c.frequency))}, $cdc, ${_list(devs)})',
+        '(${_s(c.name)}, ${_s(_mhz(c.frequency))}, ${_s(c.source)}, $cdc, '
+        '${_list(devs)})',
       );
     }
     final width = facts.fabricDataWidth;
     final fabric = width == null
         ? '${facts.fabricKind}, ${facts.fabricDomain}'
         : '${facts.fabricKind} $width-bit, ${facts.fabricDomain}';
-    return '${_head('Block diagram')}#block-diagram(masters: ${_list(masters)}, '
-        'fabric: ${_s(fabric)}, domains: ${_list(domains)})\n';
+    return '${_head('Block diagram')}#block-diagram(cores: ${_list(cores)}, '
+        'masters: ${_list(masters)}, fabric: ${_s(fabric)}, '
+        'domains: ${_list(domains)})\n';
+  }
+
+  String _peripherals() {
+    final rows = [
+      for (final d in facts.devices)
+        '(${_s(d.name)}, ${_c(d.title)}, ${_s(_hex(d.base, 8))}, '
+            '${_s(_hex(d.size, 1))}, ${_s(d.domain)}, '
+            '${_s(d.irqs.isEmpty ? '-' : d.irqs.join(', '))})',
+    ];
+    return '${_head('Peripherals')}'
+        '${_p('Each peripheral has its own section after this table.')}\n'
+        '#device-table(${_list(rows)})\n';
   }
 
   String _memoryMap() {
@@ -256,7 +282,7 @@ class HarborTypstGenerator {
 
   String _pinout() {
     if (facts.pads.isEmpty) {
-      return '${_head('Pinout')}${_c('The target has no pin map.')}\n';
+      return '${_head('Pinout')}${_p('The target has no pin map.')}\n';
     }
     final rows = [for (final p in facts.pads) _pad(p, p.function)];
     return '${_head('Pinout')}#pin-table(${_list(rows)})\n';
