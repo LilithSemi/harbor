@@ -9,6 +9,7 @@ import '../soc/acpi.dart';
 import '../soc/device_tree.dart';
 import '../soc/svd.dart';
 import 'pcie/device_table.dart';
+import 'registers/gpio_registers.dart';
 
 /// General-Purpose I/O (GPIO) peripheral.
 ///
@@ -97,8 +98,8 @@ class HarborGpio extends BridgeModule
     addOutput('gpio_dir', width: pinCount);
     addOutput('interrupt');
 
-    // Bus read-data width. The register file is 32-bit; a wider fabric sees the
-    // registers zero-extended into the low word.
+    // Bus read-data width. A register narrower than the bus is zero-extended
+    // into the low lanes.
     final dw = busDataWidth;
 
     bus = BusSlavePort.create(
@@ -118,16 +119,32 @@ class HarborGpio extends BridgeModule
     final clk = input('clk');
     final reset = bus.reset;
 
-    final outputReg = Logic(name: 'output_reg', width: pinCount);
-    final dirReg = Logic(name: 'dir_reg', width: pinCount);
-    final irqEn = Logic(name: 'irq_en', width: pinCount);
-    final irqStatus = Logic(name: 'irq_status', width: pinCount);
-    final irqEdge = Logic(name: 'irq_edge', width: pinCount);
-    final irqFall = Logic(name: 'irq_fall', width: pinCount);
     final prevInput = Logic(name: 'prev_input', width: pinCount);
 
-    gpioOut <= outputReg;
-    gpioDir <= dirReg;
+    // Pins raising a status bit this cycle: a rising edge on an edge-triggered
+    // pin, or a high level on a level-triggered one. This is one vector, not a
+    // per-pin conditional.
+    final irqDetect = Logic(name: 'irq_set', width: pinCount);
+
+    final regs = harborGpioRegisters(
+      pinCount: pinCount,
+    ).build(bus, clk, reset, hwSet: {'IRQ_STATUS.PINS': irqDetect});
+    regs.live('INPUT.PINS') <= gpioIn;
+    regs.checkDriven();
+    final output = regs.field('OUTPUT.PINS');
+    final dir = regs.field('DIR.PINS');
+    final irqEn = regs.field('IRQ_EN.PINS');
+    final irqStatus = regs.field('IRQ_STATUS.PINS');
+    final irqEdge = regs.field('IRQ_EDGE.PINS');
+    final irqFall = regs.field('IRQ_FALL.PINS');
+
+    irqDetect <=
+        ((irqEdge & gpioIn & ~prevInput) |
+            (irqFall & ~gpioIn & prevInput) |
+            (~irqEdge & ~irqFall & gpioIn));
+
+    gpioOut <= output;
+    gpioDir <= dir;
 
     // Interrupt: OR of all enabled, active interrupts
     interrupt <=
@@ -138,112 +155,11 @@ class HarborGpio extends BridgeModule
           cross: crossFabricClock,
         );
 
-    // Pins raising a status bit this cycle: a rising edge on an edge-triggered
-    // pin, or a high level on a level-triggered one. This is ONE vector, not a
-    // per-pin conditional: `pinCount` separate `If`s all assigning irqStatus
-    // race under last-write-wins, so only the highest-numbered firing pin was
-    // ever recorded and every lower pin's interrupt was lost.
-    final irqSet =
-        ((irqEdge & gpioIn & ~prevInput) |
-                (irqFall & ~gpioIn & prevInput) |
-                (~irqEdge & ~irqFall & gpioIn))
-            .named('irq_set');
-
     Sequential(clk, [
       If(
         reset,
-        then: [
-          outputReg < Const(0, width: pinCount),
-          dirReg < Const(0, width: pinCount),
-          irqEn < Const(0, width: pinCount),
-          irqStatus < Const(0, width: pinCount),
-          irqEdge < Const(0, width: pinCount),
-          irqFall < Const(0, width: pinCount),
-          prevInput < Const(0, width: pinCount),
-          bus.ack < Const(0),
-          bus.dataOut < Const(0, width: dw),
-        ],
-        orElse: [
-          prevInput < gpioIn,
-          irqStatus < (irqStatus | irqSet),
-
-          bus.ack < Const(0),
-          bus.dataOut < Const(0, width: dw),
-
-          If(
-            bus.stb & ~bus.ack,
-            then: [
-              bus.ack < Const(1),
-
-              // Registers sit 8 bytes apart (see the map above). Decode every
-              // address bit of the 0x1000 window and ignore the bits above it,
-              // so absolute and relative addresses both work. An unused offset
-              // reads 0 and ignores writes.
-              Case(bus.windowAddr(0x1000), [
-                // 0x00: INPUT
-                CaseItem(Const(0x00, width: 12), [
-                  bus.dataOut < gpioIn.zeroExtend(dw),
-                ]),
-                // 0x08: OUTPUT
-                CaseItem(Const(0x08, width: 12), [
-                  If(
-                    bus.we,
-                    then: [outputReg < bus.selMerge(outputReg, 0x08)],
-                    orElse: [bus.dataOut < outputReg.zeroExtend(dw)],
-                  ),
-                ]),
-                // 0x10: DIR
-                CaseItem(Const(0x10, width: 12), [
-                  If(
-                    bus.we,
-                    then: [dirReg < bus.selMerge(dirReg, 0x10)],
-                    orElse: [bus.dataOut < dirReg.zeroExtend(dw)],
-                  ),
-                ]),
-                // 0x18: IRQ_EN
-                CaseItem(Const(0x18, width: 12), [
-                  If(
-                    bus.we,
-                    then: [irqEn < bus.selMerge(irqEn, 0x18)],
-                    orElse: [bus.dataOut < irqEn.zeroExtend(dw)],
-                  ),
-                ]),
-                // 0x20: IRQ_STATUS (write-1-to-clear)
-                CaseItem(Const(0x20, width: 12), [
-                  If(
-                    bus.we,
-                    then: [
-                      // Fold this cycle's sets back in, so a pin that raises
-                      // its status in the same cycle as the clear is not
-                      // lost. A byte SEL does not select stays clear of the
-                      // clear mask, so it is not cleared either.
-                      irqStatus <
-                          ((irqStatus | irqSet) &
-                              ~bus.selMasked(0x20, pinCount)),
-                    ],
-                    orElse: [bus.dataOut < irqStatus.zeroExtend(dw)],
-                  ),
-                ]),
-                // 0x28: IRQ_EDGE
-                CaseItem(Const(0x28, width: 12), [
-                  If(
-                    bus.we,
-                    then: [irqEdge < bus.selMerge(irqEdge, 0x28)],
-                    orElse: [bus.dataOut < irqEdge.zeroExtend(dw)],
-                  ),
-                ]),
-                // 0x30: IRQ_FALL
-                CaseItem(Const(0x30, width: 12), [
-                  If(
-                    bus.we,
-                    then: [irqFall < bus.selMerge(irqFall, 0x30)],
-                    orElse: [bus.dataOut < irqFall.zeroExtend(dw)],
-                  ),
-                ]),
-              ]),
-            ],
-          ),
-        ],
+        then: [prevInput < Const(0, width: pinCount)],
+        orElse: [prevInput < gpioIn],
       ),
     ]);
   }
