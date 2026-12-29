@@ -75,6 +75,14 @@ void main() {
       expect(tcl.indexOf('foreach id'), lessThan(tcl.indexOf('read_xdc')));
     });
 
+    test('an IDELAYCTRL copy with no RST stops the build', () {
+      final gate = tcl.indexOf(
+        'set_msg_config -id {Place 30-1113} -new_severity ERROR',
+      );
+      expect(gate, greaterThan(0));
+      expect(gate, lessThan(tcl.indexOf('place_design')));
+    });
+
     test('a timing constraint that fails stops the build and is listed', () {
       expect(tcl, contains('uplevel #0 \$line'));
       expect(tcl, contains('timing_constraint_errors.rpt'));

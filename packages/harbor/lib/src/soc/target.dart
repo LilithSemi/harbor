@@ -1716,6 +1716,8 @@ def require_net(net):
     buf.writeln('}');
     buf.writeln();
     buf.writeln('set_msg_config -id {Designutils 20-1307} -new_severity ERROR');
+    // An IDELAYCTRL copy with no RST never gives RDY on the board.
+    buf.writeln('set_msg_config -id {Place 30-1113} -new_severity ERROR');
     // A constraint that matches nothing stops the build.
     buf.writeln('foreach id {');
     for (final id in [
