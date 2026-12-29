@@ -361,6 +361,49 @@ const _uart = HarborRegisterMap(
   ],
 );
 
+// Two popping registers in one word, with no bus error output.
+const _pops = HarborRegisterMap(
+  name: 'pp',
+  description: 'Two pops in one word.',
+  size: 0x100,
+  registers: [
+    HarborRegister(
+      'P0',
+      offset: 0,
+      width: 8,
+      description: 'Pop 0.',
+      fields: [
+        HarborField(
+          'V',
+          bit: 0,
+          width: 8,
+          access: HarborAccess.ro,
+          source: HarborFieldSource.live,
+          hook: HarborHook.read,
+          description: 'Pops.',
+        ),
+      ],
+    ),
+    HarborRegister(
+      'P1',
+      offset: 1,
+      width: 8,
+      description: 'Pop 1.',
+      fields: [
+        HarborField(
+          'V',
+          bit: 0,
+          width: 8,
+          access: HarborAccess.ro,
+          source: HarborFieldSource.live,
+          hook: HarborHook.read,
+          description: 'Pops.',
+        ),
+      ],
+    ),
+  ],
+);
+
 Future<(RegisterMapDut, RegBus, Logic)> _start(
   HarborRegisterMap map, {
   int dataWidth = 32,
@@ -676,7 +719,9 @@ void main() {
       expect((thr, anyWr), (1, 1));
       r = await bus.access(0, data: 0x0355, sel: 0x3, write: true);
       expect(r.err, isTrue, reason: 'THR and IER in one write');
-      expect((thr, anyWr, win), (1, 1, 0));
+      expect((thr, anyWr), (1, 1));
+      await bus.write(0x100, 0x1234);
+      expect((anyWr, win), (2, 1), reason: 'a window write has no split');
       expect(await bus.read(0, sel: 0x2) >> 8 & 0xf, 0, reason: 'IER kept');
 
       r = await bus.access(0, sel: 0xf, write: false);
@@ -730,5 +775,33 @@ void main() {
     final dut = RegisterMapDut(_map);
     expect(() => dut.block.readStrobe('FIFO', index: 1), throwsArgumentError);
     expect(() => dut.block.field('ARR.V', index: 4), throwsArgumentError);
+  });
+
+  test('a hardware set on an rc field wins over a clearing read', () async {
+    final (dut, bus, clk) = await _start(_map, sets: ['ONCE.V']);
+    final set = _drv(dut, 'set_once_v');
+    await clk.nextPosedge;
+    // The read starts now and takes effect at the next rising edge.
+    final read = bus.read(0x18);
+    set.inject(0x5);
+    await clk.nextPosedge;
+    set.inject(0);
+    expect(await read, 0, reason: 'the read gives the old value');
+    expect(await bus.read(0x18), 0x5);
+    expect(await bus.read(0x18), 0);
+    await Simulator.endSimulation();
+  });
+
+  test('a read split with no bus error fires no strobe', () async {
+    final (dut, bus, clk) = await _start(_pops);
+    var pops = 0;
+    _onHigh(clk, dut.output('rd_p0'), () => pops++);
+    _onHigh(clk, dut.output('rd_p1'), () => pops++);
+    final r = await bus.access(0, sel: 0x3, write: false);
+    expect(r.err, isFalse, reason: 'the port has no error output');
+    expect(pops, 0);
+    await bus.read(0, sel: 0x1);
+    expect(pops, 1);
+    await Simulator.endSimulation();
   });
 }

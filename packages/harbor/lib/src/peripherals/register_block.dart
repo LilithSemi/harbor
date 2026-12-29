@@ -19,8 +19,9 @@ typedef _Elem = ({HarborRegister reg, int index, int offset, String key});
 /// lane is selected. A strobe fires only when a selected lane holds a field
 /// bit of its register, so a side effect never reaches a second register.
 /// The hardware set and clear of a field act first, and a bus write in the
-/// same clock acts on their result. On a w1c field a hardware set wins over
-/// a bus clear in the same clock.
+/// same clock acts on their result. On a w1c, rc or rs field the hardware
+/// acts after the bus, so a hardware set wins over a clearing write or read
+/// in the same clock, and a hardware clear still wins over the set.
 ///
 /// An rc or rs field byte acts only when the read selects its lane. A read
 /// whose lanes reach two or more registers with a read side effect (a read
@@ -373,8 +374,11 @@ class HarborRegisterBlock {
         final q = _q[k]!;
         final set = hwSet[k];
         final clear = hwClear[k];
-        // On w1c the hardware set acts after the bus, so it wins.
-        final setLast = f.access == HarborAccess.w1c;
+        // On w1c, rc and rs the hardware acts after the bus, so a set wins.
+        final setLast =
+            f.access == HarborAccess.w1c ||
+            f.access == HarborAccess.rc ||
+            f.access == HarborAccess.rs;
         Logic hardware(Logic v) {
           if (set != null) v = v | set;
           if (clear != null) v = v & ~clear;
