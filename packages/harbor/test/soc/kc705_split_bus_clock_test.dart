@@ -94,13 +94,13 @@ Future<Directory> _generate({
         exclusive: shape.exclusive,
         target: target,
         ddrCkMhz: tree.ddrCkMhz,
+        idelayCtrl: false,
       ),
     );
     ddr3.input('ddr_clk').srcConnection! <= tree.controllerClk;
     ddr3.input('ddr_reset').srcConnection! <= soc.clockDomain('core')!.reset;
     ddr3.input('ddr_ck_fast').srcConnection! <= tree.ddrCk;
     ddr3.input('ddr_ck90_fast').srcConnection! <= tree.ddrCk90;
-    ddr3.input('ddr_idelay_ref').srcConnection! <= tree.idelayRef;
     for (final pad in _ddrPads) {
       soc.exposePin(ddr3, pad, externalName: pad);
     }

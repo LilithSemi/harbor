@@ -2,6 +2,7 @@ import 'package:rohd/rohd.dart';
 
 import '../../blackbox/xilinx/xilinx.dart';
 import '../../clock/cdc.dart';
+import '../../soc/idelay_ctrl.dart';
 import '../../soc/target.dart';
 import '../../video/ddr_output.dart';
 import 'eth_byte_stream.dart';
@@ -41,7 +42,10 @@ import 'eth_phy_rx_stage.dart';
 /// receive domain, so the RX pins must be in the clock region of
 /// `gmii_rx_clk`. [HarborEthernetConfig.gmiiRxDelayTaps] above 0 puts a
 /// fixed IDELAYE2 on RXD, RX_DV and RX_ER. With [idelayCtrl] true the front
-/// end builds an IDELAYCTRL on [clk200], which must be 200 MHz. At 1000
+/// end builds an IDELAYCTRL on [clk200], which must be 200 MHz. With
+/// [idelayCtrl] false it gives the RST that it needs on
+/// [HarborIdelayCtrlUser.rstPort], takes RDY on [idelayCtrlRdy], and its
+/// delay lines are in the group [HarborIdelayCtrlUser.group]. At 1000
 /// Mbps one byte comes in on each clock. At 10 and 100 Mbps the nibbles on
 /// RXD[3:0] become bytes, the low nibble first, and the first `0xD` nibble
 /// of the SFD sets the alignment.
@@ -52,7 +56,7 @@ import 'eth_phy_rx_stage.dart';
 ///
 /// The IDELAYCTRL reset is set by `reset` and ends after 16 [clk200] edges,
 /// so it always covers running reference clock edges. `idelay_rdy` is the
-/// RDY output on [clk200], or high when the front end builds no IDELAYCTRL.
+/// RDY output on [clk200], [idelayCtrlRdy], or high with no delay taps.
 class HarborEthPhyGmii extends Module {
   /// Configuration of the MAC that contains this front end.
   final HarborEthernetConfig config;
@@ -95,7 +99,7 @@ class HarborEthPhyGmii extends Module {
   /// the wait.
   Logic get txStall => output('tx_stall');
 
-  /// IDELAYCTRL RDY on the [clk200] domain, or high with no IDELAYCTRL.
+  /// IDELAYCTRL RDY, or high with no delay taps.
   Logic get idelayRdy => output('idelay_rdy');
 
   static const _gtxOddrName = 'gtx_clk_oddr';
@@ -116,6 +120,7 @@ class HarborEthPhyGmii extends Module {
     required Logic gmiiCrs,
     required Logic gmiiCol,
     Logic? clk200,
+    Logic? idelayCtrlRdy,
     bool idelayCtrl = true,
     super.name = 'eth_phy_gmii',
   }) : super(definitionName: _definitionName(config, target, idelayCtrl)) {
@@ -123,6 +128,9 @@ class HarborEthPhyGmii extends Module {
     final taps = xilinx ? config.gmiiRxDelayTaps : 0;
     if (taps > 0 && idelayCtrl && clk200 == null) {
       throw ArgumentError.notNull('clk200');
+    }
+    if (taps > 0 && !idelayCtrl && idelayCtrlRdy == null) {
+      throw ArgumentError.notNull('idelayCtrlRdy');
     }
     final s = HarborEthByteStream()
       ..pairConnectIO(this, stream, PairRole.provider);
@@ -311,6 +319,9 @@ class HarborEthPhyGmii extends Module {
       final rdyR = Logic(name: 'idelay_rdy_r');
       Sequential(refClk, [rdyR < rdy]);
       rdyOut <= rdyR;
+    } else if (taps > 0) {
+      rdyOut <= addInput(HarborIdelayCtrlUser.rdyPort, idelayCtrlRdy!);
+      addOutput(HarborIdelayCtrlUser.rstPort) <= reset;
     } else {
       rdyOut <= Const(1);
     }
@@ -326,6 +337,7 @@ class HarborEthPhyGmii extends Module {
           : XilinxIdelaye2(
               idatain: pin,
               idelayValue: taps,
+              iodelayGroup: idelayCtrl ? null : HarborIdelayCtrlUser.group,
               name: '${n}_idelay',
             ).dataout;
       return XilinxIddr(c: ioClk, d: d, name: '${n}_iddr').q1;
@@ -489,7 +501,11 @@ class HarborEthPhyGmii extends Module {
     if (!_xilinxOf(target)) return 'HarborEthPhyGmii_sim';
     final taps = config.gmiiRxDelayTaps;
     return 'HarborEthPhyGmii_xilinx_d$taps'
-        '${taps > 0 && idelayCtrl ? '_c' : ''}';
+        '${taps == 0
+            ? ''
+            : idelayCtrl
+            ? '_c'
+            : '_s'}';
   }
 
   static bool _xilinxOf(HarborDeviceTarget target) => switch (target) {

@@ -87,6 +87,7 @@ export 'src/soc/i2c_share_soc.dart';
 export 'src/soc/scanout_display_soc.dart';
 export 'src/soc/graph.dart';
 export 'src/soc/harbor_soc.dart';
+export 'src/soc/idelay_ctrl.dart';
 export 'src/soc/pcie_soc.dart';
 export 'src/soc/interrupt_routing.dart';
 export 'src/soc/power_domain.dart';

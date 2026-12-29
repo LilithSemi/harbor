@@ -147,6 +147,7 @@ HarborSoC _kc705Soc(
       sameClock: true,
       target: target,
       ddrCkMhz: realisedCk ? tree.ddrCkMhz : null,
+      idelayCtrl: false,
       ckPeriodPs: ckPeriodPs,
       useSpd: false,
     ),
@@ -154,7 +155,6 @@ HarborSoC _kc705Soc(
   );
   ddr.input('ddr_ck_fast').srcConnection! <= tree.ddrCk;
   ddr.input('ddr_ck90_fast').srcConnection! <= tree.ddrCk90;
-  ddr.input('ddr_idelay_ref').srcConnection! <= tree.idelayRef;
   for (final pad in _ddrPads) {
     soc.exposePin(ddr, pad, externalName: pad);
   }

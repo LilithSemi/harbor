@@ -306,13 +306,13 @@ HarborSoC _soc(
         busDataWidth: 32,
         target: target,
         ddrCkMhz: tree.ddrCkMhz,
+        idelayCtrl: false,
       ),
     );
     ddr.input('ddr_clk').srcConnection! <= tree.controllerClk;
     ddr.input('ddr_reset').srcConnection! <= soc.clockDomain('sys')!.reset;
     ddr.input('ddr_ck_fast').srcConnection! <= tree.ddrCk;
     ddr.input('ddr_ck90_fast').srcConnection! <= tree.ddrCk90;
-    ddr.input('ddr_idelay_ref').srcConnection! <= tree.idelayRef;
     for (final pad in _ddrPads) {
       soc.exposePin(ddr, pad, externalName: pad);
     }
@@ -740,7 +740,7 @@ void main() {
           .map((f) => f.readAsStringSync())
           .join('\n');
       expect(rtl, contains(RegExp(r'inout\s+(wire\s+)?(logic\s+)?eth0_mdio')));
-      // Only the DDR3 PHY has an IDELAYCTRL, the RX pins have no IDELAY.
+      // Only the SoC has an IDELAYCTRL, the RX pins have no IDELAY.
       expect(
         RegExp(r'^\s*IDELAYCTRL\s', multiLine: true).allMatches(rtl),
         hasLength(1),

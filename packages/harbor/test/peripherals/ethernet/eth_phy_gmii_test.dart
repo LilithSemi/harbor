@@ -6,6 +6,7 @@ import 'package:harbor/src/peripherals/ethernet/eth_config.dart';
 import 'package:harbor/src/peripherals/ethernet/eth_mac_rx.dart';
 import 'package:harbor/src/peripherals/ethernet/eth_mac_tx.dart';
 import 'package:harbor/src/peripherals/ethernet/eth_phy_gmii.dart';
+import 'package:harbor/src/soc/idelay_ctrl.dart';
 import 'package:harbor/src/soc/target.dart';
 import 'package:rohd/rohd.dart';
 import 'package:test/test.dart';
@@ -508,6 +509,7 @@ void main() {
       gmiiCrs: Logic(),
       gmiiCol: Logic(),
       clk200: Logic(),
+      idelayCtrlRdy: idelayCtrl ? null : Logic(),
       idelayCtrl: idelayCtrl,
     );
 
@@ -623,7 +625,17 @@ void main() {
       final sv = phy.dumpSystemVerilog();
       expect(sv, contains('IDELAYE2'));
       expect(sv, isNot(contains('IDELAYCTRL')));
-      expect(phy.definitionName, 'HarborEthPhyGmii_xilinx_d25');
+      expect(sv, contains('IODELAY_GROUP = "harbor_iodelay"'));
+      expect(phy.inputs.keys, isNot(contains('clk200')));
+      expect(
+        phy.output(HarborIdelayCtrlUser.rstPort).srcConnection,
+        same(phy.input('reset')),
+      );
+      expect(
+        phy.idelayRdy.srcConnection,
+        same(phy.input(HarborIdelayCtrlUser.rdyPort)),
+      );
+      expect(phy.definitionName, 'HarborEthPhyGmii_xilinx_d25_s');
     });
 
     test('gmiiRxDelayTaps out of 0 to 31 throws', () {

@@ -760,6 +760,7 @@ class HarborDramDevice extends HarborDevice {
           : spec.get<int?>('outstanding'),
       idWidth: ctx.memoryIdWidth,
       exclusive: ctx.memoryExclusive,
+      idelayCtrl: false,
       name: spec.name,
     );
     final spd = board.config.spd;
@@ -857,7 +858,6 @@ class HarborDramDevice extends HarborDevice {
             );
         ddr.input('ddr_ck_fast').srcConnection! <= tree.ddrCk;
         ddr.input('ddr_ck90_fast').srcConnection! <= tree.ddrCk90;
-        ddr.input('ddr_idelay_ref').srcConnection! <= tree.idelayRef;
         if (spd != null) {
           for (final line in const ['scl', 'sda']) {
             soc.createPort('i2c_$line', PortDirection.inOut);

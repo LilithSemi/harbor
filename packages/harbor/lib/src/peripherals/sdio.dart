@@ -13,6 +13,7 @@ import '../bus/port/reg_fifo.dart' show HarborFifoRam;
 import '../clock/cdc.dart' show harborInterruptFlop;
 import '../soc/acpi.dart';
 import '../soc/device_tree.dart';
+import '../soc/idelay_ctrl.dart';
 import '../soc/svd.dart';
 import '../soc/target.dart';
 import '../util/pretty_string.dart';
@@ -320,7 +321,8 @@ class HarborSdioController extends BridgeModule
         HarborAcpiDeviceProvider,
         HarborSvdPeripheralProvider,
         HarborSimModelProvider,
-        HarborInputClockConsumer {
+        HarborInputClockConsumer
+    implements HarborIdelayCtrlUser {
   /// Controller configuration.
   final HarborSdioConfig config;
 
@@ -360,8 +362,22 @@ class HarborSdioController extends BridgeModule
   final int padInputDelayTaps;
 
   /// Whether a Xilinx input delay builds its own IDELAYCTRL on the `clk200`
-  /// input. Set it false to share an IDELAYCTRL of the same IO region.
+  /// input. With false the controller gives the RST that it needs on
+  /// [HarborIdelayCtrlUser.rstPort] for an IDELAYCTRL with a 200 MHz
+  /// reference, and its delay lines are in the group
+  /// [HarborIdelayCtrlUser.group].
   final bool padIdelayCtrl;
+
+  bool get _delayLines => padInputDelayTaps > 0 && _ioReg == _SdIoReg.xilinx;
+
+  @override
+  int? get idelayRefMhz => _delayLines && !padIdelayCtrl ? 200 : null;
+
+  @override
+  bool get ownIdelayCtrl => _delayLines && padIdelayCtrl;
+
+  @override
+  String? get idelayLoc => null;
 
   /// The ADMA memory master port, interface `dma`.
   late final HarborMemoryMasterPort dmaPort;
@@ -657,12 +673,15 @@ class HarborSdioController extends BridgeModule
         rst: input('reset'),
         name: 'sd_idelayctrl',
       );
+    } else if (ioReg == _SdIoReg.xilinx && delayTaps > 0) {
+      addOutput(HarborIdelayCtrlUser.rstPort) <= input('reset');
     }
     Logic padDelay(Logic d, String n) => switch (ioReg) {
       _ when delayTaps == 0 => d,
       _SdIoReg.xilinx => XilinxIdelaye2(
         idatain: d,
         idelayValue: delayTaps,
+        iodelayGroup: padIdelayCtrl ? null : HarborIdelayCtrlUser.group,
         name: '${n}_idelay',
       ).dataout,
       _ => Ecp5Delayg(a: d, delValue: delayTaps, name: '${n}_delay').z,

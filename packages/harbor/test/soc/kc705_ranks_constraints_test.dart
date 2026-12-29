@@ -70,6 +70,7 @@ Future<(String, String)> _build(String boardName, int ranks) async {
       exclusive: shape.exclusive,
       target: target,
       ddrCkMhz: tree.ddrCkMhz,
+      idelayCtrl: false,
       useSpd: false,
     ),
   );
@@ -77,7 +78,6 @@ Future<(String, String)> _build(String boardName, int ranks) async {
   ddr.input('ddr_reset').srcConnection! <= soc.clockDomain('core')!.reset;
   ddr.input('ddr_ck_fast').srcConnection! <= tree.ddrCk;
   ddr.input('ddr_ck90_fast').srcConnection! <= tree.ddrCk90;
-  ddr.input('ddr_idelay_ref').srcConnection! <= tree.idelayRef;
   for (final pad in _ddrPads) {
     soc.exposePin(ddr, pad, externalName: pad);
   }

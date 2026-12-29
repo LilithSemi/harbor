@@ -536,13 +536,13 @@ void main() {
           sameClock: true,
           target: soc.target,
           ddrCkMhz: tree.ddrCkMhz,
+          idelayCtrl: false,
           useSpd: false,
         ),
         clockDomainName: 'bus',
       );
       ddr.input('ddr_ck_fast').srcConnection! <= tree.ddrCk;
       ddr.input('ddr_ck90_fast').srcConnection! <= tree.ddrCk90;
-      ddr.input('ddr_idelay_ref').srcConnection! <= tree.idelayRef;
       final dir = Directory.systemTemp.createTempSync('harbor_kc705_dq_div_');
       addTearDown(() async {
         dir.deleteSync(recursive: true);
@@ -607,13 +607,13 @@ void main() {
           sameClock: true,
           target: soc.target,
           ddrCkMhz: tree.ddrCkMhz,
+          idelayCtrl: false,
           useSpd: false,
         ),
         clockDomainName: 'bus',
       );
       ddr.input('ddr_ck_fast').srcConnection! <= tree.ddrCk;
       ddr.input('ddr_ck90_fast').srcConnection! <= tree.ddrCk90;
-      ddr.input('ddr_idelay_ref').srcConnection! <= tree.idelayRef;
       if (pull) soc.exposePin(ddr, 'dbg_sel');
       return (soc, ddr);
     }

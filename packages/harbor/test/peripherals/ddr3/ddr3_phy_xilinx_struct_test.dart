@@ -73,6 +73,35 @@ void main() {
     expect(top.phy.input('dfi_wrdata').width, 2 * dq * 4);
   });
 
+  test('a PHY with no IDELAYCTRL takes RDY and gives RST', () async {
+    final top = Ddr3PhyXilinxTop(
+      const HarborDdrConfig.ax7203(),
+      ax7203Phy,
+      idelayCtrl: false,
+    );
+    await top.build();
+    final sv = top.dumpSystemVerilog();
+    const dq = 32, lanes = 4;
+    expect(count(sv, 'IDELAYCTRL'), 0);
+    expect(groups(sv), 0);
+    expect(
+      RegExp(r'\(\* IODELAY_GROUP = "harbor_iodelay" \*\)').allMatches(sv),
+      hasLength(dq + lanes),
+    );
+    expect(top.phy.inputs, isNot(contains('ref_clk')));
+    expect(top.phy.inputs, contains('idelayctrl_rdy'));
+    expect(top.phy.outputs, contains('idelayctrl_rst'));
+    expect(
+      () => Ddr3PhyXilinxTop(
+        const HarborDdrConfig.kc705(),
+        kc705Phy,
+        idelayCtrl: false,
+        name: 'top3',
+      ),
+      throwsArgumentError,
+    );
+  });
+
   test(
     'KC705: HP bank, 64-bit, two ranks, ODELAYE2 on DQ, DM and DQS',
     () async {

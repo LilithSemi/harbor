@@ -5,23 +5,20 @@ import 'package:rohd/rohd.dart';
 import 'package:rohd_bridge/rohd_bridge.dart';
 import 'package:test/test.dart';
 
-/// A PLL that makes the 125 MHz GMII TX clock and the 200 MHz IDELAYCTRL
-/// reference from the 100 MHz sys clock.
+/// A PLL that makes the 125 MHz GMII TX clock from the 100 MHz sys clock.
 class _EthIo extends BridgeModule
     with HarborDeviceTreeNodeProvider, HarborClockRateProvider {
   Logic get clk125 => output('clk125');
-  Logic get clk200 => output('clk200');
 
   _EthIo() : super('Kc705EthIo', name: 'io') {
     final clk = createPort('clk', PortDirection.input).port;
     final reset = createPort('reset', PortDirection.input).port;
-    // VCO 1000 MHz, CLKOUT0 is 125 MHz and CLKOUT1 is 200 MHz.
+    // VCO 1000 MHz, CLKOUT0 is 125 MHz.
     final pll = XilinxPlle2Adv(
       clkfboutMult: 10,
       divclkDivide: 1,
       clkinPeriod: 10.0,
       clkout0Divide: 8,
-      clkout1Divide: 5,
       name: 'eth_pll',
     );
     pll.input('CLKIN1').srcConnection! <= clk;
@@ -30,17 +27,14 @@ class _EthIo extends BridgeModule
     pll.input('CLKFBIN').srcConnection! <= pll.output('CLKFBOUT');
     pll.input('RST').srcConnection! <= reset;
     pll.input('PWRDWN').srcConnection! <= Const(0);
-    for (final (out, n) in [('CLKOUT0', 'clk125'), ('CLKOUT1', 'clk200')]) {
-      final b = XilinxBufg(name: '${n}_bufg');
-      b.input('I').srcConnection! <= pll.output(out);
-      addOutput(n) <= b.output('O').named('${n}_net');
-    }
+    final b = XilinxBufg(name: 'clk125_bufg');
+    b.input('I').srcConnection! <= pll.output('CLKOUT0');
+    addOutput('clk125') <= b.output('O').named('clk125_net');
   }
 
   @override
   Map<String, double> clockRates(String instance) => {
     '$instance.clk125_net': 125.0,
-    '$instance.clk200_net': 200.0,
   };
 
   @override
@@ -75,6 +69,11 @@ HarborSoC _soc(HarborFpgaTarget target) {
         rate: HarborFixedClockRate(100000000),
         sourceFrequency: 200000000,
       ),
+      HarborClockConfig(
+        name: 'ref',
+        rate: HarborFixedClockRate(200000000),
+        sourceFrequency: 200000000,
+      ),
     ],
   );
   final io = soc.addPeripheral(_EthIo());
@@ -92,7 +91,6 @@ HarborSoC _soc(HarborFpgaTarget target) {
     HarborSram(baseAddress: 0x80000000, size: 0x1000, busAddressWidth: 32),
   );
   mac.input('clk125').srcConnection! <= io.clk125;
-  mac.input('clk200').srcConnection! <= io.clk200;
   for (final p in [..._gmiiPorts, 'mdc', 'mdio']) {
     soc.exposePin(mac, p, externalName: 'eth0_$p');
   }
@@ -111,10 +109,11 @@ void main() {
   late String rtl;
   late Map<String, String> sites;
   late HarborEthernetMac mac;
+  late HarborSoC soc;
 
   setUpAll(() async {
     dir = Directory.systemTemp.createTempSync('harbor_kc705_eth_');
-    final soc = _soc(board.fpgaTarget(useHimbaechel: true));
+    soc = _soc(board.fpgaTarget(useHimbaechel: true));
     mac = soc.peripherals.whereType<HarborEthernetMac>().single;
     await soc.generateAll(dir);
     xdc = File('${dir.path}/Kc705Eth.xdc').readAsStringSync();
@@ -174,7 +173,6 @@ void main() {
       'set_output_delay -clock eth0_gmii_gtx_clk -max 2.000 '
           '[get_ports {eth0_gmii_txd[*] eth0_gmii_tx_en eth0_gmii_tx_er}]',
       'create_clock -period 8.000 [get_nets io.clk125_net]',
-      'create_clock -period 5.000 [get_nets io.clk200_net]',
       'create_clock -period 8.000 [get_nets eth0.eth_mac_rx.clk]',
     ]) {
       expect(xdc, contains(line));
@@ -199,7 +197,19 @@ void main() {
     expect(count('IDELAYCTRL'), 1);
     expect(rtl, contains(RegExp(r'\.gmii_txd\(eth0_gmii_txd\)')));
     expect(rtl, contains(RegExp(r'\.gmii_rx_clk\(eth0_gmii_rx_clk\)')));
-    expect(rtl, contains(RegExp(r'\.clk200\(')));
+    expect(rtl, isNot(contains(RegExp(r'\.clk200\('))));
+  });
+
+  test('the IDELAYCTRL of the SoC takes the 200 MHz domain', () {
+    final cell = soc.subModules.whereType<XilinxIdelayctrl>().single;
+    expect(
+      cell.input('REFCLK').srcConnection,
+      same(soc.clockDomain('ref')!.clk),
+    );
+    expect(
+      _drivenBy(mac.input(HarborIdelayCtrlUser.rdyPort), cell.rdy),
+      isTrue,
+    );
   });
 
   test('the MAC holds the PHY in reset for 20 ms of the sys clock', () {
@@ -215,5 +225,211 @@ void main() {
     expect(dts, contains('max-speed = <1000>'));
     expect(dts, contains('phy-handle = <&eth0_phy>;'));
     expect(dts, contains(RegExp(r'eth0_phy: ethernet-phy@7 \{\s*reg = <7>;')));
+  });
+
+  group('shared IDELAYCTRL', () => _sharedTests(board));
+}
+
+/// [net] has [src] in its chain of drivers.
+bool _drivenBy(Logic net, Logic src) {
+  for (Logic? l = net; l != null; l = l.srcConnection) {
+    if (identical(l, src)) return true;
+  }
+  return false;
+}
+
+/// A block that takes the SoC IDELAYCTRL at [mhz].
+class _RefUser extends BridgeModule
+    with HarborDeviceTreeNodeProvider
+    implements HarborIdelayCtrlUser {
+  final int mhz;
+
+  _RefUser(this.mhz) : super('RefUser$mhz', name: 'ref_user') {
+    createPort('clk', PortDirection.input);
+    createPort('reset', PortDirection.input);
+    addInput(HarborIdelayCtrlUser.rdyPort, Logic());
+    addOutput(HarborIdelayCtrlUser.rstPort) <= input('reset');
+  }
+
+  @override
+  int? get idelayRefMhz => mhz;
+
+  @override
+  bool get ownIdelayCtrl => false;
+
+  @override
+  String? get idelayLoc => null;
+
+  @override
+  HarborDeviceTreeNode get dtNode => HarborDeviceTreeNode(
+    compatible: ['test,ref-user'],
+    reg: BusAddressRange(0x20001000, 0x1000),
+  );
+}
+
+/// The KC705 SoC with the DDR3 PHY and the GMII MAC.
+(HarborSoC, HarborDdr3, HarborEthernetMac) _ddrSoc(HarborFpgaTarget target) {
+  final soc = HarborSoC(
+    name: 'Kc705EthDdr',
+    compatible: 'test,kc705-eth-ddr',
+    target: target,
+    fabricKind: HarborFabricKind.axi4,
+    fabricClockDomain: 'bus',
+    clocks: const [
+      HarborClockConfig(
+        name: 'core',
+        rate: HarborFixedClockRate(50000000),
+        sourceFrequency: 200000000,
+        source: HarborClockSource.ddr3Core,
+        isPrimary: true,
+      ),
+      HarborClockConfig(
+        name: 'bus',
+        rate: HarborFixedClockRate(83333333),
+        sourceFrequency: 200000000,
+        source: HarborClockSource.ddr3Controller,
+      ),
+    ],
+    xilinxDdr3Tree: const XilinxDdr3TreeSpec.kc705(coreClkHz: 50000000),
+  );
+  final tree = soc.xilinxDdr3Clocks!;
+  final ddr = soc.addPeripheral(
+    HarborDdr3(
+      board: HarborDdr3Board.kc705(),
+      baseAddress: 0x80000000,
+      clockHz: (tree.controllerClkMhz * 1e6).round(),
+      busAddressWidth: 32,
+      busDataWidth: 32,
+      protocol: HarborFabricKind.axi4,
+      idWidth: 4,
+      sameClock: true,
+      target: target,
+      ddrCkMhz: tree.ddrCkMhz,
+      useSpd: false,
+      idelayCtrl: false,
+    ),
+    clockDomainName: 'bus',
+  );
+  ddr.input('ddr_ck_fast').srcConnection! <= tree.ddrCk;
+  ddr.input('ddr_ck90_fast').srcConnection! <= tree.ddrCk90;
+  final io = soc.addPeripheral(_EthIo(), clockDomainName: 'bus');
+  final mac = soc.addEthernetMac(
+    baseAddress: 0x30000000,
+    config: HarborEthernetConfig.kc705(),
+    dmaAddressWidth: 32,
+    dmaDataWidth: 32,
+    mdioPad: true,
+    clockDomainName: 'bus',
+    name: 'eth0',
+  );
+  mac.input('clk125').srcConnection! <= io.clk125;
+  return (soc, ddr, mac);
+}
+
+void _sharedTests(HarborBoard board) {
+  int count(String rtl, String cell) =>
+      RegExp('^\\s*$cell\\s', multiLine: true).allMatches(rtl).length;
+
+  String readRtl(Directory dir) => Directory('${dir.path}/rtl')
+      .listSync(recursive: true)
+      .whereType<File>()
+      .where((f) => f.path.endsWith('.sv'))
+      .map((f) => f.readAsStringSync())
+      .join('\n');
+
+  test(
+    'the DDR3 PHY and the GMII MAC share one IDELAYCTRL on the tree ref',
+    () async {
+      final (soc, ddr, mac) = _ddrSoc(board.fpgaTarget(useHimbaechel: true));
+      final dir = Directory.systemTemp.createTempSync('harbor_kc705_eth_ddr_');
+      addTearDown(() async {
+        dir.deleteSync(recursive: true);
+        await Simulator.reset();
+      });
+      await soc.generateAll(dir);
+      final rtl = readRtl(dir);
+      expect(count(rtl, 'IDELAYCTRL'), 1);
+      final top = File('${dir.path}/rtl/Kc705EthDdr.sv').readAsStringSync();
+      expect(count(top, 'IDELAYCTRL'), 1);
+      expect(top, contains('(* IODELAY_GROUP = "harbor_iodelay" *)'));
+      expect(rtl, isNot(contains('IODELAY_GROUP = "ddr3_iodelay"')));
+      final cell = soc.subModules.whereType<XilinxIdelayctrl>().single;
+      final ref = cell.input('REFCLK').srcConnection!;
+      expect(ref, same(soc.xilinxDdr3Clocks!.idelayRef));
+      for (final m in [ddr, mac]) {
+        final rdy = m.input(HarborIdelayCtrlUser.rdyPort);
+        expect(_drivenBy(rdy, cell.rdy), isTrue, reason: m.name);
+        expect((m as HarborIdelayCtrlUser).idelayRefMhz, 200, reason: m.name);
+      }
+      expect(ddr.inputs.containsKey('ddr_idelay_ref'), isFalse);
+      expect(mac.inputs.containsKey('clk200'), isFalse);
+      expect(top, contains(RegExp(r'\.idelayctrl_rdy\(')));
+    },
+    timeout: const Timeout(Duration(minutes: 5)),
+  );
+
+  test('two users with different references are a config error', () async {
+    final soc = _soc(board.fpgaTarget(useHimbaechel: true));
+    soc.addPeripheral(_RefUser(300));
+    addTearDown(Simulator.reset);
+    await expectLater(
+      soc.build(),
+      throwsA(
+        isA<StateError>().having(
+          (e) => e.message,
+          'message',
+          allOf(contains('different references'), contains('300 MHz')),
+        ),
+      ),
+    );
+  });
+
+  test('a GMII MAC with no reference clock is a config error', () async {
+    final soc = HarborSoC(
+      name: 'Kc705NoRef',
+      compatible: 'test,kc705-no-ref',
+      target: board.fpgaTarget(useHimbaechel: true),
+      clocks: const [
+        HarborClockConfig(
+          name: 'sys',
+          rate: HarborFixedClockRate(100000000),
+          sourceFrequency: 200000000,
+        ),
+      ],
+    );
+    soc.addEthernetMac(
+      baseAddress: 0x30000000,
+      config: HarborEthernetConfig.kc705(),
+      dmaAddressWidth: 32,
+      dmaDataWidth: 32,
+      name: 'eth0',
+    );
+    addTearDown(Simulator.reset);
+    await expectLater(
+      soc.build(),
+      throwsA(
+        isA<StateError>().having(
+          (e) => e.message,
+          'message',
+          contains('no clock domain at 200 MHz'),
+        ),
+      ),
+    );
+  });
+
+  test('a block with its own IDELAYCTRL is refused', () {
+    final soc = _soc(board.fpgaTarget(useHimbaechel: true));
+    expect(
+      () => soc.addPeripheral(
+        HarborEthernetMac(
+          baseAddress: 0x40000000,
+          config: HarborEthernetConfig.kc705(),
+          fabricKind: soc.fabricKind,
+          target: soc.target!,
+          name: 'eth1',
+        ),
+      ),
+      throwsArgumentError,
+    );
   });
 }

@@ -11,6 +11,7 @@ import '../bus/port/waist_upsizer.dart';
 import '../clock/cdc.dart';
 import '../soc/acpi.dart';
 import '../soc/device_tree.dart';
+import '../soc/idelay_ctrl.dart';
 import '../soc/svd.dart';
 import '../soc/target.dart';
 import 'ethernet/eth_byte_stream.dart';
@@ -52,6 +53,11 @@ import 'ethernet/eth_regs.dart';
 ///   `gmii_idelay_rdy`, both on the sys clock. STATUS [9:8] shows the TX
 ///   speed in use, bit 10 `gmii_tx_stall` and bit 11 `gmii_idelay_rdy`.
 ///   See [HarborEthPhyGmii].
+///
+/// With [idelayCtrl] false a Xilinx front end with delay taps builds no
+/// IDELAYCTRL and has no `clk200`. The MAC then gives
+/// [HarborIdelayCtrlUser.rstPort], and a GMII MAC takes
+/// [HarborIdelayCtrlUser.rdyPort] for `gmii_idelay_rdy`.
 ///
 /// MDIO uses `mdc`, `mdio_out`, `mdio_oe` and `mdio_in`, and the board
 /// makes the pad from them. With `mdioPad` true the MAC has one inout pad
@@ -100,7 +106,8 @@ class HarborEthernetMac extends BridgeModule
         HarborPinConstraintProvider,
         HarborClockRateProvider,
         HarborInputClockConsumer,
-        HarborNarrowSlaveOk {
+        HarborNarrowSlaveOk
+    implements HarborIdelayCtrlUser {
   /// MAC configuration.
   final HarborEthernetConfig config;
 
@@ -131,6 +138,9 @@ class HarborEthernetMac extends BridgeModule
   /// True when MDIO is one inout pad `mdio`.
   final bool mdioPad;
 
+  /// A Xilinx front end with delay taps builds its own IDELAYCTRL.
+  final bool idelayCtrl;
+
   /// Rate of `clk` in Hz, or 0 when it is not known. The SoC gives it when
   /// it is 0. The device tree has it as `clock-frequency`, so the driver
   /// can set the MDC divider, and it sets the clock domain crossing
@@ -155,6 +165,26 @@ class HarborEthernetMac extends BridgeModule
   /// Interrupt output, the same as [interrupt].
   Logic get irq => interrupt;
 
+  // The front end has Xilinx delay lines.
+  bool get _delayLines =>
+      target is HarborFpgaTarget &&
+      switch (config.phy) {
+        HarborEthPhy.rgmii =>
+          config.rgmiiRxDelayTaps > 0 &&
+              (target as HarborFpgaTarget).vendor != HarborFpgaVendor.ecp5,
+        HarborEthPhy.gmii => config.gmiiRxDelayTaps > 0,
+        _ => false,
+      };
+
+  @override
+  int? get idelayRefMhz => _delayLines && !idelayCtrl ? 200 : null;
+
+  @override
+  bool get ownIdelayCtrl => _delayLines && idelayCtrl;
+
+  @override
+  String? get idelayLoc => null;
+
   HarborEthernetMac({
     required this.baseAddress,
     required this.config,
@@ -167,7 +197,7 @@ class HarborEthernetMac extends BridgeModule
     this.mdioPad = false,
     this.clockFrequency = 0,
     bool crossFabricClock = false,
-    bool idelayCtrl = true,
+    this.idelayCtrl = true,
     String? name,
   }) : super(
          harborStableDefinitionName('HarborEthernetMac', [
@@ -399,7 +429,7 @@ class HarborEthernetMac extends BridgeModule
     mdioOe <= mdio.mdioOe;
 
     final stream = HarborEthByteStream();
-    _frontEnd(stream, reset, regs.speed, idelayCtrl);
+    _frontEnd(stream, reset, regs.speed);
     if (txSpeedAck != null) {
       txSpeedAck <=
           harborEthPhySpeedSync(_gmii!.txSpeed, clk, reset, 0, 'tx_ack');
@@ -675,12 +705,7 @@ class HarborEthernetMac extends BridgeModule
     return s.syncOut;
   }
 
-  void _frontEnd(
-    HarborEthByteStream stream,
-    Logic reset,
-    Logic speed,
-    bool idelayCtrl,
-  ) {
+  void _frontEnd(HarborEthByteStream stream, Logic reset, Logic speed) {
     Logic inPort(String n, [int w = 1]) {
       createPort(n, PortDirection.input, width: w);
       return input(n);
@@ -716,11 +741,6 @@ class HarborEthernetMac extends BridgeModule
         addOutput('rmii_txd', width: 2) <= phy.txd;
         addOutput('rmii_tx_en') <= phy.txEn;
       case HarborEthPhy.rgmii:
-        final needs200 =
-            config.rgmiiRxDelayTaps > 0 &&
-            idelayCtrl &&
-            target is HarborFpgaTarget &&
-            (target as HarborFpgaTarget).vendor != HarborFpgaVendor.ecp5;
         final phy = HarborEthPhyRgmii(
           stream,
           config: config,
@@ -732,18 +752,18 @@ class HarborEthernetMac extends BridgeModule
           rgmiiRxc: inPort('rgmii_rxc'),
           rgmiiRxd: inPort('rgmii_rxd', 4),
           rgmiiRxCtl: inPort('rgmii_rx_ctl'),
-          clk200: needs200 ? inPort('clk200') : null,
+          clk200: ownIdelayCtrl ? inPort('clk200') : null,
           idelayCtrl: idelayCtrl,
         );
         _rgmii = phy;
+        if (idelayRefMhz != null) {
+          addOutput(HarborIdelayCtrlUser.rstPort) <=
+              phy.output(HarborIdelayCtrlUser.rstPort);
+        }
         addOutput('rgmii_txc') <= phy.txc;
         addOutput('rgmii_txd', width: 4) <= phy.txd;
         addOutput('rgmii_tx_ctl') <= phy.txCtl;
       case HarborEthPhy.gmii:
-        final needs200 =
-            config.gmiiRxDelayTaps > 0 &&
-            idelayCtrl &&
-            target is HarborFpgaTarget;
         final phy = HarborEthPhyGmii(
           stream,
           config: config,
@@ -758,10 +778,17 @@ class HarborEthernetMac extends BridgeModule
           gmiiRxEr: inPort('gmii_rx_er'),
           gmiiCrs: inPort('gmii_crs'),
           gmiiCol: inPort('gmii_col'),
-          clk200: needs200 ? inPort('clk200') : null,
+          clk200: ownIdelayCtrl ? inPort('clk200') : null,
+          idelayCtrlRdy: idelayRefMhz == null
+              ? null
+              : inPort(HarborIdelayCtrlUser.rdyPort),
           idelayCtrl: idelayCtrl,
         );
         _gmii = phy;
+        if (idelayRefMhz != null) {
+          addOutput(HarborIdelayCtrlUser.rstPort) <=
+              phy.output(HarborIdelayCtrlUser.rstPort);
+        }
         addOutput('gmii_gtx_clk') <= phy.gtxClk;
         addOutput('gmii_txd', width: 8) <= phy.txd;
         addOutput('gmii_tx_en') <= phy.txEn;

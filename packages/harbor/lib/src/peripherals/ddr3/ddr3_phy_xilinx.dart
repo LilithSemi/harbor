@@ -7,6 +7,7 @@ import '../../blackbox/xilinx/xilinx.dart';
 import 'ddr3_bank_machine.dart' show ddr3AndOr, ddr3Pick;
 import 'ddr3_config.dart';
 import 'ddr3_dfi.dart';
+import '../../soc/idelay_ctrl.dart';
 import '../../soc/target.dart' show HarborPreserveRegisters;
 import 'ddr3_train.dart' show Ddr3TrainRam;
 
@@ -296,8 +297,8 @@ class Ddr3PhyXilinxClocks {
   /// [Ddr3PhyXilinxConfig.alignedDqClkDiv].
   final Logic? clkDiv90;
 
-  /// IDELAYCTRL reference.
-  final Logic ref;
+  /// IDELAYCTRL reference, or null for a PHY that builds no IDELAYCTRL.
+  final Logic? ref;
 
   final double refMhz;
   final double ckMhz;
@@ -308,7 +309,7 @@ class Ddr3PhyXilinxClocks {
   const Ddr3PhyXilinxClocks({
     required this.ck,
     required this.ck90,
-    required this.ref,
+    this.ref,
     required this.refMhz,
     required this.ckMhz,
     this.locked,
@@ -516,10 +517,18 @@ endmodule''';
 /// With [standIn] the primitives are left out: their inputs go to `sim_*`
 /// outputs and the ISERDESE2 data comes in on `sim_*` inputs, so a bench
 /// can model the primitives and the pads.
+///
+/// With [idelayCtrl] false the PHY builds no IDELAYCTRL. It gives the RST
+/// that it needs on [HarborIdelayCtrlUser.rstPort], takes RDY on
+/// [HarborIdelayCtrlUser.rdyPort], and its delay lines are in the group
+/// [HarborIdelayCtrlUser.group].
 class Ddr3PhyXilinx extends Module {
   final Ddr3DfiConfig dfiConfig;
   final Ddr3PhyXilinxConfig config;
   final bool standIn;
+
+  /// The PHY builds its IDELAYCTRL cells.
+  final bool idelayCtrl;
   final Ddr3PhyXilinxFault fault;
 
   /// Cycles of the input register on every seam input.
@@ -642,6 +651,7 @@ class Ddr3PhyXilinx extends Module {
     Ddr3PhyXilinxClocks? clocks,
     Ddr3XilinxPads? pads,
     this.standIn = false,
+    this.idelayCtrl = true,
     this.fault = Ddr3PhyXilinxFault.none,
     super.name = 'ddr3_phy_xilinx',
   }) : dfiConfig = dfi.config,
@@ -649,7 +659,8 @@ class Ddr3PhyXilinx extends Module {
          definitionName: ddr3DefinitionName(
            'Ddr3PhyXilinx',
            '${dfi.config.tag}_${config.tag}'
-               '_${standIn ? 's' : 'p'}${fault.index}',
+               '_${standIn ? 's' : 'p'}${fault.index}'
+               '${idelayCtrl ? '' : '_nc'}',
          ),
        ) {
     final c = dfiConfig;
@@ -657,6 +668,16 @@ class Ddr3PhyXilinx extends Module {
     _check(c);
     if (!standIn && (clocks == null || pads == null)) {
       throw ArgumentError('a PHY with primitives needs clocks and pads');
+    }
+    if (!standIn && idelayCtrl && clocks!.ref == null) {
+      throw ArgumentError('a PHY with an IDELAYCTRL needs clocks.ref');
+    }
+    if (!idelayCtrl && config.idelayBanks != 1) {
+      throw ArgumentError.value(
+        config.idelayBanks,
+        'idelayBanks',
+        'a PHY with no IDELAYCTRL takes the RDY of one cell',
+      );
     }
     if (clocks != null && config.alignedDqClkDiv && clocks.clkDiv90 == null) {
       throw ArgumentError('alignedDqClkDiv needs clocks.clkDiv90');
@@ -680,7 +701,7 @@ class Ddr3PhyXilinx extends Module {
             clkDiv90: config.alignedDqClkDiv
                 ? addInput('clkdiv90', clocks.clkDiv90!)
                 : null,
-            ref: addInput('ref_clk', clocks.ref),
+            ref: idelayCtrl ? addInput('ref_clk', clocks.ref!) : null,
             refMhz: clocks.refMhz,
             ckMhz: clocks.ckMhz,
             locked: clocks.locked == null
@@ -2268,6 +2289,7 @@ class Ddr3PhyXilinx extends Module {
     final c = dfiConfig;
     final hp = config.hasOdelay;
     final ref = config.refClkMhz.toDouble();
+    final group = idelayCtrl ? config.iodelayGroup : HarborIdelayCtrlUser.group;
     final dqIo = addInOut('ddr3_dq', pads.dq, width: c.dataWidth);
     final dqsPIo = addInOut('ddr3_dqs_p', pads.dqsP, width: c.lanes);
     final dqsNIo = addInOut('ddr3_dqs_n', pads.dqsN, width: c.lanes);
@@ -2374,7 +2396,7 @@ class Ddr3PhyXilinx extends Module {
       ld: ld,
       cntValueIn: cnt,
       refClkFrequency: ref,
-      iodelayGroup: config.iodelayGroup,
+      iodelayGroup: group,
       signalPattern: clock ? 'CLOCK' : 'DATA',
       name: n,
     ).dataout;
@@ -2387,7 +2409,7 @@ class Ddr3PhyXilinx extends Module {
         ld: w.idlyLd,
         cntValueIn: cnt,
         refClkFrequency: ref,
-        iodelayGroup: config.iodelayGroup,
+        iodelayGroup: group,
         signalPattern: clock ? 'CLOCK' : 'DATA',
         name: '${n}_idelay',
       );
@@ -2475,11 +2497,16 @@ class Ddr3PhyXilinx extends Module {
     addOutput('ddr3_dm', width: c.lanes) <= dm.rconcat();
     w.qDq <= qDq.rconcat();
     w.qDqs <= qDqs.rconcat();
+    if (!idelayCtrl) {
+      w.rdy <= addInput(HarborIdelayCtrlUser.rdyPort, Logic());
+      addOutput(HarborIdelayCtrlUser.rstPort) <= w.idelayRst;
+      return;
+    }
     w.rdy <=
         [
           for (var b = 0; b < config.idelayBanks; b++)
             XilinxIdelayctrl(
-              refclk: clocks.ref,
+              refclk: clocks.ref!,
               rst: w.idelayRst,
               iodelayGroup: config.iodelayGroup,
               loc: config.idelayLocs.isEmpty ? null : config.idelayLocs[b],

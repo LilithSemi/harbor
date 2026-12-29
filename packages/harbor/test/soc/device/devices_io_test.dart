@@ -207,14 +207,9 @@ void main() {
         frequency: 50000000,
       );
       final kc = _spec(set, 'ethernet:0x1000:phy=gmii,tx-clock=a');
-      expect(dev.check(kc, _ctx(target: s7)).single.key, 'ref-clock');
-      final withRef = _spec(
-        set,
-        'ethernet:0x1000:phy=gmii,tx-clock=a,ref-clock=b',
-      );
-      expect(dev.check(withRef, _ctx(target: s7)), isEmpty);
+      expect(dev.check(kc, _ctx(target: s7)), isEmpty);
       final kcBoard = _ctx(board: HarborBoard.get('kc705'), target: s7);
-      expect(dev.check(kc, kcBoard).single.key, 'ref-clock');
+      expect(dev.check(kc, kcBoard), isEmpty);
     });
 
     test('a gmii board other than the kc705 has no known delay taps', () {
@@ -439,7 +434,7 @@ void main() {
       return soc.peripherals.whereType<HarborEthernetMac>().single;
     }
 
-    test('gmii wires clk125 and clk200', () {
+    test('gmii wires clk125 and takes the SoC IDELAYCTRL', () {
       final s7 = HarborDeviceTarget.parse(
         'kintex7:xc7k325t:ffg900',
         frequency: 50000000,
@@ -447,17 +442,17 @@ void main() {
       final ctx = _ctx(
         board: HarborBoard.get('kc705'),
         target: s7,
-        clocks: {'eth_tx': 125000000, 'eth_ref': 200000000},
+        clocks: {'eth_tx': 125000000},
       );
-      final soc = socWith(['eth_tx', 'eth_ref']);
-      final mac = applyEth(
-        soc,
-        'ethernet:0x1000:tx-clock=eth_tx,ref-clock=eth_ref',
-        ctx,
-      );
+      final soc = socWith(['eth_tx']);
+      final mac = applyEth(soc, 'ethernet:0x1000:tx-clock=eth_tx', ctx);
       expect(soc.masters.single.name, mac.name);
       expect(_driver(mac, 'clk125'), soc.clockDomain('eth_tx')!.clk);
-      expect(_driver(mac, 'clk200'), soc.clockDomain('eth_ref')!.clk);
+      expect(mac.inputs.containsKey('clk200'), isFalse);
+      expect(mac.idelayRefMhz, 200);
+      expect(mac.ownIdelayCtrl, isFalse);
+      expect(mac.inputs, contains(HarborIdelayCtrlUser.rdyPort));
+      expect(mac.outputs, contains(HarborIdelayCtrlUser.rstPort));
     });
 
     test('rgmii wires clk125_90', () {
@@ -501,9 +496,6 @@ void main() {
         'sdio:0x1000:clock=nope': 'clock',
         'ethernet:0x1000:tx-clock=nope,tx90-clock=known': 'tx-clock',
         'ethernet:0x1000:tx-clock=known,tx90-clock=nope': 'tx90-clock',
-        'ethernet:0x1000:phy=rgmii,tx-clock=known,tx90-clock=known,'
-                'ref-clock=nope':
-            'ref-clock',
       };
       for (final MapEntry(key: text, value: key) in cases.entries) {
         final specs = set.parseAll([text], ctx, []);

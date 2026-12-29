@@ -12,6 +12,7 @@ import '../../soc/acpi.dart';
 import '../../soc/board_zon.dart'
     show HarborMemoryFormFactor, HarborMemoryInfo, HarborMemoryKind;
 import '../../soc/device_tree.dart';
+import '../../soc/idelay_ctrl.dart';
 import '../../soc/svd.dart';
 import '../../soc/target.dart';
 import '../ddr3_performance_monitor.dart';
@@ -90,6 +91,11 @@ export 'harbor_ddr3_board.dart';
 /// wrapper then has the `sim_*` ports of the PHY in place of the pads, for a
 /// bench that models the primitives.
 ///
+/// A 7-series PHY with primitives and [idelayCtrl] false builds no
+/// IDELAYCTRL and has no `ddr_idelay_ref`. It gives
+/// [HarborIdelayCtrlUser.rstPort] and takes [HarborIdelayCtrlUser.rdyPort],
+/// and [HarborSoC] connects them to its IDELAYCTRL.
+///
 /// When [HarborDdrConfig.spd] is set and [useSpd] is true the controller
 /// reads the module SPD over the I2C lines `i2c_scl_in`, `i2c_sda_in`,
 /// `i2c_scl_oe`, `i2c_sda_oe` (open drain, high pulls low) and `mux_reset_n`.
@@ -134,7 +140,8 @@ class HarborDdr3 extends BridgeModule
         HarborSvdPeripheralProvider,
         HarborBusErrorSource,
         HarborSimModelProvider,
-        HarborSecondarySlaveProvider {
+        HarborSecondarySlaveProvider
+    implements HarborIdelayCtrlUser {
   /// The memory part.
   final HarborDdrConfig config;
 
@@ -201,6 +208,9 @@ class HarborDdr3 extends BridgeModule
 
   /// A PHY with no primitives and `sim_*` ports.
   final bool phyStandIn;
+
+  /// A 7-series PHY with primitives builds its own IDELAYCTRL.
+  final bool idelayCtrl;
 
   /// Read the SPD when the memory part has an SPD source.
   final bool useSpd;
@@ -315,6 +325,19 @@ class HarborDdr3 extends BridgeModule
   @override
   Logic? get busWriteError => tryOutput('bus_write_error');
 
+  bool get _xilinxCells => board.xilinx != null && !fastSim && !phyStandIn;
+
+  @override
+  int? get idelayRefMhz =>
+      _xilinxCells && !idelayCtrl ? board.xilinx!.refClkMhz : null;
+
+  @override
+  bool get ownIdelayCtrl => _xilinxCells && idelayCtrl;
+
+  @override
+  String? get idelayLoc =>
+      idelayRefMhz == null ? null : board.xilinx!.idelayLocs.firstOrNull;
+
   HarborDdr3({
     HarborDdrConfig? config,
     HarborDdr3Board? board,
@@ -336,6 +359,7 @@ class HarborDdr3 extends BridgeModule
     this.sameClock = false,
     bool fastSim = false,
     this.phyStandIn = false,
+    this.idelayCtrl = true,
     this.useSpd = true,
     bool fastInit = false,
     this.simExternalMem = false,
@@ -401,6 +425,7 @@ class HarborDdr3 extends BridgeModule
            simExternalMem: simExternalMem,
            performanceMonitor: performanceMonitor,
            phyStandIn: phyStandIn,
+           idelayCtrl: idelayCtrl,
            useSpd: useSpd,
            fastInit: fastInit || fastSim,
            exclusive: exclusive,
@@ -536,6 +561,7 @@ class HarborDdr3 extends BridgeModule
     required bool simExternalMem,
     required bool performanceMonitor,
     required bool phyStandIn,
+    required bool idelayCtrl,
     required bool useSpd,
     required bool fastInit,
     required HarborAxi4Exclusive? exclusive,
@@ -579,6 +605,8 @@ class HarborDdr3 extends BridgeModule
         if (sameClock && !hostSim) 'sc',
         if (performanceMonitor) 'pm',
         if (phyStandIn) 'stand',
+        if (!idelayCtrl && board.xilinx != null && !fastSim && !phyStandIn)
+          'nc',
         if (fastInit && !fastSim) 'fi',
         if (xilinxFault != Ddr3PhyXilinxFault.none) 'xf${xilinxFault.index}',
         if (ecp5Fault != Ddr3PhyEcp5Fault.none) 'ef${ecp5Fault.index}',
@@ -1215,14 +1243,13 @@ class HarborDdr3 extends BridgeModule
     } else {
       final ck = addInput('ddr_ck_fast', Logic());
       final ck90 = addInput('ddr_ck90_fast', Logic());
-      final ref = addInput('ddr_idelay_ref', Logic());
       clocks = Ddr3PhyXilinxClocks(
         ck: ck,
         ck90: ck90,
         clkDiv90: x.alignedDqClkDiv
             ? addInput('ddr_clkdiv90_fast', Logic())
             : null,
-        ref: ref,
+        ref: idelayCtrl ? addInput('ddr_idelay_ref', Logic()) : null,
         refMhz: x.refClkMhz.toDouble(),
         ckMhz: 1e6 / ckPeriodPs,
       );
@@ -1243,9 +1270,16 @@ class HarborDdr3 extends BridgeModule
       clocks: clocks,
       pads: pads,
       standIn: phyStandIn,
+      idelayCtrl: idelayCtrl,
       fault: xilinxFault,
     );
     phyModule = phy;
+    if (!phyStandIn && !idelayCtrl) {
+      phy.input(HarborIdelayCtrlUser.rdyPort).srcConnection! <=
+          addInput(HarborIdelayCtrlUser.rdyPort, Logic());
+      addOutput(HarborIdelayCtrlUser.rstPort) <=
+          phy.output(HarborIdelayCtrlUser.rstPort);
+    }
     for (final n in const [
       'phy_idelay_rdy',
       'phy_rdy_lost',

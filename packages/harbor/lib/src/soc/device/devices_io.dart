@@ -309,10 +309,6 @@ class HarborEthernetDevice extends HarborDevice {
       doc:
           'Clock domain of the transmit clock shifted by 90 degrees, input clk125_90.',
     ),
-    HarborDeviceParam.clock(
-      'ref-clock',
-      doc: 'Clock domain of the 200 MHz delay reference, input clk200.',
-    ),
   ];
 
   static Object? _boardPhy(HarborDeviceContext ctx) =>
@@ -403,7 +399,6 @@ class HarborEthernetDevice extends HarborDevice {
         for (final (key, port, needed) in [
           ('tx-clock', 'clk125', phy.gigabit),
           ('tx90-clock', 'clk125_90', phy == HarborEthPhy.rgmii),
-          ('ref-clock', 'clk200', _needsRef(_config(spec, ctx), ctx.target)),
         ])
           if (needed && spec.get<String?>(key) == null)
             spec.issue('the ${phy.name} PHY needs the $key key', key: key)
@@ -415,15 +410,6 @@ class HarborEthernetDevice extends HarborDevice {
     ];
   }
 
-  static bool _needsRef(HarborEthernetConfig config, HarborDeviceTarget? t) =>
-      t is HarborFpgaTarget &&
-      switch (config.phy) {
-        HarborEthPhy.rgmii =>
-          config.rgmiiRxDelayTaps > 0 && t.vendor != HarborFpgaVendor.ecp5,
-        HarborEthPhy.gmii => config.gmiiRxDelayTaps > 0,
-        _ => false,
-      };
-
   static void _wireClocks(
     HarborSoC soc,
     HarborEthernetMac mac,
@@ -432,7 +418,6 @@ class HarborEthernetDevice extends HarborDevice {
     for (final (key, port) in [
       ('tx-clock', 'clk125'),
       ('tx90-clock', 'clk125_90'),
-      ('ref-clock', 'clk200'),
     ]) {
       final name = spec.get<String?>(key);
       if (name == null) continue;
@@ -458,6 +443,7 @@ class HarborEthernetDevice extends HarborDevice {
       dmaDataWidth: ctx.busDataWidth ?? 32,
       mdioPad: true,
       clockFrequency: ctx.clockHz(null),
+      idelayCtrl: false,
       name: spec.name,
     );
     return HarborDeviceParts(

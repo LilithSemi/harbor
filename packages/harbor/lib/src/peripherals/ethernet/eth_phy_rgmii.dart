@@ -3,6 +3,7 @@ import 'package:rohd/rohd.dart';
 import '../../blackbox/ecp5/ecp5.dart';
 import '../../blackbox/xilinx/xilinx.dart';
 import '../../clock/cdc.dart';
+import '../../soc/idelay_ctrl.dart';
 import '../../soc/target.dart';
 import '../../video/ddr_output.dart';
 import 'eth_byte_stream.dart';
@@ -54,11 +55,10 @@ import 'eth_phy_rx_stage.dart';
 /// KSZ9031 adds 1.2 ns by default.
 ///
 /// Xilinx IDELAYE2 cells need an IDELAYCTRL. With [idelayCtrl] true the
-/// front end builds one on [clk200]. The XilinxIdelayctrl class cannot set
-/// the IODELAY_GROUP attribute, so two ungrouped IDELAYCTRL cells in one
-/// design (for example this one and the DDR3 PHY one) are left to Vivado to
-/// merge. To share the DDR3 PHY IDELAYCTRL instead, set [idelayCtrl] false.
-/// That IDELAYCTRL must then use a 200 MHz reference.
+/// front end builds one on [clk200]. With [idelayCtrl] false it gives the
+/// RST that it needs on [HarborIdelayCtrlUser.rstPort] for an IDELAYCTRL
+/// with a 200 MHz reference, and its delay lines are in the group
+/// [HarborIdelayCtrlUser.group].
 ///
 /// [speed] is 2 for 1000 Mbps, 1 for 100 Mbps and 0 for 10 Mbps. Change it
 /// only while the transmitter and the receiver are stopped. Each clock
@@ -106,7 +106,11 @@ class HarborEthPhyRgmii extends Module {
              'HarborEthPhyRgmii_${_vendorTag(target)}'
              '_s${config.txClockShift ? 1 : 0}'
              '_d${config.rgmiiRxDelayTaps}'
-             '${config.rgmiiRxDelayTaps > 0 && idelayCtrl ? '_c' : ''}',
+             '${config.rgmiiRxDelayTaps == 0
+                 ? ''
+                 : idelayCtrl
+                 ? '_c'
+                 : '_s'}',
        ) {
     final vendor = _vendorOf(target);
     final taps = config.rgmiiRxDelayTaps;
@@ -301,6 +305,8 @@ class HarborEthPhyRgmii extends Module {
 
     if (refClk != null) {
       XilinxIdelayctrl(refclk: refClk, rst: reset, name: 'rx_idelayctrl');
+    } else if (vendor == _Vendor.xilinx && taps > 0) {
+      addOutput(HarborIdelayCtrlUser.rstPort) <= reset;
     }
 
     Logic delay(Logic pin, String n) {
@@ -309,6 +315,7 @@ class HarborEthPhyRgmii extends Module {
         _Vendor.xilinx => XilinxIdelaye2(
           idatain: pin,
           idelayValue: taps,
+          iodelayGroup: idelayCtrl ? null : HarborIdelayCtrlUser.group,
           name: n,
         ).dataout,
         _Vendor.ecp5 => Ecp5Delayg(a: pin, delValue: taps, name: n).z,

@@ -18,6 +18,7 @@ extension HarborSoCEthernet on HarborSoC {
   ///
   /// The MAC gets the clock rate of [clockDomainName] for the PHY reset hold
   /// and the device tree. The other arguments go to [HarborEthernetMac].
+  /// The MAC builds no IDELAYCTRL and takes the one of the SoC.
   /// Call it before `buildFabric`.
   HarborEthernetMac addEthernetMac({
     required int baseAddress,
@@ -27,7 +28,6 @@ extension HarborSoCEthernet on HarborSoC {
     int busAddressWidth = 12,
     int phyResetHoldMs = 20,
     bool mdioPad = false,
-    bool idelayCtrl = true,
     String channel = 'primary',
     String? clockDomainName,
     String name = 'ethernet',
@@ -51,7 +51,7 @@ extension HarborSoCEthernet on HarborSoC {
       dmaDataWidth: dmaDataWidth ?? widths!.dataWidth,
       phyResetHoldMs: phyResetHoldMs,
       mdioPad: mdioPad,
-      idelayCtrl: idelayCtrl,
+      idelayCtrl: false,
       name: name,
     );
     addPeripheral(mac, clockDomainName: clockDomainName);

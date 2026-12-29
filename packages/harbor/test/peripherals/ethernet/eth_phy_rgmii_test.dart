@@ -6,6 +6,7 @@ import 'package:harbor/src/peripherals/ethernet/eth_config.dart';
 import 'package:harbor/src/peripherals/ethernet/eth_mac_rx.dart';
 import 'package:harbor/src/peripherals/ethernet/eth_mac_tx.dart';
 import 'package:harbor/src/peripherals/ethernet/eth_phy_rgmii.dart';
+import 'package:harbor/src/soc/idelay_ctrl.dart';
 import 'package:harbor/src/soc/target.dart';
 import 'package:rohd/rohd.dart';
 import 'package:test/test.dart';
@@ -646,6 +647,8 @@ void main() {
       final sv = phy.dumpSystemVerilog();
       expect(sv, contains('IDELAYE2'));
       expect(sv, isNot(contains('IDELAYCTRL')));
+      expect(sv, contains('IODELAY_GROUP = "harbor_iodelay"'));
+      expect(phy.outputs, contains(HarborIdelayCtrlUser.rstPort));
     });
 
     test('taps on Xilinx need clk200', () {

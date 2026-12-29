@@ -76,6 +76,7 @@ HarborDdr3 _socDdr(HarborSoC soc) {
     sameClock: true,
     target: soc.target,
     ddrCkMhz: tree.ddrCkMhz,
+    idelayCtrl: false,
     useSpd: false,
   );
 }
@@ -186,7 +187,6 @@ void main() {
     final ddr = soc.addPeripheral(_socDdr(soc), clockDomainName: 'bus');
     ddr.input('ddr_ck_fast').srcConnection! <= tree.ddrCk;
     ddr.input('ddr_ck90_fast').srcConnection! <= tree.ddrCk90;
-    ddr.input('ddr_idelay_ref').srcConnection! <= tree.idelayRef;
     final dir = Directory.systemTemp.createTempSync('harbor_aligned_div_');
     addTearDown(() => dir.deleteSync(recursive: true));
     await soc.generateAll(dir);

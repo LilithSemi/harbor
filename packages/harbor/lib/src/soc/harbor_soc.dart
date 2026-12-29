@@ -49,6 +49,7 @@ import 'board_zon.dart';
 import 'cpu.dart';
 import 'device_tree.dart';
 import 'graph.dart';
+import 'idelay_ctrl.dart';
 import 'interrupt_routing.dart';
 import 'svd.dart';
 import 'target.dart';
@@ -1798,6 +1799,13 @@ class HarborSoC extends BridgeModule {
       );
     }
 
+    if (peripheral is HarborIdelayCtrlUser &&
+        (peripheral as HarborIdelayCtrlUser).ownIdelayCtrl) {
+      throw ArgumentError(
+        '${peripheral.name} builds its own IDELAYCTRL. Build it with no '
+        'IDELAYCTRL (idelayCtrl false), and the SoC gives it one.',
+      );
+    }
     _requireDomain(peripheral, clockDomainName);
     if (peripheral is HarborDdr3) {
       _checkDdr3Ck(peripheral);
@@ -1853,6 +1861,7 @@ class HarborSoC extends BridgeModule {
   @override
   Future<void> build() async {
     _tieDdr3DebugSel();
+    _buildIdelayCtrl();
     for (final h in _imsicHarts) {
       h._checkDriven();
     }
@@ -1861,6 +1870,113 @@ class HarborSoC extends BridgeModule {
     }
     await super.build();
     _checkJtagUarts(this, this);
+    _checkIdelayCtrls();
+  }
+
+  // nextpnr-xilinx takes one IDELAYCTRL cell, and the SoC builds it.
+  void _checkIdelayCtrls() {
+    final cells = <String>[];
+    void walk(Module m, String path) {
+      for (final c in m.subModules) {
+        final p = '$path/${c.uniqueInstanceName}';
+        if (c is XilinxIdelayctrl) cells.add(p);
+        walk(c, p);
+      }
+    }
+
+    walk(this, name);
+    if (cells.length > 1) {
+      throw StateError(
+        '$name has ${cells.length} IDELAYCTRL cells (${cells.join(', ')}). '
+        'Build each block with no IDELAYCTRL, and the SoC builds one.',
+      );
+    }
+  }
+
+  // One IDELAYCTRL for all blocks that take one from the SoC. Its REFCLK is
+  // the reference of the DDR3 clock tree, else a clock domain at the rate
+  // that the blocks expect. Its RST holds while the RST of any block holds,
+  // and for 16 REFCLK edges after.
+  void _buildIdelayCtrl() {
+    final users = [
+      for (final p in _peripherals)
+        if (p.module case final HarborIdelayCtrlUser u
+            when u.idelayRefMhz != null)
+          (module: p.module, user: u),
+    ];
+    if (users.isEmpty) return;
+    final names = users.map((e) => e.module.name).join(', ');
+    final t = target;
+    if (t is! HarborFpgaTarget ||
+        (t.vendor != HarborFpgaVendor.vivado &&
+            t.vendor != HarborFpgaVendor.openXc7)) {
+      throw StateError(
+        '$name: $names need an IDELAYCTRL, which only a Xilinx '
+        '7-series target has.',
+      );
+    }
+    final mhzs = {for (final e in users) e.user.idelayRefMhz!};
+    if (mhzs.length > 1) {
+      final rates = users
+          .map((e) => '${e.module.name} ${e.user.idelayRefMhz} MHz')
+          .join(', ');
+      throw StateError(
+        '$name: the IDELAYCTRL users expect different references ($rates). '
+        'The SoC has one IDELAYCTRL with one reference.',
+      );
+    }
+    final locs = {for (final e in users) ?e.user.idelayLoc};
+    if (locs.length > 1) {
+      throw StateError(
+        '$name: the IDELAYCTRL users give different LOCs '
+        '(${locs.join(', ')}). The SoC has one IDELAYCTRL.',
+      );
+    }
+    final mhz = mhzs.single;
+    final Logic refClk;
+    if (xilinxDdr3IdelayRef[this] case final tree?) {
+      if ((tree.mhz - mhz).abs() > 2) {
+        throw StateError(
+          '$name: the DDR3 clock tree gives a ${tree.mhz} MHz IDELAYCTRL '
+          'reference, and the IDELAYCTRL users expect $mhz MHz.',
+        );
+      }
+      refClk = tree.clk;
+    } else {
+      final domain = _clockDomains.values
+          .where((d) => (realHzOf(d.name) / 1e6 - mhz).abs() <= 2)
+          .firstOrNull;
+      if (domain == null) {
+        throw StateError(
+          '$name: $names need a $mhz MHz IDELAYCTRL '
+          'reference. The SoC has no DDR3 clock tree and no clock domain at '
+          '$mhz MHz.',
+        );
+      }
+      refClk = domain.clk;
+    }
+    final rst = harborCdcJoinReset(
+      refClk,
+      users
+          .map((e) => e.module.output(HarborIdelayCtrlUser.rstPort))
+          .reduce((a, b) => a | b),
+      Const(0),
+      stages: 16,
+      name: 'idelayctrl_rst',
+    );
+    final cell = addSubModule(
+      XilinxIdelayctrl(
+        refclk: refClk,
+        rst: rst,
+        iodelayGroup: HarborIdelayCtrlUser.group,
+        loc: locs.firstOrNull,
+      ),
+    );
+    for (final e in users) {
+      if (e.module.tryInput(HarborIdelayCtrlUser.rdyPort) case final rdy?) {
+        rdy.srcConnection! <= cell.rdy;
+      }
+    }
   }
 
   void _checkJtagUarts(Module m, Module top) {

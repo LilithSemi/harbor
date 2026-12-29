@@ -88,13 +88,13 @@ HarborSoC _soc(
       readChannels: 2,
       target: target,
       ddrCkMhz: tree.ddrCkMhz,
+      idelayCtrl: false,
     ),
   );
   ddr.input('ddr_clk').srcConnection! <= tree.controllerClk;
   ddr.input('ddr_reset').srcConnection! <= soc.clockDomain('sys')!.reset;
   ddr.input('ddr_ck_fast').srcConnection! <= tree.ddrCk;
   ddr.input('ddr_ck90_fast').srcConnection! <= tree.ddrCk90;
-  ddr.input('ddr_idelay_ref').srcConnection! <= tree.idelayRef;
   for (final pad in _ddrPads) {
     soc.exposePin(ddr, pad, externalName: pad);
   }

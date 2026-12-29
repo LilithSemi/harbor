@@ -24,11 +24,13 @@ class Ddr3PhyXilinxTop extends BridgeModule {
   late final Ddr3PhyXilinx phy;
 
   /// With [treeClocks] off the PHY clocks are input ports, for synthesis
-  /// of the PHY alone.
+  /// of the PHY alone. With [idelayCtrl] off the IDELAYCTRL RDY is an input
+  /// port.
   Ddr3PhyXilinxTop(
     HarborDdrConfig ddr,
     Ddr3PhyXilinxConfig p, {
     bool treeClocks = true,
+    bool idelayCtrl = true,
     String name = 'top',
   }) : super('Ddr3PhyXilinxTop_${p.bank.name}', name: name) {
     final c = Ddr3PhyXilinx.dfiFor(ddr, p);
@@ -80,7 +82,13 @@ class Ddr3PhyXilinxTop extends BridgeModule {
         dqsP: inOut('ddr3_dqs_p') as LogicNet,
         dqsN: inOut('ddr3_dqs_n') as LogicNet,
       ),
+      idelayCtrl: idelayCtrl,
     );
+    if (!idelayCtrl) {
+      final rdy = createPort('idelayctrl_rdy', PortDirection.input).port;
+      phy.input('idelayctrl_rdy').srcConnection! <= rdy;
+      addOutput('idelayctrl_rst') <= phy.output('idelayctrl_rst');
+    }
     for (final o in phy.outputs.values) {
       if (!o.name.startsWith('ddr3_') && !o.name.startsWith('phy_')) continue;
       addOutput(o.name, width: o.width) <= o;
