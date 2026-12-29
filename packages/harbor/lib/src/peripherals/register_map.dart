@@ -1,3 +1,8 @@
+import 'package:rohd/rohd.dart';
+
+import '../bus/bus_slave_port.dart';
+import 'register_block.dart';
+
 /// How software reaches a field.
 enum HarborAccess {
   /// Read and write.
@@ -324,6 +329,24 @@ class HarborRegisterMap {
   BigInt maskOf(HarborRegister r, bool Function(HarborField f) test) =>
       r.fields.where(test).fold(BigInt.zero, (v, f) => v | f.mask);
 
+  /// Builds the decode of this map behind [port]. [clk] and [reset] are the
+  /// device clock and reset. [hwSet] and [hwClear] give, by field path, bits
+  /// that the hardware sets or clears in a storage or hooked field.
+  HarborRegisterBlock build(
+    BusSlavePort port,
+    Logic clk,
+    Logic reset, {
+    Map<String, Logic> hwSet = const {},
+    Map<String, Logic> hwClear = const {},
+  }) => HarborRegisterBlock.build(
+    this,
+    port,
+    clk,
+    reset,
+    hwSet: hwSet,
+    hwClear: hwClear,
+  );
+
   List<HarborRegisterIssue> check() {
     final out = <HarborRegisterIssue>[];
     void add(String msg, {String? reg, String? field}) =>
@@ -481,10 +504,22 @@ class HarborRegisterMap {
       }
     }
 
+    final windowNames = <String>{};
     for (final w in windows) {
       if (!_upperName.hasMatch(w.name))
         add('name is not [A-Z][A-Z0-9_]*', reg: w.name);
       if (w.description.trim().isEmpty) add('empty description', reg: w.name);
+      if (!windowNames.add(w.name)) add('name is used twice', reg: w.name);
+      if (regNames.contains(w.name)) {
+        add('name is also a register name', reg: w.name);
+      }
+      for (final o in windows) {
+        if (windows.indexOf(o) < windows.indexOf(w) &&
+            o.offset < w.offset + w.size &&
+            w.offset < o.offset + o.size) {
+          add('overlaps window ${o.name}', reg: w.name);
+        }
+      }
       if (w.offset + w.size > size) {
         add(
           'ends at ${hex(w.offset + w.size)}, past the device size ${hex(size)}',

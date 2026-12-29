@@ -398,6 +398,7 @@ export 'src/peripherals/sdram_wishbone_port.dart';
 export 'src/peripherals/sim_dram.dart';
 export 'src/peripherals/device_register.dart';
 export 'src/peripherals/register_map.dart';
+export 'src/peripherals/register_block.dart';
 export 'src/peripherals/display.dart';
 export 'src/peripherals/scanout_display.dart';
 export 'src/peripherals/dma.dart';

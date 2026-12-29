@@ -324,6 +324,35 @@ void main() {
     );
   });
 
+  test('windows with a repeated name, an overlap or a register name', () {
+    const m = HarborRegisterMap(
+      name: 'w',
+      description: 'W.',
+      size: 0x100,
+      windows: [
+        HarborRegisterWindow('W', offset: 0x40, size: 0x20, description: 'W.'),
+        HarborRegisterWindow('W', offset: 0x50, size: 0x20, description: 'W.'),
+        HarborRegisterWindow('R', offset: 0x80, size: 0x10, description: 'R.'),
+      ],
+      registers: [
+        HarborRegister(
+          'R',
+          offset: 0,
+          description: 'R.',
+          fields: [HarborField('A', bit: 0, description: 'A.')],
+        ),
+      ],
+    );
+    expect(
+      _issues(m),
+      containsAll([
+        'w.W: name is used twice',
+        'w.W: overlaps window W',
+        'w.R: name is also a register name',
+      ]),
+    );
+  });
+
   HarborRegisterMap oneField(HarborField f) =>
       _one(HarborRegister('R', offset: 0, description: 'R.', fields: [f]));
 
