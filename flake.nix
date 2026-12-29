@@ -3,7 +3,19 @@
     nixpkgs.url = "github:NixOS/nixpkgs";
     flakever.url = "github:numinit/flakever";
     # git with submodules, the PureDarwin toolchain needs external/corecrypto
-    pure-darwin.url = "git+https://github.com/PureDarwin/PureDarwin?shallow=1&submodules=1";
+    pure-darwin = {
+      url = "git+https://github.com/PureDarwin/PureDarwin?shallow=1&submodules=1";
+      # PureDarwin gives these as relative paths. CI resolves them against this
+      # flake, so pin them to the same sources.
+      inputs.corecrypto-src = {
+        url = "github:Vali0004/corecrypto/4188956490b8a85cf5163ffc22c0e58b12f519b5";
+        flake = false;
+      };
+      inputs.pd-sb-key = {
+        url = "github:PureDarwin/PureDarwin/bc192982c6630fb340769a385f0df447b0c4cb60?dir=nix/secureboot/no-key";
+        flake = false;
+      };
+    };
     treefmt-nix = {
       url = "github:numtide/treefmt-nix";
       inputs.nixpkgs.follows = "nixpkgs";
