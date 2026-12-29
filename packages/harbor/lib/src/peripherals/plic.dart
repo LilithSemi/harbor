@@ -9,6 +9,7 @@ import '../bus/bus_slave_port.dart';
 import '../soc/acpi.dart';
 import '../soc/device_tree.dart';
 import '../soc/svd.dart';
+import 'registers/plic_registers.dart';
 
 class _PlicNode {
   final Logic valid;
@@ -110,35 +111,6 @@ class HarborPlic extends BridgeModule
 
     final clk = input('clk');
     final reset = bus.reset;
-    final addr = bus.addr.getRange(0, 26);
-    final ack = bus.ack;
-    final stb = bus.stb;
-    final we = bus.we;
-
-    // Byte-lane decode. The bus carries whole 32-bit words side by side, and a
-    // master puts a word-aligned address on ADR with the data and SEL shifted
-    // into the byte lane of the access (River MMU wbAdr/wbDatMosi/wbSel, and
-    // the debug SBA). So a register at byte offset X answers at bus address
-    // X & ~(busBytes - 1) in word lane (X % busBytes) / 4. On a 32-bit bus
-    // every register is in lane 0 and this is the identity. On a 64-bit bus the
-    // claim/complete register shares a bus word with the threshold register,
-    // and odd-numbered source priorities share a word with the even ones.
-    final dataWidth = bus.dataIn.width;
-    final busBytes = dataWidth ~/ 8;
-    final laneCount = dataWidth ~/ 32;
-    final datOut = List.generate(
-      laneCount,
-      (l) => Logic(name: 'plic_dat_out_$l', width: 32),
-    );
-    bus.dataOut <= datOut.rconcat();
-
-    int laneOf(int off) => (off % busBytes) ~/ 4;
-    Logic addrHit(int off) => addr.eq(Const(off - (off % busBytes), width: 26));
-    // A lane takes a write only when the master selects one of its bytes.
-    Logic laneSel(int off) =>
-        bus.sel.getRange(laneOf(off) * 4, laneOf(off) * 4 + 4).or();
-    Logic wrData(int off) =>
-        bus.dataIn.getRange(laneOf(off) * 32, laneOf(off) * 32 + 32);
 
     sourceInterrupt = List.generate(sources, (i) {
       createPort('src_irq_$i', PortDirection.input);
@@ -147,21 +119,27 @@ class HarborPlic extends BridgeModule
 
     externalInterrupt = List.generate(contexts, (i) => addOutput('ext_irq_$i'));
 
-    final priority = List.generate(
-      sources,
-      (i) => Logic(name: 'priority_$i', width: priorityBits),
-    );
     final pending = List.generate(sources, (i) => Logic(name: 'pending_$i'));
     final claimed = List.generate(sources, (i) => Logic(name: 'claimed_$i'));
-    final enable = List.generate(
-      contexts,
-      (ctx) =>
-          List.generate(sources, (src) => Logic(name: 'enable_${ctx}_$src')),
-    );
-    final threshold = List.generate(
-      contexts,
-      (i) => Logic(name: 'threshold_$i', width: priorityBits),
-    );
+
+    final regs = harborPlicRegisters(
+      sources: sources,
+      contexts: contexts,
+      priorityBits: priorityBits,
+    ).build(bus, clk, reset);
+    for (var w = 0; w < (sources + 31) ~/ 32; w++) {
+      final lo = w * 32;
+      final hi = min(sources, lo + 32);
+      regs.live('PENDING.PENDING', index: w) <=
+          [
+            for (var s = hi - 1; s >= lo; s--) pending[s],
+          ].concat().zeroExtend(32);
+    }
+
+    Logic priority(int src) => regs.field('PRIORITY.PRIORITY', index: src);
+    Logic enable(int ctx, int src) => src ~/ 32 < sources ~/ 32
+        ? regs.field('ENABLE_C$ctx.ENABLE', index: src ~/ 32)[src % 32]
+        : regs.field('ENABLE_C${ctx}_LAST.ENABLE')[src % 32];
 
     // The source a claim of each context takes: the highest priority over the
     // threshold, and the lowest id of equal priorities. Source 0 does not
@@ -169,17 +147,17 @@ class HarborPlic extends BridgeModule
     // child wins only with a strictly higher priority.
     final idWidth = max(1, (sources - 1).bitLength);
     final winner = <Logic>[];
-    final winnerValid = <Logic>[];
     final claimHit = <List<Logic>>[];
     for (var ctx = 0; ctx < contexts; ctx++) {
+      final threshold = regs.field('THRESHOLD.THRESHOLD', index: ctx);
       final leaves = <_PlicNode>[
         for (var src = 1; src < sources; src++)
           _PlicNode(
             pending[src] &
-                enable[ctx][src] &
+                enable(ctx, src) &
                 ~claimed[src] &
-                priority[src].gt(threshold[ctx]),
-            priority[src],
+                priority(src).gt(threshold),
+            priority(src),
             Const(src, width: idWidth),
           ),
       ];
@@ -198,7 +176,6 @@ class HarborPlic extends BridgeModule
         Const(0, width: idWidth),
       ).named('claim_id_$ctx');
       winner.add(id.zeroExtend(32));
-      winnerValid.add(valid);
       claimHit.add([
         for (var src = 0; src < sources; src++)
           src == 0 ? Const(0) : valid & id.eq(Const(src, width: idWidth)),
@@ -206,179 +183,60 @@ class HarborPlic extends BridgeModule
       final irq = Logic(name: 'ext_irq_q_$ctx');
       Sequential(clk, [irq < mux(reset, Const(0), anyPending)]);
       externalInterrupt[ctx] <= irq;
+      regs.live('CLAIM.ID', index: ctx) <= winner[ctx];
     }
+    regs.checkDriven();
+
+    // A complete takes effect when a selected byte holds the source id.
+    final idBytes = (sources.bitLength + 7) ~/ 8;
+    final completes = [
+      for (var ctx = 0; ctx < contexts; ctx++)
+        [
+          for (var k = 0; k < idBytes; k++)
+            regs.writeLane('CLAIM', k, index: ctx),
+        ].reduce((a, b) => a | b),
+    ];
+    final completeId = [
+      for (var ctx = 0; ctx < contexts; ctx++)
+        regs
+            .writeData('CLAIM', index: ctx, base: Const(0, width: 32))
+            .getRange(0, sources.bitLength),
+    ];
 
     Sequential(clk, [
       If(
         reset,
         then: [
           for (var i = 0; i < sources; i++) ...[
-            priority[i] < Const(0, width: priorityBits),
             pending[i] < Const(0),
             claimed[i] < Const(0),
           ],
-          for (var ctx = 0; ctx < contexts; ctx++) ...[
-            threshold[ctx] < Const(0, width: priorityBits),
-            for (var src = 0; src < sources; src++) enable[ctx][src] < Const(0),
-          ],
-          ack < Const(0),
-          for (var l = 0; l < laneCount; l++) datOut[l] < Const(0, width: 32),
         ],
         orElse: [
           for (var i = 0; i < sources; i++)
             If(sourceInterrupt[i] & ~claimed[i], then: [pending[i] < Const(1)]),
 
-          ack < Const(0),
-          for (var l = 0; l < laneCount; l++) datOut[l] < Const(0, width: 32),
-
-          If(
-            stb & ~ack,
-            then: [
-              ack < Const(1),
-
-              // A byte store keeps the bytes SEL does not select, so a
-              // partial store to this slot cannot pull in unselected (stale
-              // MOSI) bits from the rest of the word.
-              for (var src = 0; src < sources; src++)
-                If(
-                  addrHit(src * 4),
-                  then: [
-                    If(
-                      we,
-                      then: [
-                        priority[src] < bus.selMerge(priority[src], src * 4),
-                      ],
-                      orElse: [
-                        datOut[laneOf(src * 4)] < priority[src].zeroExtend(32),
-                      ],
-                    ),
-                  ],
-                ),
-
-              If(
-                addrHit(0x1000),
-                then: [
-                  datOut[laneOf(0x1000)] <
-                      [
-                        for (
-                          var src = (sources > 32 ? 31 : sources - 1);
-                          src >= 0;
-                          src--
-                        )
-                          pending[src],
-                      ].concat().zeroExtend(32),
-                ],
-              ),
-
-              for (var ctx = 0; ctx < contexts; ctx++)
-                If(
-                  addrHit(0x2000 + ctx * 0x80),
-                  then: [
-                    If(
-                      we,
-                      then: [
-                        // A bit whose byte SEL does not select keeps its
-                        // old value: a byte store only reaches the sources
-                        // in the bytes it selects.
-                        for (var src = 0; src < sources && src < 32; src++)
-                          If(
-                            bus.sel[laneOf(0x2000 + ctx * 0x80) * 4 + src ~/ 8],
-                            then: [
-                              enable[ctx][src] <
-                                  wrData(0x2000 + ctx * 0x80)[src],
-                            ],
-                          ),
-                      ],
-                    ),
-                    If(
-                      ~we,
-                      then: [
-                        datOut[laneOf(0x2000 + ctx * 0x80)] <
-                            [
-                              for (
-                                var src = (sources > 32 ? 31 : sources - 1);
-                                src >= 0;
-                                src--
-                              )
-                                enable[ctx][src],
-                            ].concat().zeroExtend(32),
-                      ],
-                    ),
-                  ],
-                ),
-
-              for (var ctx = 0; ctx < contexts; ctx++)
-                If(
-                  addrHit(0x200000 + ctx * 0x1000),
-                  then: [
-                    If(
-                      we,
-                      then: [
-                        threshold[ctx] <
-                            bus.selMerge(
-                              threshold[ctx],
-                              0x200000 + ctx * 0x1000,
-                            ),
-                      ],
-                      orElse: [
-                        datOut[laneOf(0x200000 + ctx * 0x1000)] <
-                            threshold[ctx].zeroExtend(32),
-                      ],
-                    ),
-                  ],
-                ),
-
-              for (var ctx = 0; ctx < contexts; ctx++)
-                // A claim READ has a side effect: it masks the source. So the
-                // read arm is gated by SEL too, or a master that reads only the
-                // threshold half of the same bus word would eat an interrupt.
-                // A claim WRITE (complete) is gated by SEL over only the bytes
-                // the source id occupies, so a store that misses those bytes
-                // cannot complete a source from stale, unselected MOSI bits.
-                If(
-                  addrHit(0x200004 + ctx * 0x1000),
-                  then: [
-                    If(
-                      we,
-                      then: [
-                        If(
-                          bus.selAny(
-                            0x200004 + ctx * 0x1000,
-                            (sources.bitLength + 7) ~/ 8,
-                          ),
-                          then: [
-                            for (var src = 0; src < sources; src++)
-                              If(
-                                wrData(0x200004 + ctx * 0x1000)
-                                    .getRange(0, sources.bitLength)
-                                    .eq(Const(src, width: sources.bitLength)),
-                                then: [
-                                  claimed[src] < Const(0),
-                                  pending[src] < Const(0),
-                                ],
-                              ),
-                          ],
-                        ),
-                      ],
-                      orElse: [
-                        If(
-                          laneSel(0x200004 + ctx * 0x1000),
-                          then: [
-                            datOut[laneOf(0x200004 + ctx * 0x1000)] <
-                                winner[ctx],
-                            for (var src = 0; src < sources; src++)
-                              If(
-                                claimHit[ctx][src],
-                                then: [claimed[src] < Const(1)],
-                              ),
-                          ],
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-            ],
-          ),
+          for (var ctx = 0; ctx < contexts; ctx++) ...[
+            // A claim read has a side effect, so only a read that selects a
+            // byte of the claim register masks the source.
+            If(
+              regs.readStrobe('CLAIM', index: ctx),
+              then: [
+                for (var src = 0; src < sources; src++)
+                  If(claimHit[ctx][src], then: [claimed[src] < Const(1)]),
+              ],
+            ),
+            If(
+              completes[ctx],
+              then: [
+                for (var src = 0; src < sources; src++)
+                  If(
+                    completeId[ctx].eq(Const(src, width: sources.bitLength)),
+                    then: [claimed[src] < Const(0), pending[src] < Const(0)],
+                  ),
+              ],
+            ),
+          ],
         ],
       ),
     ]);
