@@ -9,6 +9,7 @@ import '../soc/acpi.dart';
 import '../soc/device_tree.dart';
 import '../soc/svd.dart';
 import 'pcie/device_table.dart';
+import 'registers/watchdog_registers.dart';
 
 /// HarborWatchdog timer peripheral.
 ///
@@ -99,15 +100,26 @@ class HarborWatchdog extends BridgeModule
     final clk = input('clk');
     final reset = bus.reset;
 
-    final enable = Logic(name: 'enable');
-    final resetEn = Logic(name: 'reset_en');
-    final irqEn = Logic(name: 'irq_en');
-    final windowEn = Logic(name: 'window_en');
-    final timeout = Logic(name: 'timeout', width: counterWidth);
-    final window = Logic(name: 'window', width: counterWidth);
     final count = Logic(name: 'count', width: counterWidth);
     final expired = Logic(name: 'expired');
     final kicked = Logic(name: 'kicked');
+
+    final regs = harborWatchdogRegisters(
+      counterWidth: counterWidth,
+    ).build(bus, clk, reset);
+    final enable = regs.field('CTRL.EN');
+    final resetEn = regs.field('CTRL.RESET_EN');
+    final irqEn = regs.field('CTRL.IRQ_EN');
+    final windowEn = regs.field('CTRL.WINDOW_EN');
+    final timeout = regs.field('TIMEOUT.VALUE');
+    final window = regs.field('WINDOW.VALUE');
+    regs.live('STATUS.RUNNING') <= enable;
+    regs.live('STATUS.EXPIRED') <= expired;
+    regs.live('COUNT.VALUE') <= count;
+    regs.checkDriven();
+    final kick =
+        regs.writeStrobe('KICK') &
+        regs.writeRaw('KICK').getRange(0, 24).eq(Const(kickMagic, width: 24));
 
     // Outputs
     output('wdt_reset') <= expired & resetEn;
@@ -123,17 +135,9 @@ class HarborWatchdog extends BridgeModule
       If(
         reset,
         then: [
-          enable < Const(0),
-          resetEn < Const(1),
-          irqEn < Const(0),
-          windowEn < Const(0),
-          timeout < Const(0xFFFF, width: counterWidth),
-          window < Const(0, width: counterWidth),
           count < Const(0, width: counterWidth),
           expired < Const(0),
           kicked < Const(0),
-          bus.ack < Const(0),
-          bus.dataOut < Const(0, width: 32),
         ],
         orElse: [
           kicked < Const(0),
@@ -147,91 +151,21 @@ class HarborWatchdog extends BridgeModule
             ],
           ),
 
-          bus.ack < Const(0),
-          bus.dataOut < Const(0, width: 32),
-
           If(
-            bus.stb & ~bus.ack,
+            kick,
             then: [
-              bus.ack < Const(1),
-
-              // Decode every address bit of the 0x1000 window and ignore the
-              // bits above it, so absolute and relative addresses both work. An
-              // unused offset reads 0 and ignores writes.
-              Case(bus.windowAddr(0x1000), [
-                // 0x00: CTRL
-                CaseItem(Const(0x00, width: 12), [
-                  If(
-                    bus.we & bus.selAny(0x00, 1),
-                    then: [
-                      enable < bus.dataIn[0],
-                      resetEn < bus.dataIn[1],
-                      irqEn < bus.dataIn[2],
-                      windowEn < bus.dataIn[3],
-                    ],
-                    orElse: [
-                      bus.dataOut <
-                          enable.zeroExtend(32) |
-                              (resetEn.zeroExtend(32) << Const(1, width: 32)) |
-                              (irqEn.zeroExtend(32) << Const(2, width: 32)) |
-                              (windowEn.zeroExtend(32) << Const(3, width: 32)),
-                    ],
-                  ),
-                ]),
-                // 0x08: STATUS
-                CaseItem(Const(0x08, width: 12), [
-                  bus.dataOut <
-                      enable.zeroExtend(32) |
-                          (expired.zeroExtend(32) << Const(1, width: 32)),
-                ]),
-                // 0x10: TIMEOUT
-                CaseItem(Const(0x10, width: 12), [
-                  If(
-                    bus.we,
-                    then: [timeout < bus.selMerge(timeout, 0x10)],
-                    orElse: [bus.dataOut < timeout.zeroExtend(32)],
-                  ),
-                ]),
-                // 0x18: WINDOW
-                CaseItem(Const(0x18, width: 12), [
-                  If(
-                    bus.we,
-                    then: [window < bus.selMerge(window, 0x18)],
-                    orElse: [bus.dataOut < window.zeroExtend(32)],
-                  ),
-                ]),
-                // 0x20: KICK (write magic to reset counter)
-                CaseItem(Const(0x20, width: 12), [
-                  If(
-                    bus.we & bus.selAny(0x20, 3),
-                    then: [
-                      If(
-                        bus.dataIn
-                            .getRange(0, 24)
-                            .eq(Const(kickMagic, width: 24)),
-                        then: [
-                          // Window check: fault if kicked too early
-                          If(
-                            windowEn & count.lt(window),
-                            then: [
-                              expired < Const(1), // early kick = fault
-                            ],
-                            orElse: [
-                              count < Const(0, width: counterWidth),
-                              expired < Const(0),
-                              kicked < Const(1),
-                            ],
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
-                ]),
-                // 0x28: COUNT (read-only)
-                CaseItem(Const(0x28, width: 12), [
-                  bus.dataOut < count.zeroExtend(32),
-                ]),
-              ]),
+              // Window check: fault if kicked too early
+              If(
+                windowEn & count.lt(window),
+                then: [
+                  expired < Const(1), // early kick = fault
+                ],
+                orElse: [
+                  count < Const(0, width: counterWidth),
+                  expired < Const(0),
+                  kicked < Const(1),
+                ],
+              ),
             ],
           ),
         ],

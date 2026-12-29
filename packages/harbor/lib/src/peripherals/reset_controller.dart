@@ -7,6 +7,7 @@ import '../bus/bus_slave_port.dart';
 import '../soc/acpi.dart';
 import '../soc/device_tree.dart';
 import '../soc/svd.dart';
+import 'registers/reset_controller_registers.dart';
 
 /// Reset source that can trigger a system reset.
 enum HarborResetSource {
@@ -36,10 +37,9 @@ enum HarborResetSource {
 /// access lands in the low word on both a 32-bit and a 64-bit fabric, and the
 /// byte-address decode needs no high/low-half selection):
 /// - 0x00: CTRL       (bit 0: global reset, bit 4: reset cause clear)
-/// - 0x08: STATUS     (bits 4:0: reset cause, bit 8: reset active)
+/// - 0x08: STATUS     (bits 2:0: reset cause, bit 3: reset active)
 /// - 0x10: HOLD_TIME  (reset hold cycles, default 256, least [minHoldCycles])
 /// - 0x18: DOMAIN_RST (per-domain reset control, 1 bit per domain)
-/// - 0x20: DOMAIN_STATUS (per-domain reset status, read-only)
 /// - 0x28: WDOG_RST_EN (enable watchdog as reset source)
 /// - 0x30: SW_RST_KEY  (write 0xDEAD to trigger software reset)
 ///
@@ -165,10 +165,21 @@ class HarborResetController extends BridgeModule
     final holdTime = Logic(name: 'hold_time', width: 16);
     final holdCounter = Logic(name: 'hold_counter', width: 16);
     final cause = Logic(name: 'cause', width: 3);
-    final domainRstReg = Logic(name: 'domain_rst_reg', width: domainCount);
     final wdogEn = Logic(name: 'wdog_en');
     final swResetPending = Logic(name: 'sw_reset_pending');
     final startReg = Logic(name: 'start_reg');
+
+    final regs = harborResetControllerRegisters(
+      domainCount: domainCount,
+      minHoldCycles: minHoldCycles,
+    ).build(bus, clk, por);
+    final domainRstReg = regs.field('DOMAIN_RST.DOMAINS');
+    regs.live('STATUS.CAUSE') <= cause;
+    regs.live('STATUS.ACTIVE') <= resetActive;
+    regs.live('HOLD_TIME.CYCLES') <= holdTime;
+    regs.live('WDOG_RST_EN.EN') <= wdogEn;
+    regs.checkDriven();
+    final newHold = regs.writeData('HOLD_TIME', base: holdTime).getRange(0, 16);
 
     systemReset <= resetActive | por;
     domainResets <=
@@ -190,12 +201,9 @@ class HarborResetController extends BridgeModule
             then: [cause < Const(HarborResetSource.external_.index, width: 3)],
             orElse: [cause < Const(HarborResetSource.por.index, width: 3)],
           ),
-          domainRstReg < Const(0, width: domainCount),
           wdogEn < input('watchdog_wired'),
           swResetPending < Const(0),
           startReg < Const(0),
-          bus.ack < Const(0),
-          bus.dataOut < Const(0, width: 32),
         ],
         orElse: [
           startReg < Const(0),
@@ -214,6 +222,11 @@ class HarborResetController extends BridgeModule
             ],
           ),
 
+          // A reset source in the same clock wins over the cause clear.
+          If(
+            regs.writeStrobe('CTRL') & regs.writeData('CTRL')[4],
+            then: [cause < Const(0, width: 3)],
+          ),
           // Reset sources
           If(input('soft_reset'), then: [swResetPending < Const(1)]),
           If(
@@ -250,84 +263,35 @@ class HarborResetController extends BridgeModule
             ],
           ),
 
-          // Bus registers
-          bus.ack < Const(0),
-          bus.dataOut < Const(0, width: 32),
-
+          // Bus writes
           If(
-            bus.stb & ~bus.ack,
+            regs.writeStrobe('CTRL') & regs.writeData('CTRL')[0],
+            then: [swResetPending < Const(1)],
+          ),
+          If(
+            regs.writeStrobe('HOLD_TIME'),
             then: [
-              bus.ack < Const(1),
-
-              // Decode every address bit of the 0x1000 window and ignore the
-              // bits above it, so absolute and relative addresses both work. An
-              // unused offset reads 0 and ignores writes.
-              Case(bus.windowAddr(0x1000), [
-                CaseItem(Const(0x00, width: 12), [
-                  If(
-                    bus.we & bus.selAny(0x00, 1),
-                    then: [
-                      If(bus.dataIn[0], then: [swResetPending < Const(1)]),
-                      If(bus.dataIn[4], then: [cause < Const(0, width: 3)]),
-                    ],
-                    orElse: [bus.dataOut < Const(0, width: 32)],
+              // A hold under the minimum would leave a slower
+              // domain with too few clock edges to reset.
+              holdTime <
+                  mux(
+                    newHold.lt(Const(minHoldCycles, width: 16)),
+                    Const(minHoldCycles, width: 16),
+                    newHold,
                   ),
-                ]),
-                CaseItem(Const(0x08, width: 12), [
-                  bus.dataOut <
-                      [
-                        Const(0, width: 23),
-                        resetActive,
-                        cause,
-                      ].concat().zeroExtend(32),
-                ]),
-                CaseItem(Const(0x10, width: 12), [
-                  If(
-                    bus.we,
-                    then: [
-                      // A hold under the minimum would leave a slower
-                      // domain with too few clock edges to reset.
-                      holdTime <
-                          mux(
-                            bus
-                                .selMerge(holdTime, 0x10)
-                                .lt(Const(minHoldCycles, width: 16)),
-                            Const(minHoldCycles, width: 16),
-                            bus.selMerge(holdTime, 0x10),
-                          ),
-                    ],
-                    orElse: [bus.dataOut < holdTime.zeroExtend(32)],
-                  ),
-                ]),
-                CaseItem(Const(0x18, width: 12), [
-                  If(
-                    bus.we,
-                    then: [domainRstReg < bus.selMerge(domainRstReg, 0x18)],
-                    orElse: [bus.dataOut < domainRstReg.zeroExtend(32)],
-                  ),
-                ]),
-                CaseItem(Const(0x28, width: 12), [
-                  If(
-                    bus.we,
-                    then: [wdogEn < bus.selMerge(wdogEn, 0x28)],
-                    orElse: [bus.dataOut < wdogEn.zeroExtend(32)],
-                  ),
-                ]),
-                CaseItem(Const(swResetKeyOffset, width: 12), [
-                  If(
-                    bus.we & bus.selAny(swResetKeyOffset, 2),
-                    then: [
-                      If(
-                        bus.dataIn
-                            .getRange(0, 16)
-                            .eq(Const(swResetKey, width: 16)),
-                        then: [swResetPending < Const(1)],
-                      ),
-                    ],
-                  ),
-                ]),
-              ]),
             ],
+          ),
+          If(
+            regs.writeStrobe('WDOG_RST_EN'),
+            then: [wdogEn < regs.writeData('WDOG_RST_EN', base: wdogEn)[0]],
+          ),
+          If(
+            regs.writeStrobe('SW_RST_KEY') &
+                regs
+                    .writeRaw('SW_RST_KEY')
+                    .getRange(0, 16)
+                    .eq(Const(swResetKey, width: 16)),
+            then: [swResetPending < Const(1)],
           ),
         ],
       ),
