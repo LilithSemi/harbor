@@ -116,7 +116,10 @@ void main() {
       expect(word.dtNode.properties['reg-io-width'], equals(4));
       expect(word.acpiDevice.properties['reg-shift'], equals(2));
       expect(word.acpiDevice.properties['reg-io-width'], equals(4));
-      expect(word.svdPeripheral.registers!.fieldOffset('scr'), equals(0x1c));
+      expect(
+        word.svdPeripheral.registers!.register('SCR').offset,
+        equals(0x1c),
+      );
     });
   });
 

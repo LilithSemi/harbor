@@ -6,10 +6,11 @@ import 'package:test/test.dart';
 /// exercise the SoC register validation paths.
 class _RegMockPeripheral extends BridgeModule
     with HarborDeviceTreeNodeProvider, HarborSvdPeripheralProvider {
-  final HarborDeviceRegisterMap map;
+  final HarborRegisterMap map;
   final int blockSize;
+  final int? svdSize;
 
-  _RegMockPeripheral(this.map, this.blockSize, {String? name})
+  _RegMockPeripheral(this.map, this.blockSize, {this.svdSize, String? name})
     : super('RegMock', name: name ?? 'regmock') {
     createPort('clk', PortDirection.input);
     createPort('reset', PortDirection.input);
@@ -25,7 +26,7 @@ class _RegMockPeripheral extends BridgeModule
   HarborSvdPeripheral get svdPeripheral => HarborSvdPeripheral(
     name: 'REGMOCK',
     baseAddress: 0x40000000,
-    size: blockSize,
+    size: svdSize ?? blockSize,
     registers: map,
   );
 }
@@ -110,10 +111,10 @@ void main() {
       // CLINT carries a register map, so its registers are emitted.
       expect(svd, contains('<name>CLINT</name>'));
       expect(svd, contains('<baseAddress>0x2000000</baseAddress>'));
-      expect(svd, contains('<name>mtime</name>'));
+      expect(svd, contains('<name>MTIME</name>'));
       // UART register map flows through too.
       expect(svd, contains('<name>UART</name>'));
-      expect(svd, contains('<name>rbr_thr_dll</name>'));
+      expect(svd, contains('<name>RBR</name>'));
     });
 
     test('allocates interrupt numbers once for all generators', () {
@@ -235,9 +236,20 @@ void main() {
         // Block is 0x1000, but the register ends at 0x1002.
         soc.addPeripheral(
           _RegMockPeripheral(
-            const HarborDeviceRegisterMap(
+            const HarborRegisterMap(
               name: 'regmock',
-              fields: [HarborDeviceField(name: 'big', width: 4, offset: 0xFFE)],
+              description: 'Mock.',
+              size: 0x2000,
+              registers: [
+                HarborRegister(
+                  'BIG',
+                  offset: 0x1ffc,
+                  description: 'Big.',
+                  fields: [
+                    HarborField('V', bit: 0, width: 32, description: 'V.'),
+                  ],
+                ),
+              ],
             ),
             0x1000,
           ),
@@ -245,19 +257,56 @@ void main() {
 
         final errors = soc.validate();
         expect(errors, hasLength(1));
-        expect(errors.single, contains("register 'big'"));
         expect(errors.single, contains('exceeds address block size 0x1000'));
+      });
+
+      test('flags a register map larger than its address slot', () {
+        final soc = HarborSoC(name: 'TestSoC', compatible: 'test,soc-v1');
+        soc.addPeripheral(
+          _RegMockPeripheral(
+            const HarborRegisterMap(
+              name: 'regmock',
+              description: 'Mock.',
+              size: 0x1000,
+              registers: [
+                HarborRegister(
+                  'FAR',
+                  offset: 0x800,
+                  description: 'Far.',
+                  fields: [
+                    HarborField('V', bit: 0, width: 32, description: 'V.'),
+                  ],
+                ),
+              ],
+            ),
+            0x100,
+            svdSize: 0x1000,
+          ),
+        );
+
+        final errors = soc.validate();
+        expect(errors, hasLength(1));
+        expect(errors.single, contains('exceeds address slot size 0x100'));
       });
 
       test('flags overlapping register fields', () {
         final soc = HarborSoC(name: 'TestSoC', compatible: 'test,soc-v1');
         soc.addPeripheral(
           _RegMockPeripheral(
-            const HarborDeviceRegisterMap(
+            const HarborRegisterMap(
               name: 'regmock',
-              fields: [
-                HarborDeviceField(name: 'a', width: 4, offset: 0x0),
-                HarborDeviceField(name: 'b', width: 4, offset: 0x2),
+              description: 'Mock.',
+              size: 0x1000,
+              registers: [
+                HarborRegister(
+                  'R',
+                  offset: 0,
+                  description: 'R.',
+                  fields: [
+                    HarborField('A', bit: 0, width: 4, description: 'A.'),
+                    HarborField('B', bit: 3, width: 2, description: 'B.'),
+                  ],
+                ),
               ],
             ),
             0x1000,
@@ -267,7 +316,7 @@ void main() {
         final errors = soc.validate();
         expect(errors, hasLength(1));
         expect(errors.single, contains('REGMOCK:'));
-        expect(errors.single, contains('Overlap'));
+        expect(errors.single, contains('overlaps field A'));
       });
     });
 

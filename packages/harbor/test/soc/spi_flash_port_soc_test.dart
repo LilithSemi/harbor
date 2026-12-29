@@ -266,7 +266,7 @@ void main() {
     ).generate();
     expect(svd, contains('<name>SPIFLASH_PORT</name>'));
     expect(svd, contains('<baseAddress>0x21000000</baseAddress>'));
-    for (final r in ['ctrl', 'addr', 'len', 'status', 'lock_mask', 'claim']) {
+    for (final r in ['CTRL', 'ADDR', 'LEN', 'STATUS', 'LOCK_MASK', 'CLAIM']) {
       expect(svd, contains('<name>$r</name>'));
     }
     expect(svd, isNot(contains('lock_base')));

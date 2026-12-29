@@ -511,8 +511,11 @@ void main() {
       expect(acpi.properties, isNot(contains('harbor,fb-base')));
       expect(acpi.memory, hasLength(1));
       final svd = d.svdPeripheral;
-      expect(svd.registers!.validate(), isEmpty);
-      expect(svd.registers!.fieldOffset('fb_base'), _fb);
+      expect(svd.registers!.check(), isEmpty);
+      expect(
+        svd.registers!.register('FB_BASE').offset,
+        HarborScanoutDisplay.fbBaseOffset,
+      );
     });
 
     test('no simple-framebuffer node when it is off', () {

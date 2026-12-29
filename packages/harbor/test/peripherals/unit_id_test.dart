@@ -85,8 +85,12 @@ void main() {
       expect(node.reg.size, 0x1000);
       final svd = unit.svdPeripheral;
       expect(svd.name, 'UNIT_ID');
-      expect(svd.registers!.fieldNames, ['id_lo', 'id_hi', 'info']);
-      expect(svd.registers!.validate(), isEmpty);
+      expect(svd.registers!.registers.map((r) => r.name), [
+        'ID_LO',
+        'ID_HI',
+        'INFO',
+      ]);
+      expect(svd.registers!.check(), isEmpty);
     });
   });
 

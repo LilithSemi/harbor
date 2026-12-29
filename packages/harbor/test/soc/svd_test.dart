@@ -83,11 +83,11 @@ void main() {
 
     test('maps register fields to SVD registers with access', () {
       final dev = _MockSvdPeripheral(
-        const HarborSvdPeripheral(
+        HarborSvdPeripheral(
           name: 'UART',
           baseAddress: 0x10000000,
           size: 0x1000,
-          registers: StandardRegisters.uart16550,
+          registers: harborUartRegisters(regShift: 0, dataWidth: 8),
         ),
       );
 
@@ -98,7 +98,7 @@ void main() {
       ).generate();
 
       expect(svd, contains('<registers>'));
-      expect(svd, contains('<name>rbr_thr_dll</name>'));
+      expect(svd, contains('<name>RBR</name>'));
       expect(svd, contains('<addressOffset>0x0</addressOffset>'));
       expect(svd, contains('<size>8</size>'));
       // lcr has reset value 0x03.
@@ -158,7 +158,7 @@ void main() {
       expect(dev.name, equals('UART'));
       expect(dev.baseAddress, equals(0x10000000));
       expect(dev.registers, isNotNull);
-      expect(dev.registers!.fields, isNotEmpty);
+      expect(dev.registers!.registers, isNotEmpty);
     });
 
     group('HarborSoC model and manufacturer', () {

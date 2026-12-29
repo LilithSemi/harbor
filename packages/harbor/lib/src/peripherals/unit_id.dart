@@ -8,7 +8,7 @@ import '../bus/bus_slave_port.dart';
 import '../soc/device_tree.dart';
 import '../soc/svd.dart';
 import '../soc/target.dart';
-import 'device_register.dart';
+import 'register_map.dart';
 
 /// Where [HarborUnitId] gets the unit identifier.
 enum HarborUnitIdSource {
@@ -295,26 +295,76 @@ class HarborUnitId extends BridgeModule
     ]);
   }
 
-  static const _registers = HarborDeviceRegisterMap(
+  /// The registers of the block, for the SVD and the manual.
+  HarborRegisterMap get registerMap => HarborRegisterMap(
     name: 'unit_id',
-    fields: [
-      HarborDeviceField(
-        name: 'id_lo',
-        width: 4,
+    description:
+        'Unique identifier of the FPGA. A state machine reads it once after reset.',
+    size: 0x1000,
+    registers: [
+      const HarborRegister(
+        'ID_LO',
         offset: idLowOffset,
-        readOnly: true,
+        description: 'Identifier, low word.',
+        fields: [
+          HarborField(
+            'ID',
+            bit: 0,
+            width: 32,
+            access: HarborAccess.ro,
+            source: HarborFieldSource.live,
+            description:
+                'Identifier bits 31 to 0. They read 0 until INFO VALID is 1.',
+          ),
+        ],
       ),
-      HarborDeviceField(
-        name: 'id_hi',
-        width: 4,
+      const HarborRegister(
+        'ID_HI',
         offset: idHighOffset,
-        readOnly: true,
+        description: 'Identifier, high word.',
+        fields: [
+          HarborField(
+            'ID',
+            bit: 0,
+            width: 32,
+            access: HarborAccess.ro,
+            source: HarborFieldSource.live,
+            description:
+                'Identifier bits 63 to 32. They read 0 until INFO VALID is 1.',
+          ),
+        ],
       ),
-      HarborDeviceField(
-        name: 'info',
-        width: 4,
+      HarborRegister(
+        'INFO',
         offset: infoOffset,
-        readOnly: true,
+        description: 'Identifier information.',
+        fields: [
+          const HarborField(
+            'VALID',
+            bit: 0,
+            access: HarborAccess.ro,
+            source: HarborFieldSource.live,
+            description: '1 when the identifier is read.',
+          ),
+          HarborField(
+            'SOURCE',
+            bit: 4,
+            width: 4,
+            reset: source.code,
+            access: HarborAccess.ro,
+            source: HarborFieldSource.live,
+            description: 'The identifier source.',
+          ),
+          HarborField(
+            'WIDTH',
+            bit: 8,
+            width: 8,
+            reset: source.widthBits,
+            access: HarborAccess.ro,
+            source: HarborFieldSource.live,
+            description: 'Identifier width in bits.',
+          ),
+        ],
       ),
     ],
   );
@@ -333,6 +383,6 @@ class HarborUnitId extends BridgeModule
     description: 'Unique device identifier of the FPGA',
     baseAddress: baseAddress,
     size: 0x1000,
-    registers: _registers,
+    registers: registerMap,
   );
 }

@@ -1,4 +1,4 @@
-import '../peripherals/device_register.dart';
+import '../peripherals/register_map.dart';
 import 'cpu.dart';
 
 /// An interrupt sourced by a peripheral, as described in a CMSIS-SVD file.
@@ -25,10 +25,9 @@ class HarborSvdInterrupt {
 /// [HarborSvdPeripheralProvider] and return one of these from
 /// [HarborSvdPeripheralProvider.svdPeripheral].
 ///
-/// The register-level detail is carried by an optional
-/// [HarborDeviceRegisterMap], the same neutral register description the
-/// peripheral uses to implement its MMIO logic. Each field in that map becomes
-/// a `<register>` in the SVD output.
+/// The register-level detail is carried by an optional [HarborRegisterMap],
+/// the same register description the peripheral uses to implement its MMIO
+/// logic. Each register in that map becomes a `<register>` in the SVD output.
 class HarborSvdPeripheral {
   /// Peripheral name (a valid identifier, e.g. `UART0`).
   final String name;
@@ -49,8 +48,9 @@ class HarborSvdPeripheral {
   /// Interrupts this peripheral sources.
   final List<HarborSvdInterrupt> interrupts;
 
-  /// Register-level detail. Each field becomes a `<register>`.
-  final HarborDeviceRegisterMap? registers;
+  /// Register map of the peripheral. The SVD has one register for each map
+  /// register and one field for each map field.
+  final HarborRegisterMap? registers;
 
   const HarborSvdPeripheral({
     required this.name,
@@ -76,7 +76,7 @@ class HarborSvdPeripheral {
 ///     name: 'UART0',
 ///     baseAddress: 0x10000000,
 ///     size: 0x1000,
-///     registers: StandardRegisters.uart16550,
+///     registers: harborUartRegisters(regShift: 0, dataWidth: 8),
 ///   );
 /// }
 /// ```
@@ -256,10 +256,28 @@ class HarborSvdGenerator {
     }
 
     final regs = dev.registers;
-    if (regs != null && regs.fields.isNotEmpty) {
+    if (regs != null &&
+        (regs.registers.isNotEmpty || regs.windows.isNotEmpty)) {
       buf.writeln('      <registers>');
-      for (final field in regs.fields) {
-        _writeRegister(buf, field);
+      final first = <int, String>{};
+      for (final r in regs.registers) {
+        _writeRegister(buf, regs, r, first[r.offset]);
+        first.putIfAbsent(r.offset, () => r.name);
+      }
+      for (final w in regs.windows) {
+        buf.writeln('        <register>');
+        buf.writeln('          <dim>${w.size ~/ 4}</dim>');
+        buf.writeln('          <dimIncrement>0x4</dimIncrement>');
+        buf.writeln('          <name>${_ident(w.name)}[%s]</name>');
+        buf.writeln(
+          '          <description>${_esc(w.description)}</description>',
+        );
+        buf.writeln(
+          '          <addressOffset>${_hex(w.offset)}</addressOffset>',
+        );
+        buf.writeln('          <size>32</size>');
+        buf.writeln('          <access>${w.access.svdAccess}</access>');
+        buf.writeln('        </register>');
       }
       buf.writeln('      </registers>');
     }
@@ -267,22 +285,76 @@ class HarborSvdGenerator {
     buf.writeln('    </peripheral>');
   }
 
-  void _writeRegister(StringBuffer buf, HarborDeviceField field) {
+  void _writeRegister(
+    StringBuffer buf,
+    HarborRegisterMap map,
+    HarborRegister r,
+    String? alternate,
+  ) {
     buf.writeln('        <register>');
-    buf.writeln('          <name>${_ident(field.name)}</name>');
+    if (r.count > 1) {
+      buf.writeln('          <dim>${r.count}</dim>');
+      buf.writeln('          <dimIncrement>${_hex(r.stride)}</dimIncrement>');
+    }
     buf.writeln(
-      '          <addressOffset>${_hex(field.offset)}</addressOffset>',
+      '          <name>${_ident(r.name)}${r.count > 1 ? '[%s]' : ''}</name>',
     );
-    buf.writeln('          <size>${field.widthBits}</size>');
-    buf.writeln('          <access>${_access(field)}</access>');
-    buf.writeln('          <resetValue>${_hex(field.resetValue)}</resetValue>');
+    buf.writeln('          <description>${_esc(r.description)}</description>');
+    if (alternate != null) {
+      buf.writeln(
+        '          <alternateRegister>${_ident(alternate)}</alternateRegister>',
+      );
+    }
+    buf.writeln('          <addressOffset>${_hex(r.offset)}</addressOffset>');
+    buf.writeln('          <size>${map.widthOf(r)}</size>');
+    final access = !r.writable
+        ? 'read-only'
+        : (!r.readable ? 'write-only' : 'read-write');
+    buf.writeln('          <access>$access</access>');
+    buf.writeln(
+      '          <resetValue>0x${map.resetOf(r).toRadixString(16).toUpperCase()}</resetValue>',
+    );
+    buf.writeln('          <fields>');
+    for (final f in r.fields) {
+      buf.writeln('            <field>');
+      buf.writeln('              <name>${_ident(f.name)}</name>');
+      buf.writeln(
+        '              <description>${_esc(f.description)}</description>',
+      );
+      buf.writeln('              <bitOffset>${f.bit}</bitOffset>');
+      buf.writeln('              <bitWidth>${f.width}</bitWidth>');
+      buf.writeln('              <access>${f.access.svdAccess}</access>');
+      if (f.access.svdModifiedWriteValues case final m?) {
+        buf.writeln(
+          '              <modifiedWriteValues>$m</modifiedWriteValues>',
+        );
+      }
+      final readAction = f.hook.onRead
+          ? 'modify'
+          : switch (f.access) {
+              HarborAccess.rc => 'clear',
+              HarborAccess.rs => 'set',
+              _ => null,
+            };
+      if (readAction != null)
+        buf.writeln('              <readAction>$readAction</readAction>');
+      if (f.values.isNotEmpty) {
+        buf.writeln('              <enumeratedValues>');
+        for (final v in f.values) {
+          buf.writeln('                <enumeratedValue>');
+          buf.writeln('                  <name>${_ident(v.name)}</name>');
+          buf.writeln(
+            '                  <description>${_esc(v.description)}</description>',
+          );
+          buf.writeln('                  <value>${_hex(v.value)}</value>');
+          buf.writeln('                </enumeratedValue>');
+        }
+        buf.writeln('              </enumeratedValues>');
+      }
+      buf.writeln('            </field>');
+    }
+    buf.writeln('          </fields>');
     buf.writeln('        </register>');
-  }
-
-  String _access(HarborDeviceField field) {
-    if (field.readOnly) return 'read-only';
-    if (field.writeOnly) return 'write-only';
-    return 'read-write';
   }
 
   /// Whether the ISA string carries a floating-point extension.

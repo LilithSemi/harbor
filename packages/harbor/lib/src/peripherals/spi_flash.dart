@@ -13,7 +13,7 @@ import '../soc/device_tree.dart';
 import '../soc/svd.dart';
 import '../memory/mmu_config.dart';
 import '../util/pretty_string.dart';
-import 'device_register.dart';
+import 'registers/spi_flash_port_registers.dart';
 import 'spi_flash_cpu_port.dart';
 
 /// SPI flash operating mode.
@@ -2287,32 +2287,7 @@ class HarborSpiFlashController extends BridgeModule
             description: 'SPI NOR flash write port with lock range',
             baseAddress: cpuPortBase!,
             size: HarborSpiFlashCpuPort.windowBytes,
-            registers: HarborDeviceRegisterMap(
-              name: 'spi_flash_port',
-              fields: [
-                const HarborDeviceField(name: 'ctrl', width: 4, offset: 0x00),
-                const HarborDeviceField(name: 'addr', width: 4, offset: 0x04),
-                const HarborDeviceField(name: 'len', width: 4, offset: 0x08),
-                const HarborDeviceField(name: 'status', width: 4, offset: 0x0c),
-                const HarborDeviceField(
-                  name: 'lock_mask',
-                  width: 4,
-                  offset: 0x10,
-                ),
-                const HarborDeviceField(
-                  name: 'qe_status',
-                  width: 4,
-                  offset: 0x14,
-                ),
-                const HarborDeviceField(name: 'claim', width: 4, offset: 0x1c),
-                for (var i = 0; i < 64; i++)
-                  HarborDeviceField(
-                    name: 'page$i',
-                    width: 4,
-                    offset: 0x100 + 4 * i,
-                  ),
-              ],
-            ),
+            registers: harborSpiFlashPortRegisters(),
           ),
         ];
 

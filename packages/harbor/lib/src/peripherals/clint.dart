@@ -7,7 +7,7 @@ import '../bus/bus_slave_port.dart';
 import '../soc/acpi.dart';
 import '../soc/device_tree.dart';
 import '../soc/svd.dart';
-import 'device_register.dart';
+import 'registers/clint_registers.dart';
 
 /// RISC-V Core Local Interruptor (CLINT), SiFive-compatible.
 ///
@@ -293,6 +293,6 @@ class HarborClint extends BridgeModule
     description: 'RISC-V Core Local Interruptor',
     baseAddress: baseAddress,
     size: 0x10000,
-    registers: StandardRegisters.clint,
+    registers: harborClintRegisters(hartCount: hartCount),
   );
 }

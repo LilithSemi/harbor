@@ -10,7 +10,7 @@ import '../soc/acpi.dart';
 import '../soc/device_tree.dart';
 import '../soc/svd.dart';
 import '../soc/target.dart';
-import 'device_register.dart';
+import 'registers/uart_registers.dart';
 
 /// A console on the USER0 register of the Cyclone IV config JTAG.
 ///
@@ -549,8 +549,9 @@ class HarborJtagUart extends BridgeModule
     description: '16550-compatible console on the config JTAG',
     baseAddress: baseAddress,
     size: 0x1000,
-    registers: regShift == 2
-        ? StandardRegisters.uart16550Word
-        : StandardRegisters.uart16550,
+    registers: harborUartRegisters(
+      regShift: regShift,
+      dataWidth: busDataWidth ?? 8,
+    ),
   );
 }

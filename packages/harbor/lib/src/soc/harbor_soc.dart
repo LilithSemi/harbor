@@ -2552,29 +2552,40 @@ class HarborSoC extends BridgeModule {
       }
     }
 
-    // Register maps: internal overlaps and out-of-block registers. The register
-    // map and its block size both come from the SVD view, so they are checked
-    // against a single source.
+    // Register maps: the map check and the map size against the address block.
     for (final entry in _peripherals) {
       final m = entry.module;
       if (m is! HarborSvdPeripheralProvider) continue;
       final provider = m as HarborSvdPeripheralProvider;
-      for (final sp in [
+      for (final (i, sp) in [
         provider.svdPeripheral,
         ...provider.extraSvdPeripherals,
-      ]) {
+      ].indexed) {
         final regs = sp.registers;
         if (regs == null) continue;
-
-        for (final overlap in regs.validate()) {
-          errors.add('${sp.name}: $overlap');
+        for (final issue in regs.check()) {
+          errors.add('${sp.name}: $issue');
         }
-        for (final f in regs.fields) {
-          if (f.end > sp.size) {
+        if (regs.size > sp.size) {
+          errors.add(
+            '${sp.name}: register map size 0x${regs.size.toRadixString(16)} '
+            'exceeds address block size 0x${sp.size.toRadixString(16)}',
+          );
+        } else {
+          final slot = i == 0
+              ? entry.addressRange.size
+              : _secondarySlaves
+                    .where(
+                      (s) =>
+                          identical(s.module, m) &&
+                          s.addressRange.start == sp.baseAddress,
+                    )
+                    .map((s) => s.addressRange.size)
+                    .firstOrNull;
+          if (slot != null && regs.span > slot) {
             errors.add(
-              "${sp.name}: register '${f.name}' @ 0x${f.offset.toRadixString(16)} "
-              '(${f.width}B) exceeds address block size '
-              '0x${sp.size.toRadixString(16)}',
+              '${sp.name}: register map span 0x${regs.span.toRadixString(16)} '
+              'exceeds address slot size 0x${slot.toRadixString(16)}',
             );
           }
         }

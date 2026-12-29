@@ -16,9 +16,9 @@ import '../soc/svd.dart';
 import '../soc/target.dart';
 import '../video/adv7511_initializer.dart';
 import '../video/dual_clock_display.dart';
-import 'device_register.dart';
 import 'display.dart';
 import 'i2c_arbiter.dart' show HarborI2cArbiter;
+import 'register_map.dart';
 
 /// Who places the framebuffer of a [HarborScanoutDisplay].
 enum HarborFramebufferPlacement {
@@ -952,6 +952,114 @@ class HarborScanoutDisplay extends BridgeModule
     },
   );
 
+  /// The registers of the block, for the SVD and the manual.
+  HarborRegisterMap get registerMap {
+    HarborRegister reg(
+      String name,
+      int offset,
+      String description, {
+      int reset = 0,
+      bool live = false,
+    }) => HarborRegister(
+      name,
+      offset: offset,
+      description: description,
+      fields: [
+        HarborField(
+          'VALUE',
+          bit: 0,
+          width: 32,
+          reset: reset,
+          description: 'The value of the register.',
+          access: live ? HarborAccess.ro : HarborAccess.rw,
+          source: live ? HarborFieldSource.live : HarborFieldSource.storage,
+        ),
+      ],
+    );
+    return HarborRegisterMap(
+      name: 'display',
+      description: 'Scanout display controller.',
+      size: windowBytes,
+      registers: [
+        reg('CTRL', ctrlOffset, 'Control.', reset: enableOnReset ? 1 : 0),
+        reg('STATUS', statusOffset, 'Status.', live: true),
+        reg(
+          'FB_BASE',
+          fbBaseOffset,
+          'Frame buffer base address.',
+          reset: framebufferBase & 0xffffffff,
+        ),
+        reg(
+          'FB_STRIDE',
+          fbStrideOffset,
+          'Frame buffer stride.',
+          reset: strides.first,
+          live: true,
+        ),
+        reg(
+          'H_ACTIVE',
+          hActiveOffset,
+          'Active pixels of a line.',
+          reset: timing.hActive,
+          live: true,
+        ),
+        reg(
+          'H_TIMING',
+          hTimingOffset,
+          'Horizontal timing.',
+          reset: _timingWord(
+            timing.hFrontPorch,
+            timing.hSyncWidth,
+            timing.hBackPorch,
+            timing.hSyncPositive,
+          ),
+          live: true,
+        ),
+        reg(
+          'V_ACTIVE',
+          vActiveOffset,
+          'Active lines of a frame.',
+          reset: timing.vActive,
+          live: true,
+        ),
+        reg(
+          'V_TIMING',
+          vTimingOffset,
+          'Vertical timing.',
+          reset: _timingWord(
+            timing.vFrontPorch,
+            timing.vSyncWidth,
+            timing.vBackPorch,
+            timing.vSyncPositive,
+          ),
+          live: true,
+        ),
+        reg('INT_STATUS', intStatusOffset, 'Interrupt status.'),
+        reg('INT_ENABLE', intEnableOffset, 'Interrupt enable.'),
+        reg(
+          'PIXEL_CLOCK',
+          pixelClockOffset,
+          'Pixel clock in hertz.',
+          reset: timing.pixelClock,
+          live: true,
+        ),
+        reg(
+          'FORMAT',
+          formatOffset,
+          'Pixel format.',
+          reset: harborPixelFormatBitOrder.indexOf(formats.first),
+        ),
+        reg(
+          'FORMATS',
+          formatsOffset,
+          'Mask of the supported pixel formats.',
+          reset: HarborDualClockDisplay.formatMask(formats),
+          live: true,
+        ),
+      ],
+    );
+  }
+
   @override
   HarborSvdPeripheral get svdPeripheral => HarborSvdPeripheral(
     name: 'DISPLAY',
@@ -959,103 +1067,6 @@ class HarborScanoutDisplay extends BridgeModule
     description: 'Scanout display controller',
     baseAddress: baseAddress,
     size: windowBytes,
-    registers: HarborDeviceRegisterMap(
-      name: 'display',
-      fields: [
-        HarborDeviceField(
-          name: 'ctrl',
-          width: 4,
-          offset: ctrlOffset,
-          resetValue: enableOnReset ? 1 : 0,
-        ),
-        const HarborDeviceField(
-          name: 'status',
-          width: 4,
-          offset: statusOffset,
-          readOnly: true,
-        ),
-        HarborDeviceField(
-          name: 'fb_base',
-          width: 4,
-          offset: fbBaseOffset,
-          resetValue: framebufferBase,
-        ),
-        HarborDeviceField(
-          name: 'fb_stride',
-          width: 4,
-          offset: fbStrideOffset,
-          readOnly: true,
-          resetValue: strides.first,
-        ),
-        HarborDeviceField(
-          name: 'h_active',
-          width: 4,
-          offset: hActiveOffset,
-          readOnly: true,
-          resetValue: timing.hActive,
-        ),
-        HarborDeviceField(
-          name: 'h_timing',
-          width: 4,
-          offset: hTimingOffset,
-          readOnly: true,
-          resetValue: _timingWord(
-            timing.hFrontPorch,
-            timing.hSyncWidth,
-            timing.hBackPorch,
-            timing.hSyncPositive,
-          ),
-        ),
-        HarborDeviceField(
-          name: 'v_active',
-          width: 4,
-          offset: vActiveOffset,
-          readOnly: true,
-          resetValue: timing.vActive,
-        ),
-        HarborDeviceField(
-          name: 'v_timing',
-          width: 4,
-          offset: vTimingOffset,
-          readOnly: true,
-          resetValue: _timingWord(
-            timing.vFrontPorch,
-            timing.vSyncWidth,
-            timing.vBackPorch,
-            timing.vSyncPositive,
-          ),
-        ),
-        const HarborDeviceField(
-          name: 'int_status',
-          width: 4,
-          offset: intStatusOffset,
-        ),
-        const HarborDeviceField(
-          name: 'int_enable',
-          width: 4,
-          offset: intEnableOffset,
-        ),
-        HarborDeviceField(
-          name: 'pixel_clock',
-          width: 4,
-          offset: pixelClockOffset,
-          readOnly: true,
-          resetValue: timing.pixelClock,
-        ),
-        HarborDeviceField(
-          name: 'format',
-          width: 4,
-          offset: formatOffset,
-          resetValue: harborPixelFormatBitOrder.indexOf(formats.first),
-        ),
-        HarborDeviceField(
-          name: 'formats',
-          width: 4,
-          offset: formatsOffset,
-          readOnly: true,
-          resetValue: HarborDualClockDisplay.formatMask(formats),
-        ),
-      ],
-    ),
+    registers: registerMap,
   );
 }

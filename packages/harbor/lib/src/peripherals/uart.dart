@@ -9,7 +9,7 @@ import '../soc/acpi.dart';
 import '../soc/device_tree.dart';
 import '../soc/svd.dart';
 import '../soc/target.dart';
-import 'device_register.dart';
+import 'registers/uart_registers.dart';
 
 /// 16550A-compatible UART peripheral.
 ///
@@ -969,8 +969,9 @@ struct UartSink {
     description: '16550-compatible UART',
     baseAddress: baseAddress,
     size: 0x1000,
-    registers: regShift == 2
-        ? StandardRegisters.uart16550Word
-        : StandardRegisters.uart16550,
+    registers: harborUartRegisters(
+      regShift: regShift,
+      dataWidth: busDataWidth ?? 8,
+    ),
   );
 }
