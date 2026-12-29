@@ -262,7 +262,7 @@ void laneTests(HarborFabricKind kind) {
       await clk.nextPosedge;
       expect(plic.output('ext_irq_0').value.toInt(), equals(0));
       expect(await coreRead(0x200004, 4), equals(BigInt.zero));
-      expect(await coreRead(0x1000, 4), equals(BigInt.one));
+      expect(await coreRead(0x1000, 4), equals(BigInt.zero));
       await Simulator.endSimulation();
     });
 

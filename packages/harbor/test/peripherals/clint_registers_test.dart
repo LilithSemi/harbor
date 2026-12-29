@@ -74,9 +74,6 @@ Future<_Dut> _start(int width, {int harts = 1}) async {
 void main() {
   tearDown(() async => Simulator.reset());
 
-  // The walk on the decode before the register block gave 2 clocks for each
-  // Wishbone access and no err. That decode wrote the whole word of MSIP and
-  // MTIMECMP on any selected byte, so its walk ran with lanes off.
   for (final (width, harts) in [(32, 1), (64, 2), (32, 3)]) {
     test(
       'the clint matches its map with $width bits and $harts harts',

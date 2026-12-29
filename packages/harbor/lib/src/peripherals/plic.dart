@@ -200,7 +200,7 @@ class HarborPlic extends BridgeModule
       for (var ctx = 0; ctx < contexts; ctx++)
         regs
             .writeData('CLAIM', index: ctx, base: Const(0, width: 32))
-            .getRange(0, sources.bitLength),
+            .getRange(0, 32),
     ];
 
     Sequential(clk, [
@@ -213,26 +213,34 @@ class HarborPlic extends BridgeModule
           ],
         ],
         orElse: [
-          for (var i = 0; i < sources; i++)
+          // Source 0 is not an interrupt and is never pending.
+          for (var i = 1; i < sources; i++)
             If(sourceInterrupt[i] & ~claimed[i], then: [pending[i] < Const(1)]),
 
           for (var ctx = 0; ctx < contexts; ctx++) ...[
             // A claim read has a side effect, so only a read that selects a
-            // byte of the claim register masks the source.
+            // byte of the claim register takes the source. The claim clears
+            // pending and wins over a set in the same clock.
             If(
               regs.readStrobe('CLAIM', index: ctx),
               then: [
-                for (var src = 0; src < sources; src++)
-                  If(claimHit[ctx][src], then: [claimed[src] < Const(1)]),
+                for (var src = 1; src < sources; src++)
+                  If(
+                    claimHit[ctx][src],
+                    then: [claimed[src] < Const(1), pending[src] < Const(0)],
+                  ),
               ],
             ),
+            // A complete of an ID that is 0, is not a source, or is not
+            // enabled for the context does nothing.
             If(
               completes[ctx],
               then: [
-                for (var src = 0; src < sources; src++)
+                for (var src = 1; src < sources; src++)
                   If(
-                    completeId[ctx].eq(Const(src, width: sources.bitLength)),
-                    then: [claimed[src] < Const(0), pending[src] < Const(0)],
+                    completeId[ctx].eq(Const(src, width: 32)) &
+                        enable(ctx, src),
+                    then: [claimed[src] < Const(0)],
                   ),
               ],
             ),

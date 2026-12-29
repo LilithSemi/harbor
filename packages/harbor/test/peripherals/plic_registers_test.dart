@@ -216,41 +216,91 @@ void main() {
       });
     }
 
-    test(
-      'a complete of a source that is not claimed clears its pending bit',
-      () async {
-        final d = await _start(32, 8, 1);
-        await d.write(_pri + 2 * 4, 1);
-        await d.write(_en, 1 << 2);
-        d.srcs[2].inject(1);
-        await d.idle(1);
-        d.srcs[2].inject(0);
+    test('a complete of a pending source that is not claimed keeps it '
+        'pending', () async {
+      final d = await _start(32, 8, 1);
+      await d.write(_pri + 2 * 4, 1);
+      await d.write(_en, 1 << 2);
+      d.srcs[2].inject(1);
+      await d.idle(1);
+      d.srcs[2].inject(0);
+      await d.idle(3);
+      expect(d.irq(0), 1);
+      expect(await d.read(_pend), 1 << 2);
+      await d.write(_claim, 2);
+      expect(await d.read(_pend), 1 << 2);
+      await d.idle(3);
+      expect(d.irq(0), 1);
+      expect(await d.read(_claim), 2);
+      await Simulator.endSimulation();
+    });
+
+    test('a claim clears pending even when the source is still high', () async {
+      final d = await _start(32, 8, 1);
+      await d.write(_pri + 2 * 4, 1);
+      await d.write(_en, 1 << 2);
+      d.srcs[2].inject(1);
+      await d.idle(3);
+      expect(await d.read(_pend), 1 << 2);
+      expect(await d.read(_claim), 2);
+      expect(await d.read(_pend), 0);
+      await d.idle(3);
+      expect(await d.read(_pend), 0);
+      await d.write(_claim, 2);
+      await d.idle(3);
+      expect(await d.read(_pend), 1 << 2, reason: 'level is still high');
+      await Simulator.endSimulation();
+    });
+
+    for (final (name, ctxAddr, id) in [
+      ('a context with the source disabled', 0x1000, 3),
+      ('ID 0', 0, 0),
+      ('the ID after the last source', 0, 8),
+      ('an ID that wraps to the source', 0, 0x103),
+      ('an ID with a high bit set', 0, 0x80000003),
+    ]) {
+      test('a complete from $name does nothing', () async {
+        final d = await _start(32, 8, 2);
+        await d.write(_pri + 3 * 4, 1);
+        await d.write(_en, 1 << 3);
+        d.srcs[3].inject(1);
         await d.idle(3);
-        expect(d.irq(0), 1);
-        expect(await d.read(_pend), 1 << 2);
-        await d.write(_claim, 2);
-        expect(await d.read(_pend), 0);
-        await d.idle(3);
-        expect(d.irq(0), 0);
+        expect(await d.read(_claim), 3);
+        await d.write(_claim + ctxAddr, id);
+        await d.idle(4);
         expect(await d.read(_claim), 0);
+        await d.write(_claim, 3);
+        await d.idle(3);
+        expect(await d.read(_claim), 3, reason: 'the real complete works');
         await Simulator.endSimulation();
-      },
-    );
+      });
+    }
+
+    test('source 0 is never pending', () async {
+      final d = await _start(32, 8, 1);
+      await d.write(_pri, 7);
+      await d.write(_en, 1);
+      d.srcs[0].inject(1);
+      await d.idle(4);
+      expect(await d.read(_pend), 0);
+      expect(d.irq(0), 0);
+      expect(await d.read(_claim), 0);
+      await Simulator.endSimulation();
+    });
 
     test('a complete needs a selected byte of the source ID', () async {
       final d = await _start(32, 8, 1);
       await d.write(_pri + 3 * 4, 1);
       await d.write(_en, 1 << 3);
       d.srcs[3].inject(1);
-      await d.idle(1);
-      d.srcs[3].inject(0);
       await d.idle(3);
       expect(await d.read(_claim), 3);
-      expect(await d.read(_pend), 1 << 3);
       await d.write(_claim, 3, sel: 0xe);
-      expect(await d.read(_pend), 1 << 3);
+      await d.idle(3);
+      expect(await d.read(_pend), 0, reason: 'still claimed');
       await d.write(_claim, 3, sel: 0x1);
-      expect(await d.read(_pend), 0);
+      await d.idle(3);
+      expect(await d.read(_pend), 1 << 3);
       await Simulator.endSimulation();
     });
 
@@ -378,8 +428,8 @@ void main() {
         await d.idle(3);
         final id = await d.read(_claim);
         final want = {
-          -1: (0, ['irq0=1@9', 'irq0=0@10']),
-          0: (0, <String>[]),
+          -1: (3, ['irq0=1@9', 'irq0=0@15']),
+          0: (3, ['irq0=1@10', 'irq0=0@15']),
           1: (3, ['irq0=1@11', 'irq0=0@15']),
         }[off]!;
         expect(id, want.$1);
