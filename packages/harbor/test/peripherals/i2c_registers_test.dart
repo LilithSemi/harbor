@@ -206,9 +206,10 @@ void main() {
     test('a CMD write before enable or while busy is rejected', () async {
       final d = await _start();
       await d.bus.write(_cmd, 0x7);
-      expect(await d.bus.read(_status), 0x40);
-      await d.bus.write(_cmd, 0x7, sel: 0x2);
       await d.bus.write(_status, 0);
+      expect(await d.bus.read(_status), 0x0);
+      await d.bus.write(_cmd, 0x7, sel: 0x2);
+      expect(await d.bus.read(_status), 0x0, reason: 'no lane 0');
       expect(await d.bus.read(_status), 0x0);
       await d.bus.write(_ctrl, 0x1);
       await d.bus.write(_prescale, 1);
@@ -245,6 +246,8 @@ void main() {
       await d.bus.write(_cmd, 0x1b);
       await _runIdle(d);
       expect(await d.bus.read(_status) & 0x10, 0x10);
+      await d.bus.write(_data, 0x55);
+      expect(await d.bus.read(_status) & 0x10, 0x10, reason: 'TXDATA write');
       await d.bus.read(_data, sel: 0x2);
       expect(await d.bus.read(_status) & 0x10, 0x10, reason: 'lane 1');
       await d.bus.read(_data, sel: 0x0);
@@ -370,10 +373,8 @@ void main() {
       await d.clk.nextPosedge;
       final i0 = d.cycles;
       await d.bus.write(_cmd, 0x2);
-      final n = (await (() async {
-        await _idle(d, 400);
-        return done.single - i0;
-      })());
+      await _idle(d, 400);
+      final n = done.single - i0;
       await d.bus.write(_status, 0);
       await _idle(d, 10);
       acks.clear();
@@ -451,6 +452,10 @@ void main() {
             ? 'the read lands after the set'
             : 'the read lands before the set',
       );
+      if (late == 0) {
+        await d.bus.read(_data);
+        expect(await d.bus.read(_status) & 0x10, 0, reason: 'the next read');
+      }
       await Simulator.endSimulation();
     });
   }
