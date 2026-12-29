@@ -3,6 +3,7 @@ import 'package:rohd_bridge/rohd_bridge.dart';
 
 import '../../blackbox/xilinx/xilinx.dart';
 import '../../bus/port/fabric_kind.dart';
+import '../../clock/cdc.dart' show harborCdcJoinReset;
 import '../../clock/clock_domain.dart';
 import '../../peripherals/ddr3/harbor_ddr3.dart';
 import '../../peripherals/harbor_sdram.dart';
@@ -802,7 +803,13 @@ class HarborDramDevice extends HarborDevice {
             ddrCkHz: ckHz,
           );
           ddr.input('ddr_clk').srcConnection! <= tree.controllerClk;
-          ddr.input('ddr_reset').srcConnection! <= sys.reset;
+          ddr.input('ddr_reset').srcConnection! <=
+              harborCdcJoinReset(
+                tree.controllerClk,
+                sys.reset,
+                ~tree.locked,
+                name: 'ddr_rst',
+              );
           ddr.input('ddr_ck_fast').srcConnection! <= tree.ddrCk;
           ddr.input('ddr_locked').srcConnection! <= tree.locked;
           soc.createPort('ddr_cal_failed', PortDirection.output);
@@ -841,7 +848,13 @@ class HarborDramDevice extends HarborDevice {
               name: 'ddr3clk',
             );
         ddr.input('ddr_clk').srcConnection! <= tree.controllerClk;
-        ddr.input('ddr_reset').srcConnection! <= sys.reset;
+        ddr.input('ddr_reset').srcConnection! <=
+            harborCdcJoinReset(
+              tree.controllerClk,
+              sys.reset,
+              ~tree.locked,
+              name: 'ddr_rst',
+            );
         ddr.input('ddr_ck_fast').srcConnection! <= tree.ddrCk;
         ddr.input('ddr_ck90_fast').srcConnection! <= tree.ddrCk90;
         ddr.input('ddr_idelay_ref').srcConnection! <= tree.idelayRef;

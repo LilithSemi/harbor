@@ -512,6 +512,49 @@ void main() {
       expect(tree.ddrCkMhz, closeTo(ddr.ddrCkMhz!, 1e-9));
     });
 
+    test(
+      'xilinx dram resets the controller through a ddr_clk synchronizer',
+      () {
+        final ctx = _boardCtx('kc705', fabricHz: 50000000);
+        final specs = set.parseAll(
+          ['dram:0x80000000:1G:train=runtime'],
+          ctx,
+          [],
+        );
+        final soc = soc0(ctx, const [
+          HarborClockConfig(
+            name: 'sys',
+            rate: HarborFixedClockRate(50000000),
+            sourceFrequency: 200000000,
+            source: HarborClockSource.ddr3Core,
+          ),
+        ], tree: const XilinxDdr3TreeSpec.kc705(coreClkHz: 50000000));
+        set.apply(soc, specs, ctx);
+        final ddr = soc.peripherals.single as HarborDdr3;
+        final names = <String>{};
+        final seen = <Logic>{};
+        void walk(Logic l) {
+          if (!seen.add(l)) return;
+          names.add(l.name);
+          l.srcConnections.forEach(walk);
+        }
+
+        walk(ddr.input('ddr_reset').srcConnection!);
+        expect(names, containsAll(['ddr_rst', 'ddr_rst_sync_1']));
+        expect(seen, isNot(contains(soc.clockDomain('sys')!.reset)));
+        final flop = seen.firstWhere((l) => l.name == 'ddr_rst_sync_1');
+        final seq = flop.srcConnections.single.parentModule!;
+        final clkSeen = <Logic>{};
+        void walkClk(Logic l) {
+          if (!clkSeen.add(l)) return;
+          l.srcConnections.forEach(walkClk);
+        }
+
+        seq.inputs.values.forEach(walkClk);
+        expect(clkSeen, contains(soc.xilinxDdr3Clocks!.controllerClk));
+      },
+    );
+
     test('a separate oscillator adds ddr_osc and a 400 MHz CK', () {
       final board = HarborBoard.get('arty-s7-50');
       final ctx = _ctx(
