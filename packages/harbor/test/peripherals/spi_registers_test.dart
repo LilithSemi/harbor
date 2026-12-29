@@ -170,6 +170,7 @@ void main() {
     (HarborFabricKind.wishbone, 64, false, 3, 12, 32),
     (HarborFabricKind.wishbone, 64, true, 3, 8, 64),
     (HarborFabricKind.wishbone, 32, true, 8, 8, 24),
+    (HarborFabricKind.wishbone, 32, true, 1, 8, 64),
   ]) {
     test('the spi matches its map on ${kind.name} $width dma $dma cs $cs '
         'data $bits address $addr', () async {
@@ -405,6 +406,22 @@ void main() {
       await Simulator.endSimulation();
     });
 
+    test('a 64-bit address on a 32-bit bus keeps the high word', () async {
+      final d = await _start(dma: true, dmaAddressWidth: 64);
+      await d.bus.write(_dmaAddr, 0x55667788);
+      await d.bus.write(_dmaAddr + 4, 0x11223344);
+      expect(await d.bus.read(_dmaAddr), 0x55667788);
+      expect(await d.bus.read(_dmaAddr + 4), 0x11223344);
+      await d.bus.write(_dmaLen, 4);
+      await _loop(d);
+      await d.bus.write(_dmaCtrl, 0x1);
+      await _dmaWait(d);
+      expect(d.beats.single.$1, 0x1122334455667788);
+      expect(await d.bus.read(_dmaAddr), 0x5566778c, reason: 'moved');
+      expect(await d.bus.read(_dmaAddr + 4), 0x11223344);
+      await Simulator.endSimulation();
+    });
+
     test('64-bit addresses on a 64-bit bus', () async {
       final d = await _start(width: 64, dma: true, dmaAddressWidth: 64);
       await d.bus.write(_dmaAddr, 0x1122334455667788);
@@ -555,7 +572,8 @@ void main() {
     }
 
     // The last bit of a transfer sets RX_READY. A RXDATA read in the same
-    // clock clears it, as the read comes after the shift engine.
+    // clock returns the old word and RX_READY stays set, so the next read
+    // gets the new word.
     for (final late in [-1, 0, 1]) {
       test('an RX_READY set and a RXDATA read $late clocks apart', () async {
         final d = await _start();
@@ -585,9 +603,10 @@ void main() {
         expect(first, late == 1 ? 0xc3 : 0x5a, reason: 'the word of the read');
         expect(
           await d.bus.read(_status) & 0x4,
-          late == -1 ? 0x4 : 0,
+          late == 1 ? 0 : 0x4,
           reason: 'RX_READY after the read',
         );
+        if (late == 0) expect(await d.bus.read(_data), 0xc3);
         await Simulator.endSimulation();
       });
     }

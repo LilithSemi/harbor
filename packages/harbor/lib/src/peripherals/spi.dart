@@ -16,21 +16,8 @@ import 'registers/spi_registers.dart';
 
 /// SPI master/slave controller.
 ///
-/// The registers come from [harborSpiRegisters]. Each register is in its own
-/// 64-bit-aligned slot, so a 32-bit access lands in the low word on both a
-/// 32-bit and a 64-bit fabric:
-/// - 0x00: CTRL    (control: enable, CPOL, CPHA, loopback)
-/// - 0x08: STATUS  (bit 0 busy, bit 1 tx_empty, bit 2 rx_ready, and on a
-///   DMA build bit 3 dma_busy, bit 4 dma_done. tx_empty is 1 when DATA can
-///   take a new byte, that is while no transfer runs.)
-/// - 0x10: TXDATA on a write and RXDATA on a read
-/// - 0x18: DIVIDER (clock divider for baud rate)
-/// - 0x20: CS      (chip select output value)
-/// - 0x40: IRQ_EN  (interrupt enable, same bit positions as STATUS: bit 1
-///   tx_empty, bit 2 rx_ready, bit 4 dma_done on a DMA build. Other bits
-///   read 0. Reset is 0x04, or 0x14 on a DMA build, which gives the
-///   interrupt of a controller without IRQ_EN. The interrupt is high while
-///   a STATUS bit and its IRQ_EN bit are both 1.)
+/// The registers are in [harborSpiRegisters]. Each register is in its own
+/// 64-bit slot.
 ///
 /// Supports both master and slave mode. CPOL/CPHA configurable.
 class HarborSpiController extends BridgeModule
@@ -286,7 +273,6 @@ class HarborSpiController extends BridgeModule
     // per beat (sel all-ones) keeps every write naturally aligned, so no
     // sub-word/byte-enable path is needed on a 64-bit fabric.
     final wordBytes = busDataWidth ~/ 8;
-    final addressBits = dmaAddressWidth < dw ? dmaAddressWidth : dw;
     final byteIdxWidth = (wordBytes - 1).bitLength; // 2 for x4, 3 for x8
     final sizeLog2 = wordBytes.bitLength - 1;
     if (dma) {
@@ -340,7 +326,7 @@ class HarborSpiController extends BridgeModule
       regs.live('DMA_STATUS.BUSY') <= dmaBusy;
       regs.live('DMA_STATUS.DONE') <= dmaDone;
       regs.live('DMA_STATUS.ERROR') <= dmaError;
-      regs.live('DMA_ADDR.ADDR') <= dmaAddr.getRange(0, addressBits);
+      regs.live('DMA_ADDR.ADDR') <= dmaAddr;
       regs.live('DMA_LEN.LEN') <= dmaLen;
     }
     regs.checkDriven();
@@ -388,6 +374,10 @@ class HarborSpiController extends BridgeModule
           ],
         ],
         orElse: [
+          // A read of RXDATA comes first, so a word that ends in the same clock
+          // keeps RX_READY set.
+          If(regs.readStrobe('RXDATA'), then: [rxReady < Const(0)]),
+
           // SPI shift engine
           If(
             busy & enable,
@@ -452,7 +442,6 @@ class HarborSpiController extends BridgeModule
               divCount < divider,
             ],
           ),
-          If(regs.readStrobe('RXDATA'), then: [rxReady < Const(0)]),
           if (dma) ...[
             If(
               regs.writeStrobe('STATUS') & regs.writeData('STATUS')[4],
@@ -462,16 +451,9 @@ class HarborSpiController extends BridgeModule
               regs.writeStrobe('DMA_ADDR'),
               then: [
                 dmaAddr <
-                    [
-                      if (dmaAddressWidth > addressBits)
-                        dmaAddr.getRange(addressBits, dmaAddressWidth),
-                      regs
-                          .writeData(
-                            'DMA_ADDR',
-                            base: dmaAddr.getRange(0, addressBits),
-                          )
-                          .getRange(0, addressBits),
-                    ].concat(),
+                    regs
+                        .writeData('DMA_ADDR', base: dmaAddr)
+                        .getRange(0, dmaAddressWidth),
               ],
             ),
             If(

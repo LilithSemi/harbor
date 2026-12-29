@@ -2,7 +2,7 @@ import '../register_map.dart';
 
 /// The registers of the SPI controller. Each register is in its own 64-bit
 /// slot. [dma] adds the DMA registers and the DMA status bits. [dataWidth] is
-/// the bus width. The DMA address field is at most that wide.
+/// the bus width.
 HarborRegisterMap harborSpiRegisters({
   required int csCount,
   required int spiDataWidth,
@@ -12,7 +12,6 @@ HarborRegisterMap harborSpiRegisters({
 }) {
   const ro = HarborAccess.ro;
   const live = HarborFieldSource.live;
-  final addressBits = dmaAddressWidth < dataWidth ? dmaAddressWidth : dataWidth;
   int? wide(int bits) => bits > 32 ? 64 : null;
   return HarborRegisterMap(
     name: 'spi',
@@ -122,7 +121,7 @@ HarborRegisterMap harborSpiRegisters({
             bit: 0,
             width: spiDataWidth,
             access: HarborAccess.wo,
-            source: HarborFieldSource.hooked,
+            source: live,
             hook: HarborHook.write,
             description: 'A write starts a transfer of this word.',
           ),
@@ -153,7 +152,7 @@ HarborRegisterMap harborSpiRegisters({
             'CS',
             bit: 0,
             width: csCount,
-            description: 'The value of each chip select output.',
+            description: '1 selects the device. The cs_n pin is then low.',
           ),
         ],
       ),
@@ -161,13 +160,13 @@ HarborRegisterMap harborSpiRegisters({
         HarborRegister(
           'DMA_ADDR',
           offset: 0x28,
-          width: wide(addressBits),
+          width: wide(dmaAddressWidth),
           description: 'DMA address.',
           fields: [
             HarborField(
               'ADDR',
               bit: 0,
-              width: addressBits,
+              width: dmaAddressWidth,
               source: live,
               hook: HarborHook.write,
               description:
