@@ -54,6 +54,7 @@ import 'graph.dart';
 import 'idelay_ctrl.dart';
 import 'interrupt_routing.dart';
 import 'svd.dart';
+import 'typst.dart';
 import 'target.dart';
 
 part 'imsic_soc.dart';
@@ -3840,6 +3841,15 @@ class HarborSoC extends BridgeModule {
     boardName: boardName,
   ).generate();
 
+  /// Writes the Typst manual of the SoC into [directory].
+  void generateDocs(Directory directory) {
+    for (final e in HarborTypstGenerator(docFacts()).generate().entries) {
+      final f = File('${directory.path}/${e.key}');
+      f.parent.createSync(recursive: true);
+      f.writeAsStringSync(e.value);
+    }
+  }
+
   /// Generates a CMSIS-SVD (System View Description) file.
   String generateSvd() {
     final assign = interruptLineAssignments();
@@ -4308,6 +4318,7 @@ class HarborSoC extends BridgeModule {
 
     // CMSIS-SVD
     File('$path/$name.svd').writeAsStringSync(generateSvd());
+    if (_fabricBuilt) generateDocs(Directory('$path/doc'));
 
     // Graphs
     File('$path/$name.dot').writeAsStringSync(generateDot());

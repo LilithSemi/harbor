@@ -1,0 +1,242 @@
+import '../peripherals/register_map.dart';
+import 'doc_facts.dart';
+import 'svd.dart';
+import 'typst_template.dart';
+
+String _s(String v) => harborTypstString(v);
+String _c(String v) => '[#${_s(v)}]';
+String _hex(int v, int digits) =>
+    '0x${v.toRadixString(16).padLeft(digits, '0')}';
+String _bigHex(BigInt v, int digits) =>
+    '0x${v.toRadixString(16).padLeft(digits, '0')}';
+String _list(List<String> items) =>
+    '(${items.join(', ')}${items.isEmpty ? '' : ','})';
+
+String _mhz(int hz) {
+  var t = (hz / 1e6).toStringAsFixed(3);
+  if (t.contains('.')) t = t.replaceFirst(RegExp(r'\.?0+$'), '');
+  return '$t MHz';
+}
+
+final _altRegister = RegExp(r'^(B\d+_)?(ALT|FUNC)\d*$');
+
+/// Writes the Typst pages of a SoC manual from its facts.
+class HarborTypstGenerator {
+  final HarborDocFacts facts;
+
+  const HarborTypstGenerator(this.facts);
+
+  static String _page(HarborDocDevice d, [HarborSvdPeripheral? extra]) =>
+      extra == null
+      ? 'peripherals/${d.name}.typ'
+      : 'peripherals/${d.name}-${extra.name.toLowerCase()}.typ';
+
+  /// The generated pages, by path under the doc directory.
+  Map<String, String> generate() {
+    final pages = <String, String>{'harbor.typ': harborTypstTemplate};
+    final order = <String>[];
+    for (final d in facts.devices) {
+      pages[_page(d)] = _device(d, d.svd.isEmpty ? null : d.svd.first, true);
+      order.add(_page(d));
+      for (final x in d.svd.skip(1)) {
+        pages[_page(d, x)] = _device(d, x, false);
+        order.add(_page(d, x));
+      }
+    }
+    pages['block-diagram.typ'] = _blockDiagram();
+    pages['memory-map.typ'] = _memoryMap();
+    pages['interrupts.typ'] = _interrupts();
+    pages['clocks.typ'] = _clocks();
+    pages['pinout.typ'] = _pinout();
+    final width = facts.fabricDataWidth;
+    final version = width == null
+        ? facts.fabricKind
+        : '${facts.fabricKind} $width-bit';
+    final top = StringBuffer()
+      ..writeln('#import "harbor.typ": *')
+      ..writeln(
+        '#show: harbor-doc.with(title: ${_s(facts.name)}, '
+        'subtitle: "SoC manual", version: ${_s(version)})',
+      );
+    for (final p in [
+      'block-diagram.typ',
+      'memory-map.typ',
+      'interrupts.typ',
+      'clocks.typ',
+      'pinout.typ',
+      ...order,
+    ]) {
+      top.writeln('#include "$p"');
+    }
+    pages['${facts.name}.typ'] = top.toString();
+    return pages;
+  }
+
+  String _head(String title, {bool nested = false}) =>
+      '#import "${nested ? '../' : ''}harbor.typ": *\n'
+      '#heading(level: 1, ${_s(title)})\n';
+
+  String _device(HarborDocDevice d, HarborSvdPeripheral? svd, bool info) {
+    final b = StringBuffer(
+      _head(
+        svd == null || info
+            ? '${d.title} (${d.name})'
+            : '${svd.name} (${d.name})',
+        nested: true,
+      ),
+    );
+    if (info) {
+      b.writeln(_c(d.description));
+      final rows = [
+        ('Compatible', d.compatible ?? '-'),
+        ('Base', _hex(d.base, 8)),
+        ('Size', _hex(d.size, 8)),
+        ('Clock domain', d.domain),
+        ('Crossing', d.crossed ? 'CDC on the fabric port' : 'none'),
+        (
+          'Interrupts',
+          d.irqs.isEmpty
+              ? '-'
+              : '${d.irqs.join(', ')} on ${d.controller ?? '-'}',
+        ),
+      ];
+      b.writeln(
+        '#info-table(${_list([for (final r in rows) '(${_s(r.$1)}, ${_c(r.$2)})'])})',
+      );
+    }
+    final map = svd?.registers;
+    if (map == null) return b.toString();
+    b.writeln('#heading(level: 2, "Registers")');
+    b.writeln(_c(map.description));
+    final rows = <String>[
+      for (final r in map.registers)
+        '(${_s(_hex(r.offset, 4))}, '
+            '${_s(r.count > 1 ? '${r.name}[${r.count}]' : r.name)}, '
+            '${_s(_regAccess(r))}, '
+            '${_s(_bigHex(map.resetOf(r), map.widthOf(r) ~/ 4))}, '
+            '${_c(r.description)})',
+      for (final w in map.windows)
+        '(${_s(_hex(w.offset, 4))}, ${_s(w.name)}, ${_s(w.access.label)}, "-", '
+            '${_c('${w.description} Size ${w.size} bytes.')})',
+    ];
+    b.writeln('#register-table(${_list(rows)})');
+    for (final bank in map.banks) {
+      b.writeln(_c('Bank ${bank.name}: ${bank.description}'));
+    }
+    for (final r in map.registers) {
+      final strip = [
+        for (final f in r.fields.reversed)
+          '(${f.msb}, ${f.bit}, ${_s(f.name)})',
+      ];
+      final fields = [
+        for (final f in r.fields.reversed)
+          '(${_s(f.width == 1 ? '${f.bit}' : '${f.msb}:${f.bit}')}, '
+              '${_s(f.name)}, ${_s(f.access.label)}, '
+              '${_s(f.source == HarborFieldSource.live ? '-' : _bigHex(f.resetBits >> f.bit, (f.width + 3) ~/ 4))}, '
+              '${_c(f.description)}, '
+              '${_list([for (final v in f.values) '(${_s(v.name)}, ${_s(_hex(v.value, 1))}, ${_c(v.description)})'])})',
+      ];
+      final where = r.count > 1
+          ? '${_hex(r.offset, 4)} + n * ${_hex(r.stride, 1)}'
+          : _hex(r.offset, 4);
+      b.writeln(
+        '#register(${_s(r.name)}, ${_s(where)}, ${_c(r.description)}, '
+        '${_list(strip)}, ${_list(fields)}, width: ${map.widthOf(r)})',
+      );
+    }
+    final alt = [
+      for (final r in map.registers)
+        if (_altRegister.hasMatch(r.name)) r,
+    ];
+    if (alt.isNotEmpty) {
+      b.writeln('#heading(level: 2, "Alternate functions")');
+      final pads = [
+        for (final p in facts.pads)
+          if (p.label.startsWith('GPIO'))
+            '(${_s(p.signal)}, ${_s(p.site)}, ${_s(p.standard)}, ${_s(p.label)})',
+      ];
+      if (pads.isNotEmpty) {
+        b.writeln('#pin-table(${_list(pads)})');
+      } else {
+        final rows = [
+          for (final r in alt)
+            for (final f in r.fields)
+              '(${_s('${r.name}.${f.name}')}, ${_c(f.description)})',
+        ];
+        b.writeln('#info-table(${_list(rows)})');
+      }
+    }
+    return b.toString();
+  }
+
+  static String _regAccess(HarborRegister r) =>
+      !r.writable ? 'ro' : (!r.readable ? 'wo' : 'rw');
+
+  String _blockDiagram() {
+    final masters = [
+      for (final m in facts.masters)
+        '(${_s(m.name)}, ${m.crossed ? '"CDC"' : 'none'})',
+    ];
+    final domains = <String>[];
+    for (final c in facts.clocks) {
+      final ds = facts.devices.where((d) => d.domain == c.name).toList();
+      if (ds.isEmpty) continue;
+      final cdc = ds.any((d) => d.crossed) ? '"CDC"' : 'none';
+      final devs = [
+        for (final d in ds)
+          '(${_s(d.name)}, ${_s(d.kind)}, '
+              '${d.irqs.isEmpty ? 'none' : _s(d.irqs.join(','))})',
+      ];
+      domains.add(
+        '(${_s(c.name)}, ${_s(_mhz(c.frequency))}, $cdc, ${_list(devs)})',
+      );
+    }
+    final width = facts.fabricDataWidth;
+    final fabric = width == null
+        ? '${facts.fabricKind}, ${facts.fabricDomain}'
+        : '${facts.fabricKind} $width-bit, ${facts.fabricDomain}';
+    return '${_head('Block diagram')}#block-diagram(masters: ${_list(masters)}, '
+        'fabric: ${_s(fabric)}, domains: ${_list(domains)})\n';
+  }
+
+  String _memoryMap() {
+    final wide = facts.memoryMap.any((r) => r.base + r.size - 1 > 0xffffffff);
+    final digits = wide ? 16 : 8;
+    final rows = [
+      for (final r in facts.memoryMap)
+        '(${_s(_hex(r.base, digits))}, ${_s(_hex(r.base + r.size - 1, digits))}, '
+            '${_s(_hex(r.size, 1))}, ${_s(r.name)}, ${_s(r.compatible)}, '
+            '${_s(r.domain)})',
+    ];
+    return '${_head('Memory map')}#memory-map(${_list(rows)})\n';
+  }
+
+  String _interrupts() {
+    final rows = [
+      for (final i in facts.interrupts)
+        '(${_s(i.controller)}, ${_s('${i.line}')}, ${_s(i.device)}, '
+            '${_s(i.target)}, ${_s(i.crossing)})',
+    ];
+    return '${_head('Interrupts')}#irq-table(${_list(rows)})\n';
+  }
+
+  String _clocks() {
+    final rows = [
+      for (final c in facts.clocks)
+        '(${_s(c.name)}, ${_s(_mhz(c.frequency))}, ${_s(c.source)}, '
+            '${_s(c.primary ? 'yes' : 'no')}, ${_c(c.devices.join(', '))})',
+    ];
+    return '${_head('Clocks')}#clock-table(${_list(rows)})\n';
+  }
+
+  String _pinout() {
+    if (facts.pads.isEmpty) {
+      return '${_head('Pinout')}${_c('The target has no pin map.')}\n';
+    }
+    final rows = [
+      for (final p in facts.pads)
+        '(${_s(p.signal)}, ${_s(p.site)}, ${_s(p.standard)}, ${_s(p.label)})',
+    ];
+    return '${_head('Pinout')}#pin-table(${_list(rows)})\n';
+  }
+}

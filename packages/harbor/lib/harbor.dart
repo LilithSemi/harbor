@@ -93,6 +93,7 @@ export 'src/soc/pcie_soc.dart';
 export 'src/soc/interrupt_routing.dart';
 export 'src/soc/power_domain.dart';
 export 'src/soc/svd.dart';
+export 'src/soc/typst.dart';
 export 'src/soc/typst_template.dart';
 export 'src/soc/target.dart';
 export 'src/soc/xilinx_hp_sites.dart' show harborXilinxHpSites;
