@@ -4,6 +4,7 @@ library;
 import 'package:rohd/rohd.dart';
 
 import '../../blackbox/xilinx/xilinx.dart';
+import '../../clock/cdc.dart' show harborMarkSync;
 import 'ddr3_bank_machine.dart' show ddr3AndOr, ddr3Pick;
 import 'ddr3_config.dart';
 import 'ddr3_dfi.dart';
@@ -2049,7 +2050,9 @@ class Ddr3PhyXilinx extends Module {
     // The lock comes from the clock tree, so two flops first.
     final locked = clocks?.locked == null
         ? Const(1)
-        : reg(reg(clocks!.locked!, 'locked_s1'), 'locked_s2');
+        : harborMarkSync(
+            reg(harborMarkSync(reg(clocks!.locked!, 'locked_s1')), 'locked_s2'),
+          );
     final rstW = _bits(p.idelayRstCycles + 1);
     final rstCnt = Logic(name: 'idelay_rst_cnt', width: rstW);
     Sequential(
@@ -2067,8 +2070,8 @@ class Ddr3PhyXilinx extends Module {
     );
     final idelayRst = (reset | rstCnt.neq(0)).named('idelay_rst');
     final rdy = Logic(name: 'idelay_rdy');
-    final rdy1 = reg(rdy, 'rdy_s1');
-    final rdy2 = reg(rdy1, 'rdy_s2');
+    final rdy1 = harborMarkSync(reg(rdy, 'rdy_s1'));
+    final rdy2 = harborMarkSync(reg(rdy1, 'rdy_s2'));
     final initT = Logic(name: 'init_count', width: _bits(p.rdyTimeout + 1));
     final timeout = Logic(name: 'init_timeout');
     final initDone = Logic(name: 'init_done');

@@ -248,6 +248,76 @@ HarborSoC _ethSoc(HarborFpgaTarget target) {
   return soc;
 }
 
+/// A KC705 SoC with DDR3 on the IDELAYCTRL of the SoC.
+HarborSoC _ddrSoc() {
+  final target = HarborBoard.get('kc705:toolchain=vivado').fpgaTarget();
+  final soc = HarborSoC(
+    name: 'Kc705Ddr',
+    compatible: 'test,kc705-ddr',
+    target: target,
+    fabricKind: HarborFabricKind.axi4,
+    fabricClockDomain: 'bus',
+    clocks: const [
+      HarborClockConfig(
+        name: 'core',
+        rate: HarborFixedClockRate(50000000),
+        sourceFrequency: 200000000,
+        source: HarborClockSource.ddr3Core,
+        isPrimary: true,
+      ),
+      HarborClockConfig(
+        name: 'bus',
+        rate: HarborFixedClockRate(83333333),
+        sourceFrequency: 200000000,
+        tolerancePpm: 100,
+      ),
+    ],
+    xilinxDdr3Tree: const XilinxDdr3TreeSpec.kc705(coreClkHz: 50000000),
+  );
+  final tree = soc.xilinxDdr3Clocks!;
+  final shape = soc.memoryBusShape();
+  final ddr = soc.addPeripheral(
+    HarborDdr3(
+      config: HarborDdrConfig.kc705(),
+      baseAddress: 0x80000000,
+      clockHz: (tree.controllerClkMhz * 1e6).round(),
+      busAddressWidth: 32,
+      busDataWidth: 32,
+      protocol: HarborFabricKind.axi4,
+      idWidth: shape.idWidth,
+      exclusive: shape.exclusive,
+      target: target,
+      ddrCkMhz: tree.ddrCkMhz,
+      idelayCtrl: false,
+      useSpd: false,
+    ),
+  );
+  ddr.input('ddr_clk').srcConnection! <= tree.controllerClk;
+  ddr.input('ddr_reset').srcConnection! <= soc.clockDomain('core')!.reset;
+  ddr.input('ddr_ck_fast').srcConnection! <= tree.ddrCk;
+  ddr.input('ddr_ck90_fast').srcConnection! <= tree.ddrCk90;
+  for (final pad in [
+    'sdram_ck',
+    'sdram_ck_n',
+    'sdram_cke',
+    'sdram_cs_n',
+    'sdram_ras_n',
+    'sdram_cas_n',
+    'sdram_we_n',
+    'sdram_ba',
+    'sdram_addr',
+    'sdram_dm',
+    'sdram_dq',
+    'sdram_dqs',
+    'sdram_dqs_n',
+    'sdram_odt',
+    'sdram_reset_n',
+  ]) {
+    soc.exposePin(ddr, pad, externalName: pad);
+  }
+  return soc;
+}
+
 /// The two XDC files, the joined XDC and the joined RTL of a generated [soc].
 Future<({String pre, String timing, String xdc, String rtl, String tcl})>
 _generate(HarborSoC soc) async {
@@ -629,6 +699,34 @@ void main() {
       expect(g.rtl, contains(RegExp(r'HarborCdcSync\w*\s+idelay_rdy_sync\b')));
       expect(g.rtl, contains('sync_stage_0'));
     });
+
+    test('the shared IDELAYCTRL RDY crossing into the DDR3 PHY has ASYNC_REG '
+        'and one delay line', () async {
+      final g = await _generate(_ddrSoc());
+      for (final s in ['rdy_s1', 'rdy_s2']) {
+        expect(
+          g.rtl,
+          contains(
+            '(* ASYNC_REG = "TRUE" *) (* DONT_TOUCH = "TRUE" *) logic $s;',
+          ),
+        );
+      }
+      expect(
+        g.rtl,
+        isNot(contains(RegExp(r'ASYNC_REG[^\n]*idelayctrl_rdy_r'))),
+      );
+      final rdy = g.xdc
+          .split('\n')
+          .where((l) => l.contains('rdy_s') || l.contains('idelayctrl_rdy'))
+          .toList();
+      expect(rdy, [
+        'set_max_delay -datapath_only -from [all_clocks] -to [get_cells '
+            '-hierarchical -filter {REF_NAME =~ FD* && '
+            '(NAME =~ ddr3/ddr3_phy_xilinx/rdy_s1_reg* || '
+            'NAME =~ */ddr3/ddr3_phy_xilinx/rdy_s1_reg*)}] 12.000',
+      ]);
+      expect(g.xdc, isNot(contains('rdy_s2')));
+    }, timeout: const Timeout(Duration(minutes: 3)));
 
     test('reset synchronizers and the eth TX path have CDC waivers', () async {
       final g = await _generate(
