@@ -48,11 +48,11 @@
 
 #define HARBOR_ETH_ID_VALUE 0x45544831
 
-#define HARBOR_ETH_CAPS_GIGABIT  0x008
-#define HARBOR_ETH_CAPS_MC_HASH  0x010
-#define HARBOR_ETH_CAPS_PROMISC  0x020
-#define HARBOR_ETH_CAPS_GMII     0x400
-#define HARBOR_ETH_CAPS_DESC(c)  (((c) >> 12) & 0xF)
+#define HARBOR_ETH_CAPS_GIGABIT 0x008
+#define HARBOR_ETH_CAPS_MC_HASH 0x010
+#define HARBOR_ETH_CAPS_PROMISC 0x020
+#define HARBOR_ETH_CAPS_GMII    0x400
+#define HARBOR_ETH_CAPS_DESC(c) (((c) >> 12) & 0xF)
 
 #define HARBOR_ETH_CTRL_TX_EN       0x001
 #define HARBOR_ETH_CTRL_RX_EN       0x002
@@ -101,12 +101,12 @@
 #define HARBOR_ETH_RX_LENGTH(w3) ((w3) & 0xFFFF)
 #define HARBOR_ETH_RX_CODE(w3)   (((w3) >> 22) & 7)
 
-#define HARBOR_ETH_TX_LOG  6
-#define HARBOR_ETH_RX_LOG  7
-#define HARBOR_ETH_TX_N    (1 << HARBOR_ETH_TX_LOG)
-#define HARBOR_ETH_RX_N    (1 << HARBOR_ETH_RX_LOG)
-#define HARBOR_ETH_BUF     2048
-#define HARBOR_ETH_PAGE    4096
+#define HARBOR_ETH_TX_LOG   6
+#define HARBOR_ETH_RX_LOG   7
+#define HARBOR_ETH_TX_N     (1 << HARBOR_ETH_TX_LOG)
+#define HARBOR_ETH_RX_N     (1 << HARBOR_ETH_RX_LOG)
+#define HARBOR_ETH_BUF      2048
+#define HARBOR_ETH_PAGE     4096
 #define HARBOR_ETH_PER_PAGE (HARBOR_ETH_PAGE / HARBOR_ETH_BUF)
 
 // One page of DMA memory below 4 GB, physically contiguous.

@@ -135,12 +135,12 @@
 #define HETH_RX_ERR_CUT	     6
 #define HETH_RX_ERR_PHY	     7
 
-#define HETH_TX_ORDER	     8
-#define HETH_RX_ORDER	     8
-#define HETH_RX_BUF_SIZE     2048
-#define HETH_MAX_FRAME	     1518
-#define HETH_STOP_TIMEOUT_US 50000
-#define HETH_SPEED_TIMEOUT_US 1000
+#define HETH_TX_ORDER		  8
+#define HETH_RX_ORDER		  8
+#define HETH_RX_BUF_SIZE	  2048
+#define HETH_MAX_FRAME		  1518
+#define HETH_STOP_TIMEOUT_US	  50000
+#define HETH_SPEED_TIMEOUT_US	  1000
 #define HETH_PHY_RESET_TIMEOUT_US 1000000
 
 static const char *const heth_counter_names[] = {
@@ -1053,12 +1053,12 @@ static void heth_hw_start(struct heth_priv *p)
 	heth_wr(p, HETH_INT_ENABLE, HETH_INT_ALL);
 	if (p->caps & HETH_CAPS_GMII) {
 		/* The speed goes in while TX and RX are off. */
-		heth_write_ctrl(
-		    p,
-		    HETH_CTRL_FULL_DUPLEX |
-			((ndev->features & NETIF_F_RXALL) ? HETH_CTRL_KEEP_BAD
-							  : 0),
-		    HETH_CTRL_KEEP_BAD);
+		heth_write_ctrl(p,
+				HETH_CTRL_FULL_DUPLEX |
+				    ((ndev->features & NETIF_F_RXALL)
+					 ? HETH_CTRL_KEEP_BAD
+					 : 0),
+				HETH_CTRL_KEEP_BAD);
 		if (heth_set_speed(p, p->speed))
 			netdev_err(ndev, "MAC did not take the speed\n");
 		heth_write_ctrl(p, HETH_CTRL_TX_EN | HETH_CTRL_RX_EN, 0);
@@ -1096,8 +1096,7 @@ static void heth_adjust_link(struct net_device *ndev)
 		return;
 	}
 	if (heth_set_speed(p, phy->speed)) {
-		netdev_err(ndev, "MAC did not take the speed %d\n",
-			   phy->speed);
+		netdev_err(ndev, "MAC did not take the speed %d\n", phy->speed);
 		schedule_work(&p->reset_work);
 		return;
 	}
@@ -1119,8 +1118,8 @@ static int heth_phy_connect(struct heth_priv *p)
 		phy = fwnode_phy_find_device(np);
 		fwnode_handle_put(np);
 		if (phy) {
-			int err = phy_connect_direct(ndev, phy, heth_adjust_link,
-						     p->phy_iface);
+			int err = phy_connect_direct(
+			    ndev, phy, heth_adjust_link, p->phy_iface);
 
 			put_device(&phy->mdio.dev);
 			if (err)
@@ -1434,7 +1433,8 @@ static int heth_probe(struct platform_device *pdev)
 				     "RX input delay is not calibrated\n");
 
 	if (heth_phy_reset(p))
-		return dev_err_probe(dev, -ETIMEDOUT, "PHY reset did not end\n");
+		return dev_err_probe(dev, -ETIMEDOUT,
+				     "PHY reset did not end\n");
 
 	ret = heth_mdio_init(p, clk);
 	if (ret)

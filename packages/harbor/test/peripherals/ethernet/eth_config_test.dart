@@ -126,8 +126,7 @@ void main() {
         notBuilt('pause'),
       );
       expect(
-        () =>
-            HarborEthernetConfig(phy: HarborEthPhy.mii, txChecksum: true),
+        () => HarborEthernetConfig(phy: HarborEthPhy.mii, txChecksum: true),
         notBuilt('txChecksum'),
       );
       expect(

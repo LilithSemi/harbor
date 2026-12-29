@@ -1161,21 +1161,18 @@ class HarborSdioController extends BridgeModule
                 (rxPushNow & rxCount.eq(Const(rxDepth - 1, width: rxPtrW + 1))))
             .named('rx_full_soon');
     final datDmaStall =
-        (dmaMode &
-                cmdDataDir &
-                datIsRead &
-                rxFullSoon &
-                ~sdClkReg)
-            .named('dat_dma_stall');
+        (dmaMode & cmdDataDir & datIsRead & rxFullSoon & ~sdClkReg).named(
+          'dat_dma_stall',
+        );
     // Write backpressure, the mirror of the read stall above. The serializer
     // empties the holding register every four bytes; hold the clock low until
     // the producer refills it and the shifter takes the new word's first byte.
     // Without this the engine kept shifting and put a stale byte on the wire.
-    final datWrStall =
-        (datIsWrite & wrNeedFill & ~sdClkReg).named('dat_wr_stall');
+    final datWrStall = (datIsWrite & wrNeedFill & ~sdClkReg).named(
+      'dat_wr_stall',
+    );
     final datStall = (datDmaStall | datWrStall).named('dat_stall');
-    final divTick = (ctrlEnable & divZero & ~datStall)
-        .named('div_tick');
+    final divTick = (ctrlEnable & divZero & ~datStall).named('div_tick');
     final sdRise = (divTick & ~sdClkReg).named('sd_rise');
     // Each stall term needs the clock low, so a fall does not read them.
     final sdFall = (ctrlEnable & divZero & sdClkReg).named('sd_fall');
@@ -1271,9 +1268,7 @@ class HarborSdioController extends BridgeModule
       (datIsRCrc | datState.eq(Const(dWBusy, width: 4))) &
           (lastBlock.neq(lastBlockNow) | blockLeftDec.neq(blockLeftDecNow)),
       busyInc.neq(busyCnt + Const(1, width: busyW)) |
-          busyHit.neq(
-            busyCnt.eq(Const(this.writeBusyTimeout, width: busyW)),
-          ),
+          busyHit.neq(busyCnt.eq(Const(this.writeBusyTimeout, width: busyW))),
       ((datIsRead & readEdge) | (datIsWrite & sdFall)) &
           byteDone.neq(byteDoneNow),
       datIsWrite & sdFall & (wrPick.neq(wrPickNow) | wrNeedFill),
@@ -1295,10 +1290,7 @@ class HarborSdioController extends BridgeModule
     // A received word completes on the SD clock that finishes byte 3. This is
     // the RX FIFO's push strobe, and the word it pushes.
     final rxPush =
-        (datIsRead &
-                readEdge &
-                byteDone &
-                byteInWord.eq(Const(3, width: 2)))
+        (datIsRead & readEdge & byteDone & byteInWord.eq(Const(3, width: 2)))
             .named('rx_push');
     rxPushNow <= rxPush;
     final rxWord = [asmB0, asmB1, asmB2, rdFull].rconcat().named('rx_word');
@@ -1503,9 +1495,7 @@ class HarborSdioController extends BridgeModule
         bytesLeft >> shiftBeats,
         to4k >> shiftBeats,
       ];
-      final c = [
-        for (final t in terms) flop(clk, clampCap(t), reset: reset),
-      ];
+      final c = [for (final t in terms) flop(clk, clampCap(t), reset: reset)];
       sizeBeats = flop(clk, min3(c[0], c[1], c[2]), reset: reset);
     }
     // The pair flag follows the beats through the same two stages.
@@ -2015,10 +2005,7 @@ class HarborSdioController extends BridgeModule
             CaseItem(Const(sSend, width: 3), [
               // A command written while the quiet time runs waits for it. CMD
               // stays released until then, and STATUS shows busy meanwhile.
-              If(
-                ~cmdOe & cmdFree,
-                then: [cmdOe < Const(1)],
-              ),
+              If(~cmdOe & cmdFree, then: [cmdOe < Const(1)]),
               If(
                 sdFall & cmdOe,
                 then: [
@@ -2029,8 +2016,7 @@ class HarborSdioController extends BridgeModule
                     cmdCnt.gt(Const(8, width: 7)),
                     then: [
                       cmdOut < cmdShift[39],
-                      cmdShift <
-                          [cmdShift.getRange(0, 39), Const(0)].concat(),
+                      cmdShift < [cmdShift.getRange(0, 39), Const(0)].concat(),
                       cmdCrc < _crc7Next(cmdCrc, cmdShift[39]),
                     ],
                     orElse: [
@@ -2282,11 +2268,7 @@ class HarborSdioController extends BridgeModule
                   mux(
                     datRdPhase,
                     datIn[l],
-                    mux(
-                      datIsWCrc,
-                      crc16[l][15],
-                      wrGroup[l],
-                    ),
+                    mux(datIsWCrc, crc16[l][15], wrGroup[l]),
                   ),
                 ),
             ];
@@ -2327,8 +2309,9 @@ class HarborSdioController extends BridgeModule
             final shiftNext = wrShift & wrPick;
             final shiftLane = wrShift & ~wrPick;
             final byteShiftEn =
-                (shiftZero | shiftRd | shiftWord | shiftNext | shiftLane)
-                    .named('dat_byte_shift_en');
+                (shiftZero | shiftRd | shiftWord | shiftNext | shiftLane).named(
+                  'dat_byte_shift_en',
+                );
             final byteShiftNext =
                 ((shiftRd.replicate(8) & rdFull) |
                         (shiftWord.replicate(8) & dataReg.getRange(0, 8)) |
@@ -2341,401 +2324,407 @@ class HarborSdioController extends BridgeModule
                 If(crcStepEn & laneMask[l], then: [crc16[l] < crcNext[l]]),
               If(byteShiftEn, then: [byteShift < byteShiftNext]),
               Case(datState, [
-              // READ: hunt for the block start bit (0) on DAT0.
-              CaseItem(Const(dRWait, width: 4), [
-                If(
-                  readEdge & ~datIn[0],
-                  then: [
-                    ...goDat(dRead),
-                    bitsInByte < Const(8, width: 4),
-                  ],
-                  orElse: [
-                    If(
-                      readEdge,
-                      then: [
-                        dataTimeoutCnt < dataTimeoutNext.getRange(0, 24),
-                        If(
-                          dataTimeoutHit,
-                          then: [
-                            ...goDat(dIdle),
-                            ...setInt(intDataTimeout),
-                            // A DMA read ends when the ADMA has landed what
-                            // the card sent, as on a normal end.
-                            If(
-                              dmaMode,
-                              then: [dmaTailWait < Const(1)],
-                              orElse: [busy < Const(0)],
-                            ),
-                          ],
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-              ]),
-              // READ data, [laneCount] bits per clock, CRC16 per lane.
-              CaseItem(Const(dRead, width: 4), [
-                If(
-                  readEdge,
-                  then: [
-                    bitsInByte < bitsNext,
-                    If(
-                      byteDone,
-                      then: [
-                        // Assemble the byte into the word, byte 0 in the low lane.
-                        Case(byteInWord, [
-                          CaseItem(Const(0, width: 2), [asmB0 < rdFull]),
-                          CaseItem(Const(1, width: 2), [asmB1 < rdFull]),
-                          CaseItem(Const(2, width: 2), [asmB2 < rdFull]),
-                          // Byte 3 completes a word. The word itself is pushed
-                          // into the RX FIFO by the block below, off `rxPush`.
-                          CaseItem(Const(3, width: 2), [...setInt(intDataReq)]),
-                        ]),
-                        byteInWord < (byteInWord + Const(1, width: 2)),
-                        byteCnt < (byteCnt - Const(1, width: 13)),
-                        If(
-                          byteCnt.eq(Const(1, width: 13)),
-                          then: [
-                            ...goDat(dRCrc),
-                            crcBitCnt < Const(16, width: 5),
-                          ],
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-              ]),
-              // READ the per-lane 16-bit CRC and compare.
-              CaseItem(Const(dRCrc, width: 4), [
-                If(
-                  readEdge,
-                  then: [
-                    crcBitCnt < (crcBitCnt - Const(1, width: 5)),
-                    If(
-                      crcBitCnt.eq(Const(1, width: 5)),
-                      then: [
-                        // Each interrupt bit is its own register, so the CRC
-                        // error and the data-done of the final block both
-                        // latch in the same cycle.
-                        If(crcBad, then: setInt(intDataCrcErr)),
-                        If(
-                          lastBlock & ~dmaMode,
-                          then: setInt(intDataDone),
-                        ),
-                        If(
-                          lastBlock,
-                          then: [
-                            ...goDat(dIdle),
-                            // On a DMA read the transfer ends when the ADMA has
-                            // landed the last buffered word, not here.
-                            If(
-                              dmaMode,
-                              then: [dmaTailWait < Const(1)],
-                              orElse: [busy < Const(0)],
-                            ),
-                          ],
-                          orElse: [
-                            blockLeft < blockLeftDec,
-                            byteCnt < blkSize.zeroExtend(13),
-                            for (final c in crc16) c < Const(0, width: 16),
-                            byteInWord < Const(0, width: 2),
-                            dataTimeoutCnt < Const(0, width: 24),
-                            dataTimeoutHit <
-                                dataTimeout.eq(Const(1, width: 24)),
-                            ...goDat(dRWait),
-                          ],
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-              ]),
-              // WRITE: drive the start bit once the CPU has provided data.
-              CaseItem(Const(dWStart, width: 4), [
-                If(
-                  sdFall & wrNwrCnt.gt(Const(1, width: 2)),
-                  then: [wrNwrCnt < (wrNwrCnt - Const(1, width: 2))],
-                  orElse: [
-                    // A card that turns busy late holds DAT0 low. Wait it out
-                    // instead of driving the start bit onto a busy line.
-                    If(readEdge, then: [wrLineFree < datIn[0]]),
-                    If(
-                      readEdge & ~datIn[0],
-                      then: [
-                        ...goDat(dWLate),
-                        busyCnt < Const(0, width: busyW),
-                        busyInc < Const(1, width: busyW),
-                        busyHit < Const(0),
-                      ],
-                    ),
-                    // The line was high at the last sample edge.
-                    If(
-                      sdFall & dataValid & wrLineFree & ~(readEdge & ~datIn[0]),
-                      then: [
-                        datOeReg < Const(1),
-                        datOutReg <
-                            Const(0, width: maxW), // start bit (all lanes 0)
-                        bitsInByte < Const(8, width: 4),
-                        byteInWord < Const(0, width: 2),
-                        wrNeedFill < Const(0),
-                        ...goDat(dWrite),
-                      ],
-                    ),
-                  ],
-                ),
-              ]),
-              // WRITE data, [laneCount] bits per clock, CRC16 per lane.
-              CaseItem(Const(dWrite, width: 4), [
-                If(
-                  sdFall,
-                  then: [
-                    datOutReg < wrGroup,
-                    bitsInByte < bitsNext,
-                    If(
-                      byteDone,
-                      then: [
-                        byteCnt < (byteCnt - Const(1, width: 13)),
-                        byteInWord < (byteInWord + Const(1, width: 2)),
-                        If(
-                          byteCnt.eq(Const(1, width: 13)),
-                          then: [
-                            // Last data byte: send the finished CRC next. Release
-                            // the holding register too, so a multi-block write
-                            // starts its next block on a freshly supplied word
-                            // instead of replaying this block's last one.
-                            crcBitCnt < Const(16, width: 5),
-                            dataValid < Const(0),
-                            ...setInt(intDataReq),
-                            ...goDat(dWCrc),
-                          ],
-                          orElse: [
-                            If(
-                              byteInWord.eq(Const(3, width: 2)),
-                              // Word exhausted. Release it and ask for the next.
-                              // `nextByte` cannot serve here: it reads the word
-                              // being retired, so loading it replayed byte 3.
-                              // Raise wrNeedFill instead, which freezes the SD
-                              // clock until the refill below lands.
-                              then: [
-                                dataValid < Const(0),
-                                wrNeedFill < Const(1),
-                                ...setInt(intDataReq),
-                              ],
-                            ),
-                          ],
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-                // Refill from the next word, on the system clock rather than an
-                // SD edge: the clock is frozen while wrNeedFill holds, so this
-                // costs no bit time and the DAT stream has no gap.
-                If(
-                  wrNeedFill & dataValid,
-                  then: [
-                    bitsInByte < Const(8, width: 4),
-                    wrNeedFill < Const(0),
-                  ],
-                ),
-              ]),
-              // WRITE the per-lane 16-bit CRC, MSB-first.
-              CaseItem(Const(dWCrc, width: 4), [
-                If(
-                  sdFall,
-                  then: [
-                    datOutReg < mux(wrAbort, ~crcOutVec & laneMask, crcOutVec),
-                    crcBitCnt < (crcBitCnt - Const(1, width: 5)),
-                    If(
-                      crcBitCnt.eq(Const(1, width: 5)),
-                      then: [...goDat(dWEnd)],
-                    ),
-                  ],
-                ),
-              ]),
-              // WRITE the end bit and keep it driven for one SD clock.
-              CaseItem(Const(dWEnd, width: 4), [
-                If(
-                  sdFall,
-                  then: [
-                    datOutReg < laneMask, // end bit (1 on active lanes)
-                    ...goDat(dWEndHold),
-                  ],
-                ),
-              ]),
-              // Release the line for the card's CRC-status token.
-              CaseItem(Const(dWEndHold, width: 4), [
-                If(
-                  sdFall,
-                  then: [
-                    datOeReg < Const(0),
-                    ...goDat(dWStatWait),
-                    statWaitCnt < Const(0, width: timeoutW),
-                  ],
-                ),
-              ]),
-              // WRITE: hunt for the CRC status token start bit on DAT0.
-              CaseItem(Const(dWStatWait, width: 4), [
-                If(
-                  readEdge,
-                  then: [
-                    If(
-                      ~datIn[0],
-                      then: [
-                        ...goDat(dWStat),
-                        statShift < Const(0, width: 3),
-                        statCnt < Const(3, width: statCntW),
-                      ],
-                      orElse: [
-                        statWaitCnt < (statWaitCnt + Const(1, width: timeoutW)),
-                        If(
-                          statWaitCnt.eq(Const(respTimeout, width: timeoutW)),
-                          then: [
-                            // No token: treat as a write error and finish.
-                            ...goDat(dIdle),
-                            busy < Const(0),
-                            ...setInt(intWriteErr | intDataDone),
-                          ],
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-              ]),
-              // WRITE: capture the 3-bit CRC status (010 == accepted).
-              CaseItem(Const(dWStat, width: 4), [
-                If(
-                  readEdge,
-                  then: [
-                    statShift < [statShift.getRange(0, 2), datIn[0]].concat(),
-                    statCnt < (statCnt - Const(1, width: statCntW)),
-                    If(
-                      statCnt.eq(Const(1, width: statCntW)),
-                      then: [
-                        // A rejected block has no busy, so the transfer
-                        // ends here.
-                        If(
-                          [
-                            statShift.getRange(0, 2),
+                // READ: hunt for the block start bit (0) on DAT0.
+                CaseItem(Const(dRWait, width: 4), [
+                  If(
+                    readEdge & ~datIn[0],
+                    then: [...goDat(dRead), bitsInByte < Const(8, width: 4)],
+                    orElse: [
+                      If(
+                        readEdge,
+                        then: [
+                          dataTimeoutCnt < dataTimeoutNext.getRange(0, 24),
+                          If(
+                            dataTimeoutHit,
+                            then: [
+                              ...goDat(dIdle),
+                              ...setInt(intDataTimeout),
+                              // A DMA read ends when the ADMA has landed what
+                              // the card sent, as on a normal end.
+                              If(
+                                dmaMode,
+                                then: [dmaTailWait < Const(1)],
+                                orElse: [busy < Const(0)],
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ]),
+                // READ data, [laneCount] bits per clock, CRC16 per lane.
+                CaseItem(Const(dRead, width: 4), [
+                  If(
+                    readEdge,
+                    then: [
+                      bitsInByte < bitsNext,
+                      If(
+                        byteDone,
+                        then: [
+                          // Assemble the byte into the word, byte 0 in the low lane.
+                          Case(byteInWord, [
+                            CaseItem(Const(0, width: 2), [asmB0 < rdFull]),
+                            CaseItem(Const(1, width: 2), [asmB1 < rdFull]),
+                            CaseItem(Const(2, width: 2), [asmB2 < rdFull]),
+                            // Byte 3 completes a word. The word itself is pushed
+                            // into the RX FIFO by the block below, off `rxPush`.
+                            CaseItem(Const(3, width: 2), [
+                              ...setInt(intDataReq),
+                            ]),
+                          ]),
+                          byteInWord < (byteInWord + Const(1, width: 2)),
+                          byteCnt < (byteCnt - Const(1, width: 13)),
+                          If(
+                            byteCnt.eq(Const(1, width: 13)),
+                            then: [
+                              ...goDat(dRCrc),
+                              crcBitCnt < Const(16, width: 5),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ]),
+                // READ the per-lane 16-bit CRC and compare.
+                CaseItem(Const(dRCrc, width: 4), [
+                  If(
+                    readEdge,
+                    then: [
+                      crcBitCnt < (crcBitCnt - Const(1, width: 5)),
+                      If(
+                        crcBitCnt.eq(Const(1, width: 5)),
+                        then: [
+                          // Each interrupt bit is its own register, so the CRC
+                          // error and the data-done of the final block both
+                          // latch in the same cycle.
+                          If(crcBad, then: setInt(intDataCrcErr)),
+                          If(lastBlock & ~dmaMode, then: setInt(intDataDone)),
+                          If(
+                            lastBlock,
+                            then: [
+                              ...goDat(dIdle),
+                              // On a DMA read the transfer ends when the ADMA has
+                              // landed the last buffered word, not here.
+                              If(
+                                dmaMode,
+                                then: [dmaTailWait < Const(1)],
+                                orElse: [busy < Const(0)],
+                              ),
+                            ],
+                            orElse: [
+                              blockLeft < blockLeftDec,
+                              byteCnt < blkSize.zeroExtend(13),
+                              for (final c in crc16) c < Const(0, width: 16),
+                              byteInWord < Const(0, width: 2),
+                              dataTimeoutCnt < Const(0, width: 24),
+                              dataTimeoutHit <
+                                  dataTimeout.eq(Const(1, width: 24)),
+                              ...goDat(dRWait),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ]),
+                // WRITE: drive the start bit once the CPU has provided data.
+                CaseItem(Const(dWStart, width: 4), [
+                  If(
+                    sdFall & wrNwrCnt.gt(Const(1, width: 2)),
+                    then: [wrNwrCnt < (wrNwrCnt - Const(1, width: 2))],
+                    orElse: [
+                      // A card that turns busy late holds DAT0 low. Wait it out
+                      // instead of driving the start bit onto a busy line.
+                      If(readEdge, then: [wrLineFree < datIn[0]]),
+                      If(
+                        readEdge & ~datIn[0],
+                        then: [
+                          ...goDat(dWLate),
+                          busyCnt < Const(0, width: busyW),
+                          busyInc < Const(1, width: busyW),
+                          busyHit < Const(0),
+                        ],
+                      ),
+                      // The line was high at the last sample edge.
+                      If(
+                        sdFall &
+                            dataValid &
+                            wrLineFree &
+                            ~(readEdge & ~datIn[0]),
+                        then: [
+                          datOeReg < Const(1),
+                          datOutReg <
+                              Const(0, width: maxW), // start bit (all lanes 0)
+                          bitsInByte < Const(8, width: 4),
+                          byteInWord < Const(0, width: 2),
+                          wrNeedFill < Const(0),
+                          ...goDat(dWrite),
+                        ],
+                      ),
+                    ],
+                  ),
+                ]),
+                // WRITE data, [laneCount] bits per clock, CRC16 per lane.
+                CaseItem(Const(dWrite, width: 4), [
+                  If(
+                    sdFall,
+                    then: [
+                      datOutReg < wrGroup,
+                      bitsInByte < bitsNext,
+                      If(
+                        byteDone,
+                        then: [
+                          byteCnt < (byteCnt - Const(1, width: 13)),
+                          byteInWord < (byteInWord + Const(1, width: 2)),
+                          If(
+                            byteCnt.eq(Const(1, width: 13)),
+                            then: [
+                              // Last data byte: send the finished CRC next. Release
+                              // the holding register too, so a multi-block write
+                              // starts its next block on a freshly supplied word
+                              // instead of replaying this block's last one.
+                              crcBitCnt < Const(16, width: 5),
+                              dataValid < Const(0),
+                              ...setInt(intDataReq),
+                              ...goDat(dWCrc),
+                            ],
+                            orElse: [
+                              If(
+                                byteInWord.eq(Const(3, width: 2)),
+                                // Word exhausted. Release it and ask for the next.
+                                // `nextByte` cannot serve here: it reads the word
+                                // being retired, so loading it replayed byte 3.
+                                // Raise wrNeedFill instead, which freezes the SD
+                                // clock until the refill below lands.
+                                then: [
+                                  dataValid < Const(0),
+                                  wrNeedFill < Const(1),
+                                  ...setInt(intDataReq),
+                                ],
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                  // Refill from the next word, on the system clock rather than an
+                  // SD edge: the clock is frozen while wrNeedFill holds, so this
+                  // costs no bit time and the DAT stream has no gap.
+                  If(
+                    wrNeedFill & dataValid,
+                    then: [
+                      bitsInByte < Const(8, width: 4),
+                      wrNeedFill < Const(0),
+                    ],
+                  ),
+                ]),
+                // WRITE the per-lane 16-bit CRC, MSB-first.
+                CaseItem(Const(dWCrc, width: 4), [
+                  If(
+                    sdFall,
+                    then: [
+                      datOutReg <
+                          mux(wrAbort, ~crcOutVec & laneMask, crcOutVec),
+                      crcBitCnt < (crcBitCnt - Const(1, width: 5)),
+                      If(
+                        crcBitCnt.eq(Const(1, width: 5)),
+                        then: [...goDat(dWEnd)],
+                      ),
+                    ],
+                  ),
+                ]),
+                // WRITE the end bit and keep it driven for one SD clock.
+                CaseItem(Const(dWEnd, width: 4), [
+                  If(
+                    sdFall,
+                    then: [
+                      datOutReg < laneMask, // end bit (1 on active lanes)
+                      ...goDat(dWEndHold),
+                    ],
+                  ),
+                ]),
+                // Release the line for the card's CRC-status token.
+                CaseItem(Const(dWEndHold, width: 4), [
+                  If(
+                    sdFall,
+                    then: [
+                      datOeReg < Const(0),
+                      ...goDat(dWStatWait),
+                      statWaitCnt < Const(0, width: timeoutW),
+                    ],
+                  ),
+                ]),
+                // WRITE: hunt for the CRC status token start bit on DAT0.
+                CaseItem(Const(dWStatWait, width: 4), [
+                  If(
+                    readEdge,
+                    then: [
+                      If(
+                        ~datIn[0],
+                        then: [
+                          ...goDat(dWStat),
+                          statShift < Const(0, width: 3),
+                          statCnt < Const(3, width: statCntW),
+                        ],
+                        orElse: [
+                          statWaitCnt <
+                              (statWaitCnt + Const(1, width: timeoutW)),
+                          If(
+                            statWaitCnt.eq(Const(respTimeout, width: timeoutW)),
+                            then: [
+                              // No token: treat as a write error and finish.
+                              ...goDat(dIdle),
+                              busy < Const(0),
+                              ...setInt(intWriteErr | intDataDone),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ]),
+                // WRITE: capture the 3-bit CRC status (010 == accepted).
+                CaseItem(Const(dWStat, width: 4), [
+                  If(
+                    readEdge,
+                    then: [
+                      statShift < [statShift.getRange(0, 2), datIn[0]].concat(),
+                      statCnt < (statCnt - Const(1, width: statCntW)),
+                      If(
+                        statCnt.eq(Const(1, width: statCntW)),
+                        then: [
+                          // A rejected block has no busy, so the transfer
+                          // ends here.
+                          If(
+                            [
+                              statShift.getRange(0, 2),
+                              datIn[0],
+                            ].concat().neq(Const(0x2, width: 3)),
+                            then: [
+                              ...goDat(dIdle),
+                              busy < Const(0),
+                              ...setInt(intWriteErr | intDataDone),
+                            ],
+                            orElse: [...goDat(dWStatEnd)],
+                          ),
+                          busySeen < Const(0),
+                          busyCnt < Const(0, width: busyW),
+                          busyInc < Const(1, width: busyW),
+                          busyHit < Const(0),
+                        ],
+                      ),
+                    ],
+                  ),
+                ]),
+                // WRITE: the end bit of the CRC status token must be high.
+                CaseItem(Const(dWStatEnd, width: 4), [
+                  If(
+                    readEdge,
+                    then: [
+                      If(
+                        datIn[0],
+                        then: [
+                          ...goDat(dWBusy),
+                          statCnt <
+                              Const(writeBusyStartClocks, width: statCntW),
+                        ],
+                        orElse: [
+                          ...goDat(dIdle),
+                          busy < Const(0),
+                          ...setInt(intWriteErr | intDataDone),
+                        ],
+                      ),
+                    ],
+                  ),
+                ]),
+                // WRITE: DAT0 went low after the busy window closed. Wait for
+                // the card to release it, then start the block again.
+                CaseItem(Const(dWLate, width: 4), [
+                  If(
+                    readEdge,
+                    then: [
+                      busyCnt < busyInc,
+                      busyInc < (busyInc + Const(1, width: busyW)),
+                      busyHit <
+                          busyInc.eq(
+                            Const(this.writeBusyTimeout, width: busyW),
+                          ),
+                      If(
+                        datIn[0],
+                        then: [
+                          ...goDat(dWStart),
+                          wrNwrCnt < Const(3, width: 2),
+                          wrLineFree < Const(1),
+                        ],
+                        orElse: [
+                          If(
+                            busyHit,
+                            then: [
+                              ...goDat(dIdle),
+                              busy < Const(0),
+                              ...setInt(intWriteErr | intDataDone),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ]),
+                // WRITE: wait out programming. The card pulls DAT0 low (busy)
+                // within [writeBusyStartClocks] SD clocks of the token, then releases it high when
+                // done. A card that never pulls it low has no busy phase.
+                CaseItem(Const(dWBusy, width: 4), [
+                  If(
+                    readEdge,
+                    then: [
+                      If(~datIn[0], then: [busySeen < Const(1)]),
+                      If(
+                        statCnt.neq(Const(0, width: statCntW)),
+                        then: [statCnt < (statCnt - Const(1, width: statCntW))],
+                      ),
+                      busyCnt < busyInc,
+                      busyInc < (busyInc + Const(1, width: busyW)),
+                      busyHit <
+                          busyInc.eq(
+                            Const(this.writeBusyTimeout, width: busyW),
+                          ),
+                      If(
+                        busyHit,
+                        then: [
+                          ...goDat(dIdle),
+                          busy < Const(0),
+                          ...setInt(intWriteErr | intDataDone),
+                        ],
+                      ),
+                      If(
+                        (busySeen | statCnt.eq(Const(0, width: statCntW))) &
                             datIn[0],
-                          ].concat().neq(Const(0x2, width: 3)),
-                          then: [
-                            ...goDat(dIdle),
-                            busy < Const(0),
-                            ...setInt(intWriteErr | intDataDone),
-                          ],
-                          orElse: [...goDat(dWStatEnd)],
-                        ),
-                        busySeen < Const(0),
-                        busyCnt < Const(0, width: busyW),
-                        busyInc < Const(1, width: busyW),
-                        busyHit < Const(0),
-                      ],
-                    ),
-                  ],
-                ),
-              ]),
-              // WRITE: the end bit of the CRC status token must be high.
-              CaseItem(Const(dWStatEnd, width: 4), [
-                If(
-                  readEdge,
-                  then: [
-                    If(
-                      datIn[0],
-                      then: [
-                        ...goDat(dWBusy),
-                        statCnt < Const(writeBusyStartClocks, width: statCntW),
-                      ],
-                      orElse: [
-                        ...goDat(dIdle),
-                        busy < Const(0),
-                        ...setInt(intWriteErr | intDataDone),
-                      ],
-                    ),
-                  ],
-                ),
-              ]),
-              // WRITE: DAT0 went low after the busy window closed. Wait for
-              // the card to release it, then start the block again.
-              CaseItem(Const(dWLate, width: 4), [
-                If(
-                  readEdge,
-                  then: [
-                    busyCnt < busyInc,
-                    busyInc < (busyInc + Const(1, width: busyW)),
-                    busyHit <
-                        busyInc.eq(Const(this.writeBusyTimeout, width: busyW)),
-                    If(
-                      datIn[0],
-                      then: [
-                        ...goDat(dWStart),
-                        wrNwrCnt < Const(3, width: 2),
-                        wrLineFree < Const(1),
-                      ],
-                      orElse: [
-                        If(
-                          busyHit,
-                          then: [
-                            ...goDat(dIdle),
-                            busy < Const(0),
-                            ...setInt(intWriteErr | intDataDone),
-                          ],
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-              ]),
-              // WRITE: wait out programming. The card pulls DAT0 low (busy)
-              // within [writeBusyStartClocks] SD clocks of the token, then releases it high when
-              // done. A card that never pulls it low has no busy phase.
-              CaseItem(Const(dWBusy, width: 4), [
-                If(
-                  readEdge,
-                  then: [
-                    If(~datIn[0], then: [busySeen < Const(1)]),
-                    If(
-                      statCnt.neq(Const(0, width: statCntW)),
-                      then: [statCnt < (statCnt - Const(1, width: statCntW))],
-                    ),
-                    busyCnt < busyInc,
-                    busyInc < (busyInc + Const(1, width: busyW)),
-                    busyHit <
-                        busyInc.eq(Const(this.writeBusyTimeout, width: busyW)),
-                    If(
-                      busyHit,
-                      then: [
-                        ...goDat(dIdle),
-                        busy < Const(0),
-                        ...setInt(intWriteErr | intDataDone),
-                      ],
-                    ),
-                    If(
-                      (busySeen | statCnt.eq(Const(0, width: statCntW))) &
-                          datIn[0],
-                      then: [
-                        If(
-                          lastBlock,
-                          then: [
-                            ...goDat(dIdle),
-                            busy < Const(0),
-                            ...setInt(intDataDone),
-                          ],
-                          orElse: [
-                            blockLeft < blockLeftDec,
-                            byteCnt < blkSize.zeroExtend(13),
-                            for (final c in crc16) c < Const(0, width: 16),
-                            byteInWord < Const(0, width: 2),
-                            ...goDat(dWStart),
-                            wrNwrCnt < Const(3, width: 2),
-                            wrLineFree < Const(1),
-                          ],
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-              ]),
+                        then: [
+                          If(
+                            lastBlock,
+                            then: [
+                              ...goDat(dIdle),
+                              busy < Const(0),
+                              ...setInt(intDataDone),
+                            ],
+                            orElse: [
+                              blockLeft < blockLeftDec,
+                              byteCnt < blkSize.zeroExtend(13),
+                              for (final c in crc16) c < Const(0, width: 16),
+                              byteInWord < Const(0, width: 2),
+                              ...goDat(dWStart),
+                              wrNwrCnt < Const(3, width: 2),
+                              wrLineFree < Const(1),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ]),
               ]),
             ];
           }(),
@@ -2820,9 +2809,7 @@ class HarborSdioController extends BridgeModule
                     alignPend,
                     alignState,
                     mux<Logic>(
-                      rFire &
-                          rdErr &
-                          admaState.eq(Const(aFetch, width: 3)),
+                      rFire & rdErr & admaState.eq(Const(aFetch, width: 3)),
                       Const(1, width: 2),
                       Const(3, width: 2),
                     ),
@@ -2832,18 +2819,18 @@ class HarborSdioController extends BridgeModule
                     alignPend,
                     descAddr,
                     mux<Logic>(
-                    rFire & rdErr,
-                    reqAddr,
-                    [
-                      for (var i = dmaOutstanding - 1; i >= 0; i--) i,
-                    ].fold<Logic>(
-                      Const(0, width: 32),
-                      (acc, i) => mux<Logic>(
-                        wrQHead.eq(Const(i, width: qW)),
-                        wrQ[i],
-                        acc,
+                      rFire & rdErr,
+                      reqAddr,
+                      [
+                        for (var i = dmaOutstanding - 1; i >= 0; i--) i,
+                      ].fold<Logic>(
+                        Const(0, width: 32),
+                        (acc, i) => mux<Logic>(
+                          wrQHead.eq(Const(i, width: qW)),
+                          wrQ[i],
+                          acc,
+                        ),
                       ),
-                    ),
                     ),
                   ),
             ],
@@ -3236,7 +3223,9 @@ class HarborSdioController extends BridgeModule
                                 ],
                               ),
                               If(
-                                admaBase.getRange(0, 2).neq(Const(0, width: 2)) |
+                                admaBase
+                                        .getRange(0, 2)
+                                        .neq(Const(0, width: 2)) |
                                     (~bus.dataIn[11] &
                                         blkBytes
                                             .getRange(0, 2)
@@ -3312,15 +3301,7 @@ class HarborSdioController extends BridgeModule
   /// Seed with zero at the start of a frame.
   Logic _crc7Next(Logic crc, Logic bit) {
     final inv = bit ^ crc[6];
-    return [
-      crc[5],
-      crc[4],
-      crc[3],
-      crc[2] ^ inv,
-      crc[1],
-      crc[0],
-      inv,
-    ].concat();
+    return [crc[5], crc[4], crc[3], crc[2] ^ inv, crc[1], crc[0], inv].concat();
   }
 
   /// One step of the SD data CRC16 (CCITT, x^16 + x^12 + x^5 + 1) over [bit].

@@ -32,7 +32,10 @@ void main() {
     }
     de.addAll(List.filled(8, false));
     final n = de.length;
-    final px = [for (var i = 0; i < n; i++) [for (var c = 0; c < 3; c++) rnd.nextInt(256)]];
+    final px = [
+      for (var i = 0; i < n; i++)
+        [for (var c = 0; c < 3; c++) rnd.nextInt(256)],
+    ];
     // Corner values on the first run.
     px[3] = [0, 0, 0];
     px[4] = [255, 255, 255];
@@ -81,8 +84,7 @@ void main() {
         evenPx = p;
         expected = (HarborBt709.cb(p[0], p[1], p[2]) << 8) | y;
       } else {
-        expected =
-            (HarborBt709.cr(evenPx[0], evenPx[1], evenPx[2]) << 8) | y;
+        expected = (HarborBt709.cr(evenPx[0], evenPx[1], evenPx[2]) << 8) | y;
       }
       expect(seenD[i], expected, reason: 'pixel $i');
       expect(seenDe[i], de[i] ? 1 : 0, reason: 'de $i');

@@ -62,8 +62,8 @@ call(io_connect_t connect, uint32_t selector, uint64_t pin, uint64_t arg, int ha
     uint64_t in[2] = { pin, arg };
     uint64_t out = 0;
     uint32_t outCount = hasOut ? 1 : 0;
-    kern_return_t kr = IOConnectCallScalarMethod(connect, selector, in, hasArg ? 2 : 1, hasOut ? &out : NULL,
-        hasOut ? &outCount : NULL);
+    kern_return_t kr = IOConnectCallScalarMethod(
+        connect, selector, in, hasArg ? 2 : 1, hasOut ? &out : NULL, hasOut ? &outCount : NULL);
     if (kr != KERN_SUCCESS) {
         fprintf(stderr, "harborctl: pin %llu: %s\n", (unsigned long long)pin, mach_error_string(kr));
         IOServiceClose(connect);

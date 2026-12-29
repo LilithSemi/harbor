@@ -78,8 +78,9 @@ HarborTemp::start(IOService *provider)
         fMap.reset();
         return false;
     }
-    fTimer.reset(IOTimerEventSource::timerEventSource(this,
-        OSMemberFunctionCast(IOTimerEventSource::Action, this, &HarborTemp::poll)), OSNoRetain);
+    fTimer.reset(IOTimerEventSource::timerEventSource(
+                     this, OSMemberFunctionCast(IOTimerEventSource::Action, this, &HarborTemp::poll)),
+        OSNoRetain);
     if (!fTimer) {
         IOLog("HarborTemp: no memory for the poll timer\n");
         fRegs = NULL;

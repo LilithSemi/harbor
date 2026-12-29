@@ -48,11 +48,7 @@ void main() {
           final chroma = x.isEven
               ? HarborBt709.cb(rgb[0], rgb[1], rgb[2])
               : HarborBt709.cr(even[0], even[1], even[2]);
-          expect(
-            lines[base + y][x],
-            (chroma << 8) | yy,
-            reason: 'pixel $x,$y',
-          );
+          expect(lines[base + y][x], (chroma << 8) | yy, reason: 'pixel $x,$y');
         }
       }
       await Simulator.endSimulation();

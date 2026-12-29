@@ -484,11 +484,8 @@ class BusSlavePort {
               locked < Const(1),
               lockedWrite < pickWrite,
               lockedAddr < mux(pickWrite, awAddr, arAddr),
-              lockedSel < mux(
-                pickWrite,
-                wStrb,
-                _liteReadLanes(arAddr, strbWidth),
-              ),
+              lockedSel <
+                  mux(pickWrite, wStrb, _liteReadLanes(arAddr, strbWidth)),
             ],
           ),
         ],

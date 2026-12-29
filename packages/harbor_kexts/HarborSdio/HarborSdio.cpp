@@ -36,9 +36,9 @@ OSDefineMetaClassAndStructors(HarborSdio, IOBlockStorageDevice)
 #define IRQ_ENABLE (HARBOR_SDIO_INT_ALL & ~0x004)
 
 // From the SD Physical Layer Simplified Specification.
-#define OCR_BUSY        0x80000000
-#define OCR_HCS         0x40000000
-#define OCR_VDD         0x00FF8000
+#define OCR_BUSY 0x80000000
+#define OCR_HCS  0x40000000
+#define OCR_VDD  0x00FF8000
 // COM_CRC_ERROR and ILLEGAL_COMMAND tell of the command before, for example
 // a CMD12 that the card did not take, so R1_ERRORS does not have them.
 #define R1_ERRORS       0xFD398008
@@ -227,11 +227,14 @@ HarborSdio::start(IOService *provider)
     }
 
     // The ADMA makes 32-bit addresses and needs word multiples.
-    IODMACommand::SegmentOptions segments = { sizeof(segments), 32, MAX_SEGMENT, MAX_BLOCKS * BLOCK_SIZE, 4, 4, 4 };
-    fDma.reset(IODMACommand::withSpecification(kIODMACommandOutputHost32, &segments, IODMACommand::kNonCoherent,
-        NULL, NULL), OSNoRetain);
+    IODMACommand::SegmentOptions segments
+        = { sizeof(segments), 32, MAX_SEGMENT, MAX_BLOCKS * BLOCK_SIZE, 4, 4, 4 };
+    fDma.reset(IODMACommand::withSpecification(
+                   kIODMACommandOutputHost32, &segments, IODMACommand::kNonCoherent, NULL, NULL),
+        OSNoRetain);
     fTable.reset(IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task,
-        kIODirectionInOut | kIOMemoryPhysicallyContiguous, TABLE_BYTES, 0x00000000FFFFF000ULL), OSNoRetain);
+                     kIODirectionInOut | kIOMemoryPhysicallyContiguous, TABLE_BYTES, 0x00000000FFFFF000ULL),
+        OSNoRetain);
     if (!fDma || !fTable || fTable->prepare() != kIOReturnSuccess) {
         IOLog("HarborSdio: no memory for the DMA command or the descriptor table\n");
         return startFailed(provider);
@@ -314,10 +317,12 @@ HarborSdio::setupInterrupt(void)
         IOLog("HarborSdio: no memory for the work loop, polled\n");
         return false;
     }
-    fInterrupt.reset(IOFilterInterruptEventSource::filterInterruptEventSource(this,
-        OSMemberFunctionCast(IOInterruptEventSource::Action, this, &HarborSdio::interruptOccurred),
-        OSMemberFunctionCast(IOFilterInterruptEventSource::Filter, this, &HarborSdio::interruptFilter),
-        fProvider, 0), OSNoRetain);
+    fInterrupt.reset(
+        IOFilterInterruptEventSource::filterInterruptEventSource(this,
+            OSMemberFunctionCast(IOInterruptEventSource::Action, this, &HarborSdio::interruptOccurred),
+            OSMemberFunctionCast(IOFilterInterruptEventSource::Filter, this, &HarborSdio::interruptFilter),
+            fProvider, 0),
+        OSNoRetain);
     if (!fInterrupt) {
         IOLog("HarborSdio: could not register the interrupt of %s, polled\n", fProvider->getName());
         return false;
@@ -472,8 +477,8 @@ HarborSdio::sleepForInterrupt(UInt32 enable)
 void
 HarborSdio::publishCounters(void)
 {
-    UInt64 sum = fRetries + fCmdCrcErrors + fCmdTimeouts + fDataCrcErrors + fDataTimeouts + fAdmaErrors +
-        fWriteErrors + fDatResets + fInterrupts + fInterruptsMissed;
+    UInt64 sum = fRetries + fCmdCrcErrors + fCmdTimeouts + fDataCrcErrors + fDataTimeouts + fAdmaErrors
+        + fWriteErrors + fDatResets + fInterrupts + fInterruptsMissed;
     if (sum == fPublishedSum) {
         return;
     }
@@ -645,8 +650,8 @@ HarborSdio::execute(HarborSdioCommand *c)
     }
     c->ints = readReg(HARBOR_SDIO_INT_STATUS);
     if (ret == kIOReturnTimeout) {
-        IOLog("HarborSdio: CMD%u did not end in %u us, INT_STATUS 0x%03x, DAT reset\n", c->index, c->timeoutUs,
-            c->ints);
+        IOLog("HarborSdio: CMD%u did not end in %u us, INT_STATUS 0x%03x, DAT reset\n", c->index,
+            c->timeoutUs, c->ints);
         datReset();
         return kIOReturnTimeout;
     }
@@ -1084,8 +1089,8 @@ HarborSdio::transferChunk(bool write, UInt64 block, UInt32 nblks, UInt64 offset)
         if (ret != kIOReturnSuccess || count == 0) {
             break;
         }
-        if ((segment.fIOVMAddr & 3) != 0 || (segment.fLength & 3) != 0 || segment.fLength == 0 ||
-            segment.fLength > MAX_SEGMENT) {
+        if ((segment.fIOVMAddr & 3) != 0 || (segment.fLength & 3) != 0 || segment.fLength == 0
+            || segment.fLength > MAX_SEGMENT) {
             ret = kIOReturnNotAligned;
             break;
         }
@@ -1118,8 +1123,8 @@ HarborSdio::transferChunk(bool write, UInt64 block, UInt32 nblks, UInt64 offset)
     HarborSdioCommand c = {};
     c.index = write ? (nblks > 1 ? 25 : 24) : (nblks > 1 ? 18 : 17);
     c.arg = (UInt32)block;
-    c.flags = HARBOR_SDIO_CMD_RESP_SHORT | HARBOR_SDIO_CMD_DATA | HARBOR_SDIO_CMD_DMA | HARBOR_SDIO_CMD_TABLE |
-        CHECK_R1 | (write ? 0 : HARBOR_SDIO_CMD_READ);
+    c.flags = HARBOR_SDIO_CMD_RESP_SHORT | HARBOR_SDIO_CMD_DATA | HARBOR_SDIO_CMD_DMA | HARBOR_SDIO_CMD_TABLE
+        | CHECK_R1 | (write ? 0 : HARBOR_SDIO_CMD_READ);
     c.blocks = nblks;
     c.blockSize = BLOCK_SIZE;
     if (timeoutUs > limitUs) {
@@ -1150,7 +1155,8 @@ HarborSdio::readWrite(bool write, UInt64 block, UInt64 nblks, IOMemoryDescriptor
         UInt32 n = nblks > MAX_BLOCKS ? MAX_BLOCKS : (UInt32)nblks;
         ret = transferChunk(write, block, n, offset);
         if (ret != kIOReturnSuccess) {
-            IOLog("HarborSdio: %s of %u blocks at %llu failed, 0x%08x\n", write ? "write" : "read", n, block, ret);
+            IOLog("HarborSdio: %s of %u blocks at %llu failed, 0x%08x\n", write ? "write" : "read", n, block,
+                ret);
             break;
         }
         block += n;
@@ -1169,8 +1175,8 @@ HarborSdio::doAsyncReadWrite(IOMemoryDescriptor *buffer, UInt64 block, UInt64 nb
     (void)attributes;
 
     // An error return makes IOBlockStorageDriver complete the request itself.
-    if (buffer == NULL || nblks == 0 || block >= fBlocks || nblks > fBlocks - block ||
-        buffer->getLength() < nblks * BLOCK_SIZE) {
+    if (buffer == NULL || nblks == 0 || block >= fBlocks || nblks > fBlocks - block
+        || buffer->getLength() < nblks * BLOCK_SIZE) {
         return kIOReturnBadArgument;
     }
     if (!fCardReady || fStopping) {

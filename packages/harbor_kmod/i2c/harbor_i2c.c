@@ -60,12 +60,12 @@
 #include <linux/math64.h>
 #include <linux/time64.h>
 
-#define HARBOR_I2C_CTRL	    0x00
-#define HARBOR_I2C_STATUS   0x08
-#define HARBOR_I2C_DATA	    0x10
-#define HARBOR_I2C_ADDR	    0x18
-#define HARBOR_I2C_PRESCALE 0x20
-#define HARBOR_I2C_CMD	    0x28
+#define HARBOR_I2C_CTRL	      0x00
+#define HARBOR_I2C_STATUS     0x08
+#define HARBOR_I2C_DATA	      0x10
+#define HARBOR_I2C_ADDR	      0x18
+#define HARBOR_I2C_PRESCALE   0x20
+#define HARBOR_I2C_CMD	      0x28
 #define HARBOR_I2C_ARB_STATUS 0x30
 
 #define HARBOR_I2C_CTRL_ENABLE BIT(0)

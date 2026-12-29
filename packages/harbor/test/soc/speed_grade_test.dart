@@ -72,9 +72,12 @@ void main() {
   });
 
   group('board.zon', () {
-    test('ecp5 fpga_part carries the grade and the preset is the base name', () {
-      final b = HarborBoard.get('ulx3s-85f:8');
-      expect(HarborBoardZonGenerator.fpgaPart(b), 'lfe5u-85f-CABGA381-8');
-    });
+    test(
+      'ecp5 fpga_part carries the grade and the preset is the base name',
+      () {
+        final b = HarborBoard.get('ulx3s-85f:8');
+        expect(HarborBoardZonGenerator.fpgaPart(b), 'lfe5u-85f-CABGA381-8');
+      },
+    );
   });
 }

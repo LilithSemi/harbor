@@ -2806,7 +2806,10 @@ class HarborSoC extends BridgeModule {
     // target ranges. The other channels keep the map of the caller.
     final limited = <String, Set<String>>{};
     for (final c in channels) {
-      final ms = [for (final m in _masters) if (m.channel == c) m];
+      final ms = [
+        for (final m in _masters)
+          if (m.channel == c) m,
+      ];
       if (!ms.any((m) => m.reachTargetsOnly)) continue;
       if (!ms.every((m) => m.reachTargetsOnly)) {
         throw StateError(
@@ -2828,10 +2831,10 @@ class HarborSoC extends BridgeModule {
         : {
             for (final c in channels)
               if (channelSlaves?[c] ??
-                  limited[c] ??
-                  (channelSlaves == null
-                      ? {for (final s in slaves) s.module.name}
-                      : null)
+                      limited[c] ??
+                      (channelSlaves == null
+                          ? {for (final s in slaves) s.module.name}
+                          : null)
                   case final names?)
                 c: names,
           };
@@ -4364,8 +4367,8 @@ class HarborSoC extends BridgeModule {
             final split = _vivadoSplitXdc(
               '${xdc.readAsStringSync()}'
               '${lines.isEmpty ? '' : '# BEGIN vivado clock and cdc constraints\n'
-                  '${lines.join('\n')}\n'
-                  '# END vivado clock and cdc constraints\n'}',
+                        '${lines.join('\n')}\n'
+                        '# END vivado clock and cdc constraints\n'}',
             );
             xdc.writeAsStringSync(split.pre);
             File(

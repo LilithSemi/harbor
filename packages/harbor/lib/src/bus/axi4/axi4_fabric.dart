@@ -2547,9 +2547,7 @@ class HarborAxi4Fabric extends HarborFabricModule {
             stage[t].pop <= reg[t];
           }
           for (var m = 0; m < nm; m++) {
-            sel.add([
-              for (var t = 0; t < nt; t++) reg[t] & stage[t].dest0[m],
-            ]);
+            sel.add([for (var t = 0; t < nt; t++) reg[t] & stage[t].dest0[m]]);
           }
         }
         for (var m = 0; m < nm; m++) {

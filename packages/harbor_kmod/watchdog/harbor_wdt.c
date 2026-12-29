@@ -120,8 +120,9 @@ static int harbor_wdt_probe(struct platform_device *pdev)
 
 		if (device_property_read_u32(&pdev->dev, "clock-frequency",
 					     &rate))
-			return dev_err_probe(&pdev->dev, -EINVAL,
-					     "no clock and no clock-frequency\n");
+			return dev_err_probe(
+			    &pdev->dev, -EINVAL,
+			    "no clock and no clock-frequency\n");
 		hw->clk_rate = rate;
 	}
 	if (!hw->clk_rate)
@@ -137,9 +138,10 @@ static int harbor_wdt_probe(struct platform_device *pdev)
 				     "bad harbor,counter-width %u\n", width);
 	max_count = (1ULL << width) - 1;
 	if (div_u64(max_count, hw->clk_rate) < 1)
-		return dev_err_probe(&pdev->dev, -EINVAL,
-				     "a %u bit counter at %lu Hz is under 1 s\n",
-				     width, hw->clk_rate);
+		return dev_err_probe(
+		    &pdev->dev, -EINVAL,
+		    "a %u bit counter at %lu Hz is under 1 s\n", width,
+		    hw->clk_rate);
 
 	hw->wdd.max_timeout = div_u64(max_count, hw->clk_rate);
 	hw->wdd.timeout = min_t(unsigned int, 30, hw->wdd.max_timeout);

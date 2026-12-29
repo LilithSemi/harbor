@@ -315,11 +315,7 @@ class _LiteBench {
     while (!out('RVALID').value.toBool()) {
       await clk.nextNegedge;
     }
-    return (
-      out('RDATA').value.toInt(),
-      out('RRESP').value.toInt(),
-      cycle,
-    );
+    return (out('RDATA').value.toInt(), out('RRESP').value.toInt(), cycle);
   }
 
   Future<int> bResp() async {

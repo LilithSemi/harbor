@@ -27,27 +27,27 @@ OSDefineMetaClassAndStructors(HarborEthernet, IOEthernetController)
 #define IRQ_MASK      HARBOR_ETH_INT_ALL
 
 // IEEE 802.3 clause 22 registers and bits.
-#define MII_BMCR            0
-#define MII_BMSR            1
-#define MII_PHYID1          2
-#define MII_PHYID2          3
-#define MII_ANAR            4
-#define MII_ANLPAR          5
-#define MII_GBCR            9
-#define MII_GBSR            10
-#define MII_ESTATUS         15
-#define BMCR_RESET          0x8000
-#define BMCR_ANENABLE       0x1000
-#define BMCR_ANRESTART      0x0200
-#define BMSR_LINK           0x0004
-#define BMSR_ANEGCOMPLETE   0x0020
-#define BMSR_ESTATEN        0x0100
-#define ANAR_CSMA           0x0001
-#define ANAR_10FD           0x0040
-#define ANAR_100FD          0x0100
-#define GBCR_1000FD         0x0200
-#define GBSR_LP_1000FD      0x0800
-#define ESTATUS_1000T_FD    0x2000
+#define MII_BMCR          0
+#define MII_BMSR          1
+#define MII_PHYID1        2
+#define MII_PHYID2        3
+#define MII_ANAR          4
+#define MII_ANLPAR        5
+#define MII_GBCR          9
+#define MII_GBSR          10
+#define MII_ESTATUS       15
+#define BMCR_RESET        0x8000
+#define BMCR_ANENABLE     0x1000
+#define BMCR_ANRESTART    0x0200
+#define BMSR_LINK         0x0004
+#define BMSR_ANEGCOMPLETE 0x0020
+#define BMSR_ESTATEN      0x0100
+#define ANAR_CSMA         0x0001
+#define ANAR_10FD         0x0040
+#define ANAR_100FD        0x0100
+#define GBCR_1000FD       0x0200
+#define GBSR_LP_1000FD    0x0800
+#define ESTATUS_1000T_FD  0x2000
 
 #define ADV_10   0x1
 #define ADV_100  0x2
@@ -271,7 +271,8 @@ HarborEthernet::start(IOService *provider)
     }
     fCaps = readReg(HARBOR_ETH_HW_CAPS);
     if (HARBOR_ETH_CAPS_DESC(fCaps) != 4) {
-        IOLog("HarborEthernet: descriptors of %u bytes, only 16 is supported\n", 1U << HARBOR_ETH_CAPS_DESC(fCaps));
+        IOLog("HarborEthernet: descriptors of %u bytes, only 16 is supported\n",
+            1U << HARBOR_ETH_CAPS_DESC(fCaps));
         return startFailed(provider);
     }
 
@@ -352,8 +353,9 @@ HarborEthernet::start(IOService *provider)
     setLinkStatus(kIONetworkLinkValid, NULL);
 
     IOLog("HarborEthernet: %02x:%02x:%02x:%02x:%02x:%02x, PHY %u ID 0x%08x, up to %u Mbps, caps 0x%08x, %s\n",
-        fMac.bytes[0], fMac.bytes[1], fMac.bytes[2], fMac.bytes[3], fMac.bytes[4], fMac.bytes[5], fPhy, fPhyId,
-        fPhyGigabit ? 1000 : (fMaxMbps >= 100 ? 100 : 10), fCaps, fUseInterrupt ? "interrupt and poll" : "polled");
+        fMac.bytes[0], fMac.bytes[1], fMac.bytes[2], fMac.bytes[3], fMac.bytes[4], fMac.bytes[5], fPhy,
+        fPhyId, fPhyGigabit ? 1000 : (fMaxMbps >= 100 ? 100 : 10), fCaps,
+        fUseInterrupt ? "interrupt and poll" : "polled");
     return true;
 }
 
@@ -427,8 +429,8 @@ HarborEthernet::teardown(void)
 bool
 HarborEthernet::allocPage(HarborEthPage *page)
 {
-    IOBufferMemoryDescriptor *md = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task,
-        kIODirectionInOut | kIOMemoryPhysicallyContiguous, HARBOR_ETH_PAGE, DMA_MASK);
+    IOBufferMemoryDescriptor *md = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(
+        kernel_task, kIODirectionInOut | kIOMemoryPhysicallyContiguous, HARBOR_ETH_PAGE, DMA_MASK);
     if (md == NULL) {
         return false;
     }
@@ -555,10 +557,13 @@ HarborEthernet::setupInterrupt(void)
         IOLog("HarborEthernet: %s has no interrupt, polled\n", fProvider->getName());
         return false;
     }
-    fInterrupt.reset(IOFilterInterruptEventSource::filterInterruptEventSource(this,
-        OSMemberFunctionCast(IOInterruptEventSource::Action, this, &HarborEthernet::interruptOccurred),
-        OSMemberFunctionCast(IOFilterInterruptEventSource::Filter, this, &HarborEthernet::interruptFilter),
-        fProvider, 0), OSNoRetain);
+    fInterrupt.reset(
+        IOFilterInterruptEventSource::filterInterruptEventSource(this,
+            OSMemberFunctionCast(IOInterruptEventSource::Action, this, &HarborEthernet::interruptOccurred),
+            OSMemberFunctionCast(
+                IOFilterInterruptEventSource::Filter, this, &HarborEthernet::interruptFilter),
+            fProvider, 0),
+        OSNoRetain);
     if (!fInterrupt) {
         IOLog("HarborEthernet: could not register the interrupt of %s, polled\n", fProvider->getName());
         return false;
@@ -815,8 +820,8 @@ HarborEthernet::initPhy(void)
 IOReturn
 HarborEthernet::restartAutoneg(void)
 {
-    UInt32 anar = ANAR_CSMA | ((fAdvertise & ADV_10) != 0 ? ANAR_10FD : 0) |
-        ((fAdvertise & ADV_100) != 0 ? ANAR_100FD : 0);
+    UInt32 anar = ANAR_CSMA | ((fAdvertise & ADV_10) != 0 ? ANAR_10FD : 0)
+        | ((fAdvertise & ADV_100) != 0 ? ANAR_100FD : 0);
     IOReturn ret = mdioWrite(MII_ANAR, anar);
     if (ret == kIOReturnSuccess && fPhyHas1000) {
         ret = mdioWrite(MII_GBCR, (fAdvertise & ADV_1000) != 0 ? GBCR_1000FD : 0);
@@ -856,7 +861,8 @@ HarborEthernet::publishMedia(void)
     ok = ok && publishMediumDictionary(dict);
     dict->release();
     if (ok) {
-        ok = setCurrentMedium(IONetworkMedium::getMediumWithType(getMediumDictionary(), kIOMediumEthernetAuto));
+        ok = setCurrentMedium(
+            IONetworkMedium::getMediumWithType(getMediumDictionary(), kIOMediumEthernetAuto));
     }
     return ok;
 }
@@ -905,11 +911,13 @@ HarborEthernet::pollLink(void)
         UInt32 anlpar = 0;
         UInt32 gbcr = 0;
         UInt32 gbsr = 0;
-        if (mdioRead(MII_ANAR, &anar) != kIOReturnSuccess || mdioRead(MII_ANLPAR, &anlpar) != kIOReturnSuccess) {
+        if (mdioRead(MII_ANAR, &anar) != kIOReturnSuccess
+            || mdioRead(MII_ANLPAR, &anlpar) != kIOReturnSuccess) {
             return;
         }
-        if (fPhyHas1000 &&
-            (mdioRead(MII_GBCR, &gbcr) != kIOReturnSuccess || mdioRead(MII_GBSR, &gbsr) != kIOReturnSuccess)) {
+        if (fPhyHas1000
+            && (mdioRead(MII_GBCR, &gbcr) != kIOReturnSuccess
+                || mdioRead(MII_GBSR, &gbsr) != kIOReturnSuccess)) {
             return;
         }
         if ((gbcr & GBCR_1000FD) != 0 && (gbsr & GBSR_LP_1000FD) != 0) {
@@ -963,11 +971,11 @@ HarborEthernet::pollLink(void)
     }
     fLinkUp = true;
     fLinkCode = code;
-    static const IOMediumType types[] = { kIOMediumEthernet10BaseT, kIOMediumEthernet100BaseTX,
-        kIOMediumEthernet1000BaseT };
+    static const IOMediumType types[]
+        = { kIOMediumEthernet10BaseT, kIOMediumEthernet100BaseTX, kIOMediumEthernet1000BaseT };
     static const UInt32 mbps[] = { 10, 100, 1000 };
-    const IONetworkMedium *medium =
-        IONetworkMedium::getMediumWithType(getMediumDictionary(), types[code] | kIOMediumOptionFullDuplex);
+    const IONetworkMedium *medium
+        = IONetworkMedium::getMediumWithType(getMediumDictionary(), types[code] | kIOMediumOptionFullDuplex);
     setLinkStatus(kIONetworkLinkValid | kIONetworkLinkActive, medium, (UInt64)mbps[code] * 1000000ULL);
     IOLog("HarborEthernet: link up, %u Mbps full duplex\n", mbps[code]);
 }
@@ -1012,8 +1020,8 @@ HarborEthernet::setSpeed(UInt32 code)
 bool
 HarborEthernet::txStopped(UInt32 status)
 {
-    return (status & HARBOR_ETH_STATUS_TX_RUNNING) == 0 ||
-        (status & (HARBOR_ETH_STATUS_TX_CLK_LOST | HARBOR_ETH_STATUS_TX_STALL)) != 0;
+    return (status & HARBOR_ETH_STATUS_TX_RUNNING) == 0
+        || (status & (HARBOR_ETH_STATUS_TX_CLK_LOST | HARBOR_ETH_STATUS_TX_STALL)) != 0;
 }
 
 bool
@@ -1043,12 +1051,14 @@ HarborEthernet::stopMac(void)
         }
         if (gmii && !forced) {
             UInt32 s = readReg(HARBOR_ETH_STATUS);
-            if ((s & HARBOR_ETH_STATUS_TX_STALL) != 0 ||
-                (elapsed >= STOP_US && (s & HARBOR_ETH_STATUS_TX_RUNNING) != 0)) {
+            if ((s & HARBOR_ETH_STATUS_TX_STALL) != 0
+                || (elapsed >= STOP_US && (s & HARBOR_ETH_STATUS_TX_RUNNING) != 0)) {
                 forced = true;
                 fStallRecoveries++;
-                writeReg(HARBOR_ETH_CTRL, (fCtrl & ~HARBOR_ETH_CTRL_SPEED_MASK) |
-                    (HARBOR_ETH_SPEED_1000 << HARBOR_ETH_CTRL_SPEED_SHIFT) | HARBOR_ETH_CTRL_SOFT_RESET);
+                writeReg(HARBOR_ETH_CTRL,
+                    (fCtrl & ~HARBOR_ETH_CTRL_SPEED_MASK)
+                        | (HARBOR_ETH_SPEED_1000 << HARBOR_ETH_CTRL_SPEED_SHIFT)
+                        | HARBOR_ETH_CTRL_SOFT_RESET);
                 ioFence();
             }
         }
@@ -1125,7 +1135,8 @@ HarborEthernet::restartRings(const char *why)
     fRingLogged = true;
     if (stopMac() != kIOReturnSuccess) {
         if (!fStopFailLogged) {
-            IOLog("HarborEthernet: %s, the DMA does not stop, STATUS 0x%08x, more tries while the link is up\n",
+            IOLog(
+                "HarborEthernet: %s, the DMA does not stop, STATUS 0x%08x, more tries while the link is up\n",
                 why, readReg(HARBOR_ETH_STATUS));
             fStopFailLogged = true;
         }
@@ -1191,8 +1202,8 @@ HarborEthernet::outputPacket(mbuf_t m, void *param)
     d[0] = OSSwapHostToLittleInt32(bufPhys(fTxPages, i));
     d[1] = 0;
     d[3] = 0;
-    d[2] = OSSwapHostToLittleInt32((UInt32)len | HARBOR_ETH_DESC_SOP | HARBOR_ETH_DESC_EOP | HARBOR_ETH_DESC_OWN |
-        (fUseInterrupt ? HARBOR_ETH_DESC_IRQ : 0));
+    d[2] = OSSwapHostToLittleInt32((UInt32)len | HARBOR_ETH_DESC_SOP | HARBOR_ETH_DESC_EOP
+        | HARBOR_ETH_DESC_OWN | (fUseInterrupt ? HARBOR_ETH_DESC_IRQ : 0));
     fTxGiven++;
     // The D-cache writes through, so after the fence the DMA reads the frame
     // and the descriptor from memory.
@@ -1327,9 +1338,9 @@ HarborEthernet::readHwCounters(void)
 void
 HarborEthernet::publishCounters(void)
 {
-    UInt64 sum = fHwCount[HW_FCS] + fHwCount[HW_MISSED] + fHwCount[HW_OVERFLOW] + fHwCount[HW_RUNT] +
-        fHwCount[HW_OVERSIZE] + fTxErrors + fRxErrors + fRxNoBuffers + fRingRestarts + fRingErrors + fTxTimeouts + fInterrupts +
-        fStallRecoveries;
+    UInt64 sum = fHwCount[HW_FCS] + fHwCount[HW_MISSED] + fHwCount[HW_OVERFLOW] + fHwCount[HW_RUNT]
+        + fHwCount[HW_OVERSIZE] + fTxErrors + fRxErrors + fRxNoBuffers + fRingRestarts + fRingErrors
+        + fTxTimeouts + fInterrupts + fStallRecoveries;
     if (sum == fPublishedSum) {
         return;
     }
@@ -1453,15 +1464,15 @@ HarborEthernet::getPacketFilters(UInt32 *filters) const
 {
     bool promisc = (fCaps & HARBOR_ETH_CAPS_PROMISC) != 0;
     bool multicast = promisc || (fCaps & HARBOR_ETH_CAPS_MC_HASH) != 0;
-    *filters = kIOPacketFilterUnicast | kIOPacketFilterBroadcast |
-        (multicast ? kIOPacketFilterMulticast | kIOPacketFilterMulticastAll : 0) |
-        (promisc ? kIOPacketFilterPromiscuous : 0);
+    *filters = kIOPacketFilterUnicast | kIOPacketFilterBroadcast
+        | (multicast ? kIOPacketFilterMulticast | kIOPacketFilterMulticastAll : 0)
+        | (promisc ? kIOPacketFilterPromiscuous : 0);
     return kIOReturnSuccess;
 }
 
 IOReturn
-HarborEthernet::enablePacketFilter(const OSSymbol *group, UInt32 aFilter, UInt32 enabledFilters,
-    IOOptionBits options)
+HarborEthernet::enablePacketFilter(
+    const OSSymbol *group, UInt32 aFilter, UInt32 enabledFilters, IOOptionBits options)
 {
     if (group == gIONetworkFilterGroup && aFilter == kIOPacketFilterMulticastAll) {
         fMulticastAll = true;
@@ -1472,8 +1483,8 @@ HarborEthernet::enablePacketFilter(const OSSymbol *group, UInt32 aFilter, UInt32
 }
 
 IOReturn
-HarborEthernet::disablePacketFilter(const OSSymbol *group, UInt32 aFilter, UInt32 enabledFilters,
-    IOOptionBits options)
+HarborEthernet::disablePacketFilter(
+    const OSSymbol *group, UInt32 aFilter, UInt32 enabledFilters, IOOptionBits options)
 {
     if (group == gIONetworkFilterGroup && aFilter == kIOPacketFilterMulticastAll) {
         fMulticastAll = false;

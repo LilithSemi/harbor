@@ -672,8 +672,8 @@ class AdmaBench {
         }
       }
       if (irq.value.toInt() == 1 &&
-            taken.length == blocks &&
-            (!untilDone || phase == 3)) {
+          taken.length == blocks &&
+          (!untilDone || phase == 3)) {
         await clk.nextNegedge;
         return taken;
       }

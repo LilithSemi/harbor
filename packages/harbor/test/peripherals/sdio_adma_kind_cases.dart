@@ -346,48 +346,53 @@ void admaKindCases(HarborFabricKind kind, {List<int> widths = const [32, 64]}) {
     // The first descriptor is good and the second has a buffer address that
     // is not a word multiple. The block count still runs out: the second
     // block goes out as zero words with a wrong CRC16 and the card rejects it.
-    test('a bad second descriptor ends a multi block card write ($tag)',
-        () async {
-      final b = AdmaBench(kind, width);
-      await b.start();
-      b.descriptors(0x180, [(0x2000, 8), (0x3002, 8)]);
-      const words = [0xA1B2C3D4, 0x01020304];
-      b.write32(0x2000, words[0]);
-      b.write32(0x2004, words[1]);
-      await b.wr(admaBlkSize, 8);
-      await b.wr(0x58, 2);
-      await b.wr(admaAdmaAddr, 0x180);
-      await b.wr(admaCmd, admaCmdWrite | admaTable);
-      final blocks = await b.cardWriteBlocks(
-        2,
-        8,
-        tokens: const [
-          [0, 0, 1, 0, 1],
-          [0, 1, 0, 1, 1],
-        ],
-        untilDone: true,
-      );
-      expect(blocks[0].sublist(1, 17), admaFourBitBlock(words).sublist(1, 17));
-      final data = blocks[1].sublist(1, 17);
-      final crc = blocks[1].sublist(17, 33);
-      expect(data.every((g) => g == 0), isTrue, reason: 'zero words');
-      for (var l = 0; l < 4; l++) {
-        expect(
-          [for (final g in crc) (g >> l) & 1],
-          isNot(admaCrc16([for (final g in data) (g >> l) & 1])),
-          reason: 'lane $l has a good CRC',
+    test(
+      'a bad second descriptor ends a multi block card write ($tag)',
+      () async {
+        final b = AdmaBench(kind, width);
+        await b.start();
+        b.descriptors(0x180, [(0x2000, 8), (0x3002, 8)]);
+        const words = [0xA1B2C3D4, 0x01020304];
+        b.write32(0x2000, words[0]);
+        b.write32(0x2004, words[1]);
+        await b.wr(admaBlkSize, 8);
+        await b.wr(0x58, 2);
+        await b.wr(admaAdmaAddr, 0x180);
+        await b.wr(admaCmd, admaCmdWrite | admaTable);
+        final blocks = await b.cardWriteBlocks(
+          2,
+          8,
+          tokens: const [
+            [0, 0, 1, 0, 1],
+            [0, 1, 0, 1, 1],
+          ],
+          untilDone: true,
         );
-      }
-      final st = await b.rd(admaIntStatus);
-      expect(
-        st & (admaDataDone | admaWriteErr | admaAdmaErr),
-        admaWriteErr | admaAdmaErr,
-      );
-      expect(await b.rd(admaAdmaErrStatus), 3);
-      expect(await b.rd(admaAdmaErrAddr), 0x3002);
-      expect((await b.rd(admaStatus) >> 8) & 1, 0, reason: 'still busy');
-      await Simulator.endSimulation();
-    });
+        expect(
+          blocks[0].sublist(1, 17),
+          admaFourBitBlock(words).sublist(1, 17),
+        );
+        final data = blocks[1].sublist(1, 17);
+        final crc = blocks[1].sublist(17, 33);
+        expect(data.every((g) => g == 0), isTrue, reason: 'zero words');
+        for (var l = 0; l < 4; l++) {
+          expect(
+            [for (final g in crc) (g >> l) & 1],
+            isNot(admaCrc16([for (final g in data) (g >> l) & 1])),
+            reason: 'lane $l has a good CRC',
+          );
+        }
+        final st = await b.rd(admaIntStatus);
+        expect(
+          st & (admaDataDone | admaWriteErr | admaAdmaErr),
+          admaWriteErr | admaAdmaErr,
+        );
+        expect(await b.rd(admaAdmaErrStatus), 3);
+        expect(await b.rd(admaAdmaErrAddr), 0x3002);
+        expect((await b.rd(admaStatus) >> 8) & 1, 0, reason: 'still busy');
+        await Simulator.endSimulation();
+      },
+    );
 
     test('a card read works after a read path error ($tag)', () async {
       final b = AdmaBench(kind, width);

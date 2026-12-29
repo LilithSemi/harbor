@@ -40,7 +40,7 @@
 
 #define HSF_CTRL      0x00
 #define HSF_ADDR      0x04
-#define HSF_LEN       0x08
+#define HSF_LEN	      0x08
 #define HSF_STATUS    0x0c
 #define HSF_CLAIM     0x1c
 #define HSF_PAGE      0x100
@@ -176,7 +176,7 @@ static int hsf_write(struct mtd_info *mtd, loff_t to, size_t len,
 	while (len) {
 		size_t chunk = min_t(size_t, len,
 				     mtd->writebufsize -
-				     ((u32)to & (mtd->writebufsize - 1)));
+					 ((u32)to & (mtd->writebufsize - 1)));
 
 		ret = hsf_run(f, HSF_OP_PROGRAM, to, chunk, buf,
 			      hsf_wait_us(f->program_timeout_ms));
@@ -234,7 +234,8 @@ static int harbor_spi_flash_probe(struct platform_device *pdev)
 	if (!xip)
 		xip = platform_get_resource(pdev, IORESOURCE_MEM, 1);
 	if (!ctrl || !xip)
-		return dev_err_probe(dev, -EINVAL, "ctrl and xip regions needed\n");
+		return dev_err_probe(dev, -EINVAL,
+				     "ctrl and xip regions needed\n");
 
 	/*
 	 * The xip window is also the reg of the jedec,spi-nor node, so the two
@@ -261,7 +262,8 @@ static int harbor_spi_flash_probe(struct platform_device *pdev)
 	ret = device_property_read_u32(dev, "harbor,program-timeout-ms",
 				       &f->program_timeout_ms);
 	if (ret)
-		return dev_err_probe(dev, ret, "no harbor,program-timeout-ms\n");
+		return dev_err_probe(dev, ret,
+				     "no harbor,program-timeout-ms\n");
 	if (!erase || !page || page > HSF_PAGE_SIZE || !is_power_of_2(page) ||
 	    !is_power_of_2(erase) || size > resource_size(xip))
 		return dev_err_probe(dev, -EINVAL, "bad flash geometry\n");

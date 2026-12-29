@@ -376,105 +376,117 @@ int _pattern(int i) => (i * 7 + 3) & 0xff;
 void main() {
   tearDown(() async => Simulator.reset());
 
-  test('the host moves data through the fabric in both directions', () async {
-    final b = await _Bench.create();
-    await b.enableDma();
+  test(
+    'the host moves data through the fabric in both directions',
+    () async {
+      final b = await _Bench.create();
+      await b.enableDma();
 
-    // Host to SoC memory through BAR2, and back.
-    final window = Uint8List.fromList([
-      for (var i = 0; i < 64; i++) _pattern(i),
-    ]);
-    await b.send(
-      PcieTlp.memWrite(address: 0x3800000000, data: window),
-      user: HarborPcieStream.userBar2,
-    );
-    final back = await b.read(
-      0x3800000000,
-      16,
-      user: HarborPcieStream.userBar2,
-    );
-    expect(back, window);
+      // Host to SoC memory through BAR2, and back.
+      final window = Uint8List.fromList([
+        for (var i = 0; i < 64; i++) _pattern(i),
+      ]);
+      await b.send(
+        PcieTlp.memWrite(address: 0x3800000000, data: window),
+        user: HarborPcieStream.userBar2,
+      );
+      final back = await b.read(
+        0x3800000000,
+        16,
+        user: HarborPcieStream.userBar2,
+      );
+      expect(back, window);
 
-    // The DMA reads that memory through the fabric and writes it to the host.
-    await b.pushDescriptor(
-      host: 0x1000,
-      local: _sramBase,
-      length: 64,
-      d2h: true,
-      cookie: 7,
-    );
-    await b.waitRecord(0, 7);
-    expect(b.host.memory.read(0x1000, 64), window);
-    expect(b.irqOut.value.toInt() & 1, 1, reason: 'done cause is pending');
-    final record = DmaRecord(b.host.memory.read(_cplBase, 16));
-    expect(record.code, 0);
-    expect(record.bytes, 64);
-    expect(b.maxBurst, greaterThan(0), reason: 'the DMA reads in a burst');
+      // The DMA reads that memory through the fabric and writes it to the host.
+      await b.pushDescriptor(
+        host: 0x1000,
+        local: _sramBase,
+        length: 64,
+        d2h: true,
+        cookie: 7,
+      );
+      await b.waitRecord(0, 7);
+      expect(b.host.memory.read(0x1000, 64), window);
+      expect(b.irqOut.value.toInt() & 1, 1, reason: 'done cause is pending');
+      final record = DmaRecord(b.host.memory.read(_cplBase, 16));
+      expect(record.code, 0);
+      expect(record.bytes, 64);
+      expect(b.maxBurst, greaterThan(0), reason: 'the DMA reads in a burst');
 
-    // The DMA reads the host and writes SoC memory through the fabric.
-    b.maxBurst = 0;
-    final payload = [for (var i = 0; i < 128; i++) (i * 5 + 1) & 0xff];
-    b.host.memory.write(0x4000, payload);
-    await b.pushDescriptor(
-      host: 0x4000,
-      local: _sramBase + 0x100,
-      length: 128,
-      d2h: false,
-      cookie: 8,
-    );
-    await b.waitRecord(1, 8);
-    expect(b.maxBurst, greaterThan(0), reason: 'the DMA writes in a burst');
-    final landed = await b.read(
-      0x3800000100,
-      32,
-      user: HarborPcieStream.userBar2,
-    );
-    expect(landed, payload);
-    await b.finish();
-  }, timeout: const Timeout(Duration(minutes: 5)));
+      // The DMA reads the host and writes SoC memory through the fabric.
+      b.maxBurst = 0;
+      final payload = [for (var i = 0; i < 128; i++) (i * 5 + 1) & 0xff];
+      b.host.memory.write(0x4000, payload);
+      await b.pushDescriptor(
+        host: 0x4000,
+        local: _sramBase + 0x100,
+        length: 128,
+        d2h: false,
+        cookie: 8,
+      );
+      await b.waitRecord(1, 8);
+      expect(b.maxBurst, greaterThan(0), reason: 'the DMA writes in a burst');
+      final landed = await b.read(
+        0x3800000100,
+        32,
+        user: HarborPcieStream.userBar2,
+      );
+      expect(landed, payload);
+      await b.finish();
+    },
+    timeout: const Timeout(Duration(minutes: 5)),
+  );
 
-  test('the status registers read over the bus', () async {
-    final b = await _Bench.create(msiVectors: 2);
-    expect(await b.status(0x00), HarborPcieStatus.identifier);
-    // DMA, completer, 2 vectors, 62 MHz and the version.
-    expect(await b.status(0x08), 4 | 8 | (1 << 4) | (62 << 8) | (1 << 16));
-    for (var i = 0; i < 7; i++) {
-      expect(await b.status(0x10 + 8 * i), _diagnostic(i), reason: 'word $i');
-    }
-    // The reset counter is the words 2 and 3, low half first.
-    expect(await b.status(0x20), 0xaaaa0002);
-    expect(await b.status(0x28), 0xbbbb0003);
-    expect(await b.status(0x10 + 8 * 8), 0, reason: 'no BAR2 errors');
-    expect(await b.status(0x400), 0, reason: 'past the registers');
+  test(
+    'the status registers read over the bus',
+    () async {
+      final b = await _Bench.create(msiVectors: 2);
+      expect(await b.status(0x00), HarborPcieStatus.identifier);
+      // DMA, completer, 2 vectors, 62 MHz and the version.
+      expect(await b.status(0x08), 4 | 8 | (1 << 4) | (62 << 8) | (1 << 16));
+      for (var i = 0; i < 7; i++) {
+        expect(await b.status(0x10 + 8 * i), _diagnostic(i), reason: 'word $i');
+      }
+      // The reset counter is the words 2 and 3, low half first.
+      expect(await b.status(0x20), 0xaaaa0002);
+      expect(await b.status(0x28), 0xbbbb0003);
+      expect(await b.status(0x10 + 8 * 8), 0, reason: 'no BAR2 errors');
+      expect(await b.status(0x400), 0, reason: 'past the registers');
 
-    await b.cpu.write(_statusBase + 0x08, 0xffffffff);
-    expect(await b.status(0x08), isNot(0xffffffff), reason: 'read only');
+      await b.cpu.write(_statusBase + 0x08, 0xffffffff);
+      expect(await b.status(0x08), isNot(0xffffffff), reason: 'read only');
 
-    var cycles = 0;
-    final count = b.sysClk.posedge.listen((_) => cycles++);
-    await b.status(0x10);
-    await count.cancel();
-    // ignore: avoid_print
-    print('status word read: $cycles bus cycles');
-    expect(cycles, lessThan(40));
-    await b.finish();
-  }, timeout: const Timeout(Duration(minutes: 5)));
+      var cycles = 0;
+      final count = b.sysClk.posedge.listen((_) => cycles++);
+      await b.status(0x10);
+      await count.cancel();
+      // ignore: avoid_print
+      print('status word read: $cycles bus cycles');
+      expect(cycles, lessThan(40));
+      await b.finish();
+    },
+    timeout: const Timeout(Duration(minutes: 5)),
+  );
 
-  test('words 11 and 12 show the completer with no host bridge', () async {
-    final b = await _Bench.create();
-    expect(b.block.hostBridge, isNull);
-    expect(b.block.status.trailingWordCount, 2);
-    expect(await b.status(0x10 + 8 * 11), 0);
-    expect(await b.status(0x10 + 8 * 12), 0);
-    // A put on an output stays until the completer drives a new value.
-    final completer = b.block.completer!;
-    completer.memoryWedged.put(1);
-    completer.writeFullStalls.put(0x1234);
-    expect(await b.status(0x10 + 8 * 12), 0x1234 << 16 | 1 << 1);
-    expect(await b.status(0x10 + 8 * 11), 0);
-    expect(await b.status(0x10 + 8 * 13), 0, reason: 'past the words');
-    await b.finish();
-  }, timeout: const Timeout(Duration(minutes: 5)));
+  test(
+    'words 11 and 12 show the completer with no host bridge',
+    () async {
+      final b = await _Bench.create();
+      expect(b.block.hostBridge, isNull);
+      expect(b.block.status.trailingWordCount, 2);
+      expect(await b.status(0x10 + 8 * 11), 0);
+      expect(await b.status(0x10 + 8 * 12), 0);
+      // A put on an output stays until the completer drives a new value.
+      final completer = b.block.completer!;
+      completer.memoryWedged.put(1);
+      completer.writeFullStalls.put(0x1234);
+      expect(await b.status(0x10 + 8 * 12), 0x1234 << 16 | 1 << 1);
+      expect(await b.status(0x10 + 8 * 11), 0);
+      expect(await b.status(0x10 + 8 * 13), 0, reason: 'past the words');
+      await b.finish();
+    },
+    timeout: const Timeout(Duration(minutes: 5)),
+  );
 
   test(
     'a link reset during a DMA transfer recovers and shows in the status words',
@@ -532,37 +544,45 @@ void main() {
     timeout: const Timeout(Duration(minutes: 5)),
   );
 
-  test('a DMA transfer outside the memory ranges fails', () async {
-    final b = await _Bench.create();
-    await b.enableDma();
-    await b.pushDescriptor(
-      host: 0x1000,
-      local: _statusBase,
-      length: 64,
-      d2h: true,
-      cookie: 5,
-    );
-    await b.waitRecord(0, 5);
-    expect(
-      DmaRecord(b.host.memory.read(_cplBase, 16)).code,
-      isNot(0),
-      reason: 'the status registers are not in the ranges of the DMA',
-    );
-    await b.finish();
-  }, timeout: const Timeout(Duration(minutes: 5)));
+  test(
+    'a DMA transfer outside the memory ranges fails',
+    () async {
+      final b = await _Bench.create();
+      await b.enableDma();
+      await b.pushDescriptor(
+        host: 0x1000,
+        local: _statusBase,
+        length: 64,
+        d2h: true,
+        cookie: 5,
+      );
+      await b.waitRecord(0, 5);
+      expect(
+        DmaRecord(b.host.memory.read(_cplBase, 16)).code,
+        isNot(0),
+        reason: 'the status registers are not in the ranges of the DMA',
+      );
+      await b.finish();
+    },
+    timeout: const Timeout(Duration(minutes: 5)),
+  );
 
-  test('a SoC interrupt line becomes an MSI vector', () async {
-    final b = await _Bench.create(msiVectors: 2, irqLineCount: 1);
-    await b.enableDma(mask: 1 << HarborPcieDma.causeLineShift);
-    expect(b.irqOut.value.toInt() & 2, 0);
-    b.irqIn!.inject(1);
-    await b.waitUntil(
-      () => b.irqOut.value.isValid && b.irqOut.value.toInt() & 2 == 2,
-      what: 'MSI vector 1',
-    );
-    b.irqIn!.inject(0);
-    await b.finish();
-  }, timeout: const Timeout(Duration(minutes: 5)));
+  test(
+    'a SoC interrupt line becomes an MSI vector',
+    () async {
+      final b = await _Bench.create(msiVectors: 2, irqLineCount: 1);
+      await b.enableDma(mask: 1 << HarborPcieDma.causeLineShift);
+      expect(b.irqOut.value.toInt() & 2, 0);
+      b.irqIn!.inject(1);
+      await b.waitUntil(
+        () => b.irqOut.value.isValid && b.irqOut.value.toInt() & 2 == 2,
+        what: 'MSI vector 1',
+      );
+      b.irqIn!.inject(0);
+      await b.finish();
+    },
+    timeout: const Timeout(Duration(minutes: 5)),
+  );
 
   test('a BAR2 window outside the memory ranges is refused', () {
     final soc = HarborSoC(name: 'PcieRangeSoc', compatible: 'test,range');

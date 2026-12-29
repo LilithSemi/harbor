@@ -13,10 +13,10 @@ extern "C" void vc_progress_set(boolean_t enable, uint32_t vc_delay);
 
 OSDefineMetaClassAndStructors(HarborDisplay, IOFramebuffer)
 
-#define MODE_ID        1
-#define DEPTH_INDEX    0
+#define MODE_ID         1
+#define DEPTH_INDEX     0
 #define BYTES_PER_PIXEL 2
-#define FORMAT_NAME    "r5g6b5"
+#define FORMAT_NAME     "r5g6b5"
 
 // Encoding strings are a list that an empty string ends.
 static const char sPixelFormats[] = "RRRRRGGGGGGBBBBB\0";
@@ -107,8 +107,8 @@ reservedCovers(UInt64 base, UInt64 size)
     OSSafeReleaseNULL(children);
     resmem->release();
     if (!covered) {
-        IOLog("HarborDisplay: no /reserved-memory child covers 0x%llx to 0x%llx, XNU can use those pages\n", base,
-            base + size);
+        IOLog("HarborDisplay: no /reserved-memory child covers 0x%llx to 0x%llx, XNU can use those pages\n",
+            base, base + size);
     }
     return covered;
 }
@@ -125,8 +125,8 @@ static void
 checkField(const char *name, UInt32 node, UInt32 hw)
 {
     if (node != hw) {
-        IOLog("HarborDisplay: %s is %u in the device tree and %u in the registers, %u is used\n", name, node, hw,
-            hw);
+        IOLog("HarborDisplay: %s is %u in the device tree and %u in the registers, %u is used\n", name, node,
+            hw, hw);
     }
 }
 
@@ -215,13 +215,15 @@ HarborDisplay::readFramebuffer(IOService *provider)
     // FB_BASE reads the buffer in use. A write that waits for the frame start
     // is not in it yet.
     if ((status & HARBOR_DISPLAY_STATUS_UPDATE_PENDING) != 0) {
-        IOLog("HarborDisplay: an FB_BASE or CTRL update waits for a frame start, STATUS 0x%x, FB_BASE 0x%llx can "
+        IOLog("HarborDisplay: an FB_BASE or CTRL update waits for a frame start, STATUS 0x%x, FB_BASE 0x%llx "
+              "can "
               "be old\n",
             status, fFbBase);
         return false;
     }
     if ((fFbBase & PAGE_MASK) != 0) {
-        IOLog("HarborDisplay: framebuffer 0x%llx is not page aligned, a map would show other data\n", fFbBase);
+        IOLog(
+            "HarborDisplay: framebuffer 0x%llx is not page aligned, a map would show other data\n", fFbBase);
         return false;
     }
 
@@ -233,13 +235,14 @@ HarborDisplay::readFramebuffer(IOService *provider)
         spanBase = readCell(provider, "harbor,scanout-memory", 0);
         spanSize = readCell(provider, "harbor,scanout-memory", 1);
     } else if (span != NULL && span->getLength() == 4 * sizeof(UInt32)) {
-        spanBase = (UInt64)readCell(provider, "harbor,scanout-memory", 0) << 32 |
-            readCell(provider, "harbor,scanout-memory", 1);
-        spanSize = (UInt64)readCell(provider, "harbor,scanout-memory", 2) << 32 |
-            readCell(provider, "harbor,scanout-memory", 3);
+        spanBase = (UInt64)readCell(provider, "harbor,scanout-memory", 0) << 32
+            | readCell(provider, "harbor,scanout-memory", 1);
+        spanSize = (UInt64)readCell(provider, "harbor,scanout-memory", 2) << 32
+            | readCell(provider, "harbor,scanout-memory", 3);
     }
     if (spanSize != 0 && (fFbBase < spanBase || fFbBase + fFbBytes > spanBase + spanSize)) {
-        IOLog("HarborDisplay: framebuffer 0x%llx to 0x%llx is not in harbor,scanout-memory 0x%llx to 0x%llx\n",
+        IOLog(
+            "HarborDisplay: framebuffer 0x%llx to 0x%llx is not in harbor,scanout-memory 0x%llx to 0x%llx\n",
             fFbBase, fFbBase + fFbBytes, spanBase, spanBase + spanSize);
         return false;
     }
@@ -292,7 +295,8 @@ HarborDisplay::start(IOService *provider)
     UInt32 hz = refreshRate();
     IOLog("HarborDisplay: %ux%u rgb565 at %u.%02u Hz, stride %u, framebuffer 0x%llx\n", fH.active, fV.active,
         hz >> 16, ((hz & 0xFFFF) * 100) >> 16, fStride, fFbBase);
-    if ((status & (HARBOR_DISPLAY_STATUS_UNDERRUN | HARBOR_DISPLAY_STATUS_BUS_ERROR)) != 0 || underruns != 0) {
+    if ((status & (HARBOR_DISPLAY_STATUS_UNDERRUN | HARBOR_DISPLAY_STATUS_BUS_ERROR)) != 0
+        || underruns != 0) {
         IOLog("HarborDisplay: STATUS 0x%x, underrun %u, bus error %u, %u underruns since reset\n", status,
             (status & HARBOR_DISPLAY_STATUS_UNDERRUN) != 0, (status & HARBOR_DISPLAY_STATUS_BUS_ERROR) != 0,
             underruns);
@@ -417,8 +421,8 @@ HarborDisplay::getPixelFormatsForDisplayMode(IODisplayModeID displayMode, IOInde
 
 // Little endian 16-bit pixels, red in bits 15:11, green in 10:5, blue in 4:0.
 IOReturn
-HarborDisplay::getPixelInformation(IODisplayModeID displayMode, IOIndex depth, IOPixelAperture aperture,
-    IOPixelInformation *pixelInfo)
+HarborDisplay::getPixelInformation(
+    IODisplayModeID displayMode, IOIndex depth, IOPixelAperture aperture, IOPixelInformation *pixelInfo)
 {
     if (displayMode != MODE_ID || depth != DEPTH_INDEX || aperture != kIOFBSystemAperture) {
         return kIOReturnUnsupportedMode;

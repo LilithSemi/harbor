@@ -290,12 +290,12 @@ class HarborEthRxCsum extends Module {
     final tcp = proto.eq(6).named('is_tcp');
     final udp = proto.eq(17).named('is_udp');
     final l3Ok =
-        ((v4F & ipCheck & l3Len.gte(hdrBytes) & ~frag) | (v6F & verOk & hdrFits))
+        ((v4F & ipCheck & l3Len.gte(hdrBytes) & ~frag) |
+                (v6F & verOk & hdrFits))
             .named('l3_ok');
     final lenOk =
-        ((tcp & l4LenF.gte(20)) | (udp & l4LenF.gte(8) & udpLen.eq(l4LenF))).named(
-          'l4_len_ok',
-        );
+        ((tcp & l4LenF.gte(20)) | (udp & l4LenF.gte(8) & udpLen.eq(l4LenF)))
+            .named('l4_len_ok');
     final l4Check = (l3Ok & allFits & lenOk & ~(v4F & udp & udpZero)).named(
       'l4_check',
     );

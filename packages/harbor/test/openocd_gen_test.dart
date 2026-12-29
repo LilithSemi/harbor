@@ -12,7 +12,9 @@ void main() {
     expect(cfg, contains('adapter driver ftdi'));
     expect(
       cfg,
-      contains(r'jtag newtap $_CHIPNAME tap -irlen 6 -expected-id 0x0362f093 -ignore-version'),
+      contains(
+        r'jtag newtap $_CHIPNAME tap -irlen 6 -expected-id 0x0362f093 -ignore-version',
+      ),
     );
     expect(cfg, isNot(contains('irscan')));
     expect(cfg, contains('riscv use_bscan_tunnel 5 0'));
@@ -60,7 +62,9 @@ void main() {
     expect(cfg, contains('set _CHIPNAME ep4ce40'));
     expect(
       cfg,
-      contains(r'jtag newtap $_CHIPNAME tap -irlen 10 -expected-id 0x020f40dd -ignore-version'),
+      contains(
+        r'jtag newtap $_CHIPNAME tap -irlen 10 -expected-id 0x020f40dd -ignore-version',
+      ),
     );
     expect(cfg, isNot(contains('irscan')));
     expect(

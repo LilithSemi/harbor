@@ -145,10 +145,12 @@ HarborSPI::setupInterrupt(IOService *provider)
     if (!fWorkLoop) {
         return false;
     }
-    fInterrupt.reset(IOFilterInterruptEventSource::filterInterruptEventSource(this,
-        OSMemberFunctionCast(IOInterruptEventSource::Action, this, &HarborSPI::interruptOccurred),
-        OSMemberFunctionCast(IOFilterInterruptEventSource::Filter, this, &HarborSPI::interruptFilter),
-        provider, 0), OSNoRetain);
+    fInterrupt.reset(
+        IOFilterInterruptEventSource::filterInterruptEventSource(this,
+            OSMemberFunctionCast(IOInterruptEventSource::Action, this, &HarborSPI::interruptOccurred),
+            OSMemberFunctionCast(IOFilterInterruptEventSource::Filter, this, &HarborSPI::interruptFilter),
+            provider, 0),
+        OSNoRetain);
     if (!fInterrupt) {
         IOLog("HarborSPI: could not register the interrupt of %s, polled\n", provider->getName());
         return false;
@@ -307,8 +309,8 @@ HarborSPI::waitIdle(UInt32 timeoutUs, UInt32 *status)
 // Each byte goes out on MOSI while a byte comes in on MISO. A NULL tx sends
 // 0xFF and a NULL rx drops what comes in.
 IOReturn
-HarborSPI::runTransfer(UInt8 chipSelect, const Device *device, const UInt8 *tx, UInt8 *rx, UInt32 length,
-    IOOptionBits options)
+HarborSPI::runTransfer(
+    UInt8 chipSelect, const Device *device, const UInt8 *tx, UInt8 *rx, UInt32 length, IOOptionBits options)
 {
     if (chipSelect >= fChipSelects) {
         return kIOReturnBadArgument;
@@ -348,8 +350,8 @@ HarborSPI::runTransfer(UInt8 chipSelect, const Device *device, const UInt8 *tx, 
     }
     if (setup) {
         if (wantDivider > MAX_DIVIDER) {
-            IOLog("HarborSPI: %u Hz is too slow, chip select %u gets %llu Hz\n", device->frequency, chipSelect,
-                sckHz);
+            IOLog("HarborSPI: %u Hz is too slow, chip select %u gets %llu Hz\n", device->frequency,
+                chipSelect, sckHz);
         }
         writeReg(HARBOR_SPI_DIVIDER, divider);
         writeReg(HARBOR_SPI_CTRL, ctrl);
@@ -387,8 +389,8 @@ HarborSPI::runTransfer(UInt8 chipSelect, const Device *device, const UInt8 *tx, 
 }
 
 IOReturn
-HarborSPI::transferLocked(UInt8 chipSelect, const Device *device, const UInt8 *tx, UInt8 *rx, UInt32 length,
-    IOOptionBits options)
+HarborSPI::transferLocked(
+    UInt8 chipSelect, const Device *device, const UInt8 *tx, UInt8 *rx, UInt32 length, IOOptionBits options)
 {
     IOReturn ret;
 

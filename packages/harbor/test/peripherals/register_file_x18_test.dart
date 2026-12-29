@@ -4,10 +4,7 @@ import 'package:test/test.dart';
 
 const _spartan7 = HarborFpgaTarget.spartan7(device: 's50', package: 'csga324');
 
-Future<HarborRegisterFile> _file(
-  int entries,
-  int width,
-) async {
+Future<HarborRegisterFile> _file(int entries, int width) async {
   final rf = HarborRegisterFile(
     numEntries: entries,
     numReadPorts: 1,

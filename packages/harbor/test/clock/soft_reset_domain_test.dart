@@ -195,19 +195,16 @@ class _LockHarness extends BridgeModule {
 }
 
 void _lockTests() {
-  test(
-    'no reset source is in the gate that drives the domain reset',
-    () async {
-      final h = _LockHarness();
-      await h.build();
-      final sv = h.dumpSystemVerilog();
-      final gate = RegExp(r'assign coreReset = ([^;]*);').firstMatch(sv);
-      expect(gate, isNotNull);
-      expect(gate!.group(1), isNot(contains('provResetHold')));
-      expect(gate.group(1), isNot(contains('hard')));
-      expect(sv, contains('posedge pclk or posedge core_provResetHold'));
-    },
-  );
+  test('no reset source is in the gate that drives the domain reset', () async {
+    final h = _LockHarness();
+    await h.build();
+    final sv = h.dumpSystemVerilog();
+    final gate = RegExp(r'assign coreReset = ([^;]*);').firstMatch(sv);
+    expect(gate, isNotNull);
+    expect(gate!.group(1), isNot(contains('provResetHold')));
+    expect(gate.group(1), isNot(contains('hard')));
+    expect(sv, contains('posedge pclk or posedge core_provResetHold'));
+  });
 
   test('the hard reset and a lock loss assert the domain reset with no '
       'clock edge', () async {

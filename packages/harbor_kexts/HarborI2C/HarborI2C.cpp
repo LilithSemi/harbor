@@ -173,10 +173,12 @@ HarborI2C::setupInterrupt(void)
         IOLog("HarborI2C: %s has no interrupt, polled\n", fProvider->getName());
         return false;
     }
-    fInterrupt.reset(IOFilterInterruptEventSource::filterInterruptEventSource(this,
-        OSMemberFunctionCast(IOInterruptEventSource::Action, this, &HarborI2C::interruptOccurred),
-        OSMemberFunctionCast(IOFilterInterruptEventSource::Filter, this, &HarborI2C::interruptFilter),
-        fProvider, 0), OSNoRetain);
+    fInterrupt.reset(
+        IOFilterInterruptEventSource::filterInterruptEventSource(this,
+            OSMemberFunctionCast(IOInterruptEventSource::Action, this, &HarborI2C::interruptOccurred),
+            OSMemberFunctionCast(IOFilterInterruptEventSource::Filter, this, &HarborI2C::interruptFilter),
+            fProvider, 0),
+        OSNoRetain);
     if (!fInterrupt) {
         IOLog("HarborI2C: could not register the interrupt of %s, polled\n", fProvider->getName());
         return false;
@@ -294,8 +296,8 @@ UInt32
 HarborI2C::pollIdle(UInt32 timeoutUs)
 {
     UInt32 status = readReg(HARBOR_I2C_STATUS);
-    for (UInt32 waited = 0; status != 0xFFFFFFFF && (status & HARBOR_I2C_STATUS_BUSY) != 0 &&
-        waited < timeoutUs; waited++) {
+    for (UInt32 waited = 0;
+        status != 0xFFFFFFFF && (status & HARBOR_I2C_STATUS_BUSY) != 0 && waited < timeoutUs; waited++) {
         IODelay(1);
         status = readReg(HARBOR_I2C_STATUS);
     }
@@ -534,8 +536,8 @@ HarborI2C::gatedTransfer(void *arg0, void *arg1, void *arg2, void *arg3)
 }
 
 IOReturn
-HarborI2C::transferLocked(UInt8 addr, const UInt8 *tx, UInt32 txLen, UInt8 *rx, UInt32 rxLen, UInt32 timeoutUs,
-    IOOptionBits options)
+HarborI2C::transferLocked(UInt8 addr, const UInt8 *tx, UInt32 txLen, UInt8 *rx, UInt32 rxLen,
+    UInt32 timeoutUs, IOOptionBits options)
 {
     if (addr > 0x7F || (txLen != 0 && tx == NULL) || (rxLen != 0 && rx == NULL)) {
         return kIOReturnBadArgument;

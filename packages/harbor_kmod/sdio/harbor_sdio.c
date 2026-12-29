@@ -47,22 +47,22 @@
 #include <linux/debugfs.h>
 #include <linux/seq_file.h>
 
-#define HARBOR_SD_CTRL	     0x00
-#define HARBOR_SD_STATUS     0x08
-#define HARBOR_SD_CLK_DIV    0x10
-#define HARBOR_SD_CMD	     0x18
-#define HARBOR_SD_CMD_ARG    0x20
-#define HARBOR_SD_RESP(n)    (0x28 + (n) * 8)
-#define HARBOR_SD_DATA	     0x48
-#define HARBOR_SD_BLK_SIZE   0x50
-#define HARBOR_SD_BLK_COUNT  0x58
-#define HARBOR_SD_INT_STATUS 0x60
-#define HARBOR_SD_INT_ENABLE 0x68
-#define HARBOR_SD_ADMA_ADDR  0x70
-#define HARBOR_SD_DATA_TMO_REG 0x78
-#define HARBOR_SD_ADMA_ERR   0x80
+#define HARBOR_SD_CTRL		0x00
+#define HARBOR_SD_STATUS	0x08
+#define HARBOR_SD_CLK_DIV	0x10
+#define HARBOR_SD_CMD		0x18
+#define HARBOR_SD_CMD_ARG	0x20
+#define HARBOR_SD_RESP(n)	(0x28 + (n) * 8)
+#define HARBOR_SD_DATA		0x48
+#define HARBOR_SD_BLK_SIZE	0x50
+#define HARBOR_SD_BLK_COUNT	0x58
+#define HARBOR_SD_INT_STATUS	0x60
+#define HARBOR_SD_INT_ENABLE	0x68
+#define HARBOR_SD_ADMA_ADDR	0x70
+#define HARBOR_SD_DATA_TMO_REG	0x78
+#define HARBOR_SD_ADMA_ERR	0x80
 #define HARBOR_SD_ADMA_ERR_ADDR 0x88
-#define HARBOR_SD_DIAG	     0x90
+#define HARBOR_SD_DIAG		0x90
 
 #define HARBOR_SD_CTRL_ENABLE	   BIT(0)
 #define HARBOR_SD_CTRL_WIDTH_SHIFT 4
@@ -107,10 +107,10 @@
 #define HARBOR_SD_INT_RESP_CRC	  BIT(9)
 #define HARBOR_SD_INT_RESP_END	  BIT(10)
 #define HARBOR_SD_INT_RESP_INDEX  BIT(11)
-#define HARBOR_SD_INT_RESP_ERR                                                 \
-	(HARBOR_SD_INT_RESP_CRC | HARBOR_SD_INT_RESP_END |                     \
+#define HARBOR_SD_INT_RESP_ERR                             \
+	(HARBOR_SD_INT_RESP_CRC | HARBOR_SD_INT_RESP_END | \
 	 HARBOR_SD_INT_RESP_INDEX)
-#define HARBOR_SD_INT_ALL	  GENMASK(11, 0)
+#define HARBOR_SD_INT_ALL GENMASK(11, 0)
 
 /*
  * The interrupts that end the wait. A data CRC error or a data timeout is
@@ -118,11 +118,11 @@
  * The end of the busy of an R1b response sets no bit, so cmd-done is followed
  * by a poll of STATUS.BUSY.
  */
-#define HARBOR_SD_WAKE_CMD                                                     \
-	(HARBOR_SD_INT_CMD_DONE | HARBOR_SD_INT_CMD_TIMEOUT |                  \
+#define HARBOR_SD_WAKE_CMD                                    \
+	(HARBOR_SD_INT_CMD_DONE | HARBOR_SD_INT_CMD_TIMEOUT | \
 	 HARBOR_SD_INT_RESP_ERR)
-#define HARBOR_SD_WAKE_DATA                                                    \
-	(HARBOR_SD_INT_DATA_DONE | HARBOR_SD_INT_ADMA_ERR |                    \
+#define HARBOR_SD_WAKE_DATA                                 \
+	(HARBOR_SD_INT_DATA_DONE | HARBOR_SD_INT_ADMA_ERR | \
 	 HARBOR_SD_INT_CMD_TIMEOUT | HARBOR_SD_INT_RESP_ERR)
 
 /*
@@ -149,12 +149,12 @@ struct harbor_sd_desc {
 /* A data phase includes the card's programming time on a write. */
 #define HARBOR_SD_DATA_TIMEOUT_US 5000000
 /* No data transfer or busy wait is allowed to hold the host for longer. */
-#define HARBOR_SD_MAX_WAIT_US	  60000000
+#define HARBOR_SD_MAX_WAIT_US 60000000
 /*
  * A command without data ends in about 250 SD clocks, 10 us at 25 MHz. That is
  * less than an interrupt costs, so spin for it first.
  */
-#define HARBOR_SD_CMD_SPIN_US	  20
+#define HARBOR_SD_CMD_SPIN_US 20
 
 /* CLK_DIV counts full SD periods, so the divider is freq/(2*rate) - 1. */
 #define HARBOR_SD_CLK_DIV_MAX 65535
@@ -176,10 +176,10 @@ struct harbor_sd {
 	struct harbor_sd_desc *desc; /* descriptor table (coherent) */
 	dma_addr_t desc_dma;
 	struct dentry *dbg;
-	int irq;		/* 0 when the driver polls */
-	spinlock_t lock;	/* protects ist and wake */
-	u32 ist;		/* INT_STATUS bits that the handler cleared */
-	u32 wake;		/* the INT_ENABLE value in force */
+	int irq;	 /* 0 when the driver polls */
+	spinlock_t lock; /* protects ist and wake */
+	u32 ist;	 /* INT_STATUS bits that the handler cleared */
+	u32 wake;	 /* the INT_ENABLE value in force */
 	struct completion done;
 };
 
@@ -214,7 +214,8 @@ static void harbor_sd_set_clock(struct harbor_sd *hs, unsigned int hz)
  */
 static bool harbor_sd_sample_fall(struct harbor_sd *hs, struct mmc_ios *ios)
 {
-	return ios->timing == MMC_TIMING_LEGACY && hs->sd_hz > HARBOR_SD_EDGE_HZ;
+	return ios->timing == MMC_TIMING_LEGACY &&
+	       hs->sd_hz > HARBOR_SD_EDGE_HZ;
 }
 
 static void harbor_sd_set_ios(struct mmc_host *mmc, struct mmc_ios *ios)
@@ -247,7 +248,8 @@ static void harbor_sd_set_ios(struct mmc_host *mmc, struct mmc_ios *ios)
 	else if ((hs->ctrl_fixed & HARBOR_SD_CTRL_SAMPLE_FALL) &&
 		 hs->sd_hz > HARBOR_SD_EDGE_HZ)
 		dev_warn_once(hs->dev,
-			      "the build fixes the fall sample, timing %u at %u Hz needs the rise sample\n",
+			      "the build fixes the fall sample, timing %u at "
+			      "%u Hz needs the rise sample\n",
 			      ios->timing, hs->sd_hz);
 
 	/*
@@ -361,7 +363,8 @@ static int harbor_sd_dat_reset(struct harbor_sd *hs)
 				 !(sts & HARBOR_SD_ST_BUSY), 10,
 				 HARBOR_SD_CMD_TIMEOUT_US);
 	if (ret)
-		dev_warn(hs->dev, "the data engine did not stop after a reset\n");
+		dev_warn(hs->dev,
+			 "the data engine did not stop after a reset\n");
 
 	return ret;
 }
@@ -426,9 +429,9 @@ static int harbor_sd_wait(struct harbor_sd *hs, u32 wake, u64 timeout_us)
 	 */
 	left = ktime_us_delta(deadline, ktime_get());
 	if (left <= 0)
-		return (readl(hs->base + HARBOR_SD_STATUS) & HARBOR_SD_ST_BUSY) ?
-			       -ETIMEDOUT :
-			       0;
+		return (readl(hs->base + HARBOR_SD_STATUS) & HARBOR_SD_ST_BUSY)
+			   ? -ETIMEDOUT
+			   : 0;
 	return readl_poll_timeout(hs->base + HARBOR_SD_STATUS, sts,
 				  !(sts & HARBOR_SD_ST_BUSY), 10, left);
 }
@@ -436,9 +439,9 @@ static int harbor_sd_wait(struct harbor_sd *hs, u32 wake, u64 timeout_us)
 /* The SD clocks a read waits for a block start bit. */
 static u32 harbor_sd_data_timeout(struct harbor_sd *hs, struct mmc_data *data)
 {
-	u64 clks = DIV_ROUND_UP_ULL((u64)data->timeout_ns * hs->sd_hz,
-				    NSEC_PER_SEC) +
-		   data->timeout_clks;
+	u64 clks =
+	    DIV_ROUND_UP_ULL((u64)data->timeout_ns * hs->sd_hz, NSEC_PER_SEC) +
+	    data->timeout_clks;
 
 	if (!clks || clks > HARBOR_SD_DATA_TMO_MAX)
 		return HARBOR_SD_DATA_TMO_MAX;
@@ -480,15 +483,15 @@ static void harbor_sd_run_cmd(struct harbor_sd *hs, struct mmc_command *cmd,
 		if (data->timeout_ns) {
 			u64 per_block = div_u64(data->timeout_ns, 1000);
 
-			timeout_us = max_t(u64, timeout_us,
-					   per_block * data->blocks);
+			timeout_us =
+			    max_t(u64, timeout_us, per_block * data->blocks);
 		}
 	} else {
 		timeout_us = HARBOR_SD_CMD_TIMEOUT_US;
 		if (cmd->flags & MMC_RSP_BUSY)
-			timeout_us += (cmd->busy_timeout ? cmd->busy_timeout :
-							   10000) *
-				      1000ull;
+			timeout_us +=
+			    (cmd->busy_timeout ? cmd->busy_timeout : 10000) *
+			    1000ull;
 	}
 	timeout_us = min_t(u64, timeout_us, HARBOR_SD_MAX_WAIT_US);
 
@@ -506,8 +509,8 @@ static void harbor_sd_run_cmd(struct harbor_sd *hs, struct mmc_command *cmd,
 	writel(val, hs->base + HARBOR_SD_CMD);
 
 	/* BUSY covers the command and, when present, the whole data phase. */
-	ret = harbor_sd_wait(hs, data ? HARBOR_SD_WAKE_DATA : HARBOR_SD_WAKE_CMD,
-			     timeout_us);
+	ret = harbor_sd_wait(
+	    hs, data ? HARBOR_SD_WAKE_DATA : HARBOR_SD_WAKE_CMD, timeout_us);
 	if (ret) {
 		cmd->error = -ETIMEDOUT;
 		if (data)
@@ -557,10 +560,11 @@ static void harbor_sd_run_cmd(struct harbor_sd *hs, struct mmc_command *cmd,
 		data->bytes_xfered = data->blocks * data->blksz;
 
 	if (data->error) {
-		dev_warn_ratelimited(hs->dev,
-				     "CMD%u data error %d: INT_STATUS 0x%08x DIAG 0x%08x\n",
-				     cmd->opcode, data->error, ist,
-				     readl(hs->base + HARBOR_SD_DIAG));
+		dev_warn_ratelimited(
+		    hs->dev,
+		    "CMD%u data error %d: INT_STATUS 0x%08x DIAG 0x%08x\n",
+		    cmd->opcode, data->error, ist,
+		    readl(hs->base + HARBOR_SD_DIAG));
 		harbor_sd_dat_reset(hs);
 	}
 }
@@ -698,8 +702,8 @@ static int harbor_sd_probe(struct platform_device *pdev)
 	 */
 	writel(readl(hs->base + HARBOR_SD_CTRL) & ~HARBOR_SD_CTRL_SAMPLE_FALL,
 	       hs->base + HARBOR_SD_CTRL);
-	hs->ctrl_fixed = readl(hs->base + HARBOR_SD_CTRL) &
-			 HARBOR_SD_CTRL_SAMPLE_FALL;
+	hs->ctrl_fixed =
+	    readl(hs->base + HARBOR_SD_CTRL) & HARBOR_SD_CTRL_SAMPLE_FALL;
 
 	/*
 	 * The controller input clock. Harbor's device tree states the rate
@@ -793,8 +797,8 @@ static int harbor_sd_probe(struct platform_device *pdev)
 	if ((hs->ctrl_fixed & HARBOR_SD_CTRL_SAMPLE_FALL) &&
 	    mmc->f_max > HARBOR_SD_EDGE_HZ) {
 		mmc->caps &= ~MMC_CAP_SD_HIGHSPEED;
-		dev_info(dev,
-			 "the build fixes the fall sample, SD cards stay in Default Speed\n");
+		dev_info(dev, "the build fixes the fall sample, SD cards stay "
+			      "in Default Speed\n");
 	}
 
 	/*
@@ -806,8 +810,8 @@ static int harbor_sd_probe(struct platform_device *pdev)
 				      &busy_clocks) &&
 	    busy_clocks) {
 		mmc->caps |= MMC_CAP_WAIT_WHILE_BUSY;
-		mmc->max_busy_timeout = div64_u64((u64)busy_clocks * 1000,
-						  max(mmc->f_max, 1u));
+		mmc->max_busy_timeout =
+		    div64_u64((u64)busy_clocks * 1000, max(mmc->f_max, 1u));
 	}
 
 	mmc->max_blk_size = HARBOR_SD_MAX_BLK_SIZE;
@@ -837,7 +841,8 @@ static int harbor_sd_probe(struct platform_device *pdev)
 	} else {
 		ret = request_irq(hs->irq, harbor_sd_irq, 0, dev_name(dev), hs);
 		if (ret) {
-			dev_err(dev, "cannot request irq %d: %d\n", hs->irq, ret);
+			dev_err(dev, "cannot request irq %d: %d\n", hs->irq,
+				ret);
 			goto err_free_dma;
 		}
 	}

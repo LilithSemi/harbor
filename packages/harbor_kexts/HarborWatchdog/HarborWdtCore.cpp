@@ -155,7 +155,8 @@ HarborWdtCore::attach(IOService *owner, IOService *provider, bool disarmOnSleep)
         return false;
     }
     fTimer.reset(IOTimerEventSource::timerEventSource(this,
-        OSMemberFunctionCast(IOTimerEventSource::Action, this, &HarborWdtCore::timerFired)), OSNoRetain);
+                     OSMemberFunctionCast(IOTimerEventSource::Action, this, &HarborWdtCore::timerFired)),
+        OSNoRetain);
     if (!fTimer) {
         IOLog("HarborWatchdog: no memory for the kick timer\n");
         fMap.reset();
@@ -291,7 +292,8 @@ HarborWdtCore::timerFired(IOTimerEventSource *sender)
     if (fDeadline > now) {
         absolutetime_to_nanoseconds(fDeadline - now, &leftNs);
     }
-    UInt64 leftTicks = (leftNs / NSEC_PER_SEC_64) * fClockHz + (leftNs % NSEC_PER_SEC_64) * fClockHz / NSEC_PER_SEC_64;
+    UInt64 leftTicks
+        = (leftNs / NSEC_PER_SEC_64) * fClockHz + (leftNs % NSEC_PER_SEC_64) * fClockHz / NSEC_PER_SEC_64;
 
     kick();
     if (leftTicks <= fMaxTicks) {

@@ -126,6 +126,6 @@ HarborGPIOUserClient::externalMethod(uint32_t selector, IOExternalMethodArgument
     if (args->scalarInputCount >= 1 && args->scalarInput[0] > 0xFFFFFFFFull) {
         return kIOReturnBadArgument;
     }
-    return IOUserClient::externalMethod(selector, args, (IOExternalMethodDispatch *)&methods[selector], this,
-        reference);
+    return IOUserClient::externalMethod(
+        selector, args, (IOExternalMethodDispatch *)&methods[selector], this, reference);
 }

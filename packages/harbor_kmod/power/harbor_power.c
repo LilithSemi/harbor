@@ -21,12 +21,12 @@
 #include <linux/property.h>
 #include <linux/bits.h>
 
-#define HARBOR_POWER_CAPS	  0x00
-#define HARBOR_POWER_RESET_CAUSE  0x50
-#define HARBOR_POWER_KEY_STATUS	  0x58
-#define HARBOR_POWER_IRQ_ENABLE	  0x60
+#define HARBOR_POWER_CAPS	 0x00
+#define HARBOR_POWER_RESET_CAUSE 0x50
+#define HARBOR_POWER_KEY_STATUS	 0x58
+#define HARBOR_POWER_IRQ_ENABLE	 0x60
 
-#define HARBOR_POWER_CAPS_KEY	  BIT(7)
+#define HARBOR_POWER_CAPS_KEY BIT(7)
 
 #define HARBOR_POWER_KEY_PRESS_EV BIT(1)
 #define HARBOR_POWER_KEY_REL_EV	  BIT(2)
@@ -39,7 +39,7 @@ struct harbor_power {
 };
 
 static const char *const harbor_power_causes[] = {
-    "por",	 "external",	"warm",	  "watchdog",
+    "por",	 "external",  "warm",	  "watchdog",
     "resume-s1", "resume-s3", "soft-off", "forced",
 };
 
@@ -154,8 +154,8 @@ static int harbor_power_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 
-	ret = devm_request_irq(dev, irq, harbor_power_irq, 0, "harbor-power",
-			       hp);
+	ret =
+	    devm_request_irq(dev, irq, harbor_power_irq, 0, "harbor-power", hp);
 	if (ret)
 		return ret;
 

@@ -75,15 +75,16 @@ public:
     virtual const char *getPixelFormats(void) APPLE_KEXT_OVERRIDE;
     virtual IOItemCount getDisplayModeCount(void) APPLE_KEXT_OVERRIDE;
     virtual IOReturn getDisplayModes(IODisplayModeID *allDisplayModes) APPLE_KEXT_OVERRIDE;
-    virtual IOReturn getInformationForDisplayMode(IODisplayModeID displayMode, IODisplayModeInformation *info)
-        APPLE_KEXT_OVERRIDE;
-    virtual UInt64 getPixelFormatsForDisplayMode(IODisplayModeID displayMode, IOIndex depth) APPLE_KEXT_OVERRIDE;
+    virtual IOReturn getInformationForDisplayMode(
+        IODisplayModeID displayMode, IODisplayModeInformation *info) APPLE_KEXT_OVERRIDE;
+    virtual UInt64 getPixelFormatsForDisplayMode(
+        IODisplayModeID displayMode, IOIndex depth) APPLE_KEXT_OVERRIDE;
     virtual IOReturn getPixelInformation(IODisplayModeID displayMode, IOIndex depth, IOPixelAperture aperture,
         IOPixelInformation *pixelInfo) APPLE_KEXT_OVERRIDE;
     virtual IOReturn getCurrentDisplayMode(IODisplayModeID *displayMode, IOIndex *depth) APPLE_KEXT_OVERRIDE;
     virtual IOReturn setDisplayMode(IODisplayModeID displayMode, IOIndex depth) APPLE_KEXT_OVERRIDE;
-    virtual IOReturn getTimingInfoForDisplayMode(IODisplayModeID displayMode, IOTimingInformation *info)
-        APPLE_KEXT_OVERRIDE;
+    virtual IOReturn getTimingInfoForDisplayMode(
+        IODisplayModeID displayMode, IOTimingInformation *info) APPLE_KEXT_OVERRIDE;
     virtual IODeviceMemory *getApertureRange(IOPixelAperture aperture) APPLE_KEXT_OVERRIDE;
     virtual IODeviceMemory *getVRAMRange(void) APPLE_KEXT_OVERRIDE;
 };

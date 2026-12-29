@@ -45,9 +45,7 @@ Future<(int, int)> _run(
     stall: 0,
   );
   final reads = pattern(r);
-  await r.drive([
-    for (final (_, b) in reads) (0, _wr(b.addr, b.addr)),
-  ]);
+  await r.drive([for (final (_, b) in reads) (0, _wr(b.addr, b.addr))]);
   await r.s.cycles(100);
   final act0 = r.opCounts()[Ddr3Op.act] ?? 0;
   final c0 = r.bench.cycle;

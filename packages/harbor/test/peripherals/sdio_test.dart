@@ -1489,18 +1489,12 @@ void main() {
           const word = 0xC3A5F00F;
           await busWrite(_blkSize, 4);
           await busWrite(_intEnable, 0x1a);
-          await busWrite(
-            _ctrl,
-            0x01 | (1 << 4) | (risingData ? (1 << 8) : 0),
-          );
+          await busWrite(_ctrl, 0x01 | (1 << 4) | (risingData ? (1 << 8) : 0));
           await busWrite(_cmdArg, 0);
           final block = _fourBitWords([word]);
           block[9 + 3] ^= 1 << lane;
           await busWrite(_cmd, 17 | (1 << 6) | (1 << 8) | (1 << 9));
-          await runFourBitRead(
-            blocks: [block],
-            risingData: risingData,
-          );
+          await runFourBitRead(blocks: [block], risingData: risingData);
           final status = await busRead(_intStatus);
           expect(status & 0x08, equals(0x08));
           expect(status & 0x02, equals(0x02));
@@ -1509,21 +1503,24 @@ void main() {
       }
     }
 
-    test('a CMD17 data bit flipped raises the data-CRC-error interrupt', () async {
-      await setUpDut();
-      const word = 0xC3A5F00F;
-      await busWrite(_blkSize, 4);
-      await busWrite(_intEnable, 0x1a);
-      await busWrite(_ctrl, 0x01 | (1 << 4));
-      await busWrite(_cmdArg, 0);
-      final block = _fourBitWords([word]);
-      block[1 + 4] ^= 1 << 2;
-      await busWrite(_cmd, 17 | (1 << 6) | (1 << 8) | (1 << 9));
-      await runFourBitRead(blocks: [block]);
-      final status = await busRead(_intStatus);
-      expect(status & 0x08, equals(0x08));
-      await Simulator.endSimulation();
-    });
+    test(
+      'a CMD17 data bit flipped raises the data-CRC-error interrupt',
+      () async {
+        await setUpDut();
+        const word = 0xC3A5F00F;
+        await busWrite(_blkSize, 4);
+        await busWrite(_intEnable, 0x1a);
+        await busWrite(_ctrl, 0x01 | (1 << 4));
+        await busWrite(_cmdArg, 0);
+        final block = _fourBitWords([word]);
+        block[1 + 4] ^= 1 << 2;
+        await busWrite(_cmd, 17 | (1 << 6) | (1 << 8) | (1 << 9));
+        await runFourBitRead(blocks: [block]);
+        final status = await busRead(_intStatus);
+        expect(status & 0x08, equals(0x08));
+        await Simulator.endSimulation();
+      },
+    );
 
     test('a CMD17 block with a good CRC16 on every lane leaves the error bit '
         'clear', () async {
@@ -1533,7 +1530,11 @@ void main() {
       await busWrite(_ctrl, 0x01 | (1 << 4));
       await busWrite(_cmdArg, 0);
       await busWrite(_cmd, 17 | (1 << 6) | (1 << 8) | (1 << 9));
-      await runFourBitRead(blocks: [_fourBitWords([0xC3A5F00F])]);
+      await runFourBitRead(
+        blocks: [
+          _fourBitWords([0xC3A5F00F]),
+        ],
+      );
       final status = await busRead(_intStatus);
       expect(status & 0x0A, equals(0x02));
       await Simulator.endSimulation();
@@ -1555,7 +1556,10 @@ void main() {
         bad[9 + 7] ^= 1 << 1;
         await busWrite(_cmd, 18 | (1 << 6) | (1 << 8) | (1 << 9));
         await runFourBitRead(
-          blocks: [bad, _fourBitWords([w2])],
+          blocks: [
+            bad,
+            _fourBitWords([w2]),
+          ],
           risingData: risingData,
         );
         var status = await busRead(_intStatus);
@@ -1571,34 +1575,43 @@ void main() {
     }
 
     for (final risingData in [false, true]) {
-      test('CMD18 data-CRC-error cleared during block 2 stays clear after a '
-          'good block 2 (${risingData ? 'falling' : 'rising'} edge sample)',
-          () async {
-        await setUpDut();
-        await busWrite(_blkSize, 4);
-        await busWrite(_blkCount, 2);
-        await busWrite(_intEnable, 0x08);
-        await busWrite(_ctrl, 0x01 | (1 << 4) | (risingData ? (1 << 8) : 0));
-        await busWrite(_cmdArg, 0);
-        final bad = _fourBitWords([0x11223344]);
-        bad[9 + 7] ^= 1 << 1;
-        await busWrite(_cmd, 18 | (1 << 6) | (1 << 8) | (1 << 9));
-        final card = runFourBitRead(
-          blocks: [bad, _fourBitWords([0x55667788])],
-          risingData: risingData,
-          stopOnIrq: false,
-        );
-        for (var i = 0; i < 20000 && irq.value.toInt() == 0; i++) {
-          await clk.nextPosedge;
-        }
-        expect(irq.value.toInt(), equals(1), reason: 'block 1 raises INT[3]');
-        await busWrite(_intStatus, 0x08);
-        await card;
-        final status = await busRead(_intStatus);
-        expect(status & 0x08, equals(0), reason: 'a good block 2 stays clean');
-        expect(status & 0x02, equals(0x02), reason: 'data-done');
-        await Simulator.endSimulation();
-      });
+      test(
+        'CMD18 data-CRC-error cleared during block 2 stays clear after a '
+        'good block 2 (${risingData ? 'falling' : 'rising'} edge sample)',
+        () async {
+          await setUpDut();
+          await busWrite(_blkSize, 4);
+          await busWrite(_blkCount, 2);
+          await busWrite(_intEnable, 0x08);
+          await busWrite(_ctrl, 0x01 | (1 << 4) | (risingData ? (1 << 8) : 0));
+          await busWrite(_cmdArg, 0);
+          final bad = _fourBitWords([0x11223344]);
+          bad[9 + 7] ^= 1 << 1;
+          await busWrite(_cmd, 18 | (1 << 6) | (1 << 8) | (1 << 9));
+          final card = runFourBitRead(
+            blocks: [
+              bad,
+              _fourBitWords([0x55667788]),
+            ],
+            risingData: risingData,
+            stopOnIrq: false,
+          );
+          for (var i = 0; i < 20000 && irq.value.toInt() == 0; i++) {
+            await clk.nextPosedge;
+          }
+          expect(irq.value.toInt(), equals(1), reason: 'block 1 raises INT[3]');
+          await busWrite(_intStatus, 0x08);
+          await card;
+          final status = await busRead(_intStatus);
+          expect(
+            status & 0x08,
+            equals(0),
+            reason: 'a good block 2 stays clean',
+          );
+          expect(status & 0x02, equals(0x02), reason: 'data-done');
+          await Simulator.endSimulation();
+        },
+      );
     }
 
     test('CMD18 with a good first block and a bad second block flags only '
@@ -1613,7 +1626,10 @@ void main() {
       bad[9 + 2] ^= 1 << 3;
       await busWrite(_cmd, 18 | (1 << 6) | (1 << 8) | (1 << 9));
       await runFourBitRead(
-        blocks: [_fourBitWords([0x11223344]), bad],
+        blocks: [
+          _fourBitWords([0x11223344]),
+          bad,
+        ],
       );
       final status = await busRead(_intStatus);
       expect(status & 0x0A, equals(0x0A));

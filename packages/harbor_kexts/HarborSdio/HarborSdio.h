@@ -63,10 +63,11 @@
 #define HARBOR_SDIO_INT_CMD_INDEX    0x800
 #define HARBOR_SDIO_INT_ALL          0xFFF
 #define HARBOR_SDIO_INT_CMD_ERRS                                                                             \
-    (HARBOR_SDIO_INT_CMD_TIMEOUT | HARBOR_SDIO_INT_CMD_CRC | HARBOR_SDIO_INT_CMD_END | HARBOR_SDIO_INT_CMD_INDEX)
+    (HARBOR_SDIO_INT_CMD_TIMEOUT | HARBOR_SDIO_INT_CMD_CRC | HARBOR_SDIO_INT_CMD_END                         \
+        | HARBOR_SDIO_INT_CMD_INDEX)
 #define HARBOR_SDIO_INT_DATA_ERRS                                                                            \
-    (HARBOR_SDIO_INT_DATA_CRC | HARBOR_SDIO_INT_WRITE_ERR | HARBOR_SDIO_INT_RX_OVERRUN |                     \
-        HARBOR_SDIO_INT_ADMA_ERR | HARBOR_SDIO_INT_DATA_TIMEOUT)
+    (HARBOR_SDIO_INT_DATA_CRC | HARBOR_SDIO_INT_WRITE_ERR | HARBOR_SDIO_INT_RX_OVERRUN                       \
+        | HARBOR_SDIO_INT_ADMA_ERR | HARBOR_SDIO_INT_DATA_TIMEOUT)
 
 // ADMA descriptor: word 0 is the buffer address, word 1 has the byte length
 // in [15:0] and the end flag in [31].
@@ -173,12 +174,12 @@ public:
 
     virtual IOReturn doAsyncReadWrite(IOMemoryDescriptor *buffer, UInt64 block, UInt64 nblks,
         IOStorageAttributes *attributes, IOStorageCompletion *completion) APPLE_KEXT_OVERRIDE;
-    virtual IOReturn doSynchronize(UInt64 block, UInt64 nblks, IOStorageSynchronizeOptions options = 0)
-        APPLE_KEXT_OVERRIDE;
+    virtual IOReturn doSynchronize(
+        UInt64 block, UInt64 nblks, IOStorageSynchronizeOptions options = 0) APPLE_KEXT_OVERRIDE;
     virtual IOReturn doEjectMedia(void) APPLE_KEXT_OVERRIDE;
     virtual IOReturn doFormatMedia(UInt64 byteCapacity) APPLE_KEXT_OVERRIDE;
-    virtual UInt32 doGetFormatCapacities(UInt64 *capacities, UInt32 capacitiesMaxCount) const
-        APPLE_KEXT_OVERRIDE;
+    virtual UInt32 doGetFormatCapacities(
+        UInt64 *capacities, UInt32 capacitiesMaxCount) const APPLE_KEXT_OVERRIDE;
     virtual char *getVendorString(void) APPLE_KEXT_OVERRIDE;
     virtual char *getProductString(void) APPLE_KEXT_OVERRIDE;
     virtual char *getRevisionString(void) APPLE_KEXT_OVERRIDE;

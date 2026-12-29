@@ -337,7 +337,8 @@ HarborGPIO::handleInterrupt(void *refCon, IOService *nub, int source)
 }
 
 IOReturn
-HarborGPIO::registerInterrupt(IOService *nub, int source, void *target, IOInterruptHandler handler, void *refCon)
+HarborGPIO::registerInterrupt(
+    IOService *nub, int source, void *target, IOInterruptHandler handler, void *refCon)
 {
     UInt32 pin;
     UInt32 trigger;

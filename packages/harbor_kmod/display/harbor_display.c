@@ -226,10 +226,10 @@ static void harbor_display_mode_from_regs(struct harbor_display *hd)
 	m->vsync_end = m->vsync_start + FIELD_GET(HARBOR_DISP_TIMING_SYNC, v);
 	m->vtotal = m->vsync_end + FIELD_GET(HARBOR_DISP_TIMING_BACK, v);
 	m->clock = harbor_display_read(hd, HARBOR_DISP_PIXEL_CLOCK) / 1000;
-	m->flags = ((h & HARBOR_DISP_TIMING_HIGH) ? DRM_MODE_FLAG_PHSYNC :
-						    DRM_MODE_FLAG_NHSYNC) |
-		   ((v & HARBOR_DISP_TIMING_HIGH) ? DRM_MODE_FLAG_PVSYNC :
-						    DRM_MODE_FLAG_NVSYNC);
+	m->flags = ((h & HARBOR_DISP_TIMING_HIGH) ? DRM_MODE_FLAG_PHSYNC
+						  : DRM_MODE_FLAG_NHSYNC) |
+		   ((v & HARBOR_DISP_TIMING_HIGH) ? DRM_MODE_FLAG_PVSYNC
+						  : DRM_MODE_FLAG_NVSYNC);
 }
 
 static int harbor_display_formats_from_props(struct harbor_display *hd,
@@ -300,9 +300,8 @@ static void harbor_display_finish_flip(struct harbor_display *hd)
 	unsigned long flags;
 
 	spin_lock_irqsave(&hd->drm.event_lock, flags);
-	if (hd->event &&
-	    !(harbor_display_read(hd, HARBOR_DISP_STATUS) &
-	      HARBOR_DISP_STATUS_PENDING)) {
+	if (hd->event && !(harbor_display_read(hd, HARBOR_DISP_STATUS) &
+			   HARBOR_DISP_STATUS_PENDING)) {
 		drm_crtc_send_vblank_event(crtc, hd->event);
 		hd->event = NULL;
 		drm_crtc_vblank_put(crtc);
@@ -338,7 +337,8 @@ static int harbor_display_enable_vblank(struct drm_simple_display_pipe *pipe)
 	struct harbor_display *hd = to_harbor_display(pipe->crtc.dev);
 
 	/* An old vblank from before the enable is not a new one. */
-	harbor_display_write(hd, HARBOR_DISP_INT_STATUS, HARBOR_DISP_INT_VBLANK);
+	harbor_display_write(hd, HARBOR_DISP_INT_STATUS,
+			     HARBOR_DISP_INT_VBLANK);
 	harbor_display_set_int_enable(hd, HARBOR_DISP_INT_VBLANK, 0);
 
 	return 0;
@@ -565,15 +565,15 @@ static int harbor_display_remove_firmware_fb(struct device *dev)
 
 	np = of_parse_phandle(dev->of_node, "memory-region", 0);
 	if (!np)
-		return aperture_remove_all_conflicting_devices("harbor-display");
+		return aperture_remove_all_conflicting_devices(
+		    "harbor-display");
 	ret = of_address_to_resource(np, 0, &res);
 	of_node_put(np);
 	if (ret)
 		return ret;
 
-	return aperture_remove_conflicting_devices(res.start,
-						   resource_size(&res),
-						   "harbor-display");
+	return aperture_remove_conflicting_devices(
+	    res.start, resource_size(&res), "harbor-display");
 }
 
 static void harbor_display_release_pool(void *dev)
@@ -642,16 +642,16 @@ static int harbor_display_probe(struct platform_device *pdev)
 	    drm_format_info(hd->formats[0])->depth;
 	drm->mode_config.funcs = &harbor_display_mode_config_funcs;
 
-	ret = drm_connector_init(drm, &hd->connector, &harbor_display_conn_funcs,
-				 DRM_MODE_CONNECTOR_DVID);
+	ret =
+	    drm_connector_init(drm, &hd->connector, &harbor_display_conn_funcs,
+			       DRM_MODE_CONNECTOR_DVID);
 	if (ret)
 		return ret;
 	drm_connector_helper_add(&hd->connector, &harbor_display_conn_helper);
 
-	ret = drm_simple_display_pipe_init(drm, &hd->pipe,
-					   &harbor_display_pipe_funcs,
-					   hd->formats, hd->num_formats, NULL,
-					   &hd->connector);
+	ret = drm_simple_display_pipe_init(
+	    drm, &hd->pipe, &harbor_display_pipe_funcs, hd->formats,
+	    hd->num_formats, NULL, &hd->connector);
 	if (ret)
 		return ret;
 	drm_mode_config_reset(drm);

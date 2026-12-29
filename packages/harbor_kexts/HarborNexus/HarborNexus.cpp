@@ -455,7 +455,8 @@ HarborNexus::linkDownCall(thread_call_param_t self, thread_call_param_t unused)
 {
     (void)unused;
     HarborNexus *nexus = (HarborNexus *)self;
-    IOLog("HarborNexus: IRQ_CAUSE reads all ones, the link is down. All lines are masked and the devices stop\n");
+    IOLog("HarborNexus: IRQ_CAUSE reads all ones, the link is down. All lines are masked and the devices "
+          "stop\n");
     nexus->terminateNubs();
     nexus->release();
 }
@@ -520,7 +521,8 @@ HarborNexus::handleInterrupt(void *refCon, IOService *nub, int source)
 }
 
 IOReturn
-HarborNexus::registerInterrupt(IOService *nub, int source, void *target, IOInterruptHandler handler, void *refCon)
+HarborNexus::registerInterrupt(
+    IOService *nub, int source, void *target, IOInterruptHandler handler, void *refCon)
 {
     OSArray *specs = OSDynamicCast(OSArray, nub->getProperty(gIOInterruptSpecifiersKey));
     OSData *spec = specs != NULL ? OSDynamicCast(OSData, specs->getObject((unsigned int)source)) : NULL;
@@ -540,8 +542,8 @@ HarborNexus::registerInterrupt(IOService *nub, int source, void *target, IOInter
 IOReturn
 HarborNexus::enableInterrupt(IOService *nub, int source)
 {
-    IOInterruptVectorNumber line = *(const IOInterruptVectorNumber *)
-        nub->_interruptSources[source].vectorData->getBytesNoCopy();
+    IOInterruptVectorNumber line
+        = *(const IOInterruptVectorNumber *)nub->_interruptSources[source].vectorData->getBytesNoCopy();
     if (vectors == NULL || line >= fLines) {
         return kIOReturnNoInterrupt;
     }
@@ -563,8 +565,8 @@ HarborNexus::enableInterrupt(IOService *nub, int source)
 IOReturn
 HarborNexus::disableInterrupt(IOService *nub, int source)
 {
-    IOInterruptVectorNumber line = *(const IOInterruptVectorNumber *)
-        nub->_interruptSources[source].vectorData->getBytesNoCopy();
+    IOInterruptVectorNumber line
+        = *(const IOInterruptVectorNumber *)nub->_interruptSources[source].vectorData->getBytesNoCopy();
     if (vectors == NULL || line >= fLines) {
         return kIOReturnNoInterrupt;
     }
