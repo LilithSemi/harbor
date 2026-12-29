@@ -19,9 +19,10 @@ class _Dut {
   final Logic clk;
   final Logic por;
   final Logic wdog;
+  final Logic ext;
   final RegBus bus;
   int cycles = 0;
-  _Dut(this.rc, this.clk, this.por, this.wdog, this.bus);
+  _Dut(this.rc, this.clk, this.por, this.wdog, this.ext, this.bus);
 
   Future<void> idle(int n) async {
     for (var i = 0; i < n; i++) {
@@ -57,29 +58,30 @@ HarborResetController _rc(
   crossFabricClock: cross,
 );
 
-({Logic clk, Logic por, Logic wdog}) _tie(
+({Logic clk, Logic por, Logic wdog, Logic ext}) _tie(
   HarborResetController rc, {
   int wired = 1,
 }) {
   final clk = SimpleClockGenerator(10).clk;
   final por = Logic(name: 'por');
   final wdog = Logic(name: 'wdog')..inject(0);
+  final ext = Logic(name: 'ext')..inject(0);
   rc.input('clk').srcConnection! <= clk;
   rc.input('por').srcConnection! <= por;
-  rc.input('ext_reset').srcConnection! <= Const(0);
+  rc.input('ext_reset').srcConnection! <= ext;
   rc.input('wdog_reset').srcConnection! <= wdog;
   rc.input('watchdog_wired').srcConnection! <= Const(wired);
   rc.input('debug_reset').srcConnection! <= Const(0);
   rc.input('soft_reset').srcConnection! <= Const(0);
-  return (clk: clk, por: por, wdog: wdog);
+  return (clk: clk, por: por, wdog: wdog, ext: ext);
 }
 
-Future<_Dut> _start({int domains = 4, int hold = 16}) async {
+Future<_Dut> _start({int domains = 4, int hold = 16, int wired = 1}) async {
   final rc = _rc(domains, hold);
-  final t = _tie(rc);
+  final t = _tie(rc, wired: wired);
   final bus = RegBus.attach(rc, t.clk);
   await rc.build();
-  final d = _Dut(rc, t.clk, t.por, t.wdog, bus);
+  final d = _Dut(rc, t.clk, t.por, t.wdog, t.ext, bus);
   t.clk.posedge.listen((_) => d.cycles++);
   t.por.inject(1);
   t.wdog.inject(0);
@@ -176,6 +178,11 @@ void main() {
       final d = await _start();
       await d.bus.write(_key, 0xdeae);
       await d.bus.write(_key, 0xdead, sel: 0x4);
+      for (final sel in [0x1, 0x2]) {
+        await d.bus.write(_key, 0xdead, sel: sel);
+        await d.idle(5);
+        expect(d.rc.systemReset.value.toInt(), 0, reason: 'sel $sel');
+      }
       await d.bus.write(_key, 0xdead, sel: 0x0);
       await d.idle(5);
       expect(await d.bus.read(_status), 0, reason: 'no reset');
@@ -194,6 +201,16 @@ void main() {
       await Simulator.endSimulation();
     });
 
+    test('WDOG_RST_EN takes the watchdog_wired input at power on', () async {
+      var d = await _start(wired: 0);
+      expect(await d.bus.read(_wdogEn), 0);
+      await Simulator.endSimulation();
+      await Simulator.reset();
+      d = await _start(wired: 1);
+      expect(await d.bus.read(_wdogEn), 1);
+      await Simulator.endSimulation();
+    });
+
     test('DOMAIN_RST holds a domain in reset', () async {
       final d = await _start();
       await d.bus.write(_domain, 0x5);
@@ -209,52 +226,62 @@ void main() {
   // injection to the rise of reset_start and from the start of a write to its
   // ack. The second run aims the write at the clock of that rise, one clock
   // before or after it.
-  for (final late in [-1, 0, 1]) {
-    test('a cause set and a CAUSE_CLR write $late clocks apart', () async {
-      final d = await _start();
-      final start = d.rises(d.rc.output('reset_start'));
-      final acks = d.rises(d.rc.output('bus_ACK'));
+  for (final (source, late) in [
+    for (final s in ['watchdog', 'external'])
+      for (final l in [-1, 0, 1]) (s, l),
+  ]) {
+    test(
+      'a $source cause set and a CAUSE_CLR write $late clocks apart',
+      () async {
+        final d = await _start();
+        final start = d.rises(d.rc.output('reset_start'));
+        final acks = d.rises(d.rc.output('bus_ACK'));
+        final pin = source == 'watchdog' ? d.wdog : d.ext;
+        final cause = source == 'watchdog'
+            ? HarborResetSource.watchdog
+            : HarborResetSource.external_;
 
-      Future<void> pulse(int at) async {
-        await d.until(at);
-        d.wdog.inject(1);
+        Future<void> pulse(int at) async {
+          await d.until(at);
+          pin.inject(1);
+          await d.clk.nextPosedge;
+          pin.inject(0);
+        }
+
         await d.clk.nextPosedge;
-        d.wdog.inject(0);
-      }
+        final w0 = d.cycles;
+        unawaited(pulse(w0));
+        await d.idle(400);
+        final n = start.single - w0;
+        await d.bus.write(_ctrl, 0x10);
+        await d.idle(10);
+        acks.clear();
+        final s0 = d.cycles;
+        await d.bus.write(_ctrl, 0x10);
+        final k = acks.single - s0;
+        expect(await d.bus.read(_status), 0, reason: 'cleared');
 
-      await d.clk.nextPosedge;
-      final w0 = d.cycles;
-      unawaited(pulse(w0));
-      await d.idle(400);
-      final n = start.single - w0;
-      await d.bus.write(_ctrl, 0x10);
-      await d.idle(10);
-      acks.clear();
-      final s0 = d.cycles;
-      await d.bus.write(_ctrl, 0x10);
-      final k = acks.single - s0;
-      expect(await d.bus.read(_status), 0, reason: 'cleared');
-
-      start.clear();
-      acks.clear();
-      await d.clk.nextPosedge;
-      final s1 = d.cycles + 10;
-      unawaited(pulse(s1 + k - late - n));
-      await d.until(s1);
-      await d.bus.write(_ctrl, 0x10);
-      await d.idle(400);
-      expect(start, hasLength(1));
-      expect(acks.first - start.single, late, reason: 'clock distance');
-      expect(
-        await d.bus.read(_status),
-        late == 1 ? 0 : HarborResetSource.watchdog.index,
-        reason: late == 0
-            ? 'the set wins over the clear'
-            : late == 1
-            ? 'the clear lands after the set'
-            : 'the clear lands before the set',
-      );
-      await Simulator.endSimulation();
-    });
+        start.clear();
+        acks.clear();
+        await d.clk.nextPosedge;
+        final s1 = d.cycles + 10;
+        unawaited(pulse(s1 + k - late - n));
+        await d.until(s1);
+        await d.bus.write(_ctrl, 0x10);
+        await d.idle(400);
+        expect(start, hasLength(1));
+        expect(acks.first - start.single, late, reason: 'clock distance');
+        expect(
+          await d.bus.read(_status),
+          late == 1 ? 0 : cause.index,
+          reason: late == 0
+              ? 'the set wins over the clear'
+              : late == 1
+              ? 'the clear lands after the set'
+              : 'the clear lands before the set',
+        );
+        await Simulator.endSimulation();
+      },
+    );
   }
 }

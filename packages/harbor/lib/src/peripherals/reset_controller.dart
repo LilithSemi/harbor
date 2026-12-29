@@ -286,7 +286,8 @@ class HarborResetController extends BridgeModule
             then: [wdogEn < regs.writeData('WDOG_RST_EN', base: wdogEn)[0]],
           ),
           If(
-            regs.writeStrobe('SW_RST_KEY') &
+            regs.writeLane('SW_RST_KEY', 0) &
+                regs.writeLane('SW_RST_KEY', 1) &
                 regs
                     .writeRaw('SW_RST_KEY')
                     .getRange(0, 16)

@@ -124,17 +124,24 @@ void main() {
       await Simulator.endSimulation();
     });
 
-    test('a kick lands on the three low lanes only', () async {
+    test('a kick needs lanes 0 to 2 all selected', () async {
       final d = await _start();
       await d.bus.write(_timeout, 1000);
       await d.bus.write(_ctrl, 0x1);
       for (var i = 0; i < 60; i++) {
         await d.clk.nextPosedge;
       }
-      await d.bus.write(_kick, 0x4B494B, sel: 0x8);
-      expect(await d.bus.read(_count), greaterThan(50), reason: 'lane 3');
-      await d.bus.write(_kick, 0x4B494B, sel: 0x4);
-      expect(await d.bus.read(_count), lessThan(10), reason: 'lane 2');
+      for (final sel in [0x1, 0x2, 0x4, 0x8, 0x3, 0x6, 0x5, 0xc]) {
+        await d.bus.write(_kick, 0x4B494B, sel: sel);
+        expect(await d.bus.read(_count), greaterThan(50), reason: 'sel $sel');
+      }
+      await d.bus.write(_kick, 0x4B494B, sel: 0x7);
+      expect(await d.bus.read(_count), lessThan(10), reason: 'lanes 0 to 2');
+      for (var i = 0; i < 60; i++) {
+        await d.clk.nextPosedge;
+      }
+      await d.bus.write(_kick, 0x4B494B);
+      expect(await d.bus.read(_count), lessThan(10), reason: 'all lanes');
       await Simulator.endSimulation();
     });
 
@@ -163,9 +170,18 @@ void main() {
       await d.bus.write(_timeout, 1000);
       await d.bus.write(_window, 500);
       await d.bus.write(_ctrl, 0x9);
+      for (var i = 0; i < 30; i++) {
+        await d.clk.nextPosedge;
+      }
+      final before = await d.bus.read(_count);
+      expect(before, greaterThan(20));
       await d.bus.write(_kick, HarborWatchdog.kickMagic);
       expect(await d.bus.read(_status) & 0x2, 0x2, reason: 'early kick');
-      expect(await d.bus.read(_count), greaterThan(0), reason: 'no clear');
+      expect(
+        await d.bus.read(_count),
+        greaterThanOrEqualTo(before),
+        reason: 'the early kick does not reload the counter',
+      );
       await Simulator.endSimulation();
     });
   });

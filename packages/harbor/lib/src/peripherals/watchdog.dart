@@ -118,7 +118,9 @@ class HarborWatchdog extends BridgeModule
     regs.live('COUNT.VALUE') <= count;
     regs.checkDriven();
     final kick =
-        regs.writeStrobe('KICK') &
+        regs.writeLane('KICK', 0) &
+        regs.writeLane('KICK', 1) &
+        regs.writeLane('KICK', 2) &
         regs.writeRaw('KICK').getRange(0, 24).eq(Const(kickMagic, width: 24));
 
     // Outputs
