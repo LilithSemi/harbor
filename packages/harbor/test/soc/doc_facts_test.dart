@@ -90,10 +90,32 @@ void main() {
     );
     expect(
       facts.interrupts
-          .where((i) => i.controller == 'plic' && i.device.startsWith('hart'))
-          .map((i) => (i.device, i.line)),
-      [('hart 0', 11)],
+          .where((i) => i.controller == 'plic' && i.device == 'context 0')
+          .single
+          .target,
+      'hart 0 M external',
     );
+    expect(
+      facts.interrupts
+          .where(
+            (i) => i.controller == 'plic' && i.device.startsWith('context'),
+          )
+          .map((i) => (i.device, i.line)),
+      [('context 0', 11)],
+    );
+  });
+
+  test('a context of a hart with no cpu is left out', () async {
+    final soc = await buildDocSoc(
+      contexts: const [
+        HarborInterruptContext.machine(0),
+        HarborInterruptContext.machine(5),
+      ],
+    );
+    final rows = soc.docFacts().interrupts.where(
+      (i) => i.controller == 'plic' && i.device.startsWith('context'),
+    );
+    expect(rows.map((i) => i.device), ['context 0']);
   });
 
   test('a module on its own clock always crosses', () {

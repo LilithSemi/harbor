@@ -3861,6 +3861,16 @@ class HarborSoC extends BridgeModule {
     ).generate();
   }
 
+  static String _causeName(int cause) => switch (cause) {
+    1 => 'S software',
+    3 => 'M software',
+    5 => 'S timer',
+    7 => 'M timer',
+    9 => 'S external',
+    11 => 'M external',
+    _ => 'cause $cause',
+  };
+
   /// The facts of this SoC that the generated manual pages print. Every list
   /// has a fixed order, so the pages do not depend on map order. Call it after
   /// [buildFabric], since the clock crossings of the ports are known then.
@@ -4000,18 +4010,22 @@ class HarborSoC extends BridgeModule {
       final node = dtOf(m);
       final provider = m as HarborDeviceTreeNodeProvider;
       for (final n in [node, ...provider.extraDtNodes]) {
-        final contexts = n.hartInterrupts.isNotEmpty
+        final isContexts = n.hartInterrupts.isEmpty;
+        final contexts = !isContexts
             ? n.hartInterrupts
             : identical(n, node) && n.interruptController && !n.msiDelivery
             ? interruptContexts
             : const <HarborInterruptContext>[];
-        for (final ctx in contexts) {
+        for (final (i, ctx) in contexts.indexed) {
+          if (!cpus.any((c) => c.hartId == ctx.hartId)) continue;
           hartRows.add(
             HarborDocIrq(
               controller: m.name,
               line: ctx.cause,
-              device: 'hart ${ctx.hartId}',
-              target: m.name,
+              device: isContexts && contexts.isNotEmpty
+                  ? 'context $i'
+                  : 'hart ${ctx.hartId}',
+              target: 'hart ${ctx.hartId} ${_causeName(ctx.cause)}',
               crossing: 'none',
             ),
           );

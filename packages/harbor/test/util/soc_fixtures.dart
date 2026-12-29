@@ -66,13 +66,17 @@ HarborClockConfig _clock(String name, int hz, {bool primary = false}) =>
 /// A SoC with one hart and a bus master, a CLINT, a PLIC, a UART, a RAM on
 /// the sys clock and a 32 pin GPIO on the periph clock with a clock crossing.
 /// The fabric is built.
-Future<HarborSoC> buildDocSoc() async {
+Future<HarborSoC> buildDocSoc({
+  List<HarborInterruptContext> contexts = const [
+    HarborInterruptContext.machine(0),
+  ],
+}) async {
   final soc = HarborSoC(
     name: 'DocSoc',
     compatible: 'test,doc',
     target: const HarborSimTarget(frequency: 50000000),
     cpus: [HarborCpu(hartId: 0, isa: 'rv64imac')],
-    interruptContexts: const [HarborInterruptContext.machine(0)],
+    interruptContexts: contexts,
     clocks: [
       _clock('sys', 50000000, primary: true),
       _clock('periph', 25000000),

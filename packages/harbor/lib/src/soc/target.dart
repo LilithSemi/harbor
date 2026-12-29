@@ -2309,10 +2309,7 @@ def require_net(net):
     Set<String>? knownPorts,
     Map<String, int>? portWidths,
   }) => [
-    for (final p in _xdcPins(
-      knownPorts,
-      vendor == HarborFpgaVendor.cyclone4 ? null : portWidths,
-    ))
+    for (final p in _xdcPins(knownPorts, portWidths))
       (
         signal: p.key,
         pin: p.entry.key,
