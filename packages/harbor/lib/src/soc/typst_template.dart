@@ -234,12 +234,15 @@ const String harborTypstTemplate = r'''
   rows: rows.map(r => (strong(r.at(0)), r.at(1), r.at(2), r.at(3), r.at(4))),
 )
 
-// rows: array of (signal, site, standard, label)
-#let pin-table(rows) = grid-table(
-  columns: (1fr, auto, auto, auto),
-  header: ("Signal", "Site", "Standard", "Function"),
-  rows: rows.map(r => (raw(r.at(0)), raw(r.at(1)), r.at(2), r.at(3))),
-)
+// rows: array of (signal, site, type, standard, voltage, function)
+#let pin-table(rows) = {
+  set text(8pt)
+  grid-table(
+    columns: (auto, auto, auto, auto, auto, 1fr),
+    header: ("Signal", "Site", "Type", "Standard", "Voltage", "Function"),
+    rows: rows.map(r => (raw(r.at(0)), raw(r.at(1)), r.at(2), raw(r.at(3)), if r.at(4) == "" [-] else [#r.at(4)], r.at(5))),
+  )
+}
 
 // rows: array of (key, value)
 #let info-table(rows) = grid-table(

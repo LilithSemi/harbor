@@ -194,6 +194,7 @@ HarborSoC buildDocAsicSoc() {
   final pdk = Gf180mcuProvider(pdkRoot: '/pdk/gf180mcuD');
   final soc = HarborSoC(
     name: 'DocAsicSoc',
+    displayName: 'Doc ASIC',
     compatible: 'test,doc-asic',
     target: HarborAsicTarget(
       provider: pdk,

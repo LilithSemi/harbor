@@ -228,6 +228,153 @@ void main() {
     expect(c.frequency, board.oscillatorHz);
   });
 
+  test('the ASIC pads give their kind, cell, voltage and function', () {
+    final pads = buildDocAsicSoc().docFacts().pads;
+    HarborDocPad pad(String signal) =>
+        pads.firstWhere((p) => p.signal == signal);
+    final clk = pad('clk');
+    expect(
+      (clk.type, clk.standard, clk.voltage, clk.function),
+      ('clock input', 'gf180mcu_fd_io__in_s', '3.3 V', 'SoC clock input'),
+    );
+    expect(pad('uart0_tx').function, 'uart0.tx');
+    expect(pad('uart0_tx').type, 'output');
+    expect(pad('uart0_rx').function, 'uart0.rx');
+    expect(pad('reset').function, 'SoC reset input');
+    final power = pads.where((p) => p.type == 'I/O power').toList();
+    expect(power, isNotEmpty);
+    expect(power.map((p) => p.function).toSet(), {'I/O supply'});
+    expect(
+      pads.where((p) => p.type == 'core ground').map((p) => p.function).toSet(),
+      {'core ground'},
+    );
+    for (final kind in ['core ground', 'I/O ground']) {
+      expect(pads.where((p) => p.type == kind).map((p) => p.voltage).toSet(), {
+        '',
+      }, reason: kind);
+    }
+    expect(power.map((p) => p.voltage).toSet(), {'3.3 V'});
+  });
+
+  test('the board pads give their standard, voltage and GPIO line', () {
+    final pads = buildDocBoardSoc().docFacts().pads;
+    final led0 = pads.firstWhere((p) => p.signal == 'led[0]');
+    expect(led0.type, 'output');
+    expect((led0.standard, led0.voltage), ('LVCMOS15', '1.5 V'));
+    expect(led0.function, 'gpio0 GPIO16/geyser.out[0]');
+    expect(
+      pads.firstWhere((p) => p.signal == 'led[1]').function,
+      'gpio0 GPIO17',
+    );
+  });
+
+  test('an inout flash pin and reset_n give their function', () {
+    final soc = HarborSoC(
+      name: 'PadSoc',
+      compatible: 'test,pad',
+      externalReset: true,
+      clocks: [
+        HarborClockConfig.fixed(
+          name: 'sys',
+          frequency: 12000000,
+          isPrimary: true,
+        ),
+      ],
+      target: const HarborFpgaTarget.ice40(
+        device: 'up5k',
+        package: 'sg48',
+        pinMap: {
+          'clk': '35',
+          'reset_n': '10',
+          'flash_cs_n': '16',
+          'flash_io[0]': '14',
+          'flash_io[1]': '17',
+          'flash_io[2]': '12',
+          'flash_io[3]': '13',
+        },
+      ),
+    );
+    final flash = soc.addPeripheral(
+      HarborSpiFlashController(
+        clockHz: 50000000,
+        config: const HarborSpiFlashConfig.w25q128(),
+        baseAddress: 0x20000000,
+        busAddressWidth: 32,
+        ownPads: true,
+        name: 'flash',
+      ),
+    );
+    soc.exposePin(flash, 'spi_io', externalName: 'flash_io');
+    soc.exposePin(flash, 'spi_cs_n', externalName: 'flash_cs_n');
+    soc.addMaster(DocCpu()).pullUp(soc);
+    soc.buildFabric();
+    final pads = {for (final p in soc.docFacts().pads) p.signal: p};
+    expect(
+      (pads['flash_io[1]']!.type, pads['flash_io[1]']!.function),
+      ('inout', 'flash.spi_io[1]'),
+    );
+    expect(pads['flash_cs_n']!.function, 'flash.spi_cs_n');
+    expect(pads['reset_n']!.function, 'SoC reset input');
+    expect(pads['clk']!.function, 'SoC clock input');
+  });
+
+  test('a voltage has one short form', () {
+    expect([5.0, 3.3, 1.35, 1.8].map(harborVoltText), [
+      '5 V',
+      '3.3 V',
+      '1.35 V',
+      '1.8 V',
+    ]);
+  });
+
+  test('the voltage of an I/O standard comes from its name only', () {
+    expect(
+      [
+        'LVCMOS33',
+        'LVCMOS18',
+        'SSTL135',
+        'DIFF_SSTL15',
+        'SSTL18_II',
+        'HSTL_I_18',
+        'LVDS_25',
+        'LVTTL',
+        '3.3-V LVTTL',
+        '2.5 V',
+        'LVDS',
+        'MGT',
+        '-',
+      ].map(harborIoStandardVoltage),
+      [
+        '3.3 V',
+        '1.8 V',
+        '1.35 V',
+        '1.5 V',
+        '1.8 V',
+        '1.8 V',
+        '2.5 V',
+        '3.3 V',
+        '3.3 V',
+        '2.5 V',
+        '',
+        '',
+        '',
+      ],
+    );
+  });
+
+  test('the title is the display name, or the name', () async {
+    expect((await buildDocSoc()).docFacts().title, 'DocSoc');
+    Simulator.reset();
+    final soc = HarborSoC(
+      name: 'stream_v1',
+      displayName: 'Stream V1',
+      compatible: 'test,stream',
+    );
+    soc.buildFabric();
+    expect(soc.docFacts().title, 'Stream V1');
+    expect(soc.docFacts().name, 'stream_v1');
+  });
+
   test('docFacts before the fabric is built throws', () {
     final soc = HarborSoC(name: 'EarlySoc', compatible: 'test,early');
     expect(soc.docFacts, throwsStateError);

@@ -700,6 +700,10 @@ class HarborSoC extends BridgeModule {
   final String model;
   final String? _explicitModel;
 
+  /// Name on the title page and in the page header of the manual, such as
+  /// "Stream V1". Defaults to [name].
+  final String displayName;
+
   /// Manufacturer name. When set, it is the vendor of the generated SVD file
   /// and replaces [svdVendor]. Null leaves [svdVendor] in use.
   final String? manufacturer;
@@ -855,6 +859,7 @@ class HarborSoC extends BridgeModule {
     required String name,
     required this.compatible,
     String? model,
+    String? displayName,
     this.manufacturer,
     this.board,
     this.socFamily,
@@ -881,6 +886,7 @@ class HarborSoC extends BridgeModule {
     this.fabricClockDomain,
     this.localResetDomains = const {},
   }) : model = model ?? name,
+       displayName = displayName ?? name,
        _explicitModel = model,
        super(name, name: name) {
     final t = target;
@@ -4020,6 +4026,60 @@ class HarborSoC extends BridgeModule {
     };
   }
 
+  // The device port on the top port [port], such as `uart0.tx`, for the
+  // pinout of the manual. Empty when no device port connects to it.
+  String _docPortFunction(String port, int? bit) {
+    final t = target;
+    final top = tryInput(port);
+    if (port == 'clk' ||
+        (t is HarborFpgaTarget && port == t.clockNPortName) ||
+        _clockDomains.values.any(
+          (d) => d.simPort == port || identical(d.clk, top),
+        )) {
+      return 'SoC clock input';
+    }
+    if (port == 'reset' || (externalReset && port == 'reset_n')) {
+      return 'SoC reset input';
+    }
+    bool onDevice(Logic x) {
+      final m = x.parentModule;
+      return m is BridgeModule && identical(m.parent, this);
+    }
+
+    String at(Logic p) => bit == null || p.width == 1
+        ? '${p.parentModule!.name}.${p.name}'
+        : '${p.parentModule!.name}.${p.name}[$bit]';
+    final out = tryOutput(port);
+    if (out != null) {
+      Logic? x = out.srcConnection;
+      final seen = <Logic>{};
+      while (x != null && seen.add(x)) {
+        if (x.isOutput && onDevice(x)) return at(x);
+        x = x.srcConnection;
+      }
+      return '';
+    }
+    final start = top ?? tryInOut(port);
+    if (start == null) return '';
+    // An inout net has connections both ways, so it follows both.
+    final both = start.isInOut;
+    final found = <String>[];
+    final seen = <Logic>{start};
+    final next = [start];
+    while (next.isNotEmpty) {
+      final x = next.removeLast();
+      for (final d in [...x.dstConnections, if (both) ...x.srcConnections]) {
+        if (!seen.add(d)) continue;
+        if ((both ? d.isInOut : d.isInput) && onDevice(d)) {
+          found.add(at(d));
+        } else if (d.parentModule == null || identical(d.parentModule, this)) {
+          next.add(d);
+        }
+      }
+    }
+    return found.join(', ');
+  }
+
   /// The facts of this SoC that the generated manual pages print. Every list
   /// has a fixed order, so the pages do not depend on map order. Call it after
   /// [buildFabric], since the clock crossings of the ports are known then.
@@ -4192,39 +4252,59 @@ class HarborSoC extends BridgeModule {
 
     final t = target;
     final pads = <HarborDocPad>[];
-    if (t is HarborFpgaTarget) {
-      final labels = <String, String>{};
-      for (final g
-          in _peripherals.map((e) => e.module).whereType<HarborGpio>()) {
-        final names = g.lineNames;
-        if (names == null) continue;
-        for (final (bit, pin) in names.indexed) {
-          if (pin.isEmpty) continue;
-          var first = 0;
-          final alternates = <String>[];
-          for (final bank in g.banks) {
-            if (bit >= first && bit < first + bank.padCount) {
-              for (final f in bank.functionsOf(bit - first)) {
-                if (!alternates.contains(f.name)) alternates.add(f.name);
-              }
+    final labels = <String, String>{};
+    final lines = <String, String>{};
+    for (final g in _peripherals.map((e) => e.module).whereType<HarborGpio>()) {
+      final names = g.lineNames;
+      if (names == null) continue;
+      for (final (bit, pin) in names.indexed) {
+        if (pin.isEmpty) continue;
+        lines[pin] = '${g.name} GPIO$bit';
+        var first = 0;
+        final alternates = <String>[];
+        for (final bank in g.banks) {
+          if (bit >= first && bit < first + bank.padCount) {
+            for (final f in bank.functionsOf(bit - first)) {
+              if (!alternates.contains(f.name)) alternates.add(f.name);
             }
-            first += bank.padCount;
           }
-          if (alternates.isNotEmpty) {
-            labels[pin] = ['GPIO$bit', ...alternates].join('/');
-          }
+          first += bank.padCount;
+        }
+        if (alternates.isNotEmpty) {
+          labels[pin] = ['GPIO$bit', ...alternates].join('/');
+          lines[pin] = '${g.name} ${labels[pin]}';
         }
       }
+    }
+    String functionOf(String signal, String pin, [String? port]) {
+      final line = lines[pin] ?? lines[signal];
+      if (line != null) return line;
+      final m = RegExp(r'^(.+)\[(\d+)\]$').firstMatch(signal);
+      return _docPortFunction(
+        port ?? m?.group(1) ?? signal,
+        m == null ? null : int.parse(m.group(2)!),
+      );
+    }
+
+    if (t is HarborFpgaTarget) {
       final ports = [...inputs.values, ...outputs.values, ...inOuts.values];
       for (final p in t.padFacts(
         knownPorts: {...inputs.keys, ...outputs.keys, ...inOuts.keys},
         portWidths: {for (final p in ports) p.name: p.width},
       )) {
+        final base = p.signal.replaceFirst(RegExp(r'\[\d+\]$'), '');
         pads.add(
           HarborDocPad(
             signal: p.signal,
             site: p.site,
+            type: inputs.containsKey(base)
+                ? 'input'
+                : outputs.containsKey(base)
+                ? 'output'
+                : 'inout',
             standard: p.standard,
+            voltage: harborIoStandardVoltage(p.standard),
+            function: functionOf(p.signal, p.pin),
             label: labels[p.pin] ?? labels[p.signal] ?? '',
             pin: p.pin,
           ),
@@ -4232,18 +4312,61 @@ class HarborSoC extends BridgeModule {
       }
     } else if (t is HarborAsicTarget && t.padPlan != null) {
       final plan = t.padPlan!;
+      final library = t.padCells.library;
+      // The core power pads use the I/O power cell, so the core supply of
+      // the PDK is the supply of every pad.
+      final volts = t.provider.supplyVoltage;
+      final voltage =
+          library.master[HarborPadKind.ioPower] ==
+              library.master[HarborPadKind.corePower]
+          ? harborVoltText(volts)
+          : '';
       for (final edge in HarborPadPlan.sideOrder) {
         for (final (i, pad) in plan.side(edge).indexed) {
           final port = pad.port;
+          final signal = port == null
+              ? pad.inst
+              : port.width > 1
+              ? '${port.name}[${pad.bit}]'
+              : port.name;
+          final function = switch (pad.kind) {
+            HarborPadKind.ioPower => 'I/O supply',
+            HarborPadKind.ioGround => 'I/O ground',
+            HarborPadKind.corePower => 'core supply',
+            HarborPadKind.coreGround => 'core ground',
+            HarborPadKind.spare => 'not used, tied off',
+            _ =>
+              port == null
+                  ? ''
+                  : functionOf(
+                      signal,
+                      signal,
+                      port.kind == HarborPadKind.bidir
+                          ? port.outputName
+                          : port.name,
+                    ),
+          };
           pads.add(
             HarborDocPad(
-              signal: port == null
-                  ? pad.inst
-                  : port.width > 1
-                  ? '${port.name}[${pad.bit}]'
-                  : port.name,
+              signal: signal,
               site: '${edge.name} $i',
-              standard: pad.kind.name,
+              type: switch (pad.kind) {
+                HarborPadKind.clockInput => 'clock input',
+                HarborPadKind.ioPower => 'I/O power',
+                HarborPadKind.ioGround => 'I/O ground',
+                HarborPadKind.corePower => 'core power',
+                HarborPadKind.coreGround => 'core ground',
+                final k => k.name,
+              },
+              standard: pad.master,
+              voltage: switch (pad.kind) {
+                HarborPadKind.ioGround ||
+                HarborPadKind.coreGround ||
+                HarborPadKind.analog ||
+                HarborPadKind.spare => '',
+                _ => voltage,
+              },
+              function: function,
               label: '',
             ),
           );
@@ -4257,6 +4380,7 @@ class HarborSoC extends BridgeModule {
 
     return HarborDocFacts(
       name: name,
+      title: displayName,
       fabricKind: fabricKind.name,
       fabricDataWidth: channelWidths()?.dataWidth,
       fabricDomain: fabricName,

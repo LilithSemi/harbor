@@ -118,6 +118,7 @@ void main() {
   test('a hostile description stays a string', () {
     const evil = HarborDocFacts(
       name: 'x',
+      title: 'X',
       fabricKind: 'wishbone',
       fabricDataWidth: 32,
       fabricDomain: 'sys',
@@ -159,6 +160,7 @@ void main() {
   test('no master and no pads print no zero width', () {
     const bare = HarborDocFacts(
       name: 'x',
+      title: 'X',
       fabricKind: 'wishbone',
       fabricDataWidth: null,
       fabricDomain: 'sys',
@@ -209,10 +211,25 @@ void main() {
     expect(page, isNot(contains('"pll"')));
   });
 
+  test('the manual title and the pinout of an ASIC', () {
+    Simulator.reset();
+    final out = HarborTypstGenerator(buildDocAsicSoc().docFacts()).generate();
+    expect(out['DocAsicSoc.typ'], contains('title: "Doc ASIC"'));
+    expect(
+      out['pinout.typ'],
+      contains(
+        '("uart0_tx", "west 4", "output", "gf180mcu_fd_io__bi_24t", '
+        '"3.3 V", "uart0.tx")',
+      ),
+    );
+    expect(out['pinout.typ'], isNot(contains('"ioPower"')));
+  });
+
   group('alternate functions', () {
     HarborDocFacts facts(HarborGpio gpio, List<HarborDocPad> pads) =>
         HarborDocFacts(
           name: 'x',
+          title: 'X',
           fabricKind: 'wishbone',
           fabricDataWidth: 32,
           fabricDomain: 'sys',
@@ -265,21 +282,30 @@ void main() {
           HarborDocPad(
             signal: 'tx',
             site: 'A1',
+            type: 'output',
             standard: 'LVCMOS33',
+            voltage: '3.3 V',
+            function: 'gpio GPIO0',
             label: 'GPIO0/uart1.tx',
             pin: 'tx',
           ),
           HarborDocPad(
             signal: 'other',
             site: 'B2',
+            type: 'output',
             standard: 'LVCMOS33',
+            voltage: '3.3 V',
+            function: 'gpio GPIO0',
             label: 'GPIO0/spi.sck',
             pin: 'other',
           ),
           HarborDocPad(
             signal: 'plain',
             site: 'C3',
+            type: 'output',
             standard: 'LVCMOS33',
+            voltage: '3.3 V',
+            function: 'gpio GPIO0',
             label: '',
             pin: 'plain',
           ),
@@ -288,7 +314,10 @@ void main() {
       expect(page, contains('#heading(level: 2, "Alternate functions")'));
       expect(
         page,
-        contains('#pin-table((("tx", "A1", "LVCMOS33", "GPIO0/uart1.tx"),))'),
+        contains(
+          '#pin-table((('
+          '"tx", "A1", "output", "LVCMOS33", "3.3 V", "GPIO0/uart1.tx"),))',
+        ),
       );
     });
 
@@ -305,6 +334,7 @@ void main() {
   test('a device in an unknown clock domain is refused', () {
     const lost = HarborDocFacts(
       name: 'x',
+      title: 'X',
       fabricKind: 'wishbone',
       fabricDataWidth: 32,
       fabricDomain: 'sys',

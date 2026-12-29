@@ -1,3 +1,5 @@
+import 'dart:math' show pow;
+
 import 'svd.dart';
 
 /// Escapes [s] as one Typst string literal, quotes included.
@@ -158,7 +160,20 @@ class HarborDocIrq {
 class HarborDocPad {
   final String signal;
   final String site;
+
+  /// The port direction of an FPGA pin, or the pad kind of an ASIC pad.
+  final String type;
+
+  /// The I/O standard of an FPGA pin, or the pad cell of an ASIC pad.
   final String standard;
+
+  /// The I/O voltage, such as `3.3 V`, or empty when Harbor does not know it.
+  final String voltage;
+
+  /// The device port, GPIO line or supply on the pin, or empty.
+  final String function;
+
+  /// The GPIO line and its alternate functions, or empty with no alternate.
   final String label;
 
   /// The pin name that a `gpio-line-names` entry can use, or empty.
@@ -167,7 +182,10 @@ class HarborDocPad {
   const HarborDocPad({
     required this.signal,
     required this.site,
+    required this.type,
     required this.standard,
+    required this.voltage,
+    required this.function,
     required this.label,
     this.pin = '',
   });
@@ -176,6 +194,9 @@ class HarborDocPad {
 /// The facts of a SoC that the generated manual pages print.
 class HarborDocFacts {
   final String name;
+
+  /// The name on the title page, such as `Stream V1`.
+  final String title;
   final String fabricKind;
 
   /// The data width of the primary fabric channel, or null with no master.
@@ -190,6 +211,7 @@ class HarborDocFacts {
 
   const HarborDocFacts({
     required this.name,
+    required this.title,
     required this.fabricKind,
     required this.fabricDataWidth,
     required this.fabricDomain,
@@ -218,3 +240,24 @@ int harborNaturalCompare(String a, String b) {
   }
   return x.length.compareTo(y.length);
 }
+
+/// The I/O voltage that the FPGA I/O standard [standard] names, such as
+/// `3.3 V` for `LVCMOS33`. Empty when the name does not give the voltage.
+String harborIoStandardVoltage(String standard) {
+  String volts(String digits) =>
+      harborVoltText(int.parse(digits) / pow(10, digits.length - 1));
+  final s = standard.toUpperCase();
+  if (s == 'LVTTL') return '3.3 V';
+  final named = RegExp(
+    r'^(?:LVCMOS|(?:DIFF_)?SSTL)(\d{2,3})(?:_|$)',
+  ).firstMatch(s)?.group(1);
+  if (named != null) return volts(named);
+  final tail = RegExp(r'_(\d{2})$').firstMatch(s)?.group(1);
+  if (tail != null) return volts(tail);
+  final plain = RegExp(r'^(\d+(?:\.\d+)?)[- ]V\b').firstMatch(s)?.group(1);
+  return plain == null ? '' : harborVoltText(double.parse(plain));
+}
+
+/// [volts] in the shortest form, such as `5 V`, `3.3 V` or `1.35 V`.
+String harborVoltText(double volts) =>
+    '${volts.toStringAsFixed(3).replaceFirst(RegExp(r'\.?0+$'), '')} V';

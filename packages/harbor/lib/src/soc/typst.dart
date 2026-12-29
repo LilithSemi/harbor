@@ -55,7 +55,7 @@ class HarborTypstGenerator {
     final top = StringBuffer()
       ..writeln('#import "harbor.typ": *')
       ..writeln(
-        '#show: harbor-doc.with(title: ${_s(facts.name)}, '
+        '#show: harbor-doc.with(title: ${_s(facts.title)}, '
         'subtitle: "SoC manual", version: ${_s(version)})',
       );
     for (final p in [
@@ -153,7 +153,7 @@ class HarborTypstGenerator {
         for (final p in facts.pads)
           if (p.label.isNotEmpty &&
               (own.contains(p.pin) || own.contains(p.signal)))
-            '(${_s(p.signal)}, ${_s(p.site)}, ${_s(p.standard)}, ${_s(p.label)})',
+            _pad(p, p.label),
       ];
       if (pads.isNotEmpty) {
         b.writeln('#pin-table(${_list(pads)})');
@@ -168,6 +168,10 @@ class HarborTypstGenerator {
     }
     return b.toString();
   }
+
+  static String _pad(HarborDocPad p, String function) =>
+      '(${_s(p.signal)}, ${_s(p.site)}, ${_s(p.type)}, ${_s(p.standard)}, '
+      '${_s(p.voltage)}, ${_s(function)})';
 
   static String _where(HarborRegister r) => r.count > 1
       ? '${_hex(r.offset, 4)} + n * ${_hex(r.stride, 1)}'
@@ -246,10 +250,7 @@ class HarborTypstGenerator {
     if (facts.pads.isEmpty) {
       return '${_head('Pinout')}${_c('The target has no pin map.')}\n';
     }
-    final rows = [
-      for (final p in facts.pads)
-        '(${_s(p.signal)}, ${_s(p.site)}, ${_s(p.standard)}, ${_s(p.label)})',
-    ];
+    final rows = [for (final p in facts.pads) _pad(p, p.function)];
     return '${_head('Pinout')}#pin-table(${_list(rows)})\n';
   }
 }
