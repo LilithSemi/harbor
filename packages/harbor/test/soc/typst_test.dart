@@ -274,7 +274,7 @@ void main() {
       ),
     );
     expect(page, contains('("uart0", "dev", "0x10000000", "'));
-    expect(page, contains('("flash", "dev", "0x20000000", none)'));
+    expect(page, contains('("flash", "mem", "0x20000000", none)'));
     expect(page, contains('("sys", "100 MHz", "PLL MMCME2_ADV", none, '));
   });
 

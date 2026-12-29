@@ -382,6 +382,7 @@ void main() {
     final flash = buildDocTwoHartSoc().docFacts().devices.firstWhere(
       (d) => d.name == 'flash',
     );
+    expect(flash.kind, 'mem');
     expect(flash.sections.map((s) => s.title), ['XIP window', 'Partitions']);
     final rows = Map.fromEntries(
       flash.sections.first.rows.map((r) => MapEntry(r.$1, r.$2)),

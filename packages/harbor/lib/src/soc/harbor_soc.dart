@@ -4122,7 +4122,7 @@ class HarborSoC extends BridgeModule {
         (m as HarborDeviceTreeNodeProvider).dtNode;
     String kindOf(BridgeModule m) => dtOf(m).interruptController
         ? 'irqc'
-        : m is HarborSystemMemoryProvider
+        : m is HarborSystemMemoryProvider || m is HarborSpiFlashController
         ? 'mem'
         : 'dev';
     final controller = _peripherals

@@ -231,16 +231,17 @@ const String harborTypstTemplate = r'''
       )
     ]),
   )
+  let kinds = domains.map(d => d.at(4).map(x => x.at(1))).flatten()
+  let crossing = masters.any(m => m.at(1) != none) or domains.any(d => d.at(3) != none)
+  let legend = (
+    if cores.len() > 0 { dev-box("core", kind: "core") },
+    if masters.len() > 0 { dev-box("bus master", kind: "master") },
+    if "irqc" in kinds { dev-box("interrupt controller", kind: "irqc") },
+    if "mem" in kinds { dev-box("memory", kind: "mem") },
+    if crossing { text(7pt)[#text(fill: rgb("#c00000"), weight: "bold")[CDC] = clock crossing on the fabric port] },
+  ).filter(x => x != none)
   v(8pt)
-  grid(
-    columns: 5,
-    column-gutter: 8pt,
-    dev-box("core", kind: "core"),
-    dev-box("bus master", kind: "master"),
-    dev-box("interrupt controller", kind: "irqc"),
-    dev-box("memory", kind: "mem"),
-    text(7pt)[#text(fill: rgb("#c00000"), weight: "bold")[CDC] = clock crossing on the fabric port],
-  )
+  grid(columns: 5, column-gutter: 8pt, ..legend)
 }
 
 // rows: array of (name, title, base, size, domain, interrupts)
