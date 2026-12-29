@@ -323,15 +323,20 @@ void packedLaneTests(HarborFabricKind kind) {
 
       r = await bus.access(0x0, data: 0xffffffff, sel: 0xf, write: true);
       expect(r.err, isTrue);
-      r = await bus.access(0x4, data: 0xffffffff, sel: 0xc, write: true);
+      r = await bus.access(0x4, data: 0xffffffff, sel: 0x9, write: true);
       expect(r.err, isTrue);
       final w0 = await bus.read(0x0);
       expect((w0 >> 24) & 0xff, equals(0x03), reason: 'LCR');
       expect((w0 >> 8) & 0xff, equals(0x00), reason: 'IER');
-      expect((await bus.read(0x4) >> 24) & 0xff, equals(0x5a), reason: 'SCR');
+      final w1 = await bus.read(0x4);
+      expect(w1 & 0xff, equals(0x00), reason: 'MCR');
+      expect((w1 >> 24) & 0xff, equals(0x5a), reason: 'SCR');
 
-      // Reads of the whole word do not fail.
-      final read = await bus.access(0x0, write: false);
+      // A whole word read fails when it reaches RBR and IIR, which both
+      // change state on a read. Word 4 has only LSR.
+      var read = await bus.access(0x0, write: false);
+      expect(read.err, isTrue);
+      read = await bus.access(0x4, write: false);
       expect(read.err, isFalse);
 
       await Simulator.endSimulation();

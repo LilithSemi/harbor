@@ -180,35 +180,18 @@ class HarborJtagUart extends BridgeModule
 
     final clk = input('clk');
     final reset = bus.reset;
-    final lanes = bus.dataIn.width ~/ 8;
-    final wide = regShift == 2;
-    final addr = wide ? null : bus.addr.getRange(0, 3);
-    final datIn = wide ? null : bus.dataIn.getRange(0, 8);
-    final inWindow = bus.inSpan(wide ? 32 : 8, 0x1000).named('juart_in_window');
-    final anySel = bus.sel.or().named('juart_any_sel');
-    final datOutW = Logic(name: 'juart_dat_out', width: bus.dataOut.width);
-    bus.dataOut <= datOutW;
-    final ack = bus.ack;
-    final stb = bus.stb;
-    final we = bus.we;
-
-    final dll = Logic(name: 'dll', width: 8);
-    final dlm = Logic(name: 'dlm', width: 8);
-    final ier = Logic(name: 'ier', width: 8);
-    final fcr = Logic(name: 'fcr', width: 8);
-    final lcr = Logic(name: 'lcr', width: 8);
-    final mcr = Logic(name: 'mcr', width: 8);
-    final scr = Logic(name: 'scr', width: 8);
-    final dlab = lcr[7];
-    final fifoOn = fcr[0];
+    final regs = harborJtagUartRegisters(
+      regShift: regShift,
+    ).build(bus, clk, reset);
+    final fifoOn = regs.field('FCR.FIFOEN');
 
     // Pointers carry one extra bit, so the difference is the level. A THR
-    // write lands in thrData and enters the FIFO one cycle later.
+    // write lands in THR DATA and enters the FIFO one cycle later.
     final txWr = Logic(name: 'tx_wr_ptr', width: 5);
     final txRd = Logic(name: 'tx_rd_ptr', width: 5);
     final rxWr = Logic(name: 'rx_wr_ptr', width: 5);
     final rxRd = Logic(name: 'rx_rd_ptr', width: 5);
-    final thrData = Logic(name: 'thr_data', width: 8);
+    final thrData = regs.field('THR.DATA');
     final thrValid = Logic(name: 'thr_valid');
     final threPend = Logic(name: 'thre_pend');
     final txEmptyQ = Logic(name: 'tx_empty_q');
@@ -277,18 +260,14 @@ class HarborJtagUart extends BridgeModule
       zeroInit: true,
     );
 
-    final lsr = [
-      Const(0),
-      txEmpty, // TEMT
-      txEmpty, // THRE
-      Const(0, width: 3),
-      Const(0), // OE
-      rxHasData, // DR
-    ].concat();
+    regs.live('LSR.DR') <= rxHasData;
+    regs.live('LSR.THRE') <= txEmpty;
+    regs.live('LSR.TEMT') <= txEmpty;
 
     final lineIir = Logic(name: 'computed_iir', width: 8);
-    final rxInt = ier[0] & rxHasData;
-    final threInt = ier[1] & threPend;
+    final rxInt = regs.field('IER.ERBFI') & rxHasData;
+    final etbei = regs.field('IER.ETBEI');
+    final threInt = etbei & threPend;
     Combinational([
       If.block([
         Iff(rxInt, [lineIir < Const(0x04, width: 8)]),
@@ -296,119 +275,23 @@ class HarborJtagUart extends BridgeModule
         Else([lineIir < Const(0x01, width: 8)]),
       ]),
     ]);
-    final iirOut = [
-      fifoOn,
-      fifoOn,
-      Const(0, width: 2),
-      lineIir.getRange(0, 4),
-    ].concat();
+    final iid = lineIir.getRange(0, 4);
+    regs.live('IIR.IID') <= iid;
+    regs.live('IIR.FIFOS') <= fifoOn.replicate(2);
+    regs.live('RBR.DATA') <= rxRam.rdData;
+    regs.live('MSR.CTS') <= Const(1);
+    regs.live('MSR.DSR') <= hostPresent;
+    regs.live('MSR.DCD') <= Const(1);
+    regs.checkDriven();
     interrupt <= irqQ;
 
-    final regValue = <Logic>[
-      mux(dlab, dll, rxRam.rdData),
-      mux(dlab, dlm, ier),
-      iirOut,
-      lcr,
-      mcr,
-      lsr,
-      [Const(1), Const(0), hostPresent, Const(1), Const(0, width: 4)].concat(),
-      scr,
-    ];
-
-    Conditional writeReg(Logic idx, Logic d) => Case(idx, [
-      CaseItem(Const(0, width: 3), [
-        If(
-          dlab,
-          then: [dll < d],
-          orElse: [thrData < d, thrValid < Const(1), threPend < Const(0)],
-        ),
-      ]),
-      CaseItem(Const(1, width: 3), [
-        If(
-          dlab,
-          then: [dlm < d],
-          orElse: [
-            ier < (d & Const(0x0f, width: 8)),
-            If(d[1] & ~ier[1] & txEmpty, then: [threPend < Const(1)]),
-          ],
-        ),
-      ]),
-      CaseItem(Const(2, width: 3), [fcr < (d & Const(0xc1, width: 8))]),
-      CaseItem(Const(3, width: 3), [lcr < d]),
-      CaseItem(Const(4, width: 3), [mcr < d]),
-      CaseItem(Const(7, width: 3), [scr < d]),
-    ]);
-
-    final List<Conditional> readItems;
-    final List<Conditional> writeItems;
-    final Logic Function(int r) regSel;
-    if (wide) {
-      // Each bus word holds `slots` registers, one per 32-bit slot. Slot s
-      // of word w is register w * slots + s.
-      final wordBits = lanes.bitLength - 1;
-      final slots = lanes ~/ 4;
-      final slotBits = wordBits - 2;
-      final Logic? word = wordBits < 5
-          ? bus.windowAddr(32).getRange(wordBits, 5)
-          : null;
-      Logic regIndex(int s) => switch ((word, slotBits)) {
-        (null, _) => Const(s, width: 3),
-        (final w?, 0) => w,
-        (final w?, _) => [w, Const(s, width: slotBits)].concat(),
-      };
-      final used = slots < 8 ? slots : 8;
-      final slotValue = [
-        for (var s = 0; s < slots; s++)
-          if (s >= used)
-            Const(0, width: 32)
-          else if (word == null)
-            regValue[s].zeroExtend(32)
-          else
-            word
-                .selectFrom([
-                  for (var w = 0; w < 8 ~/ slots; w++) regValue[w * slots + s],
-                ])
-                .zeroExtend(32),
-      ];
-      regSel = (r) => [
-        for (var s = 0; s < used; s++)
-          regIndex(s).eq(Const(r, width: 3)) & bus.sel[4 * s],
-      ].reduce((a, b) => a | b);
-      readItems = [
-        datOutW <
-            slotValue.reversed.toList().concat().zeroExtend(bus.dataOut.width),
-      ];
-      writeItems = [
-        for (var s = 0; s < used; s++)
-          If(
-            bus.sel[4 * s],
-            then: [
-              writeReg(regIndex(s), bus.dataIn.getRange(32 * s, 32 * s + 8)),
-            ],
-          ),
-      ];
-    } else {
-      regSel = (r) => addr!.eq(Const(r, width: 3));
-      readItems = [
-        Case(addr!, [
-          for (var i = 0; i < 8; i++)
-            CaseItem(Const(i, width: 3), [datOutW < regValue[i]]),
-        ]),
-      ];
-      writeItems = [
-        If(anySel, then: [writeReg(addr, datIn!)]),
-      ];
-    }
-
-    final readEvt = stb & ~ack & inWindow & ~we;
-    final rbrRead = (readEvt & ~dlab & regSel(0)).named('rbr_read');
+    final rbrRead = regs.readStrobe('RBR').named('rbr_read');
+    final ierIn = regs.writeRaw('IER');
 
     Sequential(
       clk,
       reset: reset,
       resetValues: {
-        dll: Const(1, width: 8),
-        lcr: Const(0x03, width: 8),
         txEmptyQ: Const(1),
         hostTimer: Const(this.hostTimeoutCycles, width: timeoutW),
       },
@@ -457,26 +340,19 @@ class HarborJtagUart extends BridgeModule
           ],
         ),
 
-        ack < Const(0),
-        datOutW < Const(0, width: bus.dataOut.width),
         If(
-          stb & ~ack,
-          then: [
-            ack < Const(1),
-            If(
-              inWindow & we,
-              then: writeItems,
-              orElse: [If(inWindow & ~we, then: readItems)],
-            ),
-            // An IIR read that reports THRE clears it.
-            If(
-              inWindow &
-                  ~we &
-                  regSel(2) &
-                  lineIir.getRange(0, 4).eq(Const(2, width: 4)),
-              then: [threPend < Const(0)],
-            ),
-          ],
+          regs.writeStrobe('THR'),
+          then: [thrValid < Const(1), threPend < Const(0)],
+        ),
+        // Enabling THRE while the TX FIFO is empty raises the interrupt.
+        If(
+          regs.writeStrobe('IER') & ierIn[1] & ~etbei & txEmpty,
+          then: [threPend < Const(1)],
+        ),
+        // An IIR read that reports THRE clears it.
+        If(
+          regs.readStrobe('IIR') & iid.eq(Const(2, width: 4)),
+          then: [threPend < Const(0)],
         ),
       ],
     );

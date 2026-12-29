@@ -199,6 +199,14 @@ class RegisterWalk {
           want |= f.resetBits;
         }
       }
+      // A read of a banked register can change a bank select, so put the
+      // select back to its reset bank first.
+      for (final b in map.banks) {
+        final s = map.resolve(b.select);
+        if (identical(s.register, e.reg) && s.field.reset == b.value) {
+          await _selectBank(b.name);
+        }
+      }
       final got = await _readElem(e);
       expect(
         _hex(got & care),

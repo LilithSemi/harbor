@@ -53,9 +53,11 @@ import 'registers/uart_registers.dart';
 ///
 /// - 0: register n is the byte at offset n (8 bytes). On a bus wider than
 ///   8 bits the registers share words. A write selects its register through
-///   one byte lane. A write that selects more than one lane changes nothing
-///   and ends with a bus error. A read returns the whole word with each
-///   register in its lane, and the master takes the byte it wants.
+///   one byte lane. A write whose lanes reach more than one writable register
+///   changes nothing and ends with a bus error. A read returns the whole word
+///   with each register in its lane, and the master takes the byte it wants.
+///   A read whose lanes reach more than one of RBR, IIR and LSR changes
+///   nothing and ends with a bus error.
 /// - 2: register n is the 32-bit word at offset n * 4 (32 bytes). The value
 ///   is in bits 7:0 and bits 31:8 read 0. A write changes register n only
 ///   when byte lane 0 of that word is selected. The bus must be 32 bits or
@@ -176,64 +178,23 @@ class HarborUart extends BridgeModule
 
     final clk = input('clk');
     final reset = bus.reset;
-    final lanes = bus.dataIn.width ~/ 8;
     final wide = regShift == 2;
-    // Register index and write data of the packed layout. The bus carries
-    // word-aligned addresses with the byte position in the SEL lanes.
-    Logic? addr;
-    Logic? datIn;
-    if (!wide && lanes == 1) {
-      addr = bus.addr.getRange(0, 3);
-      datIn = bus.dataIn.getRange(0, 8);
-    } else if (!wide) {
-      final laneBits = (lanes - 1).bitLength;
-      final wrLane = Logic(name: 'uart_wr_lane', width: laneBits);
-      Combinational([
-        wrLane < Const(0, width: laneBits),
-        for (var i = 1; i < lanes; i++)
-          If(bus.sel[i], then: [wrLane < Const(i, width: laneBits)]),
-      ]);
-      // The lane in the word, plus the word-select address bit on a 32-bit
-      // bus. A 64-bit bus holds all 8 registers in one word.
-      addr = laneBits >= 3 ? wrLane : [bus.addr[2], wrLane].concat();
-      final laneData = Logic(name: 'uart_dat_in', width: 8);
-      Combinational([
-        laneData < Const(0, width: 8),
-        for (var i = 0; i < lanes; i++)
-          If(
-            wrLane.eq(Const(i, width: laneBits)),
-            then: [laneData < bus.dataIn.getRange(8 * i, 8 * i + 8)],
-          ),
-      ]);
-      datIn = laneData;
-    }
-    // Other offsets in the window read 0 and ignore writes. Address bits
-    // above the window are ignored, so absolute and window-relative
-    // addresses both work.
+    final regs = harborUartRegisters(
+      regShift: regShift,
+      dataWidth: busDataWidth ?? 8,
+    ).build(bus, clk, reset);
+    // The debug flops see every access in the register span. Address bits
+    // above the window are ignored.
     final inWindow = bus.inSpan(wide ? 32 : 8, 0x1000).named('uart_in_window');
-    // A write that selects no byte at all (AXI4 WSTRB 0) changes nothing.
-    final anySel = bus.sel.or().named('uart_any_sel');
-    final multiLane = lanes == 1
-        ? Const(0)
-        : (bus.sel & (bus.sel - 1)).or().named('uart_multi_lane');
-    final datOutW = Logic(name: 'uart_dat_out', width: bus.dataOut.width);
-    bus.dataOut <= datOutW;
     final ack = bus.ack;
-    final errR = Logic(name: 'uart_err');
-    bus.err?.gets(errR);
     final stb = bus.stb;
     final we = bus.we;
 
     // Registers
-    final dll = Logic(name: 'dll', width: 8);
-    final dlm = Logic(name: 'dlm', width: 8);
-    final ier = Logic(name: 'ier', width: 8);
-    final fcr = Logic(name: 'fcr', width: 8);
-    final lcr = Logic(name: 'lcr', width: 8);
-    final mcr = Logic(name: 'mcr', width: 8);
-    final scr = Logic(name: 'scr', width: 8);
-
-    final dlab = lcr[7];
+    final dll = regs.field('DLL.DIV');
+    final dlm = regs.field('DLM.DIV');
+    final dlab = regs.field('LCR.DLAB');
+    final mcrLoop = regs.field('MCR.LOOP');
 
     // Status flops for the `debug` output.
     final dbgWrite = Logic(name: 'dbg_write');
@@ -241,14 +202,14 @@ class HarborUart extends BridgeModule
     final dbgThrWrite = Logic(name: 'dbg_thr_write');
     final dbgTxStart = Logic(name: 'dbg_tx_start');
     final dbgRead = Logic(name: 'dbg_read');
-    final fifoOn = fcr[0];
+    final fifoOn = regs.field('FCR.FIFOEN');
 
     // TX state. The TX FIFO holds 16 bytes in distributed RAM. A THR write
-    // lands in thrData and enters the FIFO one cycle later.
+    // lands in THR DATA and enters the FIFO one cycle later.
     final txBusy = Logic(name: 'tx_busy');
     final txShift = Logic(name: 'tx_shift', width: 10);
     final txCount = Logic(name: 'tx_count', width: 4);
-    final thrData = Logic(name: 'thr_data', width: 8);
+    final thrData = regs.field('THR.DATA');
     final thrValid = Logic(name: 'thr_valid');
     final txWr = Logic(name: 'tx_wr_ptr', width: 5);
     final txRd = Logic(name: 'tx_rd_ptr', width: 5);
@@ -339,37 +300,32 @@ class HarborUart extends BridgeModule
     // LSR. Bit 7 stays 0 because a frame with a low stop bit is dropped, so
     // no byte in the FIFO carries an error. Bits 4:2 are 0 for the same
     // reason.
-    final lsr = Logic(name: 'lsr', width: 8);
-    lsr <=
-        [
-          Const(0),
-          txEmpty & ~txBusy, // TEMT
-          txEmpty, // THRE
-          Const(0, width: 3),
-          overrun, // OE
-          rxHasData, // DR
-        ].concat();
+    regs.live('LSR.DR') <= rxHasData;
+    regs.live('LSR.OE') <= overrun;
+    regs.live('LSR.THRE') <= txEmpty;
+    regs.live('LSR.TEMT') <= txEmpty & ~txBusy;
 
     // MSR. The UART has no modem pins, so CTS, DSR and DCD read high. In
     // loopback the upper nibble follows MCR. The delta bits stay 0.
-    final msr = mux(
-      mcr[4],
-      [mcr[3], mcr[2], mcr[0], mcr[1], Const(0, width: 4)].concat(),
-      Const(0xB0, width: 8),
-    );
+    regs.live('MSR.CTS') <= mux(mcrLoop, regs.field('MCR.RTS'), Const(1));
+    regs.live('MSR.DSR') <= mux(mcrLoop, regs.field('MCR.DTR'), Const(1));
+    regs.live('MSR.RI') <= mux(mcrLoop, regs.field('MCR.OUT1'), Const(0));
+    regs.live('MSR.DCD') <= mux(mcrLoop, regs.field('MCR.OUT2'), Const(1));
 
     // Interrupt sources, highest priority first.
-    final rxTrigger = fcr.getRange(6, 8).selectFrom(<Logic>[
+    final rxTrigger = regs.field('FCR.TRIG').selectFrom(<Logic>[
       Const(1, width: 5),
       Const(4, width: 5),
       Const(8, width: 5),
       Const(14, width: 5),
     ]);
     final rxLevelHit = mux(fifoOn, rxLevel.gte(rxTrigger), rxHasData);
-    final lineInt = ier[2] & overrun;
-    final rxInt = ier[0] & rxLevelHit;
-    final timeoutInt = fifoOn & ier[0] & timeoutFlag;
-    final threInt = ier[1] & threPend;
+    final erbfi = regs.field('IER.ERBFI');
+    final lineInt = regs.field('IER.ELSI') & overrun;
+    final rxInt = erbfi & rxLevelHit;
+    final timeoutInt = fifoOn & erbfi & timeoutFlag;
+    final etbei = regs.field('IER.ETBEI');
+    final threInt = etbei & threPend;
     final computedIir = Logic(name: 'computed_iir', width: 8);
     Combinational([
       If.block([
@@ -380,190 +336,17 @@ class HarborUart extends BridgeModule
         Else([computedIir < Const(0x01, width: 8)]),
       ]),
     ]);
-    final iirOut = [
-      fifoOn,
-      fifoOn,
-      Const(0, width: 2),
-      computedIir.getRange(0, 4),
-    ].concat();
+    final iid = computedIir.getRange(0, 4);
+    regs.live('IIR.IID') <= iid;
+    regs.live('IIR.FIFOS') <= fifoOn.replicate(2);
+    regs.live('RBR.DATA') <= rxRam.rdData;
+    regs.checkDriven();
 
     // The output comes from one flop, so it carries no glitch from the
     // interrupt logic.
     final irqQ = Logic(name: 'irq_q');
     interrupt <= irqQ;
     final irqNext = lineInt | rxInt | timeoutInt | threInt;
-
-    // Read value of each register index.
-    final regValue = <Logic>[
-      mux(dlab, dll, rxRam.rdData),
-      mux(dlab, dlm, ier),
-      iirOut,
-      lcr,
-      mcr,
-      lsr,
-      msr,
-      scr,
-    ];
-
-    // Write of data [d] to the register at index [idx].
-    Conditional writeReg(Logic idx, Logic d) => Case(idx, [
-      CaseItem(Const(0, width: 3), [
-        If(
-          dlab,
-          then: [
-            dbgDivWrite < Const(1),
-            dll < d,
-            baudCount < divisorLoad([dlm, d].concat()),
-          ],
-          orElse: [
-            dbgThrWrite < Const(1),
-            thrData < d,
-            thrValid < Const(1),
-            threPend < Const(0),
-          ],
-        ),
-      ]),
-      CaseItem(Const(1, width: 3), [
-        If(
-          dlab,
-          then: [
-            dbgDivWrite < Const(1),
-            dlm < d,
-            baudCount < divisorLoad([d, dll].concat()),
-          ],
-          orElse: [
-            // Only bits 3:0 exist. Enabling THRE while the TX FIFO is empty
-            // raises the interrupt.
-            ier < (d & Const(0x0f, width: 8)),
-            If(d[1] & ~ier[1] & txEmpty, then: [threPend < Const(1)]),
-          ],
-        ),
-      ]),
-      // The reset bits do not stay set. A change of the enable bit clears
-      // both FIFOs. The byte in the TX shift register still goes out.
-      CaseItem(Const(2, width: 3), [
-        fcr < (d & Const(0xc1, width: 8)),
-        If(
-          (d[0] & d[1]) | (d[0] ^ fcr[0]),
-          then: [
-            rxWr < Const(0, width: 5),
-            rxRd < Const(0, width: 5),
-            timeoutCount < Const(0, width: 6),
-            timeoutFlag < Const(0),
-          ],
-        ),
-        If(
-          (d[0] & d[2]) | (d[0] ^ fcr[0]),
-          then: [
-            txWr < Const(0, width: 5),
-            txRd < Const(0, width: 5),
-            thrValid < Const(0),
-          ],
-        ),
-      ]),
-      CaseItem(Const(3, width: 3), [lcr < d]),
-      CaseItem(Const(4, width: 3), [mcr < d]),
-      // LSR (5) and MSR (6) are read-only.
-      CaseItem(Const(7, width: 3), [scr < d]),
-    ]);
-
-    // A read changes state only when it selects the byte lane of the
-    // register: RBR pops the receive buffer and IIR clears THRE. A read of
-    // another register in the same word does neither.
-    final List<Conditional> readItems;
-    final List<Conditional> writeItems;
-    // High when the bus word of a read holds register [r] in a selected lane.
-    final Logic Function(int r) regSel;
-    if (wide) {
-      // Each bus word holds `slots` registers, one per 32-bit slot. Slot s
-      // of word w is register w * slots + s.
-      final wordBits = lanes.bitLength - 1;
-      final slots = lanes ~/ 4;
-      final slotBits = wordBits - 2;
-      final Logic? word = wordBits < 5
-          ? bus.windowAddr(32).getRange(wordBits, 5)
-          : null;
-      Logic regIndex(int s) => switch ((word, slotBits)) {
-        (null, _) => Const(s, width: 3),
-        (final w?, 0) => w,
-        (final w?, _) => [w, Const(s, width: slotBits)].concat(),
-      };
-      final used = slots < 8 ? slots : 8;
-      final slotValue = [
-        for (var s = 0; s < slots; s++)
-          if (s >= used)
-            Const(0, width: 32)
-          else if (word == null)
-            regValue[s].zeroExtend(32)
-          else
-            word
-                .selectFrom([
-                  for (var w = 0; w < 8 ~/ slots; w++) regValue[w * slots + s],
-                ])
-                .zeroExtend(32),
-      ];
-      regSel = (r) => [
-        for (var s = 0; s < used; s++)
-          regIndex(s).eq(Const(r, width: 3)) & bus.sel[4 * s],
-      ].reduce((a, b) => a | b);
-      readItems = [
-        datOutW <
-            slotValue.reversed.toList().concat().zeroExtend(bus.dataOut.width),
-      ];
-      writeItems = [
-        for (var s = 0; s < used; s++)
-          If(
-            bus.sel[4 * s],
-            then: [
-              writeReg(regIndex(s), bus.dataIn.getRange(32 * s, 32 * s + 8)),
-            ],
-          ),
-      ];
-    } else if (lanes == 1) {
-      regSel = (r) => addr!.eq(Const(r, width: 3));
-      readItems = [
-        Case(addr!, [
-          for (var i = 0; i < 8; i++)
-            CaseItem(Const(i, width: 3), [datOutW < regValue[i]]),
-        ]),
-      ];
-      writeItems = [
-        If(anySel, then: [writeReg(addr, datIn!)]),
-      ];
-    } else {
-      // Every register of the addressed word is returned in its lane.
-      regSel = (r) {
-        if (lanes >= 8) return bus.sel[r];
-        final lane = r & 3 < lanes ? bus.sel[r & 3] : Const(0);
-        return (r < 4 ? ~bus.addr[2] : bus.addr[2]) & lane;
-      };
-      final word0 = regValue.sublist(0, 4).reversed.toList().concat();
-      final word1 = regValue.sublist(4).reversed.toList().concat();
-      if (lanes >= 8) {
-        readItems = [
-          datOutW < [word1, word0].concat().zeroExtend(bus.dataOut.width),
-        ];
-      } else {
-        readItems = [
-          If(
-            bus.addr[2],
-            then: [datOutW < word1.zeroExtend(bus.dataOut.width)],
-            orElse: [datOutW < word0.zeroExtend(bus.dataOut.width)],
-          ),
-        ];
-      }
-      // A write to more than one lane is not one register write, so it
-      // changes nothing and fails.
-      writeItems = [
-        If(
-          multiLane,
-          then: [errR < Const(1)],
-          orElse: [
-            If(anySel, then: [writeReg(addr!, datIn!)]),
-          ],
-        ),
-      ];
-    }
 
     // The middle of the start bit is 8 ticks after the edge, the middle of
     // every other bit 16 ticks after the one before.
@@ -578,18 +361,25 @@ class HarborUart extends BridgeModule
               ),
             ));
 
-    // Reads that change state. A read of RBR, IIR or LSR acts only when its
-    // own lane is selected.
-    final readEvt = stb & ~ack & inWindow & ~we;
-    final rbrRead = (readEvt & ~dlab & regSel(0)).named('rbr_read');
+    // Bus accesses that change state.
+    final rbrRead = regs.readStrobe('RBR').named('rbr_read');
     rbrPop <= rbrRead & rxHasData;
+    final thrWrite = regs.writeStrobe('THR');
+    final dllWrite = regs.writeStrobe('DLL');
+    final dlmWrite = regs.writeStrobe('DLM');
+    final ierWrite = regs.writeStrobe('IER');
+    final fcrWrite = regs.writeStrobe('FCR');
+    final dllIn = regs.writeRaw('DLL').getRange(0, 8);
+    final dlmIn = regs.writeRaw('DLM').getRange(0, 8);
+    final ierIn = regs.writeRaw('IER');
+    final fcrIn = regs.writeRaw('FCR');
 
     // Four character times in bit times: start, data, parity, stop.
     final timeoutLimit =
         ((Const(7, width: 6) +
-                    lcr.getRange(0, 2).zeroExtend(6) +
-                    lcr[3].zeroExtend(6) +
-                    lcr[2].zeroExtend(6)) <<
+                    regs.field('LCR.WLS').zeroExtend(6) +
+                    regs.field('LCR.PEN').zeroExtend(6) +
+                    regs.field('LCR.STB').zeroExtend(6)) <<
                 Const(2, width: 6))
             .named('rx_timeout_limit');
 
@@ -597,13 +387,6 @@ class HarborUart extends BridgeModule
       If(
         reset,
         then: [
-          dll < Const(1, width: 8),
-          dlm < Const(0, width: 8),
-          ier < Const(0, width: 8),
-          fcr < Const(0, width: 8),
-          lcr < Const(0x03, width: 8), // 8N1
-          mcr < Const(0, width: 8),
-          scr < Const(0, width: 8),
           dbgWrite < Const(0),
           dbgDivWrite < Const(0),
           dbgThrWrite < Const(0),
@@ -612,7 +395,6 @@ class HarborUart extends BridgeModule
           txBusy < Const(0),
           txShift < Const(0x3FF, width: 10),
           txCount < Const(0, width: 4),
-          thrData < Const(0, width: 8),
           thrValid < Const(0),
           txWr < Const(0, width: 5),
           txRd < Const(0, width: 5),
@@ -632,9 +414,6 @@ class HarborUart extends BridgeModule
           txPhase < Const(0, width: 4),
           rxShift < Const(0, width: 8),
           baudCount < Const(0, width: 16),
-          ack < Const(0),
-          errR < Const(0),
-          datOutW < Const(0, width: bus.dataOut.width),
         ],
         orElse: [
           irqQ < irqNext,
@@ -699,7 +478,7 @@ class HarborUart extends BridgeModule
           // edge and every 16 ticks after that (8N1, LSB first). The divisor
           // gate keeps the receiver idle until the UART is configured, the
           // same rule the transmitter follows.
-          rxSyncA < mux(mcr[4], txLine, rxIn),
+          rxSyncA < mux(mcrLoop, txLine, rxIn),
           rxSyncB < rxSyncA,
           If(
             ~rxBusy,
@@ -779,35 +558,73 @@ class HarborUart extends BridgeModule
             ],
           ),
 
-          // Bus access
-          ack < Const(0),
-          errR < Const(0),
-          datOutW < Const(0, width: bus.dataOut.width),
-
+          // Bus side effects. The block owns the ack, the read data and the
+          // register flops.
           If(
             stb & ~ack,
             then: [
-              ack < Const(1),
-
               If(inWindow & we, then: [dbgWrite < Const(1)]),
               If(inWindow & ~we, then: [dbgRead < Const(1)]),
-              If(
-                inWindow & we,
-                then: writeItems,
-                orElse: [If(inWindow & ~we, then: readItems)],
-              ),
-              // An IIR read that reports THRE clears it.
-              If(
-                inWindow &
-                    ~we &
-                    regSel(2) &
-                    computedIir.getRange(0, 4).eq(Const(2, width: 4)),
-                then: [threPend < Const(0)],
-              ),
-              // An LSR read clears the overrun flag.
-              If(readEvt & regSel(5), then: [overrun < Const(0)]),
             ],
           ),
+          If(
+            thrWrite,
+            then: [
+              dbgThrWrite < Const(1),
+              thrValid < Const(1),
+              threPend < Const(0),
+            ],
+          ),
+          If(
+            dllWrite,
+            then: [
+              dbgDivWrite < Const(1),
+              baudCount < divisorLoad([dlm, dllIn].concat()),
+            ],
+          ),
+          // Enabling THRE while the TX FIFO is empty raises the interrupt.
+          If(
+            ierWrite & ierIn[1] & ~etbei & txEmpty,
+            then: [threPend < Const(1)],
+          ),
+          If(
+            dlmWrite,
+            then: [
+              dbgDivWrite < Const(1),
+              baudCount < divisorLoad([dlmIn, dll].concat()),
+            ],
+          ),
+          // The reset bits do not stay set. A change of the enable bit clears
+          // both FIFOs. The byte in the TX shift register still goes out.
+          If(
+            fcrWrite,
+            then: [
+              If(
+                (fcrIn[0] & fcrIn[1]) | (fcrIn[0] ^ fifoOn),
+                then: [
+                  rxWr < Const(0, width: 5),
+                  rxRd < Const(0, width: 5),
+                  timeoutCount < Const(0, width: 6),
+                  timeoutFlag < Const(0),
+                ],
+              ),
+              If(
+                (fcrIn[0] & fcrIn[2]) | (fcrIn[0] ^ fifoOn),
+                then: [
+                  txWr < Const(0, width: 5),
+                  txRd < Const(0, width: 5),
+                  thrValid < Const(0),
+                ],
+              ),
+            ],
+          ),
+          // An IIR read that reports THRE clears it.
+          If(
+            regs.readStrobe('IIR') & iid.eq(Const(2, width: 4)),
+            then: [threPend < Const(0)],
+          ),
+          // An LSR read clears the overrun flag.
+          If(regs.readStrobe('LSR'), then: [overrun < Const(0)]),
           If(rxFrame & ~rxPush, then: [overrun < Const(1)]),
           If(txBusy, then: [dbgTxStart < Const(1)]),
         ],
@@ -819,7 +636,7 @@ class HarborUart extends BridgeModule
     Combinational([
       If(txBusy, then: [txLine < txShift[0]], orElse: [txLine < Const(1)]),
     ]);
-    tx <= txLine | mcr[4];
+    tx <= txLine | mcrLoop;
     output('debug') <=
         [
           tx,
