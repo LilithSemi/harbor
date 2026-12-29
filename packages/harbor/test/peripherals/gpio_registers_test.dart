@@ -163,6 +163,59 @@ void main() {
       await Simulator.endSimulation();
     });
 
+    test('40 pins on a 64-bit bus walk clean', () async {
+      final gpio = HarborGpio(
+        baseAddress: 0x2000,
+        pinCount: 40,
+        busDataWidth: 64,
+      );
+      gpio.input('gpio_in').srcConnection! <= Const(0, width: 40);
+      final walk = await _walk(
+        gpio,
+        harborGpioRegisters(pinCount: 40),
+        liveReset: {'INPUT.PINS': 0},
+      );
+      await walk.run();
+      for (final m in [walk.readLatencies, walk.writeLatencies]) {
+        m.forEach((k, v) => expect(v, {2}, reason: 'latency of $k'));
+      }
+      for (final m in [walk.readErrors, walk.writeErrors]) {
+        m.forEach((k, v) => expect(v, {false}, reason: 'err of $k'));
+      }
+      await Simulator.endSimulation();
+    });
+
+    test('64 pins walk clean on a 64-bit bus', () async {
+      final gpio = HarborGpio(
+        baseAddress: 0x2000,
+        pinCount: 64,
+        busDataWidth: 64,
+      );
+      gpio.input('gpio_in').srcConnection! <= Const(0, width: 64);
+      final walk = await _walk(
+        gpio,
+        harborGpioRegisters(pinCount: 64),
+        liveReset: {'INPUT.PINS': 0},
+      );
+      await walk.run();
+      await Simulator.endSimulation();
+    });
+
+    test('65 pins on a 128-bit bus and 40 pins on 32 bits are refused', () {
+      expect(
+        () => HarborGpio(baseAddress: 0x2000, pinCount: 64, busDataWidth: 64),
+        returnsNormally,
+      );
+      expect(
+        () => HarborGpio(baseAddress: 0x2000, pinCount: 40),
+        throwsArgumentError,
+      );
+      expect(
+        () => HarborGpio(baseAddress: 0x2000, pinCount: 65, busDataWidth: 128),
+        throwsArgumentError,
+      );
+    });
+
     test('a pin count above the bus width is refused', () {
       expect(
         () => HarborGpio(baseAddress: 0x2000, pinCount: 33),

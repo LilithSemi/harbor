@@ -1,7 +1,8 @@
 import '../register_map.dart';
 
 /// The registers of the GPIO block with [pinCount] pins. Each register is in
-/// its own 64-bit slot. Bit n of each register is pin n.
+/// its own 64-bit slot. Bit n of each register is pin n. The registers are 32
+/// bits wide with up to 32 pins and 64 bits wide with more.
 HarborRegisterMap harborGpioRegisters({required int pinCount}) {
   HarborRegister reg(
     String name,
@@ -12,6 +13,7 @@ HarborRegisterMap harborGpioRegisters({required int pinCount}) {
     name,
     offset: offset,
     description: description,
+    width: pinCount > 32 ? 64 : null,
     fields: [field],
   );
   HarborField pins(

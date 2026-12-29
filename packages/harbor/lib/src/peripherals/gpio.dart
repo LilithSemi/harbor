@@ -46,7 +46,8 @@ class HarborGpio extends BridgeModule
   final int busAddressWidth;
 
   /// Wishbone slave data width. Must match the SoC fabric (e.g. 64 on an RV64
-  /// SoC). The register file itself is 32-bit; wider buses zero-extend reads.
+  /// SoC). The registers are 32 bits wide with up to 32 pins and 64 bits wide
+  /// with 33 to 64 pins. The bus must be at least as wide as the registers.
   final int busDataWidth;
 
   /// Device tree label of the node, which a child node uses to name this
@@ -90,11 +91,11 @@ class HarborGpio extends BridgeModule
          ]),
          name: name ?? 'gpio',
        ) {
-    if (pinCount > busDataWidth) {
+    if (pinCount > busDataWidth || pinCount > 64) {
       throw ArgumentError.value(
         pinCount,
         'pinCount',
-        'must not exceed busDataWidth ($busDataWidth)',
+        'must not exceed busDataWidth ($busDataWidth) or 64',
       );
     }
 
