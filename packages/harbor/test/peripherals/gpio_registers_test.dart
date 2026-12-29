@@ -132,19 +132,46 @@ void main() {
       },
     );
 
-    test('a pin that rises in the cycle of a clear stays set', () async {
+    test('a pin that rises in the clock of a clear stays set', () async {
       final (clk, pins, bus) = await start();
       await bus.write(0x28, 0xffff);
-      await bus.write(0x30, 0);
       pins.inject(0x1);
       await clk.nextPosedge;
       await clk.nextPosedge;
       pins.inject(0);
       await clk.nextPosedge;
+      await clk.nextPosedge;
       expect(await bus.read(0x20), 0x1);
-      await bus.write(0x20, 0x1);
-      expect(await bus.read(0x20), 0);
+      // The pin rises in the same clock that the clear write is accepted.
+      final w = bus.write(0x20, 0x1);
+      pins.inject(0x1);
+      await w;
+      await clk.nextPosedge;
+      expect(await bus.read(0x20), 0x1, reason: 'the hardware set wins');
       await Simulator.endSimulation();
+    });
+
+    test('a clear on the second lane of a 64-bit bus', () async {
+      final (clk, pins, bus) = await start(width: 64);
+      pins.inject(0xffff);
+      await clk.nextPosedge;
+      await clk.nextPosedge;
+      pins.inject(0);
+      await clk.nextPosedge;
+      await bus.write(0x20, 0xffff, sel: 0x2);
+      expect(await bus.read(0x20), 0x00ff);
+      await Simulator.endSimulation();
+    });
+
+    test('a pin count above the bus width is refused', () {
+      expect(
+        () => HarborGpio(baseAddress: 0x2000, pinCount: 33),
+        throwsArgumentError,
+      );
+      expect(
+        () => HarborGpio(baseAddress: 0x2000, pinCount: 32),
+        returnsNormally,
+      );
     });
 
     test('the interrupt follows status and enable', () async {

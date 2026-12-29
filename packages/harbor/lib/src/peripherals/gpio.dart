@@ -90,6 +90,14 @@ class HarborGpio extends BridgeModule
          ]),
          name: name ?? 'gpio',
        ) {
+    if (pinCount > busDataWidth) {
+      throw ArgumentError.value(
+        pinCount,
+        'pinCount',
+        'must not exceed busDataWidth ($busDataWidth)',
+      );
+    }
+
     createPort('clk', PortDirection.input);
     createPort('reset', PortDirection.input);
 
