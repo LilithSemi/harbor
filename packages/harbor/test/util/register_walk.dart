@@ -17,6 +17,9 @@ String _hex(BigInt v) => '0x${v.toRadixString(16)}';
 /// the map: reset values, storage access, byte lanes and unused words. It
 /// records the clocks of each access, so a test can compare the latency of
 /// two builds of one device.
+///
+/// The walk does not cover w1c, rc and rs fields or hooked side effects.
+/// Each block task covers them with its own test.
 class RegisterWalk {
   final HarborRegisterMap map;
   final RegBus bus;
@@ -25,8 +28,15 @@ class RegisterWalk {
   final Set<String> skip;
   final int holeLimit;
   final bool lanes;
-  final Set<int> readLatencies = {};
-  final Set<int> writeLatencies = {};
+
+  /// Clocks of each read and write access, by register key. Accesses to
+  /// unused words use the key `hole`.
+  final Map<String, Set<int>> readLatencies = {};
+  final Map<String, Set<int>> writeLatencies = {};
+
+  /// The err flag of each read and write access, by register key.
+  final Map<String, Set<bool>> readErrors = {};
+  final Map<String, Set<bool>> writeErrors = {};
   int _cycles = 0;
   String? _bank;
 
@@ -102,9 +112,14 @@ class RegisterWalk {
     final s = map.resolve(b.select);
     final se = _elem(s.register.name, 0);
     final cur = await _readElem(se);
+    var bytes = 0;
+    for (var k = s.field.bit ~/ 8; k <= s.field.msb ~/ 8; k++) {
+      bytes |= 1 << k;
+    }
     await _writeElem(
       se,
       (cur & ~s.field.mask) | (BigInt.from(b.value) << s.field.bit),
+      byteMask: bytes,
     );
   }
 
@@ -119,7 +134,8 @@ class RegisterWalk {
         sel: ((1 << n) - 1) << lane,
         write: false,
       );
-      readLatencies.add(_cycles - t);
+      readLatencies.putIfAbsent(e.key, () => {}).add(_cycles - t);
+      readErrors.putIfAbsent(e.key, () => {}).add(r.err);
       if (r.data < BigInt.zero) fail('${e.key}: the read gives X');
       v |= ((r.data >> (lane * 8)) & _ones(n * 8)) << (k * 8);
     }
@@ -135,13 +151,14 @@ class RegisterWalk {
       if (m == 0) continue;
       if (!clk.value.toBool()) await clk.nextPosedge;
       final t = _cycles;
-      await bus.accessWide(
+      final r = await bus.accessWide(
         word,
         data: ((value >> (k * 8)) & _ones(n * 8)) << (lane * 8),
         sel: m << lane,
         write: true,
       );
-      writeLatencies.add(_cycles - t);
+      writeLatencies.putIfAbsent(e.key, () => {}).add(_cycles - t);
+      writeErrors.putIfAbsent(e.key, () => {}).add(r.err);
     }
     for (final b in map.banks) {
       final s = map.resolve(b.select);
@@ -193,33 +210,61 @@ class RegisterWalk {
 
   bool _plain(HarborField f) => f.hasStorage && f.access == HarborAccess.rw;
 
+  bool _held(HarborField f) => f.hasStorage && f.access == HarborAccess.ro;
+
+  // A value with byte k equal to seed + k.
+  BigInt _distinct(int width, int seed, {bool invert = false}) {
+    var v = BigInt.zero;
+    for (var k = 0; k < width ~/ 8; k++) {
+      v |= BigInt.from((seed + k) & 0xff) << (8 * k);
+    }
+    return invert ? v ^ _ones(width) : v;
+  }
+
   Future<void> checkAccess() async {
-    for (final e in _elems.where((e) => e.reg.readable)) {
-      final rw = map.maskOf(e.reg, _plain);
-      if (rw == BigInt.zero) continue;
+    for (final e in _elems) {
       final width = map.widthOf(e.reg);
       final ones = _ones(width);
-      final care = rw | (ones & ~map.maskOf(e.reg, (f) => true));
-      final alt = List.filled(width ~/ 8, '55').join();
+      final rw = map.maskOf(e.reg, _plain);
+      final held = map.maskOf(e.reg, _held);
+      final zero =
+          (ones & ~map.maskOf(e.reg, (f) => true)) |
+          map.maskOf(e.reg, (f) => f.access == HarborAccess.wo);
+      if (!e.reg.readable) {
+        for (final p in [ones, _distinct(width, 1)]) {
+          await _writeElem(e, p);
+          expect(
+            _hex(await _readElem(e)),
+            '0x0',
+            reason: '${e.key} reads after a write of ${_hex(p)}',
+          );
+        }
+        continue;
+      }
+      final before = await _readElem(e);
+      final alt = BigInt.parse(List.filled(width ~/ 8, '55').join(), radix: 16);
       for (final p in [
         ones,
         BigInt.zero,
-        BigInt.parse(alt, radix: 16),
-        ones ^ BigInt.parse(alt, radix: 16),
+        alt,
+        ones ^ alt,
+        _distinct(width, 1),
+        _distinct(width, 1, invert: true),
       ]) {
         await _writeElem(e, p);
-        expect(
-          _hex(await _readElem(e) & care),
-          _hex(p & rw),
-          reason: '${e.key} after a write of ${_hex(p)}',
-        );
+        final got = await _readElem(e);
+        final why = '${e.key} after a write of ${_hex(p)}';
+        expect(_hex(got & rw), _hex(p & rw), reason: why);
+        expect(_hex(got & zero), '0x0', reason: '$why, reserved or wo bits');
+        expect(_hex(got & held), _hex(before & held), reason: '$why, ro bits');
       }
+      if (rw == BigInt.zero) continue;
       for (var k = 0; lanes && k < width ~/ 8; k++) {
         await _writeElem(e, ones);
         await _writeElem(e, BigInt.zero, byteMask: 1 << k);
         final want = rw & ~(BigInt.from(0xff) << (8 * k));
         expect(
-          _hex(await _readElem(e) & care),
+          _hex(await _readElem(e) & rw),
           _hex(want),
           reason: '${e.key} byte $k written alone',
         );
@@ -234,6 +279,12 @@ class RegisterWalk {
         switch (f.access) {
           case HarborAccess.w1s:
             await _writeElem(e, f.mask);
+            expect(
+              _hex(await _readElem(e) & f.mask),
+              _hex(f.mask),
+              reason: '${e.key}.${f.name} w1s',
+            );
+            await _writeElem(e, BigInt.zero);
             want = f.mask;
           case HarborAccess.ws:
             await _writeElem(e, BigInt.zero);
@@ -251,6 +302,45 @@ class RegisterWalk {
         );
       }
     }
+    await _checkAlias();
+  }
+
+  // Every rw register gets its own value, then all are read back.
+  Future<void> _checkAlias() async {
+    final stored = [
+      for (final e in _elems)
+        if (map.maskOf(e.reg, _plain) != BigInt.zero) e,
+    ];
+    final wrote = <BigInt>[];
+    for (var j = 0; j < stored.length; j++) {
+      final v = _distinct(map.widthOf(stored[j].reg), 1 + 11 * j);
+      await _writeElem(stored[j], v);
+      wrote.add(v);
+    }
+    for (var j = 0; j < stored.length; j++) {
+      final e = stored[j];
+      var cmp = map.maskOf(e.reg, _plain);
+      for (final b in map.banks) {
+        final s = map.resolve(b.select);
+        if (identical(s.register, e.reg)) cmp &= ~s.field.mask;
+      }
+      expect(
+        _hex(await _readElem(e) & cmp),
+        _hex(wrote[j] & cmp),
+        reason: '${e.key} after a write to every register',
+      );
+    }
+  }
+
+  Future<BigInt> _holeAccess(int w, {BigInt? data}) async {
+    if (!clk.value.toBool()) await clk.nextPosedge;
+    final t = _cycles;
+    final r = await bus.accessWide(w, data: data, write: data != null);
+    final lat = data == null ? readLatencies : writeLatencies;
+    final err = data == null ? readErrors : writeErrors;
+    lat.putIfAbsent('hole', () => {}).add(_cycles - t);
+    err.putIfAbsent('hole', () => {}).add(r.err);
+    return r.data;
   }
 
   Future<void> checkHoles() async {
@@ -284,21 +374,23 @@ class RegisterWalk {
         if (e.reg.readable && map.maskOf(e.reg, _plain) != BigInt.zero)
           (e, map.maskOf(e.reg, _plain), await _readElem(e)),
     ];
-    for (final w in holes.take(holeLimit)) {
-      final r = await bus.accessWide(w, write: false);
-      expect(
-        _hex(r.data),
-        '0x0',
-        reason: 'unused word 0x${w.toRadixString(16)}',
-      );
-      await bus.accessWide(w, data: _ones(_bytes * 8), write: true);
-    }
-    for (final (e, rw, before) in kept) {
-      expect(
-        _hex(await _readElem(e) & rw),
-        _hex(before & rw),
-        reason: 'a write to an unused word changed ${e.key}',
-      );
+    for (final data in [_ones(_bytes * 8), BigInt.zero]) {
+      for (final w in holes.take(holeLimit)) {
+        final got = await _holeAccess(w);
+        expect(
+          _hex(got),
+          '0x0',
+          reason: 'unused word 0x${w.toRadixString(16)}',
+        );
+        await _holeAccess(w, data: data);
+      }
+      for (final (e, rw, before) in kept) {
+        expect(
+          _hex(await _readElem(e) & rw),
+          _hex(before & rw),
+          reason: 'a write to an unused word changed ${e.key}',
+        );
+      }
     }
   }
 

@@ -103,11 +103,18 @@ Future<RegisterWalk> _walk(
   final reset = Logic(name: 'reset');
   dut.input('clk').srcConnection! <= clk;
   dut.input('reset').srcConnection! <= reset;
-  final live = Logic(name: 'live', width: 8);
-  dut.input('live_stat_live').srcConnection! <= live;
+  final lives = <Logic>[];
+  for (final e in dut.inputs.entries) {
+    if (!e.key.startsWith('live_')) continue;
+    final l = Logic(name: 'drv_${e.key}', width: e.value.width);
+    dut.input(e.key).srcConnection! <= l;
+    lives.add(l);
+  }
   final bus = RegBus.attach(dut, clk);
   await dut.build();
-  live.inject(0x3c);
+  for (final l in lives) {
+    l.inject(l.width == 8 ? 0x3c : 0);
+  }
   final walk = RegisterWalk(
     walked,
     bus,
@@ -132,8 +139,14 @@ void main() {
       () async {
         final walk = await _walk(_map, _map, width: width, kind: kind);
         await walk.run();
-        expect(walk.readLatencies, hasLength(1));
-        expect(walk.writeLatencies, hasLength(1));
+        expect(
+          walk.readLatencies.values.expand((s) => s).toSet(),
+          hasLength(1),
+        );
+        expect(
+          walk.writeLatencies.values.expand((s) => s).toSet(),
+          hasLength(1),
+        );
         await Simulator.endSimulation();
       },
     );
@@ -198,5 +211,134 @@ void main() {
     expect(await walk.read('DIV'), BigInt.from(0x1234));
     expect(await walk.read('CTRL') >> 31, BigInt.one);
     await Simulator.endSimulation();
+  });
+
+  group('the walk finds', () {
+    HarborRegisterMap dev(List<HarborRegister> regs, {int size = 0x100}) =>
+        HarborRegisterMap(
+          name: 'walk',
+          description: 'Walk test device.',
+          size: size,
+          registers: regs,
+        );
+
+    HarborRegister reg(String name, int offset, List<HarborField> fields) =>
+        HarborRegister(
+          name,
+          offset: offset,
+          description: 'Test.',
+          fields: fields,
+        );
+
+    HarborField field(
+      int bit,
+      int width, {
+      HarborAccess access = HarborAccess.rw,
+      int reset = 0,
+    }) => HarborField(
+      'V',
+      bit: bit,
+      width: width,
+      access: access,
+      reset: reset,
+      description: 'Value.',
+    );
+
+    Matcher failsWith(String text) => throwsA(
+      isA<TestFailure>().having((e) => e.message, 'message', contains(text)),
+    );
+
+    test('two bytes that swap lanes', () async {
+      HarborField byte(String name, int bit, HarborAccess access) =>
+          HarborField(
+            name,
+            bit: bit,
+            width: 8,
+            access: access,
+            description: 'Byte.',
+          );
+      final built = dev([
+        reg('R', 0, [
+          byte('A', 0, HarborAccess.rw),
+          byte('B', 8, HarborAccess.ro),
+        ]),
+      ]);
+      final walked = dev([
+        reg('R', 0, [
+          byte('A', 8, HarborAccess.rw),
+          byte('B', 0, HarborAccess.ro),
+        ]),
+      ]);
+      final walk = await _walk(built, walked);
+      await expectLater(walk.checkAccess(), failsWith('R after a write'));
+      await Simulator.endSimulation();
+    });
+
+    test('two registers that share storage', () async {
+      final built = dev([
+        reg('X', 0, [field(0, 32)]),
+      ]);
+      final walked = dev([
+        reg('X', 0, [field(0, 32)]),
+        reg('Y', 0x100, [field(0, 32)]),
+      ], size: 0x200);
+      final walk = await _walk(built, walked);
+      await expectLater(
+        walk.checkAccess(),
+        failsWith('after a write to every register'),
+      );
+      await Simulator.endSimulation();
+    });
+
+    test('an ro field that is rw', () async {
+      final built = dev([
+        reg('R', 0, [field(0, 8)]),
+      ]);
+      final walked = dev([
+        reg('R', 0, [field(0, 8, access: HarborAccess.ro)]),
+      ]);
+      final walk = await _walk(built, walked);
+      await expectLater(walk.checkAccess(), failsWith('ro bits'));
+      await Simulator.endSimulation();
+    });
+
+    test('a wo register that echoes the write', () async {
+      final built = dev([
+        reg('R', 0, [field(0, 32)]),
+      ]);
+      final walked = dev([
+        reg('R', 0, [field(0, 32, access: HarborAccess.wo)]),
+      ]);
+      final walk = await _walk(built, walked);
+      await expectLater(walk.checkAccess(), failsWith('reads after a write'));
+      await Simulator.endSimulation();
+    });
+
+    test('an unused word that aliases a register', () async {
+      final built = dev([
+        reg('X', 0, [field(0, 32, reset: 5)]),
+      ]);
+      final walked = dev([
+        reg('X', 0, [field(0, 32, reset: 5)]),
+      ], size: 0x200);
+      final walk = await _walk(built, walked);
+      await expectLater(walk.checkHoles(), failsWith('unused word'));
+      await Simulator.endSimulation();
+    });
+
+    test('a change of the read latency', () async {
+      Future<Set<int>> latencies(HarborFabricKind kind) async {
+        final walk = await _walk(_map, _map, kind: kind);
+        await walk.checkReset();
+        final out = walk.readLatencies.values.expand((s) => s).toSet();
+        await Simulator.endSimulation();
+        await Simulator.reset();
+        return out;
+      }
+
+      final wishbone = await latencies(HarborFabricKind.wishbone);
+      final axi4 = await latencies(HarborFabricKind.axi4);
+      expect(axi4, isNot(wishbone));
+    });
   });
 }
