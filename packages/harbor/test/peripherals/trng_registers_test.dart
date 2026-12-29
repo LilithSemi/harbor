@@ -169,11 +169,14 @@ void main() {
     () async {
       final d = await _start(64);
       final before = await d.bus.read(0x00, sel: 0x0f);
-      await d.bus.read(0x00, sel: 0xf0);
+      final pad = await d.bus.read(0x00, sel: 0xf0);
+      expect(pad, _next(before), reason: 'the data is the current word');
       expect(await d.bus.read(0x00, sel: 0x0f), _next(before));
       await Simulator.endSimulation();
     },
   );
+
+  rejectTests();
 
   test('the map moves STATUS with the bus width', () {
     expect(harborTrngRegisters(dataWidth: 32).register('STATUS').offset, 0x4);
@@ -211,5 +214,19 @@ void main() {
         expect(svd, contains('<name>$n</name>'), reason: n);
       }
     });
+  });
+}
+
+void rejectTests() {
+  test('a bus that is not 32 or 64 bits wide is rejected', () {
+    for (final width in [16, 48, 128]) {
+      expect(
+        () => HarborTrng(
+          const HarborTrngConfig(baseAddress: 0x40000000),
+          busDataWidth: width,
+        ),
+        throwsArgumentError,
+      );
+    }
   });
 }

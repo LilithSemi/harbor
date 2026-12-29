@@ -28,7 +28,7 @@ HarborRegisterMap harborTrngRegisters({required int dataWidth}) =>
         ),
         HarborRegister(
           'STATUS',
-          offset: dataWidth >= 64 ? 0x08 : 0x04,
+          offset: dataWidth == 64 ? 0x08 : 0x04,
           description: 'Status.',
           fields: const [
             HarborField(

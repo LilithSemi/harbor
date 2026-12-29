@@ -34,8 +34,8 @@ class HarborTrngConfig {
 /// (repetition-count + adaptive-proportion) watch the raw noise source and
 /// raise a failure flag when it appears stuck or unhealthy.
 ///
-/// Register map. STATUS is in the next bus word after RAND, so it is at 0x08
-/// on a bus of 64 bits or more:
+/// Register map. The bus is 32 or 64 bits wide. STATUS is in the next bus
+/// word after RAND, so it is at 0x08 on a 64-bit bus:
 /// - `0x00 RAND`   (read-only) next DRBG output word, reading advances the
 ///   generator.
 /// - `0x04 STATUS` (read-only) bit0 = ready, bit1 = health-test failed.
@@ -68,13 +68,24 @@ class HarborTrng extends BridgeModule
   static const int _apWindow = 512;
   static const int _apCutoff = 500;
 
+  static int _checkWidth(int width) {
+    if (width != 32 && width != 64) {
+      throw ArgumentError.value(
+        width,
+        'busDataWidth',
+        'the TRNG bus is 32 or 64 bits wide',
+      );
+    }
+    return width;
+  }
+
   HarborTrng(
     this.config, {
     HarborFabricKind fabricKind = HarborFabricKind.wishbone,
     bool crossFabricClock = false,
     int? busDataWidth,
     String? name,
-  }) : _busDataWidth = busDataWidth ?? 32,
+  }) : _busDataWidth = _checkWidth(busDataWidth ?? 32),
        super(
          harborStableDefinitionName('HarborTrng', [
            ...BusSlavePort.definitionNameParts(
