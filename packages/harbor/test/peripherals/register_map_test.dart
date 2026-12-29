@@ -323,4 +323,231 @@ void main() {
       ]),
     );
   });
+
+  HarborRegisterMap oneField(HarborField f) =>
+      _one(HarborRegister('R', offset: 0, description: 'R.', fields: [f]));
+
+  test('reset is two complement over the field width', () {
+    const ok = HarborField('A', bit: 0, width: 8, reset: -1, description: 'A.');
+    expect(_issues(oneField(ok)), isEmpty);
+    expect(ok.resetBits, BigInt.from(0xFF));
+    const low = HarborField(
+      'A',
+      bit: 0,
+      width: 8,
+      reset: -128,
+      description: 'A.',
+    );
+    expect(_issues(oneField(low)), isEmpty);
+    expect(
+      _issues(
+        oneField(
+          const HarborField(
+            'A',
+            bit: 0,
+            width: 8,
+            reset: -129,
+            description: 'A.',
+          ),
+        ),
+      ),
+      ['one.R.A: reset -0x81 does not fit in 8 bits'],
+    );
+    expect(
+      _issues(
+        oneField(
+          const HarborField(
+            'A',
+            bit: 0,
+            width: 8,
+            reset: 256,
+            description: 'A.',
+          ),
+        ),
+      ),
+      ['one.R.A: reset 0x100 does not fit in 8 bits'],
+    );
+  });
+
+  test('a field of width 0 or a negative bit gives an issue and no throw', () {
+    expect(
+      _issues(
+        oneField(
+          const HarborField(
+            'A',
+            bit: 0,
+            width: 0,
+            reset: 5,
+            description: 'A.',
+            values: [HarborFieldValue('V', 9, 'V.')],
+          ),
+        ),
+      ),
+      ['one.R.A: width 0 is less than 1'],
+    );
+    expect(
+      _issues(oneField(const HarborField('A', bit: -1, description: 'A.'))),
+      ['one.R.A: bit -1 is negative'],
+    );
+  });
+
+  test('bank select with an index past the array', () {
+    const m = HarborRegisterMap(
+      name: 'b',
+      description: 'B.',
+      size: 0x100,
+      banks: [
+        HarborRegisterBank('X', select: 'R[9].F', value: 0, description: 'X.'),
+      ],
+      registers: [
+        HarborRegister(
+          'R',
+          offset: 0,
+          count: 2,
+          stride: 4,
+          description: 'R.',
+          fields: [HarborField('F', bit: 0, description: 'F.')],
+        ),
+      ],
+    );
+    expect(_issues(m), ['b.X: index 9 is out of range for R']);
+  });
+
+  test('duplicate names', () {
+    const r = HarborRegister(
+      'R',
+      offset: 0,
+      description: 'R.',
+      fields: [HarborField('A', bit: 0, description: 'A.')],
+    );
+    const r2 = HarborRegister(
+      'R',
+      offset: 4,
+      description: 'R.',
+      fields: [HarborField('A', bit: 0, description: 'A.')],
+    );
+    expect(
+      _issues(
+        const HarborRegisterMap(
+          name: 'd',
+          description: 'D.',
+          size: 0x100,
+          registers: [r, r2],
+        ),
+      ),
+      ['d.R: name is used twice'],
+    );
+    expect(
+      _issues(
+        _one(
+          const HarborRegister(
+            'R',
+            offset: 0,
+            description: 'R.',
+            fields: [
+              HarborField('A', bit: 0, description: 'A.'),
+              HarborField('A', bit: 1, description: 'A.'),
+            ],
+          ),
+        ),
+      ),
+      ['one.R.A: name is used twice'],
+    );
+    expect(
+      _issues(
+        const HarborRegisterMap(
+          name: 'd',
+          description: 'D.',
+          size: 0x100,
+          banks: [
+            HarborRegisterBank('X', select: 'R.A', value: 0, description: 'X.'),
+            HarborRegisterBank('X', select: 'R.A', value: 1, description: 'X.'),
+          ],
+          registers: [r],
+        ),
+      ),
+      ['d.X: name is used twice'],
+    );
+    expect(
+      _issues(
+        oneField(
+          const HarborField(
+            'A',
+            bit: 0,
+            description: 'A.',
+            values: [
+              HarborFieldValue('V', 0, 'V.'),
+              HarborFieldValue('V', 1, 'V.'),
+            ],
+          ),
+        ),
+      ),
+      ['one.R.A: value V is used twice'],
+    );
+  });
+
+  test('enum values', () {
+    expect(
+      _issues(
+        oneField(
+          const HarborField(
+            'A',
+            bit: 0,
+            description: 'A.',
+            values: [HarborFieldValue('V', 2, 'V.')],
+          ),
+        ),
+      ),
+      ['one.R.A: value V does not fit in 1 bits'],
+    );
+    expect(
+      _issues(
+        oneField(
+          const HarborField(
+            'A',
+            bit: 0,
+            description: 'A.',
+            values: [HarborFieldValue('V', 1, '')],
+          ),
+        ),
+      ),
+      ['one.R.A: value V has an empty description'],
+    );
+  });
+
+  test('size, word width, register width, count, stride and fields', () {
+    const f = [HarborField('A', bit: 0, description: 'A.')];
+    HarborRegisterMap m({
+      int size = 0x100,
+      int wordWidth = 32,
+      int? width,
+      int count = 1,
+      int stride = 0,
+      List<HarborField> fields = f,
+    }) => HarborRegisterMap(
+      name: 'one',
+      description: 'One.',
+      size: size,
+      wordWidth: wordWidth,
+      registers: [
+        HarborRegister(
+          'R',
+          offset: 0,
+          width: width,
+          count: count,
+          stride: stride,
+          description: 'R.',
+          fields: fields,
+        ),
+      ],
+    );
+    expect(_issues(m(size: 0x30)), ['one: size 0x30 is not a power of two']);
+    expect(_issues(m(wordWidth: 16)), ['one: word width 16 is not 32 or 64']);
+    expect(_issues(m(width: 12)), ['one.R: width 12 is not 8, 16, 32 or 64']);
+    expect(_issues(m(count: 0)), ['one.R: count 0 is less than 1']);
+    expect(_issues(m(count: 2, stride: 2)), [
+      'one.R: stride 0x2 does not hold 4 bytes',
+    ]);
+    expect(_issues(m(fields: const [])), ['one.R: has no fields']);
+  });
 }

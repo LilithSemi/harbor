@@ -328,7 +328,8 @@ class HarborRegisterMap {
     final out = <HarborRegisterIssue>[];
     void add(String msg, {String? reg, String? field}) =>
         out.add(HarborRegisterIssue(name, msg, register: reg, field: field));
-    String hex(int v) => '0x${v.toRadixString(16)}';
+    String hex(int v) =>
+        v < 0 ? '-0x${(-v).toRadixString(16)}' : '0x${v.toRadixString(16)}';
 
     if (!_mapName.hasMatch(name)) add('name is not [a-z][a-z0-9_]*');
     if (description.trim().isEmpty) add('empty description');
@@ -354,7 +355,9 @@ class HarborRegisterMap {
         );
       }
       if (r.count < 1) add('count ${r.count} is less than 1', reg: r.name);
-      if (r.count > 1 && (r.stride < bytes || r.stride % bytes != 0)) {
+      if (r.count > 1 &&
+          bytes > 0 &&
+          (r.stride < bytes || r.stride % bytes != 0)) {
         add('stride ${hex(r.stride)} does not hold $bytes bytes', reg: r.name);
       }
       final end = r.offsetOf(r.count - 1) + bytes;
@@ -373,15 +376,24 @@ class HarborRegisterMap {
         if (!_upperName.hasMatch(f.name)) fadd('name is not [A-Z][A-Z0-9_]*');
         if (!fieldNames.add(f.name)) fadd('name is used twice');
         if (f.description.trim().isEmpty) fadd('empty description');
-        if (f.width < 1 || f.bit < 0 || f.msb >= w) {
+        final shaped = f.width >= 1 && f.bit >= 0;
+        if (!shaped) {
+          fadd(
+            f.width < 1
+                ? 'width ${f.width} is less than 1'
+                : 'bit ${f.bit} is negative',
+          );
+        } else if (f.msb >= w) {
           fadd('bits ${f.msb}:${f.bit} are outside the $w-bit register');
         }
-        if (f.width < 64 &&
-            BigInt.from(f.reset).toUnsigned(64) > _ones(f.width)) {
+        final reset = BigInt.from(f.reset);
+        if (shaped &&
+            (reset < -(BigInt.one << (f.width - 1)) ||
+                reset >= BigInt.one << f.width)) {
           fadd('reset ${hex(f.reset)} does not fit in ${f.width} bits');
         }
         for (final g in r.fields.take(i)) {
-          if (f.bit <= g.msb && g.bit <= f.msb)
+          if (shaped && f.bit <= g.msb && g.bit <= f.msb)
             fadd('overlaps field ${g.name}');
         }
         switch (f.source) {
@@ -404,7 +416,8 @@ class HarborRegisterMap {
           if (!valueNames.add(v.name)) fadd('value ${v.name} is used twice');
           if (v.description.trim().isEmpty)
             fadd('value ${v.name} has an empty description');
-          if (v.value < 0 || BigInt.from(v.value) > _ones(f.width)) {
+          if (shaped &&
+              (v.value < 0 || BigInt.from(v.value) > _ones(f.width))) {
             fadd('value ${v.name} does not fit in ${f.width} bits');
           }
         }
@@ -456,7 +469,15 @@ class HarborRegisterMap {
           add('value ${b.value} does not fit the select field', reg: b.name);
         }
       } on ArgumentError {
-        add('select ${b.select} names no field', reg: b.name);
+        final m = _path.firstMatch(b.select);
+        final r = m == null
+            ? null
+            : registers.where((r) => r.name == m[1]).firstOrNull;
+        if (r != null && m![2] != null && int.parse(m[2]!) >= r.count) {
+          add('index ${m[2]} is out of range for ${r.name}', reg: b.name);
+        } else {
+          add('select ${b.select} names no field', reg: b.name);
+        }
       }
     }
 
