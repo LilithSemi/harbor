@@ -32,7 +32,11 @@ void main() {
       ]),
     );
     for (final p in pages.keys.where((p) => p.startsWith('peripherals/'))) {
-      expect(pages['$name.typ'], contains('#include "$p"'), reason: p);
+      expect(
+        pages['$name.typ'],
+        contains('#include ${harborTypstString(p)}'),
+        reason: p,
+      );
     }
   });
 
@@ -119,7 +123,15 @@ void main() {
       fabricDomain: 'sys',
       masters: [],
       memoryMap: [],
-      clocks: [],
+      clocks: [
+        HarborDocClock(
+          name: 'sys',
+          frequency: 50000000,
+          source: 'fixed',
+          primary: true,
+          devices: ['d'],
+        ),
+      ],
       interrupts: [],
       pads: [],
       devices: [
@@ -161,6 +173,155 @@ void main() {
     expect(out['x.typ'], isNot(contains('0-bit')));
     expect(out['block-diagram.typ'], isNot(contains('0-bit')));
     expect(out['pinout.typ'], contains('The target has no pin map.'));
+  });
+
+  test('the printed reset and access follow the map', () {
+    final clint = pages['peripherals/clint.typ']!;
+    expect(clint, contains('("0x0000", "MSIP", "rw", "0x00000000", '));
+    expect(clint, contains('("0", "MSIP", "rw", "0x0", '));
+    expect(
+      clint,
+      contains('("0x4000", "MTIMECMP", "rw", "0xffffffffffffffff", '),
+    );
+    expect(
+      clint,
+      contains('("63:0", "MTIMECMP", "rw", "0xffffffffffffffff", '),
+    );
+    expect(clint, contains('((0, 0, "MSIP"),)'));
+  });
+
+  group('alternate functions', () {
+    HarborDocFacts facts(HarborGpio gpio, List<HarborDocPad> pads) =>
+        HarborDocFacts(
+          name: 'x',
+          fabricKind: 'wishbone',
+          fabricDataWidth: 32,
+          fabricDomain: 'sys',
+          masters: const [],
+          memoryMap: const [],
+          clocks: const [
+            HarborDocClock(
+              name: 'sys',
+              frequency: 50000000,
+              source: 'fixed',
+              primary: true,
+              devices: ['gpio'],
+            ),
+          ],
+          interrupts: const [],
+          pads: pads,
+          devices: [
+            HarborDocDevice(
+              name: 'gpio',
+              title: 'GPIO',
+              description: 'Pins.',
+              compatible: null,
+              base: 0,
+              size: 0x1000,
+              domain: 'sys',
+              crossed: false,
+              kind: 'dev',
+              irqs: const [],
+              controller: null,
+              svd: [
+                HarborSvdPeripheral(
+                  name: 'GPIO',
+                  baseAddress: 0,
+                  size: 0x1000,
+                  registers: harborGpioRegisters(
+                    pinCount: 4,
+                    banks: gpio.banks,
+                  ),
+                ),
+              ],
+              lineNames: gpio.lineNames ?? const [],
+            ),
+          ],
+        );
+
+    HarborGpio make() => HarborGpio(
+      baseAddress: 0,
+      pinCount: 4,
+      banks: const [
+        HarborPinmuxBank(
+          4,
+          functions: [HarborPinFunction.output(0, 'uart1.tx')],
+        ),
+      ],
+    )..lineNames = ['tx', '', '', ''];
+
+    test('the pin table lists only the pads of this device', () {
+      final page = HarborTypstGenerator(
+        facts(make(), const [
+          HarborDocPad(
+            signal: 'tx',
+            site: 'A1',
+            standard: 'LVCMOS33',
+            label: 'GPIO0/uart1.tx',
+            pin: 'tx',
+          ),
+          HarborDocPad(
+            signal: 'other',
+            site: 'B2',
+            standard: 'LVCMOS33',
+            label: 'GPIO0/spi.sck',
+            pin: 'other',
+          ),
+          HarborDocPad(
+            signal: 'plain',
+            site: 'C3',
+            standard: 'LVCMOS33',
+            label: '',
+            pin: 'plain',
+          ),
+        ]),
+      ).generate()['peripherals/gpio.typ']!;
+      expect(page, contains('#heading(level: 2, "Alternate functions")'));
+      expect(
+        page,
+        contains('#pin-table((("tx", "A1", "LVCMOS33", "GPIO0/uart1.tx"),))'),
+      );
+    });
+
+    test('the FUNC fields are listed when the target has no pads', () {
+      final page = HarborTypstGenerator(
+        facts(make(), const []),
+      ).generate()['peripherals/gpio.typ']!;
+      expect(page, contains('#heading(level: 2, "Alternate functions")'));
+      expect(page, contains('#info-table((("FUNC0.'));
+      expect(page, isNot(contains('#pin-table')));
+    });
+  });
+
+  test('a device in an unknown clock domain is refused', () {
+    const lost = HarborDocFacts(
+      name: 'x',
+      fabricKind: 'wishbone',
+      fabricDataWidth: 32,
+      fabricDomain: 'sys',
+      masters: [],
+      memoryMap: [],
+      clocks: [],
+      interrupts: [],
+      pads: [],
+      devices: [
+        HarborDocDevice(
+          name: 'd',
+          title: 'D',
+          description: '',
+          compatible: null,
+          base: 0,
+          size: 0x1000,
+          domain: 'nope',
+          crossed: false,
+          kind: 'dev',
+          irqs: [],
+          controller: null,
+          svd: [],
+        ),
+      ],
+    );
+    expect(() => HarborTypstGenerator(lost).generate(), throwsStateError);
   });
 
   test('generateAll needs the fabric unless docs is false', () async {

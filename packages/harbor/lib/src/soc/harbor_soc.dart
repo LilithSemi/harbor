@@ -3947,6 +3947,7 @@ class HarborSoC extends BridgeModule {
             irqs: List.of(irqs),
             controller: irqs.isEmpty ? null : controller?.name,
             svd: svd,
+            lineNames: m is HarborGpio ? (m.lineNames ?? const []) : const [],
           );
         }(),
     ];
@@ -4085,6 +4086,7 @@ class HarborSoC extends BridgeModule {
             site: p.site,
             standard: p.standard,
             label: labels[p.pin] ?? labels[p.signal] ?? '',
+            pin: p.pin,
           ),
         );
       }

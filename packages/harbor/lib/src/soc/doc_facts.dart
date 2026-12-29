@@ -70,6 +70,9 @@ class HarborDocDevice {
   /// The main SVD entry first, then the extra ones.
   final List<HarborSvdPeripheral> svd;
 
+  /// The `gpio-line-names` of a GPIO, else empty.
+  final List<String> lineNames;
+
   const HarborDocDevice({
     required this.name,
     required this.title,
@@ -83,6 +86,7 @@ class HarborDocDevice {
     required this.irqs,
     required this.controller,
     required this.svd,
+    this.lineNames = const [],
   });
 }
 
@@ -154,11 +158,15 @@ class HarborDocPad {
   final String standard;
   final String label;
 
+  /// The pin name that a `gpio-line-names` entry can use, or empty.
+  final String pin;
+
   const HarborDocPad({
     required this.signal,
     required this.site,
     required this.standard,
     required this.label,
+    this.pin = '',
   });
 }
 

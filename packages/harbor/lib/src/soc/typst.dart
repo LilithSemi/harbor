@@ -14,7 +14,7 @@ String _list(List<String> items) =>
 
 String _mhz(int hz) {
   var t = (hz / 1e6).toStringAsFixed(3);
-  if (t.contains('.')) t = t.replaceFirst(RegExp(r'\.?0+$'), '');
+  t = t.replaceFirst(RegExp(r'\.?0+$'), '');
   return '$t MHz';
 }
 
@@ -66,7 +66,7 @@ class HarborTypstGenerator {
       'pinout.typ',
       ...order,
     ]) {
-      top.writeln('#include "$p"');
+      top.writeln('#include ${_s(p)}');
     }
     pages['${facts.name}.typ'] = top.toString();
     return pages;
@@ -150,9 +150,12 @@ class HarborTypstGenerator {
     ];
     if (alt.isNotEmpty) {
       b.writeln('#heading(level: 2, "Alternate functions")');
+      // A pin with no alternate function has no label and is left out.
+      final own = {...d.lineNames};
       final pads = [
         for (final p in facts.pads)
-          if (p.label.startsWith('GPIO'))
+          if (p.label.isNotEmpty &&
+              (own.contains(p.pin) || own.contains(p.signal)))
             '(${_s(p.signal)}, ${_s(p.site)}, ${_s(p.standard)}, ${_s(p.label)})',
       ];
       if (pads.isNotEmpty) {
@@ -173,6 +176,15 @@ class HarborTypstGenerator {
       !r.writable ? 'ro' : (!r.readable ? 'wo' : 'rw');
 
   String _blockDiagram() {
+    final known = {for (final c in facts.clocks) c.name};
+    for (final d in facts.devices) {
+      if (!known.contains(d.domain)) {
+        throw StateError(
+          '${facts.name}: device ${d.name} is in clock domain "${d.domain}", '
+          'which is not in the clock list.',
+        );
+      }
+    }
     final masters = [
       for (final m in facts.masters)
         '(${_s(m.name)}, ${m.crossed ? '"CDC"' : 'none'})',

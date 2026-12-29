@@ -109,6 +109,15 @@ final Map<String, HarborSoC Function()> _shapes = {
       _fixed('periph', 25000000, 50000000),
     ],
   ),
+  'sim_docs': () => HarborSoC(
+    name: 'SameSoc',
+    compatible: 'test,same',
+    target: const HarborSimTarget(frequency: 50000000),
+    clocks: [
+      _fixed('sys', 50000000, 50000000),
+      _fixed('periph', 25000000, 50000000),
+    ],
+  ),
 };
 
 const _golden = <String, Map<String, (int, int)>>{
@@ -223,10 +232,35 @@ const _golden = <String, Map<String, (int, int)>>{
     'rtl/SameSoc.sv': (5470816785315633576, 3096),
     'synth.tcl': (8754186939209856494, 298),
   },
+  'sim_docs': {
+    'Makefile': (223147974696988217, 527),
+    'SameSoc.asl': (-4153540468769233408, 1804),
+    'SameSoc.board.zon': (-6589013096454627945, 30),
+    'SameSoc.dot': (-2149597148694511815, 707),
+    'SameSoc.dts': (3929508069911477244, 1221),
+    'SameSoc.mermaid.md': (5741161713959148040, 278),
+    'SameSoc.svd': (-4419691959608313873, 34020),
+    'doc/SameSoc.typ': (-4529335212031148836, 299),
+    'doc/block-diagram.typ': (6876019410528757015, 228),
+    'doc/clocks.typ': (-4585780005986713313, 158),
+    'doc/harbor.typ': (-8572727896950572528, 7877),
+    'doc/interrupts.typ': (-9117678037650150942, 133),
+    'doc/memory-map.typ': (-4119143336893750728, 209),
+    'doc/peripherals/uart.typ': (7582036332090686518, 6430),
+    'doc/pinout.typ': (-3237416147117461431, 85),
+    'filelist.f': (8253695743297555114, 86),
+    'rtl/HarborRegFifoRam_8x16_z.sv': (751694156358841185, 391),
+    'rtl/HarborUart_wishbone_a12_d8.sv': (-7021168600380535297, 27364),
+    'rtl/SameSoc.sv': (809878228415021899, 1449),
+    'sim/main.cpp': (5791494639812662376, 2267),
+  },
 };
 
 /// The hash of each generated file of [soc], by its path in the output.
-Future<Map<String, (int, int)>> _files(HarborSoC soc) async {
+Future<Map<String, (int, int)>> _files(
+  HarborSoC soc, {
+  bool docs = false,
+}) async {
   final domains = ['sys', if (soc.clockDomain('periph') != null) 'periph'];
   for (var i = 0; i < domains.length; i++) {
     soc.addPeripheral(
@@ -234,9 +268,10 @@ Future<Map<String, (int, int)>> _files(HarborSoC soc) async {
       clockDomainName: domains[i],
     );
   }
+  if (docs) soc.buildFabric();
   final dir = Directory.systemTemp.createTempSync('harbor_clock_same_');
   try {
-    await soc.generateAll(dir, docs: false);
+    await soc.generateAll(dir, docs: docs);
     final files = dir.listSync(recursive: true).whereType<File>().toList()
       ..sort((a, b) => a.path.compareTo(b.path));
     return {
@@ -255,7 +290,7 @@ void main() {
 
   for (final e in _shapes.entries) {
     test('${e.key} with no related domain gives the same files', () async {
-      final got = await _files(e.value());
+      final got = await _files(e.value(), docs: e.key == 'sim_docs');
       printOnFailure("'${e.key}': $got,");
       expect(got, _golden[e.key]);
     });
