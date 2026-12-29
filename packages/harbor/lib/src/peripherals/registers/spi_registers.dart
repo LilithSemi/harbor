@@ -1,12 +1,10 @@
 import '../register_map.dart';
 
 /// The registers of the SPI controller. Each register is in its own 64-bit
-/// slot. [dma] adds the DMA registers and the DMA status bits. [dataWidth] is
-/// the bus width.
+/// slot. [dma] adds the DMA registers and the DMA status bits.
 HarborRegisterMap harborSpiRegisters({
   required int csCount,
   required int spiDataWidth,
-  required int dataWidth,
   required bool dma,
   required int dmaAddressWidth,
 }) {

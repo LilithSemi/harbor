@@ -198,7 +198,6 @@ class HarborSpiController extends BridgeModule
     final regs = harborSpiRegisters(
       csCount: csCount,
       spiDataWidth: spiDataWidth,
-      dataWidth: dw,
       dma: dma,
       dmaAddressWidth: dmaAddressWidth,
     ).build(bus, clk, reset);

@@ -198,7 +198,6 @@ void main() {
         harborSpiRegisters(
           csCount: cs,
           spiDataWidth: bits,
-          dataWidth: width,
           dma: dma,
           dmaAddressWidth: addr,
         ),
