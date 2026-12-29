@@ -453,9 +453,26 @@ void main() {
       expect(d.irq(0), 1);
       expect(await d.read(_claim), 35);
       expect(await d.read(_claim), 0);
-      d.srcs[35].inject(0);
-      await d.write(_claim, 35);
       expect(await d.read(_pend + 4), 0);
+      await d.write(_claim, 35);
+      await d.idle(3);
+      expect(await d.read(_pend + 4), 1 << 3, reason: 'the level is high');
+      expect(await d.read(_claim), 35);
+      await Simulator.endSimulation();
+    });
+
+    test('a complete of a source in the second full word re-arms it', () async {
+      final d = await _start(32, 64, 1);
+      await d.write(_pri + 60 * 4, 1);
+      await d.write(_en + 4, 1 << 28);
+      d.srcs[60].inject(1);
+      await d.idle(3);
+      expect(await d.read(_claim), 60);
+      expect(await d.read(_pend + 4), 0);
+      await d.write(_claim, 60);
+      await d.idle(3);
+      expect(await d.read(_pend + 4), 1 << 28);
+      expect(await d.read(_claim), 60);
       await Simulator.endSimulation();
     });
   });
