@@ -3389,23 +3389,46 @@ class HarborSoC extends BridgeModule {
   /// cycles. The `interrupt` output of a module with its own clock always
   /// goes through the two flops. A crossing line with an edge trigger must
   /// hold each level for 2 controller clock periods or more.
+  ///
+  /// A crossing line that no flop drives first goes through one flop on its
+  /// source clock, so the synchronizer samples no logic. This adds 1 source
+  /// cycle.
   Logic interruptSignal(
     BridgeModule module,
     int line, {
     BridgeModule? controller,
   }) {
     final lines = _interruptLines[module];
-    final irq = lines == null ? module.output('interrupt') : lines[line];
+    var irq = lines == null ? module.output('interrupt') : lines[line];
     if (controller == null) return irq;
     final dest = domainFor(_boundDomain[controller]);
     final ownClock = lines == null && _hasOwnClock(module);
-    if (!ownClock) {
+    final Logic? sourceClk;
+    final Logic? sourceReset;
+    if (ownClock) {
+      sourceClk = module.input('clk').srcConnection;
+      sourceReset = module.input('reset').srcConnection;
+    } else {
       final source = lines == null
           ? domainFor(_boundDomain[module])
           : _fabricDomain;
       if (dest == null || identical(source?.clk, dest.clk)) return irq;
+      sourceClk = source?.clk ?? _boardClk;
+      sourceReset = source?.reset ?? _systemReset;
     }
     final name = lines == null ? module.name : '${module.name}_line$line';
+    if (!harborFromFlop(irq)) {
+      if (sourceClk == null || sourceReset == null) {
+        throw StateError(
+          'the interrupt of ${module.name} crosses to another clock and no '
+          'flop drives it. Connect clk and reset of the module before the '
+          'interrupt controller is wired, or drive the interrupt from a flop',
+        );
+      }
+      final q = Logic(name: '${name}_irq_src');
+      Sequential(sourceClk, reset: sourceReset, [q < irq]);
+      irq = q;
+    }
     final sync = Logic(name: '${name}_irq_sync', width: 2);
     Sequential(dest?.clk ?? _boardClk, reset: dest?.reset ?? _systemReset, [
       sync < [sync[0], irq].concat(),

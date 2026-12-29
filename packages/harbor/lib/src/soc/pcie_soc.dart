@@ -671,7 +671,14 @@ extension HarborSoCPcie on HarborSoC {
       if (lines > 0) {
         final sync = HarborCdcSync(width: lines, name: '${name}_irq_sync');
         addSubModule(sync);
-        sync.input('async_in').srcConnection! <= irqLines!;
+        var source = irqLines!;
+        if (!harborFromFlop(source)) {
+          final (clk, reset) = defaultClock;
+          final q = Logic(name: '${name}_irq_src', width: lines);
+          Sequential(clk, reset: reset, [q < source]);
+          source = q;
+        }
+        sync.input('async_in').srcConnection! <= source;
         sync.input('dst_clk').srcConnection! <= link.userClk;
         sync.input('dst_reset').srcConnection! <= dataReset;
         syncedLines = sync.syncOut;

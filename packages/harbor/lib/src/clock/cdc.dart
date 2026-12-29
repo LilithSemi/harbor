@@ -1005,3 +1005,27 @@ Logic harborMarkSync(Logic flop) {
 
 /// Whether [flop] has a [harborMarkSync] mark.
 bool harborIsSyncFlop(Logic flop) => _syncFlops[flop] ?? false;
+
+/// Gives [irq] from one flop on [clk] when [cross] is true, else [irq]. A
+/// device on its own clock drives its `interrupt` through this flop, so a
+/// synchronizer on another clock samples a flop and no logic. The flop adds
+/// 1 [clk] cycle.
+Logic harborInterruptFlop(
+  Logic clk,
+  Logic reset,
+  Logic irq, {
+  required bool cross,
+}) {
+  if (!cross) return irq;
+  final q = Logic(name: 'interrupt_q');
+  Sequential(clk, reset: reset, [q < irq]);
+  return q;
+}
+
+/// Whether a flop drives [s], through wires only.
+bool harborFromFlop(Logic s) {
+  for (Logic? x = s; x != null; x = x.srcConnection) {
+    if (x.isOutput && x.parentModule is Sequential) return true;
+  }
+  return false;
+}

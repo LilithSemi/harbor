@@ -438,6 +438,24 @@ void main() {
       expect(own.ownClock, isTrue);
     });
 
+    test('a crossing line with logic gets a flop on its source clock', () {
+      final soc = twoDomains();
+      final gpio = soc.addPeripheral(
+        HarborGpio(baseAddress: 0x10001000),
+        clockDomainName: 'dev',
+      );
+      final plic = soc.addPeripheral(
+        HarborPlic(baseAddress: 0x0C000000, sources: 8, contexts: 1),
+      );
+      HarborInterruptRouting.forSoC(soc)!.connectSoCSources(soc);
+      final src = _syncInput(plic.input('src_irq_1'));
+      expect(src.name, 'gpio_irq_src');
+      final flop = _flopOf(src)!;
+      final loads = flop.inputs.values.map((p) => p.srcConnection);
+      expect(loads, contains(same(soc.clockDomain('dev')!.clk)));
+      expect(loads, contains(same(gpio.output('interrupt'))));
+    });
+
     test('the interrupt controller is not its own source', () {
       final soc = buildSoC();
       final routing = HarborInterruptRouting.forSoC(soc)!;
@@ -603,6 +621,41 @@ void main() {
 }
 
 /// A device on its own clock, with an `interrupt` output from that clock.
+/// The flop that drives [s] through wires only.
+Sequential? _flopOf(Logic s) {
+  for (Logic? x = s; x != null; x = x.srcConnection) {
+    if (x.isOutput && x.parentModule is Sequential) {
+      return x.parentModule! as Sequential;
+    }
+  }
+  return null;
+}
+
+/// The output port of a module that drives [s] through wires only.
+Logic _portOf(Logic s) {
+  var x = s;
+  while (!x.isOutput && x.srcConnection != null) {
+    x = x.srcConnection!;
+  }
+  return x;
+}
+
+/// The signal that the first stage of the interrupt synchronizer in front of
+/// the controller input [irq] loads. Only wires and a concatenation are
+/// between them.
+Logic _syncInput(Logic irq) {
+  final stage1 = _portOf(irq.srcConnection!);
+  final sync = stage1.parentModule!.inputs.values.single.srcConnection!;
+  final flop = _flopOf(sync)!;
+  final concat = flop.inputs.values
+      .map((p) => _portOf(p.srcConnection!))
+      .singleWhere((s) => s.parentModule is Concat);
+  final parts = concat.parentModule!.inputs.values
+      .map((p) => p.srcConnection!)
+      .toList();
+  return parts.firstWhere((s) => _portOf(s).parentModule is! BusSubset);
+}
+
 class _OwnClockIrq extends BridgeModule
     with HarborDeviceTreeNodeProvider, HarborOwnClockModule {
   _OwnClockIrq() : super('RoutingOwnClockIrq', name: 'own') {
