@@ -48,6 +48,7 @@ import 'board.dart';
 import 'board_zon.dart';
 import 'cpu.dart';
 import 'device_tree.dart';
+import 'doc_facts.dart';
 import 'graph.dart';
 import 'idelay_ctrl.dart';
 import 'interrupt_routing.dart';
@@ -3833,6 +3834,201 @@ class HarborSoC extends BridgeModule {
           if (assign[p] != null) p: assign[p]!,
       },
     ).generate();
+  }
+
+  /// The facts of this SoC that the generated manual pages print. Every list
+  /// has a fixed order, so the pages do not depend on map order.
+  HarborDocFacts docFacts() {
+    final assign = interruptLineAssignments();
+    String domainOf(String? domainName) => domainFor(domainName)?.name ?? '';
+    final fabricName = _fabricDomain?.name ?? '';
+
+    final masters = [
+      for (final e in _masters)
+        HarborDocMaster(
+          name: e.module.name,
+          domain: domainOf(e.clockDomainName),
+          crossed: harborCrossedPorts(e.module)[e.busInterfaceName] != null,
+        ),
+      if (_masters.isEmpty)
+        for (final c in cpus)
+          HarborDocMaster(
+            name: 'hart ${c.hartId} (${c.isa})',
+            domain: fabricName,
+            crossed: false,
+          ),
+    ];
+
+    HarborDeviceTreeNode dtOf(BridgeModule m) =>
+        (m as HarborDeviceTreeNodeProvider).dtNode;
+    String kindOf(BridgeModule m) => dtOf(m).interruptController
+        ? 'irqc'
+        : m is HarborSystemMemoryProvider
+        ? 'mem'
+        : 'dev';
+    final controller = _peripherals
+        .map((e) => e.module)
+        .where((m) => dtOf(m).interruptController)
+        .firstOrNull
+        ?.name;
+
+    final devices = [
+      for (final e in _peripherals)
+        () {
+          final m = e.module;
+          final svd = m is HarborSvdPeripheralProvider
+              ? [
+                  (m as HarborSvdPeripheralProvider).svdPeripheral,
+                  ...(m as HarborSvdPeripheralProvider).extraSvdPeripherals,
+                ]
+              : <HarborSvdPeripheral>[];
+          final irqs = assign[m] ?? const <int>[];
+          return HarborDocDevice(
+            name: m.name,
+            title: svd.isEmpty ? m.name : svd.first.name,
+            description: svd.firstOrNull?.description ?? '',
+            compatible: dtOf(m).compatible.firstOrNull,
+            base: e.addressRange.start,
+            size: e.addressRange.size,
+            domain: domainOf(e.clockDomainName),
+            crossed: harborCrossedPorts(m).isNotEmpty,
+            kind: kindOf(m),
+            irqs: List.of(irqs),
+            controller: irqs.isEmpty ? null : controller,
+            svd: svd,
+          );
+        }(),
+    ];
+
+    final entryOf = {for (final e in _peripherals) e.module: e};
+    final memoryMap =
+        [
+          for (final d in devices)
+            HarborDocMemoryRow(
+              base: d.base,
+              size: d.size,
+              name: d.name,
+              kind: d.kind,
+              domain: d.domain,
+              compatible: d.compatible ?? '-',
+            ),
+          for (final s in _secondarySlaves)
+            HarborDocMemoryRow(
+              base: s.addressRange.start,
+              size: s.addressRange.size,
+              name: '${s.module.name}.${s.busInterfaceName}',
+              kind: kindOf(s.module),
+              domain: domainOf(entryOf[s.module]?.clockDomainName),
+              compatible: dtOf(s.module).compatible.firstOrNull ?? '-',
+            ),
+        ]..sort((a, b) {
+          final c = a.base.compareTo(b.base);
+          return c != 0 ? c : a.name.compareTo(b.name);
+        });
+
+    final clocks = [
+      for (final d in _clockDomains.values)
+        HarborDocClock(
+          name: d.name,
+          frequency: d.config.frequency,
+          source: d.config.source.name,
+          primary: d.config.isPrimary,
+          devices: [
+            for (final dev in devices)
+              if (dev.domain == d.name) dev.name,
+          ],
+        ),
+    ]..sort((a, b) => a.name.compareTo(b.name));
+
+    final controllerDomain = controller == null
+        ? ''
+        : devices.firstWhere((d) => d.name == controller).domain;
+    final interrupts =
+        [
+          for (final d in devices)
+            for (final irq in d.irqs)
+              HarborDocIrq(
+                controller: d.controller ?? '',
+                line: irq,
+                device: d.name,
+                target: d.controller ?? '',
+                crossing: d.domain != controllerDomain ? 'sync' : 'none',
+              ),
+        ]..sort((a, b) {
+          final c = a.controller.compareTo(b.controller);
+          if (c != 0) return c;
+          final l = a.line.compareTo(b.line);
+          return l != 0 ? l : a.device.compareTo(b.device);
+        });
+    final hartRows =
+        [
+          for (final e in _peripherals)
+            for (final ctx in dtOf(e.module).hartInterrupts)
+              HarborDocIrq(
+                controller: e.module.name,
+                line: ctx.cause,
+                device: 'hart ${ctx.hartId}',
+                target: e.module.name,
+                crossing: 'none',
+              ),
+        ]..sort((a, b) {
+          final c = a.controller.compareTo(b.controller);
+          if (c != 0) return c;
+          final d = a.device.compareTo(b.device);
+          return d != 0 ? d : a.line.compareTo(b.line);
+        });
+
+    final t = target;
+    final pads = <HarborDocPad>[];
+    if (t is HarborFpgaTarget) {
+      for (final e in t.pinMap.entries) {
+        final words = e.value.trim().split(RegExp(r'\s+'));
+        pads.add(
+          HarborDocPad(
+            signal: e.key,
+            site: words.first,
+            standard: words.length > 1 ? words[1] : '',
+            label: '',
+          ),
+        );
+      }
+    } else if (t is HarborAsicTarget && t.padPlan != null) {
+      final plan = t.padPlan!;
+      for (final edge in HarborPadPlan.sideOrder) {
+        for (final (i, pad) in plan.side(edge).indexed) {
+          final port = pad.port;
+          pads.add(
+            HarborDocPad(
+              signal: port == null
+                  ? pad.inst
+                  : port.width > 1
+                  ? '${port.name}[${pad.bit}]'
+                  : port.name,
+              site: '${edge.name} $i',
+              standard: pad.kind.name,
+              label: '',
+            ),
+          );
+        }
+      }
+    }
+    pads.sort((a, b) {
+      final c = a.signal.compareTo(b.signal);
+      return c != 0 ? c : a.site.compareTo(b.site);
+    });
+
+    return HarborDocFacts(
+      name: name,
+      fabricKind: fabricKind.name,
+      fabricDataWidth: channelWidths()?.dataWidth ?? 0,
+      fabricDomain: fabricName,
+      masters: masters,
+      devices: devices,
+      memoryMap: memoryMap,
+      clocks: clocks,
+      interrupts: [...interrupts, ...hartRows],
+      pads: pads,
+    );
   }
 
   /// Generates a Mermaid flowchart of this SoC's topology.

@@ -82,6 +82,7 @@ export 'src/soc/device/devices_io.dart' hide registerIoDevices;
 export 'src/soc/device/devices_memory.dart' hide registerMemoryDevices;
 export 'src/soc/device/devices_simple.dart' hide registerSimpleDevices;
 export 'src/soc/device_tree.dart';
+export 'src/soc/doc_facts.dart';
 export 'src/soc/ethernet_soc.dart';
 export 'src/soc/i2c_share_soc.dart';
 export 'src/soc/scanout_display_soc.dart';
@@ -92,6 +93,7 @@ export 'src/soc/pcie_soc.dart';
 export 'src/soc/interrupt_routing.dart';
 export 'src/soc/power_domain.dart';
 export 'src/soc/svd.dart';
+export 'src/soc/typst_template.dart';
 export 'src/soc/target.dart';
 export 'src/soc/xilinx_hp_sites.dart' show harborXilinxHpSites;
 
