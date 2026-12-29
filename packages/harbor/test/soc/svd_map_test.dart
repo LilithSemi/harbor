@@ -190,4 +190,78 @@ void main() {
     expect(regs['THR']!.$4, 'write-only');
     expect(svd, contains('<readAction>modify</readAction>'));
   });
+
+  group('every peripheral SVD entry comes from its register map', () {
+    void check(
+      String label,
+      HarborSvdPeripheralProvider dut,
+      HarborRegisterMap map,
+    ) {
+      test(label, () {
+        final svd = dut.svdPeripheral;
+        expect(svd.registers, isNotNull);
+        expect(map.registers, isNotEmpty);
+        expect(
+          svd.registers!.registers.map((r) => (r.name, r.offset)),
+          map.registers.map((r) => (r.name, r.offset)),
+        );
+      });
+    }
+
+    check(
+      'gpio',
+      HarborGpio(baseAddress: 0, pinCount: 8),
+      harborGpioRegisters(pinCount: 8),
+    );
+    check(
+      'i2c',
+      HarborI2cController(baseAddress: 0, arbitrated: true),
+      harborI2cRegisters(arbitrated: true),
+    );
+    check(
+      'spi',
+      HarborSpiController(baseAddress: 0, csCount: 2),
+      harborSpiRegisters(
+        csCount: 2,
+        spiDataWidth: 8,
+        dma: false,
+        dmaAddressWidth: 32,
+      ),
+    );
+    check(
+      'watchdog',
+      HarborWatchdog(baseAddress: 0, counterWidth: 24),
+      harborWatchdogRegisters(counterWidth: 24),
+    );
+    check(
+      'plic',
+      HarborPlic(baseAddress: 0, sources: 40, contexts: 2),
+      harborPlicRegisters(sources: 40, contexts: 2, priorityBits: 3),
+    );
+    check(
+      'reset controller',
+      HarborResetController(baseAddress: 0, domainCount: 3, minHoldCycles: 4),
+      harborResetControllerRegisters(domainCount: 3, minHoldCycles: 4),
+    );
+
+    test('a GPIO with banks lists the FUNC registers', () {
+      final banks = [
+        const HarborPinmuxBank(
+          4,
+          functions: [HarborPinFunction.output(0, 'uart1.tx')],
+        ),
+      ];
+      final svd = HarborGpio(
+        baseAddress: 0,
+        pinCount: 4,
+        banks: banks,
+      ).svdPeripheral;
+      final names = svd.registers!.registers.map((r) => r.name);
+      expect(names, contains('FUNC0'));
+      expect(
+        svd.registers!.registers.firstWhere((r) => r.name == 'FUNC0').offset,
+        harborGpioFuncOffset,
+      );
+    });
+  });
 }

@@ -218,5 +218,6 @@ class HarborWatchdog extends BridgeModule
     description: 'Watchdog timer',
     baseAddress: baseAddress,
     size: 0x1000,
+    registers: harborWatchdogRegisters(counterWidth: counterWidth),
   );
 }

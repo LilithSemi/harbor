@@ -985,5 +985,6 @@ class HarborI2cController extends BridgeModule
     description: 'I2C master/slave controller',
     baseAddress: baseAddress,
     size: 0x1000,
+    registers: harborI2cRegisters(arbitrated: arbitrated),
   );
 }

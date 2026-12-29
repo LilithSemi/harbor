@@ -342,5 +342,9 @@ class HarborResetController extends BridgeModule
     description: 'System reset controller',
     baseAddress: baseAddress,
     size: 0x1000,
+    registers: harborResetControllerRegisters(
+      domainCount: domainCount,
+      minHoldCycles: minHoldCycles,
+    ),
   );
 }

@@ -651,5 +651,11 @@ class HarborSpiController extends BridgeModule
     description: 'SPI master and slave controller',
     baseAddress: baseAddress,
     size: 0x1000,
+    registers: harborSpiRegisters(
+      csCount: csCount,
+      spiDataWidth: spiDataWidth,
+      dma: dma,
+      dmaAddressWidth: dmaAddressWidth,
+    ),
   );
 }

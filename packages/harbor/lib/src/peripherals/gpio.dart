@@ -274,5 +274,6 @@ class HarborGpio extends BridgeModule
     description: 'General-purpose I/O controller',
     baseAddress: baseAddress,
     size: 0x1000,
+    registers: harborGpioRegisters(pinCount: pinCount, banks: banks),
   );
 }

@@ -223,17 +223,7 @@ void main() {
               kind: 'dev',
               irqs: const [],
               controller: null,
-              svd: [
-                HarborSvdPeripheral(
-                  name: 'GPIO',
-                  baseAddress: 0,
-                  size: 0x1000,
-                  registers: harborGpioRegisters(
-                    pinCount: 4,
-                    banks: gpio.banks,
-                  ),
-                ),
-              ],
+              svd: [gpio.svdPeripheral],
               lineNames: gpio.lineNames ?? const [],
             ),
           ],

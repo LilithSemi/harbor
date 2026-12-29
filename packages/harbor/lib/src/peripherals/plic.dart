@@ -286,5 +286,10 @@ class HarborPlic extends BridgeModule
     description: 'RISC-V Platform-Level Interrupt Controller',
     baseAddress: baseAddress,
     size: 0x4000000,
+    registers: harborPlicRegisters(
+      sources: sources,
+      contexts: contexts,
+      priorityBits: priorityBits,
+    ),
   );
 }
