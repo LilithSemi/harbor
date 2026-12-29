@@ -103,6 +103,14 @@ class HarborTypstGenerator {
       b.writeln(
         '#info-table(${_list([for (final r in rows) '(${_s(r.$1)}, ${_c(r.$2)})'])})',
       );
+      for (final s in d.sections) {
+        b.writeln('#heading(level: 2, ${_s(s.title)})');
+        b.writeln(_c(s.text));
+        if (s.rows.isEmpty) continue;
+        b.writeln(
+          '#info-table(${_list([for (final r in s.rows) '(${_s(r.$1)}, ${_c(r.$2)})'])})',
+        );
+      }
     }
     final map = svd?.registers;
     if (map == null) return b.toString();

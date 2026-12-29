@@ -44,6 +44,27 @@ class HarborDocMaster {
   });
 }
 
+/// A part of a peripheral page: a heading, a paragraph and a table.
+class HarborDocSection {
+  final String title;
+  final String text;
+
+  /// The (item, value) rows of the table. Empty gives no table.
+  final List<(String, String)> rows;
+
+  const HarborDocSection({
+    required this.title,
+    required this.text,
+    this.rows = const [],
+  });
+}
+
+/// A peripheral that adds parts to its manual page.
+mixin HarborDocSectionProvider {
+  /// The parts, in page order.
+  List<HarborDocSection> get docSections;
+}
+
 /// A peripheral of the SoC.
 class HarborDocDevice {
   /// Instance name.
@@ -75,6 +96,9 @@ class HarborDocDevice {
   /// The `gpio-line-names` of a GPIO, else empty.
   final List<String> lineNames;
 
+  /// The parts of the page that the peripheral adds.
+  final List<HarborDocSection> sections;
+
   const HarborDocDevice({
     required this.name,
     required this.title,
@@ -89,6 +113,7 @@ class HarborDocDevice {
     required this.controller,
     required this.svd,
     this.lineNames = const [],
+    this.sections = const [],
   });
 }
 

@@ -375,6 +375,43 @@ void main() {
     expect(soc.docFacts().name, 'stream_v1');
   });
 
+  test('the SPI flash gives its XIP window and partitions', () {
+    final flash = buildDocTwoHartSoc().docFacts().devices.firstWhere(
+      (d) => d.name == 'flash',
+    );
+    expect(flash.sections.map((s) => s.title), ['XIP window', 'Partitions']);
+    final rows = Map.fromEntries(
+      flash.sections.first.rows.map((r) => MapEntry(r.$1, r.$2)),
+    );
+    expect(rows['Base'], '0x20000000');
+    expect(rows['Size'], '0x1000000 bytes');
+    expect(rows['Access'], 'read only');
+    expect(rows['SPI clock'], '50 MHz, half of the clk input');
+    expect(rows['Read command'], startsWith('0x6b. '));
+    expect(rows['Read command'], contains('8 dummy clocks'));
+    expect(rows['Read command'], endsWith('the data on four lines.'));
+    expect(rows['Read size'], startsWith('16 bytes for each command'));
+    expect(rows['Quad enable'], contains('sr2Bit1'));
+    expect(rows['Quad enable'], contains('command 0xb with 8 dummy clocks'));
+    expect(rows['Erase and program'], 'Through the write port at 0x10004000');
+    expect(rows['Quad enable'], contains('When QE is set, it sends no write.'));
+    expect(
+      rows['Quad enable'],
+      contains('When the ID does not match, the register reads differ'),
+    );
+    expect(
+      flash.sections.first.text,
+      contains('acks a bus write as a read and discards the write data'),
+    );
+    expect(
+      flash.sections.first.text,
+      contains('On a line hit no flash command goes out.'),
+    );
+    expect(flash.sections.last.rows, [
+      ('river-fsbl', 'Offset 0x0, size 0x10000'),
+    ]);
+  });
+
   test('docFacts before the fabric is built throws', () {
     final soc = HarborSoC(name: 'EarlySoc', compatible: 'test,early');
     expect(soc.docFacts, throwsStateError);

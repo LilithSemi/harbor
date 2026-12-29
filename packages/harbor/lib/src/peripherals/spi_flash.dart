@@ -9,6 +9,7 @@ import '../blackbox/xilinx/xilinx.dart';
 import '../bus/bus.dart';
 import '../bus/bus_slave_port.dart';
 import '../soc/acpi.dart';
+import '../soc/doc_facts.dart';
 import '../soc/device_tree.dart';
 import '../soc/svd.dart';
 import '../memory/mmu_config.dart';
@@ -648,7 +649,8 @@ class HarborSpiFlashController extends BridgeModule
         HarborDeviceTreeNodeProvider,
         HarborAcpiDeviceProvider,
         HarborSvdPeripheralProvider,
-        HarborSecondarySlaveProvider {
+        HarborSecondarySlaveProvider,
+        HarborDocSectionProvider {
   /// Clocks that CS# stays high between frames: [tShslNs] rounded up to whole
   /// clocks of [clockHz], at least 1.
   static int csHighClocks(int tShslNs, int clockHz) =>
@@ -684,6 +686,12 @@ class HarborSpiFlashController extends BridgeModule
   /// [cpuPortBase] is set.
   BusSlavePort? cpuPortBus;
 
+  /// Frequency in Hz of the `clk` input. The SPI clock is half of it.
+  final int clockHz;
+
+  /// True when the DFU sink has the write command port.
+  final bool dfuWritePort;
+
   HarborSpiFlashController({
     required this.config,
     required this.baseAddress,
@@ -706,11 +714,11 @@ class HarborSpiFlashController extends BridgeModule
     // Frequency in Hz of the `clk` input. The write engine counts these
     // clocks to time out a busy part, and holds CS# high for tSHSL. The SPI
     // clock is this clock over 2.
-    required int clockHz,
+    required this.clockHz,
     HarborFabricKind fabricKind = HarborFabricKind.wishbone,
     bool crossFabricClock = false,
     this.cpuPortBase,
-    bool dfuWritePort = false,
+    this.dfuWritePort = false,
     String? name,
   }) : busBytes = (busDataWidth ?? 32) ~/ 8,
        super(
@@ -2276,6 +2284,101 @@ class HarborSpiFlashController extends BridgeModule
     baseAddress: baseAddress,
     size: config.size,
   );
+
+  @override
+  List<HarborDocSection> get docSections {
+    String hex(int v) => '0x${v.toRadixString(16)}';
+    final lines = switch (config.mode) {
+      HarborSpiFlashMode.standard => 'one line',
+      HarborSpiFlashMode.dual => 'two lines',
+      HarborSpiFlashMode.quad => 'four lines',
+    };
+    final lineBytes = busBytes * config.readAheadWords;
+    final qe =
+        config.mode == HarborSpiFlashMode.quad &&
+        config.quadEnable != HarborSpiFlashQuadEnable.none;
+    final portBase = cpuPortBase;
+    final sck = (clockHz / 2e6)
+        .toStringAsFixed(3)
+        .replaceFirst(RegExp(r'\.?0+$'), '');
+    return [
+      HarborDocSection(
+        title: 'XIP window',
+        text:
+            'The window maps the flash for data reads and instruction '
+            'fetch. The flash byte offset is the address in the window. Each '
+            'read gives a full bus word, with the byte at the lowest flash '
+            'address in bits 7:0. The controller acks a bus write as a read '
+            'and discards the write data, so the flash does not change. On a '
+            'line hit no flash command goes out. A read waits while an erase '
+            'or a program runs.',
+        rows: [
+          ('Base', '0x${baseAddress.toRadixString(16).padLeft(8, '0')}'),
+          ('Size', '${hex(config.size)} bytes'),
+          ('Access', 'read only'),
+          ('SPI clock', '$sck MHz, half of the clk input'),
+          (
+            'Read command',
+            '${hex(config.readCommand)}. The command and the '
+                '${config.addressBytes} address bytes go out on IO0, then '
+                '${config.dummyCycles} dummy clocks, then the data on $lines.',
+          ),
+          (
+            'Read size',
+            config.readAheadWords == 1
+                ? '$busBytes bytes for each command'
+                : '$lineBytes bytes for each command into a line buffer. A '
+                      'read in the line uses the buffer and sends no command. '
+                      'An erase or a program clears the line.',
+          ),
+          (
+            'CS# high',
+            'At least ${csHighClocks(config.tShslNs, clockHz)} clk cycles '
+                'between two commands',
+          ),
+          ('Startup', '$startupClocks SPI clocks with CS# high after reset'),
+          if (qe)
+            (
+              'Quad enable',
+              'After reset the controller reads the JEDEC manufacturer byte. '
+                  'When it matches, the controller reads the QE register with '
+                  'the ${config.quadEnable.name} method. When QE is set, it '
+                  'sends no write. When QE is clear, it reads the register '
+                  'again, and when the two reads agree it sets QE and reads '
+                  'it back. Bus reads wait until this ends. When the ID '
+                  'does not match, the register reads differ, or QE stays '
+                  'clear, reads use command '
+                  '${hex(config.fallbackReadCommand)} with '
+                  '${HarborSpiFlashConfig.fallbackDummyCycles} dummy clocks '
+                  'and the data on one line.',
+            ),
+          (
+            'Erase and program',
+            portBase != null
+                ? 'Through the write port at '
+                      '0x${portBase.toRadixString(16).padLeft(8, '0')}'
+                      '${dfuWritePort ? ' and the DFU sink' : ''}'
+                : dfuWritePort
+                ? 'Through the DFU sink only'
+                : 'Not available in this build',
+          ),
+        ],
+      ),
+      if (config.partitions.isNotEmpty)
+        HarborDocSection(
+          title: 'Partitions',
+          text: 'The device tree gives these flash partitions.',
+          rows: [
+            for (final p in config.partitions)
+              (
+                p.label,
+                'Offset ${hex(p.offset)}, size ${hex(p.size)}'
+                    '${p.osReadOnly ? ', read only for the OS' : ''}',
+              ),
+          ],
+        ),
+    ];
+  }
 
   @override
   List<HarborSvdPeripheral> get extraSvdPeripherals => _portRange == null

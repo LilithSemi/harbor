@@ -238,9 +238,9 @@ HarborSoC buildDocAsicSoc() {
   return soc;
 }
 
-/// A KC705 SoC with two harts, a CLINT for both, a PLIC, a UART and a GPIO
-/// on the board pins. The sys clock is 100 MHz from a PLL on the 200 MHz
-/// board clock. The fabric is built.
+/// A KC705 SoC with two harts, a CLINT for both, a PLIC, a UART, a quad SPI
+/// flash with a write port and a GPIO on the board pins. The sys clock is
+/// 100 MHz from a PLL on the 200 MHz board clock. The fabric is built.
 HarborSoC buildDocTwoHartSoc() {
   final board = HarborBoard.get('kc705');
   final soc = HarborSoC(
@@ -288,6 +288,21 @@ HarborSoC buildDocTwoHartSoc() {
       busAddressWidth: 32,
       busDataWidth: 32,
       name: 'uart0',
+    ),
+  );
+  soc.addPeripheral(
+    HarborSpiFlashController(
+      clockHz: 100000000,
+      config: const HarborSpiFlashConfig.w25q128(
+        readAheadWords: 4,
+        partitions: [
+          HarborFlashPartition(label: 'river-fsbl', offset: 0, size: 0x10000),
+        ],
+      ),
+      baseAddress: 0x20000000,
+      busAddressWidth: 32,
+      cpuPortBase: 0x10004000,
+      name: 'flash',
     ),
   );
   final gpio = soc.addPeripheral(

@@ -225,6 +225,22 @@ void main() {
     expect(out['pinout.typ'], isNot(contains('"ioPower"')));
   });
 
+  test(
+    'the SPI flash page has the XIP window and the write port registers',
+    () {
+      Simulator.reset();
+      final out = HarborTypstGenerator(
+        buildDocTwoHartSoc().docFacts(),
+      ).generate();
+      final page = out['peripherals/flash.typ']!;
+      expect(page, contains('#heading(level: 2, "XIP window")'));
+      expect(page, contains('("Access", [#"read only"])'));
+      expect(page, contains('#heading(level: 2, "Partitions")'));
+      final port = out['peripherals/flash-spiflash_port.typ']!;
+      expect(port, contains('#register("CTRL", "0x0000", '));
+    },
+  );
+
   group('alternate functions', () {
     HarborDocFacts facts(HarborGpio gpio, List<HarborDocPad> pads) =>
         HarborDocFacts(

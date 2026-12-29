@@ -4147,6 +4147,9 @@ class HarborSoC extends BridgeModule {
             controller: irqs.isEmpty ? null : controller?.name,
             svd: svd,
             lineNames: m is HarborGpio ? (m.lineNames ?? const []) : const [],
+            sections: m is HarborDocSectionProvider
+                ? (m as HarborDocSectionProvider).docSections
+                : const [],
           );
         }(),
     ];
