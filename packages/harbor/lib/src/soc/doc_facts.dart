@@ -166,7 +166,9 @@ class HarborDocPad {
 class HarborDocFacts {
   final String name;
   final String fabricKind;
-  final int fabricDataWidth;
+
+  /// The data width of the primary fabric channel, or null with no master.
+  final int? fabricDataWidth;
   final String fabricDomain;
   final List<HarborDocMaster> masters;
   final List<HarborDocDevice> devices;
@@ -187,4 +189,21 @@ class HarborDocFacts {
     required this.interrupts,
     required this.pads,
   });
+}
+
+/// Compares [a] and [b] with the digit runs as numbers, so `gpio[2]` is before
+/// `gpio[10]`.
+int harborNaturalCompare(String a, String b) {
+  final parts = RegExp(r'\d+|\D+');
+  final x = parts.allMatches(a).map((m) => m.group(0)!).toList();
+  final y = parts.allMatches(b).map((m) => m.group(0)!).toList();
+  for (var i = 0; i < x.length && i < y.length; i++) {
+    final nx = int.tryParse(x[i]);
+    final ny = int.tryParse(y[i]);
+    final c = nx != null && ny != null
+        ? nx.compareTo(ny)
+        : x[i].compareTo(y[i]);
+    if (c != 0) return c;
+  }
+  return x.length.compareTo(y.length);
 }

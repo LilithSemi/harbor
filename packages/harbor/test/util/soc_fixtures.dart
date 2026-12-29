@@ -1,58 +1,175 @@
 import 'package:harbor/harbor.dart';
+import 'package:rohd/rohd.dart';
 import 'package:rohd_bridge/rohd_bridge.dart';
 
-class _Ram extends BridgeModule
-    with HarborDeviceTreeNodeProvider, HarborSystemMemoryProvider {
-  final int base;
-  final int bytes;
-
-  _Ram(this.base, this.bytes) : super('DocRam', name: 'ram') {
-    createPort('clk', PortDirection.input);
-    createPort('reset', PortDirection.input);
-  }
+class _Ram extends HarborSram with HarborSystemMemoryProvider {
+  _Ram(int base, int bytes)
+    : super(baseAddress: base, size: bytes, busAddressWidth: 32, name: 'ram');
 
   @override
-  HarborDeviceTreeNode get dtNode => HarborDeviceTreeNode(
-    compatible: ['test,ram'],
-    reg: BusAddressRange(base, bytes),
-  );
-
-  @override
-  List<BusAddressRange> get systemMemory => [BusAddressRange(base, bytes)];
+  List<BusAddressRange> get systemMemory => [
+    BusAddressRange(baseAddress, size),
+  ];
 
   @override
   HarborMemoryInfo get memoryInfo => HarborMemoryInfo(
     kind: HarborMemoryKind.psram,
-    sizeBytes: bytes,
+    sizeBytes: size,
     widthBits: 32,
   );
 }
 
-/// A small SoC with one hart, a UART, a 32 pin GPIO, a CLINT, a PLIC and a
-/// RAM, for tests of the documentation facts.
+/// A Wishbone bus master with its ports on plain ports of the SoC.
+class DocCpu extends BridgeModule {
+  DocCpu() : super('DocCpu', name: 'cpu') {
+    createPort('clk', PortDirection.input);
+    createPort('reset', PortDirection.input);
+    final i = addInterface(
+      WishboneInterface(WishboneConfig(addressWidth: 32, dataWidth: 32)),
+      name: 'dataBus',
+      role: PairRole.provider,
+    ).internalInterface!;
+    for (final e in i.getPorts([PairDirection.fromProvider]).entries) {
+      final w = e.value.width;
+      e.value <= addInput('p_${e.key}', Logic(width: w), width: w);
+    }
+    for (final e in i.getPorts([PairDirection.fromConsumer]).entries) {
+      addOutput('p_${e.key}', width: e.value.width) <= e.value;
+    }
+  }
+
+  void pullUp(HarborSoC soc) {
+    for (final n in [...inputs.keys, ...outputs.keys]) {
+      if (!n.startsWith('p_')) continue;
+      soc.pullUpPort(port(n), newPortName: 'cpu_${n.substring(2)}');
+    }
+  }
+}
+
+/// A UART on its own clock, to get the interrupt crossing of such a module.
+class DocOwnClockUart extends HarborUart with HarborOwnClockModule {
+  DocOwnClockUart({required super.baseAddress, super.name})
+    : super(busAddressWidth: 32, busDataWidth: 32);
+
+  @override
+  bool get ownClock => true;
+}
+
+HarborClockConfig _clock(String name, int hz, {bool primary = false}) =>
+    HarborClockConfig.fixed(
+      name: name,
+      frequency: hz,
+      sourceFrequency: 50000000,
+      isPrimary: primary,
+    );
+
+/// A SoC with one hart and a bus master, a CLINT, a PLIC, a UART, a RAM on
+/// the sys clock and a 32 pin GPIO on the periph clock with a clock crossing.
+/// The fabric is built.
 Future<HarborSoC> buildDocSoc() async {
   final soc = HarborSoC(
     name: 'DocSoc',
     compatible: 'test,doc',
     target: const HarborSimTarget(frequency: 50000000),
     cpus: [HarborCpu(hartId: 0, isa: 'rv64imac')],
+    interruptContexts: const [HarborInterruptContext.machine(0)],
     clocks: [
-      HarborClockConfig.fixed(
-        name: 'sys',
-        frequency: 50000000,
-        sourceFrequency: 50000000,
-        isPrimary: true,
-      ),
+      _clock('sys', 50000000, primary: true),
+      _clock('periph', 25000000),
     ],
   );
-  soc.addPeripheral(HarborClint(baseAddress: 0x02000000, name: 'clint'));
+  final cpu = soc.addMaster(DocCpu());
   soc.addPeripheral(
-    HarborPlic(baseAddress: 0x0C000000, sources: 32, name: 'plic'),
+    HarborClint(baseAddress: 0x02000000, busAddressWidth: 32, name: 'clint'),
   );
-  soc.addPeripheral(HarborUart(baseAddress: 0x10000000, name: 'uart0'));
   soc.addPeripheral(
-    HarborGpio(baseAddress: 0x10001000, pinCount: 32, name: 'gpio0'),
+    HarborPlic(
+      baseAddress: 0x0C000000,
+      sources: 32,
+      busAddressWidth: 32,
+      name: 'plic',
+    ),
   );
-  soc.addPeripheral(_Ram(0x80000000, 0x10000));
+  soc.addPeripheral(
+    HarborUart(
+      baseAddress: 0x10000000,
+      busAddressWidth: 32,
+      busDataWidth: 32,
+      name: 'uart0',
+    ),
+  );
+  soc.addPeripheral(
+    HarborGpio(
+      baseAddress: 0x10001000,
+      pinCount: 32,
+      busAddressWidth: 32,
+      crossFabricClock: true,
+      name: 'gpio0',
+    ),
+    clockDomainName: 'periph',
+  );
+  soc.addPeripheral(_Ram(0x80000000, 0x1000));
+  cpu.pullUp(soc);
+  soc.buildFabric();
+  return soc;
+}
+
+/// A KC705 SoC with a GPIO on the board pins. Bit 16 (led[0]) has a pinmux
+/// function. The fabric is built.
+HarborSoC buildDocBoardSoc() {
+  final board = HarborBoard.get('kc705');
+  final soc = HarborSoC(
+    name: 'DocBoardSoc',
+    compatible: 'test,doc-board',
+    target: board.fpgaTarget(
+      pins: [for (final g in board.gpioGroups.values) ...g.pins],
+    ),
+  );
+  final cpu = soc.addMaster(DocCpu());
+  final gpio = soc.addPeripheral(
+    HarborGpio(
+      baseAddress: 0x10002000,
+      pinCount: 32,
+      busAddressWidth: 32,
+      banks: const [
+        HarborPinmuxBank(
+          32,
+          functions: [HarborPinFunction.output(16, 'geyser.out[0]')],
+        ),
+      ],
+      name: 'gpio0',
+    ),
+  );
+  soc.bindBoardGpio(gpio, board);
+  cpu.pullUp(soc);
+  soc.buildFabric();
+  return soc;
+}
+
+/// A SoC with an own clock UART and a PLIC on the sys clock, fabric built.
+HarborSoC buildDocOwnClockSoc() {
+  final soc = HarborSoC(
+    name: 'DocOwnSoc',
+    compatible: 'test,doc-own',
+    target: const HarborSimTarget(frequency: 50000000),
+    clocks: [_clock('sys', 50000000, primary: true)],
+  );
+  final cpu = soc.addMaster(DocCpu());
+  soc.addPeripheral(
+    HarborPlic(
+      baseAddress: 0x0C000000,
+      sources: 32,
+      busAddressWidth: 32,
+      name: 'plic',
+    ),
+  );
+  final uart = soc.addPeripheral(
+    DocOwnClockUart(baseAddress: 0x10000000, name: 'uart_own'),
+  );
+  final (clk, reset) = soc.defaultClock;
+  uart.input('clk').srcConnection! <= clk;
+  uart.input('reset').srcConnection! <= reset;
+  cpu.pullUp(soc);
+  soc.buildFabric();
   return soc;
 }

@@ -2281,9 +2281,10 @@ def require_net(net):
     return attrs.join(' ');
   }
 
-  String _generateXdc(Set<String>? knownPorts, Map<String, int>? portWidths) {
-    final buf = StringBuffer();
-    buf.writeln('# Auto-generated XDC for $name');
+  /// The [pinMap] entries that the XDC file constrains, with the port name
+  /// and the pin value after the Vivado rewrite.
+  Iterable<({MapEntry<String, String> entry, String key, String value})>
+  _xdcPins(Set<String>? knownPorts, Map<String, int>? portWidths) sync* {
     for (final entry in pinMap.entries) {
       if (!_emitPin(entry.key, knownPorts)) continue;
       var key = entry.key;
@@ -2297,6 +2298,39 @@ def require_net(net):
       final value = vendor == HarborFpgaVendor.vivado
           ? _vivadoIo(key, entry.value)
           : entry.value;
+      yield (entry: entry, key: key, value: value);
+    }
+  }
+
+  /// The pins that [generateConstraints] writes for the same arguments: the
+  /// port, the site and the IO standard. A pin whose port the design does not
+  /// have is not in the list.
+  List<({String signal, String pin, String site, String standard})> padFacts({
+    Set<String>? knownPorts,
+    Map<String, int>? portWidths,
+  }) => [
+    for (final p in _xdcPins(
+      knownPorts,
+      vendor == HarborFpgaVendor.cyclone4 ? null : portWidths,
+    ))
+      (
+        signal: p.key,
+        pin: p.entry.key,
+        site: _site(p.value),
+        standard: switch (vendor) {
+          HarborFpgaVendor.ice40 => '-',
+          _ =>
+            (_ioAttrs(p.value).where((a) => !a.contains('=')).firstOrNull ??
+                    defaultIoStandard)
+                .replaceAll('"', ''),
+        },
+      ),
+  ];
+
+  String _generateXdc(Set<String>? knownPorts, Map<String, int>? portWidths) {
+    final buf = StringBuffer();
+    buf.writeln('# Auto-generated XDC for $name');
+    for (final (:entry, :key, :value) in _xdcPins(knownPorts, portWidths)) {
       final attrs = _ioAttrs(value);
       final ioStandard = attrs.where((a) => !a.contains('=')).firstOrNull;
       if (vendor == HarborFpgaVendor.cyclone4) {

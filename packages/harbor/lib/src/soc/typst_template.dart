@@ -107,18 +107,22 @@ const String harborTypstTemplate = r'''
 #let field-table(fields) = grid-table(
   columns: (auto, auto, auto, auto, 1fr),
   header: ("Bits", "Field", "Access", "Reset", "Description"),
-  rows: fields.map(f => {
+  rows: fields.enumerate().map(((i, f)) => {
+    let fill = if calc.odd(i) { rgb("#eef3f8") }
     let row = (raw(f.at(0)), strong(f.at(1)), f.at(2), raw(f.at(3)), f.at(4))
+      .map(c => table.cell(fill: fill)[#c])
     let values = if f.len() > 5 { f.at(5) } else { () }
     if values.len() > 0 {
       row + (
-        table.cell(colspan: 4, stroke: none)[],
-        table(
-          columns: (auto, auto, 1fr),
-          inset: 3pt,
-          stroke: 0.3pt + gray,
-          ..values.map(v => (raw(v.at(0)), raw(v.at(1)), v.at(2))).flatten(),
-        ),
+        table.cell(colspan: 4, stroke: none, fill: fill)[],
+        table.cell(fill: fill)[
+          #table(
+            columns: (auto, auto, 1fr),
+            inset: 3pt,
+            stroke: 0.3pt + gray,
+            ..values.map(v => (raw(v.at(0)), raw(v.at(1)), v.at(2))).flatten(),
+          )
+        ],
       )
     } else {
       row

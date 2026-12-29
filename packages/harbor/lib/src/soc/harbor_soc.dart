@@ -33,6 +33,7 @@ import '../pdk/pad_plan.dart';
 import '../peripherals/aplic.dart';
 import '../peripherals/clint.dart';
 import '../peripherals/flash.dart';
+import '../peripherals/gpio.dart';
 import '../peripherals/ddr3/harbor_ddr3.dart';
 import '../peripherals/harbor_sdram.dart';
 import '../peripherals/imsic.dart';
@@ -3524,6 +3525,40 @@ class HarborSoC extends BridgeModule {
 
   final Map<BridgeModule, Logic> _interruptLines = {};
 
+  // How the interrupt of [module] reaches [controller]: whether it crosses
+  // to the controller clock, the controller domain and the source clock and
+  // reset. A module with its own clock always crosses.
+  ({
+    bool crosses,
+    HarborClockDomain? dest,
+    Logic? sourceClk,
+    Logic? sourceReset,
+  })
+  _interruptPath(BridgeModule module, BridgeModule controller) {
+    final lines = _interruptLines[module];
+    final dest = domainFor(_boundDomain[controller]);
+    if (lines == null && _hasOwnClock(module)) {
+      return (
+        crosses: true,
+        dest: dest,
+        sourceClk: module.input('clk').srcConnection,
+        sourceReset: module.input('reset').srcConnection,
+      );
+    }
+    final source = lines == null
+        ? domainFor(_boundDomain[module])
+        : _fabricDomain;
+    if (dest == null || identical(source?.clk, dest.clk)) {
+      return (crosses: false, dest: dest, sourceClk: null, sourceReset: null);
+    }
+    return (
+      crosses: true,
+      dest: dest,
+      sourceClk: source?.clk ?? _boardClk,
+      sourceReset: source?.reset ?? _systemReset,
+    );
+  }
+
   /// The signal of line [line] of [module] for the interrupt controller. It is
   /// the `interrupt` output, or the bus of [addInterruptLines].
   ///
@@ -3544,21 +3579,11 @@ class HarborSoC extends BridgeModule {
     final lines = _interruptLines[module];
     var irq = lines == null ? module.output('interrupt') : lines[line];
     if (controller == null) return irq;
-    final dest = domainFor(_boundDomain[controller]);
-    final ownClock = lines == null && _hasOwnClock(module);
-    final Logic? sourceClk;
-    final Logic? sourceReset;
-    if (ownClock) {
-      sourceClk = module.input('clk').srcConnection;
-      sourceReset = module.input('reset').srcConnection;
-    } else {
-      final source = lines == null
-          ? domainFor(_boundDomain[module])
-          : _fabricDomain;
-      if (dest == null || identical(source?.clk, dest.clk)) return irq;
-      sourceClk = source?.clk ?? _boardClk;
-      sourceReset = source?.reset ?? _systemReset;
-    }
+    final path = _interruptPath(module, controller);
+    if (!path.crosses) return irq;
+    final dest = path.dest;
+    final sourceClk = path.sourceClk;
+    final sourceReset = path.sourceReset;
     final name = lines == null ? module.name : '${module.name}_line$line';
     if (!harborFromFlop(irq)) {
       if (sourceClk == null || sourceReset == null) {
@@ -3837,8 +3862,15 @@ class HarborSoC extends BridgeModule {
   }
 
   /// The facts of this SoC that the generated manual pages print. Every list
-  /// has a fixed order, so the pages do not depend on map order.
+  /// has a fixed order, so the pages do not depend on map order. Call it after
+  /// [buildFabric], since the clock crossings of the ports are known then.
   HarborDocFacts docFacts() {
+    if (!_fabricBuilt) {
+      throw StateError(
+        '$name: docFacts needs the fabric, because the clock crossings of '
+        'the ports are known after buildFabric.',
+      );
+    }
     final assign = interruptLineAssignments();
     String domainOf(String? domainName) => domainFor(domainName)?.name ?? '';
     final fabricName = _fabricDomain?.name ?? '';
@@ -3869,8 +3901,7 @@ class HarborSoC extends BridgeModule {
     final controller = _peripherals
         .map((e) => e.module)
         .where((m) => dtOf(m).interruptController)
-        .firstOrNull
-        ?.name;
+        .firstOrNull;
 
     final devices = [
       for (final e in _peripherals)
@@ -3891,10 +3922,10 @@ class HarborSoC extends BridgeModule {
             base: e.addressRange.start,
             size: e.addressRange.size,
             domain: domainOf(e.clockDomainName),
-            crossed: harborCrossedPorts(m).isNotEmpty,
+            crossed: harborCrossedPorts(m)['bus'] != null,
             kind: kindOf(m),
             irqs: List.of(irqs),
-            controller: irqs.isEmpty ? null : controller,
+            controller: irqs.isEmpty ? null : controller?.name,
             svd: svd,
           );
         }(),
@@ -3923,7 +3954,7 @@ class HarborSoC extends BridgeModule {
             ),
         ]..sort((a, b) {
           final c = a.base.compareTo(b.base);
-          return c != 0 ? c : a.name.compareTo(b.name);
+          return c != 0 ? c : harborNaturalCompare(a.name, b.name);
         });
 
     final clocks = [
@@ -3938,57 +3969,98 @@ class HarborSoC extends BridgeModule {
               if (dev.domain == d.name) dev.name,
           ],
         ),
-    ]..sort((a, b) => a.name.compareTo(b.name));
+    ]..sort((a, b) => harborNaturalCompare(a.name, b.name));
 
-    final controllerDomain = controller == null
-        ? ''
-        : devices.firstWhere((d) => d.name == controller).domain;
-    final interrupts =
-        [
-          for (final d in devices)
-            for (final irq in d.irqs)
-              HarborDocIrq(
-                controller: d.controller ?? '',
-                line: irq,
-                device: d.name,
-                target: d.controller ?? '',
-                crossing: d.domain != controllerDomain ? 'sync' : 'none',
-              ),
-        ]..sort((a, b) {
-          final c = a.controller.compareTo(b.controller);
-          if (c != 0) return c;
-          final l = a.line.compareTo(b.line);
-          return l != 0 ? l : a.device.compareTo(b.device);
-        });
-    final hartRows =
-        [
-          for (final e in _peripherals)
-            for (final ctx in dtOf(e.module).hartInterrupts)
-              HarborDocIrq(
-                controller: e.module.name,
-                line: ctx.cause,
-                device: 'hart ${ctx.hartId}',
-                target: e.module.name,
-                crossing: 'none',
-              ),
-        ]..sort((a, b) {
-          final c = a.controller.compareTo(b.controller);
-          if (c != 0) return c;
-          final d = a.device.compareTo(b.device);
-          return d != 0 ? d : a.line.compareTo(b.line);
-        });
+    final interrupts = <HarborDocIrq>[];
+    for (final (i, e) in _peripherals.indexed) {
+      final d = devices[i];
+      final crosses =
+          controller != null && _interruptPath(e.module, controller).crosses;
+      for (final irq in d.irqs) {
+        interrupts.add(
+          HarborDocIrq(
+            controller: d.controller ?? '',
+            line: irq,
+            device: d.name,
+            target: d.controller ?? '',
+            crossing: crosses ? 'sync' : 'none',
+          ),
+        );
+      }
+    }
+    interrupts.sort((a, b) {
+      final c = harborNaturalCompare(a.controller, b.controller);
+      if (c != 0) return c;
+      final l = a.line.compareTo(b.line);
+      return l != 0 ? l : harborNaturalCompare(a.device, b.device);
+    });
+    final hartRows = <HarborDocIrq>[];
+    for (final e in _peripherals) {
+      final m = e.module;
+      final node = dtOf(m);
+      final provider = m as HarborDeviceTreeNodeProvider;
+      for (final n in [node, ...provider.extraDtNodes]) {
+        final contexts = n.hartInterrupts.isNotEmpty
+            ? n.hartInterrupts
+            : identical(n, node) && n.interruptController && !n.msiDelivery
+            ? interruptContexts
+            : const <HarborInterruptContext>[];
+        for (final ctx in contexts) {
+          hartRows.add(
+            HarborDocIrq(
+              controller: m.name,
+              line: ctx.cause,
+              device: 'hart ${ctx.hartId}',
+              target: m.name,
+              crossing: 'none',
+            ),
+          );
+        }
+      }
+    }
+    hartRows.sort((a, b) {
+      final c = harborNaturalCompare(a.controller, b.controller);
+      if (c != 0) return c;
+      final d = harborNaturalCompare(a.device, b.device);
+      return d != 0 ? d : a.line.compareTo(b.line);
+    });
 
     final t = target;
     final pads = <HarborDocPad>[];
     if (t is HarborFpgaTarget) {
-      for (final e in t.pinMap.entries) {
-        final words = e.value.trim().split(RegExp(r'\s+'));
+      final labels = <String, String>{};
+      for (final g
+          in _peripherals.map((e) => e.module).whereType<HarborGpio>()) {
+        final names = g.lineNames;
+        if (names == null) continue;
+        for (final (bit, pin) in names.indexed) {
+          if (pin.isEmpty) continue;
+          var first = 0;
+          final alternates = <String>[];
+          for (final bank in g.banks) {
+            if (bit >= first && bit < first + bank.padCount) {
+              for (final f in bank.functionsOf(bit - first)) {
+                if (!alternates.contains(f.name)) alternates.add(f.name);
+              }
+            }
+            first += bank.padCount;
+          }
+          if (alternates.isNotEmpty) {
+            labels[pin] = ['GPIO$bit', ...alternates].join('/');
+          }
+        }
+      }
+      final ports = [...inputs.values, ...outputs.values, ...inOuts.values];
+      for (final p in t.padFacts(
+        knownPorts: {...inputs.keys, ...outputs.keys, ...inOuts.keys},
+        portWidths: {for (final p in ports) p.name: p.width},
+      )) {
         pads.add(
           HarborDocPad(
-            signal: e.key,
-            site: words.first,
-            standard: words.length > 1 ? words[1] : '',
-            label: '',
+            signal: p.signal,
+            site: p.site,
+            standard: p.standard,
+            label: labels[p.pin] ?? labels[p.signal] ?? '',
           ),
         );
       }
@@ -4013,14 +4085,14 @@ class HarborSoC extends BridgeModule {
       }
     }
     pads.sort((a, b) {
-      final c = a.signal.compareTo(b.signal);
-      return c != 0 ? c : a.site.compareTo(b.site);
+      final c = harborNaturalCompare(a.signal, b.signal);
+      return c != 0 ? c : harborNaturalCompare(a.site, b.site);
     });
 
     return HarborDocFacts(
       name: name,
       fabricKind: fabricKind.name,
-      fabricDataWidth: channelWidths()?.dataWidth ?? 0,
+      fabricDataWidth: channelWidths()?.dataWidth,
       fabricDomain: fabricName,
       masters: masters,
       devices: devices,
