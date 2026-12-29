@@ -12,17 +12,18 @@ import '../soc/acpi.dart';
 import '../soc/device_tree.dart';
 import '../soc/svd.dart';
 import 'pcie/device_table.dart';
+import 'registers/spi_registers.dart';
 
 /// SPI master/slave controller.
 ///
-/// Register map (each register in its own 64-bit-aligned slot, so a 32-bit
-/// access lands in the low word on both a 32-bit and a 64-bit fabric, and the
-/// byte-address decode needs no high/low-half selection):
-/// - 0x00: CTRL    (control: enable, CPOL, CPHA, master/slave, loopback)
+/// The registers come from [harborSpiRegisters]. Each register is in its own
+/// 64-bit-aligned slot, so a 32-bit access lands in the low word on both a
+/// 32-bit and a 64-bit fabric:
+/// - 0x00: CTRL    (control: enable, CPOL, CPHA, loopback)
 /// - 0x08: STATUS  (bit 0 busy, bit 1 tx_empty, bit 2 rx_ready, and on a
 ///   DMA build bit 3 dma_busy, bit 4 dma_done. tx_empty is 1 when DATA can
 ///   take a new byte, that is while no transfer runs.)
-/// - 0x10: DATA    (write=TX, read=RX)
+/// - 0x10: TXDATA on a write and RXDATA on a read
 /// - 0x18: DIVIDER (clock divider for baud rate)
 /// - 0x20: CS      (chip select output value)
 /// - 0x40: IRQ_EN  (interrupt enable, same bit positions as STATUS: bit 1
@@ -207,13 +208,19 @@ class HarborSpiController extends BridgeModule
     final reset = bus.reset;
     final miso = input('spi_miso');
 
-    // Control register fields
-    final enable = Logic(name: 'enable');
-    final cpol = Logic(name: 'cpol');
-    final cpha = Logic(name: 'cpha');
-    final loopback = Logic(name: 'loopback');
-    final divider = Logic(name: 'divider', width: 16);
-    final csReg = Logic(name: 'cs_reg', width: csCount);
+    final regs = harborSpiRegisters(
+      csCount: csCount,
+      spiDataWidth: spiDataWidth,
+      dataWidth: dw,
+      dma: dma,
+      dmaAddressWidth: dmaAddressWidth,
+    ).build(bus, clk, reset);
+    final enable = regs.field('CTRL.EN');
+    final cpol = regs.field('CTRL.CPOL');
+    final cpha = regs.field('CTRL.CPHA');
+    final loopback = regs.field('CTRL.LOOPBACK');
+    final divider = regs.field('DIVIDER.DIV');
+    final csReg = regs.field('CS.CS');
 
     // TX/RX state
     final txData = Logic(name: 'tx_data', width: spiDataWidth);
@@ -279,6 +286,7 @@ class HarborSpiController extends BridgeModule
     // per beat (sel all-ones) keeps every write naturally aligned, so no
     // sub-word/byte-enable path is needed on a 64-bit fabric.
     final wordBytes = busDataWidth ~/ 8;
+    final addressBits = dmaAddressWidth < dw ? dmaAddressWidth : dw;
     final byteIdxWidth = (wordBytes - 1).bitLength; // 2 for x4, 3 for x8
     final sizeLog2 = wordBytes.bitLength - 1;
     if (dma) {
@@ -321,51 +329,40 @@ class HarborSpiController extends BridgeModule
       mem.wrespReady <= writeActive;
     }
 
-    // Status register: busy | tx_empty<<1 | rx_ready<<2, plus dma_busy<<3 |
-    // dma_done<<4 only on a DMA build (identical bit pattern otherwise).
-    final status = Logic(name: 'status', width: dw);
-    final irqMask = dma ? 0x16 : 0x06;
-    final irqReset = dma ? 0x14 : 0x04;
-    final irqEn = Logic(name: 'irq_en', width: 5);
     txEmpty <= ~busy;
+    regs.live('STATUS.BUSY') <= busy;
+    regs.live('STATUS.TX_EMPTY') <= txEmpty;
+    regs.live('STATUS.RX_READY') <= rxReady;
+    regs.live('RXDATA.DATA') <= rxData;
     if (dma) {
-      status <=
-          busy.zeroExtend(dw) |
-              (txEmpty.zeroExtend(dw) << Const(1, width: dw)) |
-              (rxReady.zeroExtend(dw) << Const(2, width: dw)) |
-              (dmaBusy.zeroExtend(dw) << Const(3, width: dw)) |
-              (dmaDone.zeroExtend(dw) << Const(4, width: dw));
-      interrupt <=
-          harborInterruptFlop(
-            clk,
-            reset,
-            (txEmpty & irqEn[1]) | (rxReady & irqEn[2]) | (dmaDone & irqEn[4]),
-            cross: crossFabricClock,
-          );
-    } else {
-      status <=
-          busy.zeroExtend(dw) |
-              (txEmpty.zeroExtend(dw) << Const(1, width: dw)) |
-              (rxReady.zeroExtend(dw) << Const(2, width: dw));
-      interrupt <=
-          harborInterruptFlop(
-            clk,
-            reset,
-            (txEmpty & irqEn[1]) | (rxReady & irqEn[2]),
-            cross: crossFabricClock,
-          );
+      regs.live('STATUS.DMA_BUSY') <= dmaBusy;
+      regs.live('STATUS.DMA_DONE') <= dmaDone;
+      regs.live('DMA_STATUS.BUSY') <= dmaBusy;
+      regs.live('DMA_STATUS.DONE') <= dmaDone;
+      regs.live('DMA_STATUS.ERROR') <= dmaError;
+      regs.live('DMA_ADDR.ADDR') <= dmaAddr.getRange(0, addressBits);
+      regs.live('DMA_LEN.LEN') <= dmaLen;
     }
+    regs.checkDriven();
+    final txWord = regs
+        .writeData('TXDATA', base: shiftReg)
+        .getRange(0, spiDataWidth);
+
+    final irqTxEmpty = regs.field('IRQ_EN.TX_EMPTY');
+    final irqRxReady = regs.field('IRQ_EN.RX_READY');
+    final irqRaise = (txEmpty & irqTxEmpty) | (rxReady & irqRxReady);
+    interrupt <=
+        harborInterruptFlop(
+          clk,
+          reset,
+          dma ? irqRaise | (dmaDone & regs.field('IRQ_EN.DMA_DONE')) : irqRaise,
+          cross: crossFabricClock,
+        );
 
     Sequential(clk, [
       If(
         reset,
         then: [
-          enable < Const(0),
-          cpol < Const(0),
-          cpha < Const(0),
-          loopback < Const(0),
-          divider < Const(1, width: 16),
-          csReg < Const(0, width: csCount),
           txData < Const(0, width: spiDataWidth),
           rxData < Const(0, width: spiDataWidth),
           shiftReg < Const(0, width: spiDataWidth),
@@ -374,11 +371,8 @@ class HarborSpiController extends BridgeModule
           bitCount < Const(0, width: 4),
           divCount < Const(0, width: 16),
           busy < Const(0),
-          irqEn < Const(irqReset, width: 5),
           rxReady < Const(0),
           spiClkReg < Const(0),
-          bus.ack < Const(0),
-          bus.dataOut < Const(0, width: dw),
           if (dma) ...[
             dmaState < Const(0, width: 3),
             dmaBusy < Const(0),
@@ -394,9 +388,6 @@ class HarborSpiController extends BridgeModule
           ],
         ],
         orElse: [
-          bus.ack < Const(0),
-          bus.dataOut < Const(0, width: dw),
-
           // SPI shift engine
           If(
             busy & enable,
@@ -449,160 +440,59 @@ class HarborSpiController extends BridgeModule
             ],
           ),
 
-          // Bus access
+          // Bus access. The register block decodes the address and gives a
+          // strobe for each side effect.
           If(
-            bus.stb & ~bus.ack,
+            regs.writeStrobe('TXDATA'),
             then: [
-              bus.ack < Const(1),
-
-              // Registers sit 8 bytes apart (see the map above). Decode every
-              // address bit of the 0x1000 window and ignore the bits above it,
-              // so absolute and relative addresses both work. An unused offset
-              // reads 0 and ignores writes.
-              Case(bus.windowAddr(0x1000), [
-                // 0x00: CTRL
-                CaseItem(Const(0x00, width: 12), [
-                  If(
-                    bus.we & bus.selAny(0x00, 1),
-                    then: [
-                      enable < bus.dataIn[0],
-                      cpol < bus.dataIn[1],
-                      cpha < bus.dataIn[2],
-                      loopback < bus.dataIn[3],
-                    ],
-                    orElse: [
-                      bus.dataOut <
-                          enable.zeroExtend(dw) |
-                              (cpol.zeroExtend(dw) << Const(1, width: dw)) |
-                              (cpha.zeroExtend(dw) << Const(2, width: dw)) |
-                              (loopback.zeroExtend(dw) << Const(3, width: dw)),
-                    ],
-                  ),
-                ]),
-                // 0x08: STATUS. Read-only, except DMA_DONE (bit 4) is
-                // write-1-to-clear on a DMA build so a driver can acknowledge a
-                // finished transfer without waiting for the next START to clear
-                // it. Reading still returns the full status word.
-                CaseItem(Const(0x08, width: 12), [
-                  if (dma)
-                    If(
-                      bus.we & bus.selAny(0x08, 1),
-                      then: [
-                        If(bus.dataIn[4], then: [dmaDone < Const(0)]),
-                      ],
-                      orElse: [bus.dataOut < status],
-                    )
-                  else
-                    bus.dataOut < status,
-                ]),
-                // 0x10: DATA. A write starts a transfer, so a write with no
-                // byte selected (SEL 0) must not touch the shift register or
-                // kick off a transfer. A read pops the RX byte, so it only
-                // does that when its own lane is selected.
-                CaseItem(Const(0x10, width: 12), [
-                  If(
-                    bus.we,
-                    then: [
-                      If(
-                        bus.selAny(0x10, 1),
-                        then: [
-                          shiftReg < bus.selMerge(shiftReg, 0x10),
-                          mosi < bus.selMerge(shiftReg, 0x10)[spiDataWidth - 1],
-                          busy < Const(1),
-                          bitCount < Const(0, width: 4),
-                          divCount < divider,
-                        ],
-                      ),
-                    ],
-                    orElse: [
-                      bus.dataOut < rxData.zeroExtend(dw),
-                      If(bus.selAny(0x10, 1), then: [rxReady < Const(0)]),
-                    ],
-                  ),
-                ]),
-                // 0x18: DIVIDER
-                CaseItem(Const(0x18, width: 12), [
-                  If(
-                    bus.we,
-                    then: [divider < bus.selMerge(divider, 0x18)],
-                    orElse: [bus.dataOut < divider.zeroExtend(dw)],
-                  ),
-                ]),
-                // 0x20: CS
-                CaseItem(Const(0x20, width: 12), [
-                  If(
-                    bus.we,
-                    then: [csReg < bus.selMerge(csReg, 0x20)],
-                    orElse: [bus.dataOut < csReg.zeroExtend(dw)],
-                  ),
-                ]),
-                // 0x40: IRQ_EN
-                CaseItem(Const(0x40, width: 12), [
-                  If(
-                    bus.we,
-                    then: [
-                      irqEn <
-                          (bus.selMerge(irqEn, 0x40) &
-                              Const(irqMask, width: 5)),
-                    ],
-                    orElse: [bus.dataOut < irqEn.zeroExtend(dw)],
-                  ),
-                ]),
-                // The DMA register block exists only on a DMA-capable build.
-                if (dma) ...[
-                  // 0x28: DMA_ADDR (word-aligned target/source in memory).
-                  CaseItem(Const(0x28, width: 12), [
-                    If(
-                      bus.we,
-                      then: [dmaAddr < bus.selMerge(dmaAddr, 0x28)],
-                      orElse: [bus.dataOut < dmaAddr.zeroExtend(dw)],
-                    ),
-                  ]),
-                  // 0x30: DMA_LEN (byte count, must be a multiple of 4).
-                  CaseItem(Const(0x30, width: 12), [
-                    If(
-                      bus.we,
-                      then: [dmaLen < bus.selMerge(dmaLen, 0x30)],
-                      orElse: [bus.dataOut < dmaLen.zeroExtend(dw)],
-                    ),
-                  ]),
-                  // 0x38: DMA_CTRL. Write bit0=START (self-clearing kick),
-                  // bit1=DIR (0 = SD->mem read, 1 = mem->SD write). Read
-                  // returns {dma_error<<2, dma_done<<1, dma_busy<<0} for
-                  // polling without STATUS. dma_error is sticky: it stays set
-                  // after a WRESP error until the next START clears it. A
-                  // START while dma_busy is set is ignored.
-                  CaseItem(Const(0x38, width: 12), [
-                    If(
-                      bus.we & bus.selAny(0x38, 1),
-                      then: [
-                        If(
-                          bus.dataIn[0] & ~dmaBusy,
-                          then: [
-                            dmaDir < bus.dataIn[1],
-                            dmaBusy < Const(1),
-                            dmaDone < Const(0),
-                            dmaError < Const(0),
-                            dmaByteIdx < Const(0, width: byteIdxWidth),
-                            dmaWord < Const(0, width: busDataWidth),
-                            dmaState < Const(dmaKick, width: 3),
-                          ],
-                        ),
-                      ],
-                      orElse: [
-                        bus.dataOut <
-                            dmaBusy.zeroExtend(dw) |
-                                (dmaDone.zeroExtend(dw) <<
-                                    Const(1, width: dw)) |
-                                (dmaError.zeroExtend(dw) <<
-                                    Const(2, width: dw)),
-                      ],
-                    ),
-                  ]),
-                ],
-              ]),
+              shiftReg < txWord,
+              mosi < txWord[spiDataWidth - 1],
+              busy < Const(1),
+              bitCount < Const(0, width: 4),
+              divCount < divider,
             ],
           ),
+          If(regs.readStrobe('RXDATA'), then: [rxReady < Const(0)]),
+          if (dma) ...[
+            If(
+              regs.writeStrobe('STATUS') & regs.writeData('STATUS')[4],
+              then: [dmaDone < Const(0)],
+            ),
+            If(
+              regs.writeStrobe('DMA_ADDR'),
+              then: [
+                dmaAddr <
+                    [
+                      if (dmaAddressWidth > addressBits)
+                        dmaAddr.getRange(addressBits, dmaAddressWidth),
+                      regs
+                          .writeData(
+                            'DMA_ADDR',
+                            base: dmaAddr.getRange(0, addressBits),
+                          )
+                          .getRange(0, addressBits),
+                    ].concat(),
+              ],
+            ),
+            If(
+              regs.writeStrobe('DMA_LEN'),
+              then: [dmaLen < regs.writeData('DMA_LEN', base: dmaLen)],
+            ),
+            If(
+              regs.writeStrobe('DMA_CTRL') &
+                  regs.writeData('DMA_CTRL')[0] &
+                  ~dmaBusy,
+              then: [
+                dmaDir < regs.writeData('DMA_CTRL')[1],
+                dmaBusy < Const(1),
+                dmaDone < Const(0),
+                dmaError < Const(0),
+                dmaByteIdx < Const(0, width: byteIdxWidth),
+                dmaWord < Const(0, width: busDataWidth),
+                dmaState < Const(dmaKick, width: 3),
+              ],
+            ),
+          ],
 
           // DMA byte-pump. Runs last so its writes to the shared shift-engine
           // state take priority, though by construction it never contends with
