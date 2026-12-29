@@ -4,6 +4,7 @@ import 'package:rohd_bridge/rohd_bridge.dart';
 import '../arith/fpu_config.dart' show harborStableDefinitionName;
 import '../bus/bus.dart';
 import '../bus/bus_slave_port.dart';
+import '../clock/cdc.dart' show harborInterruptFlop;
 import '../soc/acpi.dart';
 import '../soc/device_tree.dart';
 import '../soc/svd.dart';
@@ -182,7 +183,13 @@ class HarborPowerManagementUnit extends BridgeModule
       (i) => Logic(name: 'dom${i}_iso'),
     );
 
-    interrupt <= wakeupStatus.or();
+    interrupt <=
+        harborInterruptFlop(
+          clk,
+          reset,
+          wakeupStatus.or(),
+          cross: crossFabricClock,
+        );
 
     for (var i = 0; i < domainCount; i++) {
       domainPower[i] <=

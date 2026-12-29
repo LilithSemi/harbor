@@ -6,6 +6,7 @@ import '../blackbox/ecp5/ecp5.dart';
 import '../blackbox/xilinx/xilinx.dart';
 import '../bus/bus.dart';
 import '../bus/bus_slave_port.dart';
+import '../clock/cdc.dart' show harborInterruptFlop;
 import '../pdk/pdk_provider.dart';
 import '../soc/acpi.dart';
 import '../soc/device_tree.dart';
@@ -385,7 +386,13 @@ class HarborTemperatureSensor extends BridgeModule
     final aboveHi = (tempC ^ sign).gt(alarmHi ^ sign);
     final belowLo = (tempC ^ sign).lt(alarmLo ^ sign);
 
-    interrupt <= (intStatus & intEnable).or();
+    interrupt <=
+        harborInterruptFlop(
+          clk,
+          reset,
+          (intStatus & intEnable).or(),
+          cross: crossFabricClock,
+        );
 
     Sequential(clk, [
       If(

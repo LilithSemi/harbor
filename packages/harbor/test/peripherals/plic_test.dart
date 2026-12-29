@@ -44,14 +44,11 @@ void main() {
       expect(a.definitionName, isNot(equals(b.definitionName)));
     });
 
-    test('the registered output changes only its own definition name', () {
-      final plain = HarborPlic(baseAddress: 0x0C000000);
-      final reg = HarborPlic(baseAddress: 0x0C000000, registeredOutput: true);
+    test('the definition name has no registered output part', () {
       expect(
-        plain.definitionName,
+        HarborPlic(baseAddress: 0x0C000000).definitionName,
         equals('HarborPlic_wishbone_a26_d32_s32_c1_p3'),
       );
-      expect(reg.definitionName, contains('_rq'));
     });
   });
 

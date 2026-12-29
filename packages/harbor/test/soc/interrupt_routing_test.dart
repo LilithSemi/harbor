@@ -456,6 +456,66 @@ void main() {
       expect(loads, contains(same(gpio.output('interrupt'))));
     });
 
+    for (final cross in [false, true]) {
+      test('a device with cross $cross drives its interrupt', () {
+        final devices = <BridgeModule>[
+          HarborSdioController(baseAddress: 0, crossFabricClock: cross),
+          HarborGpio(baseAddress: 0, crossFabricClock: cross),
+          HarborSpiController(baseAddress: 0, crossFabricClock: cross),
+          HarborI2cController(baseAddress: 0, crossFabricClock: cross),
+          HarborWatchdog(baseAddress: 0, crossFabricClock: cross),
+          HarborPwmTimer(baseAddress: 0, crossFabricClock: cross),
+          HarborDmaController(baseAddress: 0, crossFabricClock: cross),
+        ];
+        for (final d in devices) {
+          final flop = _flopOf(d.output('interrupt'));
+          expect(flop, cross ? isNotNull : isNull, reason: d.name);
+          if (flop != null) {
+            final loads = flop.inputs.values.map((p) => p.srcConnection);
+            expect(loads, contains(same(d.input('clk'))), reason: d.name);
+          }
+        }
+      });
+    }
+
+    test('the sdio SystemVerilog drives interrupt from a flop', () async {
+      final sdio = HarborSdioController(baseAddress: 0, crossFabricClock: true);
+      await sdio.build();
+      final sv = SynthBuilder(
+        sdio,
+        SystemVerilogSynthesizer(),
+      ).getSynthFileContents().map((f) => f.contents).join('\n');
+      expect(sv, contains('assign interrupt = interrupt_q;'));
+      expect(
+        RegExp(
+          r'always_ff @\(posedge clk\) begin\s+if\(core_reset\) begin\s+'
+          r'interrupt_q <=',
+        ).hasMatch(sv),
+        isTrue,
+      );
+    });
+
+    test('the sdio interrupt on its own clock leaves from an sd flop', () {
+      final soc = twoDomains();
+      final sdio = soc.addPeripheral(
+        HarborSdioController(baseAddress: 0x10002000, crossFabricClock: true),
+        clockDomainName: 'dev',
+      );
+      final plic = soc.addPeripheral(
+        HarborPlic(baseAddress: 0x0C000000, sources: 8, contexts: 1),
+      );
+      HarborInterruptRouting.forSoC(soc)!.connectSoCSources(soc);
+      final src = _syncInput(plic.input('src_irq_1'));
+      expect(src, same(sdio.output('interrupt')));
+      final flop = _flopOf(src)!;
+      final loads = flop.inputs.values.map((p) => p.srcConnection);
+      expect(loads, contains(same(sdio.input('clk'))));
+      expect(
+        sdio.input('clk').srcConnection!.srcConnection,
+        same(soc.clockDomain('dev')!.clk),
+      );
+    });
+
     test('the interrupt controller is not its own source', () {
       final soc = buildSoC();
       final routing = HarborInterruptRouting.forSoC(soc)!;

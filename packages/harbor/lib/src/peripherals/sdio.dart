@@ -10,6 +10,7 @@ import '../bus/port/memory_port.dart';
 import '../bus/port/memory_waist.dart';
 import '../bus/port/port_cdc.dart';
 import '../bus/port/reg_fifo.dart' show HarborFifoRam;
+import '../clock/cdc.dart' show harborInterruptFlop;
 import '../soc/acpi.dart';
 import '../soc/device_tree.dart';
 import '../soc/svd.dart';
@@ -1675,7 +1676,13 @@ class HarborSdioController extends BridgeModule
     final intView = (intStatus | (admaErr.zeroExtend(12) << 7)).named(
       'int_view',
     );
-    interrupt <= (intView & intEnable).or();
+    interrupt <=
+        harborInterruptFlop(
+          clk,
+          reset,
+          (intView & intEnable).or(),
+          cross: crossFabricClock,
+        );
 
     // Command content from the value being written to CMD (index + flags) plus
     // the already-latched argument: {0, 1, index[5:0], arg[31:0]}. The send

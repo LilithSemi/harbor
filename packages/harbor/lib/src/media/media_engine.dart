@@ -6,6 +6,7 @@ import 'package:rohd_bridge/rohd_bridge.dart';
 import '../arith/fpu_config.dart' show harborStableDefinitionName;
 import '../bus/bus.dart';
 import '../bus/bus_slave_port.dart';
+import '../clock/cdc.dart' show harborInterruptFlop;
 import '../soc/acpi.dart';
 import '../soc/device_tree.dart';
 import '../soc/svd.dart';
@@ -227,7 +228,13 @@ class HarborMediaEngine extends BridgeModule
     }
     final engineCaps = Const(capsBits, width: 32);
 
-    interrupt <= (intStatus & intEnable).or();
+    interrupt <=
+        harborInterruptFlop(
+          clk,
+          reset,
+          (intStatus & intEnable).or(),
+          cross: crossFabricClock,
+        );
     final dmaFault =
         (input('dma_err') & (input('dma_read_valid') | input('dma_write_ack')))
             .named('dma_fault');

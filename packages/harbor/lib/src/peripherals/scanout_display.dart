@@ -8,6 +8,7 @@ import '../bus/bus.dart';
 import '../bus/bus_slave_port.dart';
 import '../bus/port/memory_port.dart';
 import '../bus/port/memory_waist.dart';
+import '../clock/cdc.dart' show harborInterruptFlop;
 import '../clock/clock_domain.dart';
 import '../soc/acpi.dart';
 import '../soc/device_tree.dart';
@@ -581,7 +582,13 @@ class HarborScanoutDisplay extends BridgeModule
         display.tryOutput('underrun_count') ??
         display.tryOutput('plane_underrun_count_0');
     final underrunEvent = display.underrun & ~underrunPrev;
-    output('interrupt') <= (intStatus & intEnable).or();
+    output('interrupt') <=
+        harborInterruptFlop(
+          clk,
+          reset,
+          (intStatus & intEnable).or(),
+          cross: crossFabricClock,
+        );
     output('underrun') <= underrunFlag;
     output('underrun_count') <= (lineCount ?? underrunCounter);
     output('bus_error') <= busErrorFlag;

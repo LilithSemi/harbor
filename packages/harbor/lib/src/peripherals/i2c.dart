@@ -4,6 +4,7 @@ import 'package:rohd_bridge/rohd_bridge.dart';
 import '../arith/fpu_config.dart' show harborStableDefinitionName;
 import '../bus/bus.dart';
 import '../bus/bus_slave_port.dart';
+import '../clock/cdc.dart' show harborInterruptFlop;
 import '../soc/acpi.dart';
 import '../soc/device_tree.dart';
 import '../soc/svd.dart';
@@ -260,7 +261,13 @@ class HarborI2cController extends BridgeModule
     sclOe <= sclOeReg;
     sdaOe <= sdaOeReg;
 
-    interrupt <= irqEn & (cmdDone | abortDone);
+    interrupt <=
+        harborInterruptFlop(
+          clk,
+          reset,
+          irqEn & (cmdDone | abortDone),
+          cross: crossFabricClock,
+        );
 
     // Runs on a quarter-bit tick (every PRESCALE cycles), running [actions]
     // and reloading the divider.

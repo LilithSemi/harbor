@@ -7,6 +7,7 @@ import '../bus/bus_slave_port.dart';
 import '../bus/port/memory_port.dart';
 import '../bus/port/memory_waist.dart';
 import '../bus/port/port_cdc.dart';
+import '../clock/cdc.dart' show harborInterruptFlop;
 import '../soc/acpi.dart';
 import '../soc/device_tree.dart';
 import '../soc/svd.dart';
@@ -335,13 +336,24 @@ class HarborSpiController extends BridgeModule
               (dmaBusy.zeroExtend(dw) << Const(3, width: dw)) |
               (dmaDone.zeroExtend(dw) << Const(4, width: dw));
       interrupt <=
-          (txEmpty & irqEn[1]) | (rxReady & irqEn[2]) | (dmaDone & irqEn[4]);
+          harborInterruptFlop(
+            clk,
+            reset,
+            (txEmpty & irqEn[1]) | (rxReady & irqEn[2]) | (dmaDone & irqEn[4]),
+            cross: crossFabricClock,
+          );
     } else {
       status <=
           busy.zeroExtend(dw) |
               (txEmpty.zeroExtend(dw) << Const(1, width: dw)) |
               (rxReady.zeroExtend(dw) << Const(2, width: dw));
-      interrupt <= (txEmpty & irqEn[1]) | (rxReady & irqEn[2]);
+      interrupt <=
+          harborInterruptFlop(
+            clk,
+            reset,
+            (txEmpty & irqEn[1]) | (rxReady & irqEn[2]),
+            cross: crossFabricClock,
+          );
     }
 
     Sequential(clk, [

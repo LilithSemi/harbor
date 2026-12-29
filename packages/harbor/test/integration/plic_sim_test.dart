@@ -6,13 +6,9 @@ import 'test_harness.dart';
 
 /// Raises source 1, then claims and completes it. Returns the cycles from
 /// the raise to the interrupt, and from the claim read to the drop.
-Future<(int, int)> _irqLatency({required bool registered}) async {
+Future<(int, int)> _irqLatency() async {
   final src = Logic(name: 'src')..put(0);
-  final plic = HarborPlic(
-    baseAddress: 0x9000,
-    sources: 4,
-    registeredOutput: registered,
-  );
+  final plic = HarborPlic(baseAddress: 0x9000, sources: 4);
   plic.port('src_irq_1').getsLogic(src);
   for (final i in [0, 2, 3]) {
     plic.port('src_irq_$i').getsLogic(Const(0));
@@ -64,14 +60,8 @@ void main() {
   });
 
   group('PLIC registered output', () {
-    test('rises and drops one cycle later than the default', () async {
-      final plain = await _irqLatency(registered: false);
-      await Simulator.reset();
-      final reg = await _irqLatency(registered: true);
-      expect(plain, (1, 0), reason: 'default raise and drop');
-      expect(reg, (2, 1), reason: 'registered raise and drop');
-      expect(reg.$1, plain.$1 + 1, reason: 'raise');
-      expect(reg.$2, plain.$2 + 1, reason: 'drop after claim');
+    test('rises and drops one cycle after the logic', () async {
+      expect(await _irqLatency(), (2, 1), reason: 'raise and drop');
     });
   });
 

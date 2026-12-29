@@ -4,6 +4,7 @@ import 'package:rohd_bridge/rohd_bridge.dart';
 import '../arith/fpu_config.dart' show harborStableDefinitionName;
 import '../bus/bus.dart';
 import '../bus/bus_slave_port.dart';
+import '../clock/cdc.dart' show harborInterruptFlop;
 import '../soc/acpi.dart';
 import '../soc/device_tree.dart';
 import '../soc/svd.dart';
@@ -252,7 +253,8 @@ class HarborIommu extends BridgeModule
     ].concat().zeroExtend(64); // {ppn, offset}
     final walkPpnOffset = [ptePpn, offset].concat().zeroExtend(64);
 
-    interrupt <= ipsr.or();
+    interrupt <=
+        harborInterruptFlop(clk, reset, ipsr.or(), cross: crossFabricClock);
 
     output('dma_translated_addr') <= transAddrReg;
     output('dma_translated_valid') <= transValidReg;

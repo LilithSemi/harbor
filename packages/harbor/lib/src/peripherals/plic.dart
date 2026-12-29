@@ -54,15 +54,13 @@ class HarborPlic extends BridgeModule
   final int priorityBits;
   final int baseAddress;
 
-  /// When true, `ext_irq_*` comes from a flop. Every change of the output
-  /// is then one cycle later. The interrupt rises one cycle later. It also
+  /// Each `ext_irq_*` comes from a flop, so a synchronizer on another clock
+  /// samples no logic. The interrupt rises one cycle after a source. It also
   /// stays high one cycle longer after a claim read, after a write that
   /// clears an enable bit, after a write that raises a threshold, and after
   /// a write that lowers a priority to the threshold. A hart can read a
   /// claim of 0 in that cycle. A claim of 0 is legal and means no source is
   /// pending.
-  final bool registeredOutput;
-
   late final List<Logic> externalInterrupt;
   late final List<Logic> sourceInterrupt;
 
@@ -74,7 +72,6 @@ class HarborPlic extends BridgeModule
     this.sources = 32,
     this.contexts = 1,
     this.priorityBits = 3,
-    this.registeredOutput = false,
     int? busAddressWidth,
     this.busDataWidth,
     HarborFabricKind fabricKind = HarborFabricKind.wishbone,
@@ -91,7 +88,6 @@ class HarborPlic extends BridgeModule
            's$sources',
            'c$contexts',
            'p$priorityBits',
-           if (registeredOutput) 'rq',
          ]),
          name: name ?? 'plic',
        ) {
@@ -207,13 +203,9 @@ class HarborPlic extends BridgeModule
         for (var src = 0; src < sources; src++)
           src == 0 ? Const(0) : valid & id.eq(Const(src, width: idWidth)),
       ]);
-      if (registeredOutput) {
-        final irq = Logic(name: 'ext_irq_q_$ctx');
-        Sequential(clk, [irq < mux(reset, Const(0), anyPending)]);
-        externalInterrupt[ctx] <= irq;
-      } else {
-        externalInterrupt[ctx] <= anyPending;
-      }
+      final irq = Logic(name: 'ext_irq_q_$ctx');
+      Sequential(clk, [irq < mux(reset, Const(0), anyPending)]);
+      externalInterrupt[ctx] <= irq;
     }
 
     Sequential(clk, [

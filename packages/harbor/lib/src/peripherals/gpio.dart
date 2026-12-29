@@ -4,6 +4,7 @@ import 'package:rohd_bridge/rohd_bridge.dart';
 import '../arith/fpu_config.dart' show harborStableDefinitionName;
 import '../bus/bus.dart';
 import '../bus/bus_slave_port.dart';
+import '../clock/cdc.dart' show harborInterruptFlop;
 import '../soc/acpi.dart';
 import '../soc/device_tree.dart';
 import '../soc/svd.dart';
@@ -129,7 +130,13 @@ class HarborGpio extends BridgeModule
     gpioDir <= dirReg;
 
     // Interrupt: OR of all enabled, active interrupts
-    interrupt <= (irqStatus & irqEn).or();
+    interrupt <=
+        harborInterruptFlop(
+          clk,
+          reset,
+          (irqStatus & irqEn).or(),
+          cross: crossFabricClock,
+        );
 
     // Pins raising a status bit this cycle: a rising edge on an edge-triggered
     // pin, or a high level on a level-triggered one. This is ONE vector, not a

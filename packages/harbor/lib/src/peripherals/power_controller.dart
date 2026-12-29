@@ -4,6 +4,7 @@ import 'package:rohd_bridge/rohd_bridge.dart';
 import '../arith/fpu_config.dart' show harborStableDefinitionName;
 import '../bus/bus.dart';
 import '../bus/bus_slave_port.dart';
+import '../clock/cdc.dart' show harborInterruptFlop;
 import 'reset_controller.dart';
 import '../soc/acpi.dart';
 import '../soc/board.dart';
@@ -631,7 +632,13 @@ class HarborPowerController extends BridgeModule
     final icapCsib = Logic(name: 'icap_csib_reg');
     final icapData = Logic(name: 'icap_data', width: 32);
 
-    interrupt <= (keyPressEv & irqEn[0]) | (keyReleaseEv & irqEn[1]);
+    interrupt <=
+        harborInterruptFlop(
+          clk,
+          reset,
+          (keyPressEv & irqEn[0]) | (keyReleaseEv & irqEn[1]),
+          cross: crossFabricClock,
+        );
     resetRequest <= resetReqReg;
     s1Gate <= sleepState.eq(c(1, 2));
     s3Active <= sleepState.eq(c(2, 2));

@@ -4,6 +4,7 @@ import 'package:rohd_bridge/rohd_bridge.dart';
 import '../arith/fpu_config.dart' show harborStableDefinitionName;
 import '../bus/bus.dart';
 import '../bus/bus_slave_port.dart';
+import '../clock/cdc.dart' show harborInterruptFlop;
 import '../soc/acpi.dart';
 import '../soc/device_tree.dart';
 import '../soc/svd.dart';
@@ -416,7 +417,13 @@ class HarborPcieController extends BridgeModule
             .named('ltssm_training');
     final linkActive = (training | linkUp).named('link_active');
 
-    interrupt <= (intStatus & intEnable).or();
+    interrupt <=
+        harborInterruptFlop(
+          clk,
+          reset,
+          (intStatus & intEnable).or(),
+          cross: crossFabricClock,
+        );
     output('perst_n') <= enable;
     output('clkreq_n') <= ~enable;
 

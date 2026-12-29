@@ -27,6 +27,28 @@ Future<AdmaBench> _bench(HarborFabricKind kind) async {
 void main() {
   tearDown(() async => Simulator.reset());
 
+  test('a crossed ADMA read raises and clears the interrupt flop', () async {
+    final b = await _bench(HarborFabricKind.wishbone);
+    final words = [for (var i = 0; i < 8; i++) 0x05060708 * (i + 1)];
+    await b.wr(admaIntEnable, admaDataDone);
+    expect(b.irq.value.toInt(), 0);
+    await b.wr(admaBlkSize, 32);
+    await b.wr(admaAdmaAddr, AdmaBench.fabricSram);
+    await b.wr(admaCmd, admaCmdRead);
+    // With cycles 0 the card model stops when the interrupt is high.
+    await b.cardReadBlocks([words], cycles: 0);
+    expect(b.irq.value.toInt(), 1);
+    expect(await b.rd(admaIntStatus) & admaDataDone, admaDataDone);
+    await b.wr(admaIntStatus, admaDataDone);
+    var polls = 0;
+    while (b.irq.value.toInt() == 1) {
+      if (++polls > 100) fail('the interrupt stays high after the clear');
+      await b.clk.nextPosedge;
+    }
+    expect(await b.bus.read(AdmaBench.fabricSram), words[0]);
+    await Simulator.endSimulation();
+  });
+
   for (final kind in HarborFabricKind.values) {
     test('${kind.name}: a crossed PIO read pops each word once', () async {
       final b = await _bench(kind);

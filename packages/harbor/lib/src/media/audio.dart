@@ -8,6 +8,7 @@ import '../bus/port/dma_request_adapter.dart';
 import '../bus/port/memory_port.dart';
 import '../bus/port/memory_waist.dart';
 import '../bus/port/reg_fifo.dart';
+import '../clock/cdc.dart' show harborInterruptFlop;
 import '../soc/acpi.dart';
 import '../soc/device_tree.dart';
 import '../soc/svd.dart';
@@ -378,7 +379,13 @@ class HarborAudioController extends BridgeModule
     final codecCaps = _codecCapsOf(hwCodecs);
     final formatWord = 2 << 8 | HarborAudioFormat.s24le.index;
 
-    interrupt <= (intStatus & intEnable).or();
+    interrupt <=
+        harborInterruptFlop(
+          clk,
+          reset,
+          (intStatus & intEnable).or(),
+          cross: crossFabricClock,
+        );
 
     // Playback ring and fetch.
     final play = txCtrl[0];

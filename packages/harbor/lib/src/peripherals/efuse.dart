@@ -4,6 +4,7 @@ import 'package:rohd_bridge/rohd_bridge.dart';
 import '../arith/fpu_config.dart' show harborStableDefinitionName;
 import '../bus/bus.dart';
 import '../bus/bus_slave_port.dart';
+import '../clock/cdc.dart' show harborInterruptFlop;
 import '../soc/acpi.dart';
 import '../soc/device_tree.dart';
 import '../soc/svd.dart';
@@ -287,7 +288,13 @@ class HarborEfuseDevice extends BridgeModule
     final reqProgram = Logic(name: 'req_program');
     final pulseCounter = Logic(name: 'pulse_counter', width: 16);
 
-    interrupt <= doneFlag | errorFlag;
+    interrupt <=
+        harborInterruptFlop(
+          clk,
+          reset,
+          doneFlag | errorFlag,
+          cross: crossFabricClock,
+        );
 
     // Forward fuse cell signals
     output('fuse_addr') <= addr;

@@ -33,10 +33,11 @@ class HarborClint extends BridgeModule
   /// Base address in the SoC memory map.
   final int baseAddress;
 
-  /// Timer interrupt output per hart.
+  /// Timer interrupt output per hart, from a flop. It rises one cycle after
+  /// mtime reaches mtimecmp.
   late final List<Logic> timerInterrupt;
 
-  /// Software interrupt output per hart.
+  /// Software interrupt output per hart, the msip flop.
   late final List<Logic> softwareInterrupt;
 
   /// Bus slave port.
@@ -122,7 +123,9 @@ class HarborClint extends BridgeModule
     final msip = List.generate(hartCount, (i) => Logic(name: 'msip_$i'));
 
     for (var i = 0; i < hartCount; i++) {
-      timerInterrupt[i] <= mtime.gte(mtimecmp[i]);
+      final mtip = Logic(name: 'timer_irq_q_$i');
+      Sequential(clk, reset: reset, [mtip < mtime.gte(mtimecmp[i])]);
+      timerInterrupt[i] <= mtip;
       softwareInterrupt[i] <= msip[i];
     }
 

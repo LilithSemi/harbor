@@ -4,6 +4,7 @@ import 'package:rohd_bridge/rohd_bridge.dart';
 import '../arith/fpu_config.dart' show harborStableDefinitionName;
 import '../bus/bus.dart';
 import '../bus/bus_slave_port.dart';
+import '../clock/cdc.dart' show harborInterruptFlop;
 import '../soc/acpi.dart';
 import '../soc/device_tree.dart';
 import '../soc/svd.dart';
@@ -137,9 +138,14 @@ class HarborPwmTimer extends BridgeModule
     final intStatus = Logic(name: 'int_status', width: channels);
 
     interrupt <=
-        (intStatus &
-                [for (var i = channels - 1; i >= 0; i--) chIrqEn[i]].concat())
-            .or();
+        harborInterruptFlop(
+          clk,
+          reset,
+          (intStatus &
+                  [for (var i = channels - 1; i >= 0; i--) chIrqEn[i]].concat())
+              .or(),
+          cross: crossFabricClock,
+        );
 
     // PWM outputs: high when count < duty
     for (var i = 0; i < channels; i++) {

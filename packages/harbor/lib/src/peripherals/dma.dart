@@ -7,6 +7,7 @@ import '../bus/bus_slave_port.dart';
 import '../bus/port/memory_port.dart';
 import '../bus/port/memory_waist.dart';
 import '../bus/port/port_cdc.dart';
+import '../clock/cdc.dart' show harborInterruptFlop;
 import '../soc/acpi.dart';
 import '../soc/device_tree.dart';
 import '../soc/svd.dart';
@@ -380,7 +381,13 @@ class HarborDmaController extends BridgeModule
     final dstInc = activeType.neq(Const(1, width: 2)).named('dma_dst_inc');
     final isPeriphToMem = activeType.eq(Const(2, width: 2));
 
-    interrupt <= (intStatus & intEnable).or();
+    interrupt <=
+        harborInterruptFlop(
+          clk,
+          reset,
+          (intStatus & intEnable).or(),
+          cross: crossFabricClock,
+        );
 
     // Master port drive. sRead issues the source read beat (skipped for a
     // periphToMem channel in stream mode, which takes its beat from

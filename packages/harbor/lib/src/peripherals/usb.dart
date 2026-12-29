@@ -1455,7 +1455,13 @@ class HarborUsbController extends BridgeModule
       ),
     ]);
 
-    interrupt <= (intStatus & intEnable).or();
+    interrupt <=
+        harborInterruptFlop(
+          clk,
+          reset,
+          (intStatus & intEnable).or(),
+          cross: crossFabricClock,
+        );
   }
 
   /// Synchronizes a one-shot [toggleSignal] into [dstClk]'s domain and
