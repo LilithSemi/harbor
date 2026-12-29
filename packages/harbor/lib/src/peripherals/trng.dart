@@ -5,6 +5,8 @@ import '../arith/fpu_config.dart' show harborStableDefinitionName;
 import '../bus/bus.dart';
 import '../bus/bus_slave_port.dart';
 import '../soc/device_tree.dart';
+import '../soc/svd.dart';
+import 'registers/trng_registers.dart';
 
 /// Configuration for [HarborTrng].
 class HarborTrngConfig {
@@ -32,7 +34,8 @@ class HarborTrngConfig {
 /// (repetition-count + adaptive-proportion) watch the raw noise source and
 /// raise a failure flag when it appears stuck or unhealthy.
 ///
-/// Register map (Wishbone slave `bus`, 32-bit):
+/// Register map. STATUS is in the next bus word after RAND, so it is at 0x08
+/// on a bus of 64 bits or more:
 /// - `0x00 RAND`   (read-only) next DRBG output word, reading advances the
 ///   generator.
 /// - `0x04 STATUS` (read-only) bit0 = ready, bit1 = health-test failed.
@@ -41,9 +44,12 @@ class HarborTrngConfig {
 /// deterministic xorshift stream so simulation is repeatable. The entropy
 /// pool still tracks the noise source for the health tests but does not
 /// perturb the output.
-class HarborTrng extends BridgeModule with HarborDeviceTreeNodeProvider {
+class HarborTrng extends BridgeModule
+    with HarborDeviceTreeNodeProvider, HarborSvdPeripheralProvider {
   /// Configuration.
   final HarborTrngConfig config;
+
+  final int _busDataWidth;
 
   /// Wishbone slave bus.
   late final BusSlavePort bus;
@@ -68,7 +74,8 @@ class HarborTrng extends BridgeModule with HarborDeviceTreeNodeProvider {
     bool crossFabricClock = false,
     int? busDataWidth,
     String? name,
-  }) : super(
+  }) : _busDataWidth = busDataWidth ?? 32,
+       super(
          harborStableDefinitionName('HarborTrng', [
            ...BusSlavePort.definitionNameParts(
              kind: fabricKind,
@@ -111,20 +118,9 @@ class HarborTrng extends BridgeModule with HarborDeviceTreeNodeProvider {
     final reset = bus.reset;
     final noiseBit = input('noise');
 
-    // 32-bit register view on the LOW data lanes (the bus may be 32 or 64 wide).
-    final datOut32 = Logic(name: 'trng_dat_out', width: 32);
-    bus.dataOut <= datOut32.zeroExtend(bus.dataOut.width);
-
-    // Register address field + offsets: byte-addressed 8-byte stride on a
-    // 64-bit fabric, else byte-addressed 4-byte stride, matching the ADR
-    // convention every other Harbor peripheral uses. The narrow path used to
-    // compare a word index (addr >> 2) against the byte address on ADR, so
-    // only RAND at word index 0 (which is also byte address 0) ever matched
-    // and STATUS was unreachable. Only the bits of the 0x1000 window are
-    // decoded, so absolute and relative addresses both work.
-    final addrField = bus.windowAddr(0x1000);
-    final randOff = Const(0x00, width: addrField.width);
-    final statusOff = Const(wide ? 0x08 : 0x04, width: addrField.width);
+    final regs = harborTrngRegisters(
+      dataWidth: busDataWidth ?? 32,
+    ).build(bus, clk, reset);
 
     // DRBG state (xorshift32).
     final state = Logic(name: 'drbg_state', width: 32);
@@ -159,6 +155,12 @@ class HarborTrng extends BridgeModule with HarborDeviceTreeNodeProvider {
       return c;
     }
 
+    regs.live('RAND.VALUE') <= state;
+    regs.live('STATUS.READY') <= ready;
+    regs.live('STATUS.HEALTH_FAIL') <= healthFailed;
+    regs.checkDriven();
+    final advance = regs.readStrobe('RAND');
+
     Sequential(clk, [
       If(
         reset,
@@ -172,8 +174,6 @@ class HarborTrng extends BridgeModule with HarborDeviceTreeNodeProvider {
           apMatches < Const(0, width: apMatches.width),
           apRef < Const(0),
           healthFailed < Const(0),
-          bus.ack < Const(0),
-          datOut32 < Const(0, width: 32),
         ],
         orElse: [
           ready < Const(1),
@@ -230,43 +230,17 @@ class HarborTrng extends BridgeModule with HarborDeviceTreeNodeProvider {
             ],
           ),
 
-          // Default bus outputs.
-          bus.ack < Const(0),
-          datOut32 < Const(0, width: 32),
-
+          // A RAND read moves the generator. In noise mode the entropy pool
+          // enters the next word. xorshift(0) is 0, so noise mode sets bit 0
+          // to keep the state from locking at zero. Seeded mode keeps the
+          // plain xorshift stream.
           If(
-            bus.stb & ~bus.ack,
+            advance,
             then: [
-              bus.ack < Const(1),
-              Case(addrField, [
-                // RAND: present the current DRBG word and advance.
-                CaseItem(randOff, [
-                  datOut32 < state,
-                  // A read advances the generator, so it only acts when the
-                  // low 4 bytes (the register's own lane) are selected: on a
-                  // wide bus the other lanes are padding, not RAND.
-                  If(
-                    ~bus.we & bus.selAny(0, 4),
-                    then: [
-                      // Advance. In non-deterministic mode fold in entropy.
-                      // xorshift(0)==0, so a noise-mode state can self-lock at
-                      // zero if both state and pool reach 0. OR in 1 in noise
-                      // mode to keep the state non-zero and avoid that lock.
-                      // Deterministic mode is left untouched so its golden
-                      // stream is unchanged.
-                      state <
-                          (deterministic
-                              ? xorshift(state)
-                              : (xorshift(state) ^ pool) | Const(1, width: 32)),
-                    ],
-                  ),
-                ]),
-                // STATUS: bit0 ready, bit1 health failed.
-                CaseItem(statusOff, [
-                  datOut32 <
-                      [Const(0, width: 30), healthFailed, ready].concat(),
-                ]),
-              ]),
+              state <
+                  (deterministic
+                      ? xorshift(state)
+                      : (xorshift(state) ^ pool) | Const(1, width: 32)),
             ],
           ),
         ],
@@ -283,5 +257,14 @@ class HarborTrng extends BridgeModule with HarborDeviceTreeNodeProvider {
       '#address-cells': 1,
       '#size-cells': 1,
     },
+  );
+
+  @override
+  HarborSvdPeripheral get svdPeripheral => HarborSvdPeripheral(
+    name: 'TRNG',
+    baseAddress: config.baseAddress,
+    size: 0x1000,
+    description: 'Random number source',
+    registers: harborTrngRegisters(dataWidth: _busDataWidth),
   );
 }

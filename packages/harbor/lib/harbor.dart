@@ -403,6 +403,7 @@ export 'src/peripherals/registers/jtag_uart_registers.dart';
 export 'src/peripherals/registers/reset_controller_registers.dart';
 export 'src/peripherals/registers/spi_registers.dart';
 export 'src/peripherals/registers/spi_flash_port_registers.dart';
+export 'src/peripherals/registers/trng_registers.dart';
 export 'src/peripherals/registers/uart_registers.dart';
 export 'src/peripherals/registers/watchdog_registers.dart';
 export 'src/peripherals/register_map.dart';
