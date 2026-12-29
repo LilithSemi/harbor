@@ -103,6 +103,27 @@ void main() {
       );
     });
 
+    test('rejects regShift 2 on a TileLink bus wider than 64 bits', () {
+      expect(
+        () => HarborUart(
+          baseAddress: 0,
+          busDataWidth: 128,
+          regShift: 2,
+          fabricKind: HarborFabricKind.tilelink,
+        ),
+        throwsArgumentError,
+      );
+    });
+
+    test('builds regShift 2 on a 128-bit AXI4 bus', () {
+      HarborUart(
+        baseAddress: 0,
+        busDataWidth: 128,
+        regShift: 2,
+        fabricKind: HarborFabricKind.axi4,
+      );
+    });
+
     test('DT and ACPI give reg-shift and reg-io-width', () {
       final packed = HarborUart(baseAddress: 0x10000000, busDataWidth: 32);
       final word = HarborUart(
@@ -188,11 +209,8 @@ void main() {
     // An AXI4-Lite read selects whole words, so it cannot address one
     // packed register. The constructor rejects that layout.
     if (kind != HarborFabricKind.axi4) packedLaneTests(kind);
-    for (final width in [64, 128]) {
-      // Wishbone has no 128-bit data width.
-      if (kind == HarborFabricKind.wishbone && width > 64) continue;
-      wideWordRegisterTests(kind, width);
-    }
+    wideWordRegisterTests(kind, 64);
+    if (kind == HarborFabricKind.axi4) wideWordRegisterTests(kind, 128);
   }
 }
 

@@ -56,12 +56,13 @@ import 'registers/uart_registers.dart';
 ///   one byte lane. A write whose lanes reach more than one writable register
 ///   changes nothing and ends with a bus error. A read returns the whole word
 ///   with each register in its lane, and the master takes the byte it wants.
-///   A read whose lanes reach more than one of RBR, IIR and LSR changes
-///   nothing and ends with a bus error.
+///   A read whose lanes reach more than one of RBR, IIR and LSR in their
+///   bank changes nothing and ends with a bus error.
 /// - 2: register n is the 32-bit word at offset n * 4 (32 bytes). The value
 ///   is in bits 7:0 and bits 31:8 read 0. A write changes register n only
 ///   when byte lane 0 of that word is selected. The bus must be 32 bits or
-///   wider, so a master that does only word accesses reaches every register.
+///   wider, and 64 bits or less unless the fabric is AXI4, so a master that
+///   does only word accesses reaches every register.
 class HarborUart extends BridgeModule
     with
         HarborDeviceTreeNodeProvider,
@@ -120,6 +121,14 @@ class HarborUart extends BridgeModule
         dataWidth,
         'busDataWidth',
         'must be 32 or more when regShift is 2',
+      );
+    }
+    // Without byte strobes on a read, only AXI4 keeps RBR and IIR apart.
+    if (regShift == 2 && dataWidth > 64 && kind != HarborFabricKind.axi4) {
+      throw ArgumentError.value(
+        dataWidth,
+        'busDataWidth',
+        'must be 64 or less when regShift is 2, except on AXI4',
       );
     }
     return harborStableDefinitionName('HarborUart', [

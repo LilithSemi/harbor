@@ -242,12 +242,26 @@ void main() {
         final (clk, bus) = await _start(uart, rx: rx);
         final d = UartDut(uart, clk, bus, rx);
         await d.sendByte(0x5c);
+        // IER is lane 1 of word 0. ETBEI with an empty TX FIFO sets THRE.
+        await bus.write(0x0, 0x02 << 8, sel: 0x2);
         final r = await bus.access(0x0, write: false);
         expect(r.err, isTrue);
+        // IIR is lane 2 of word 0. The failed read left THRE pending.
+        expect((await bus.read(0x0, sel: 0x4) >> 16) & 0xff, 0x02);
         // LSR is lane 1 of word 4.
         expect((await bus.read(0x4, sel: 0x2) >> 8) & 1, 1);
         expect(await bus.read(0x0, sel: 0x1) & 0xff, 0x5c);
         expect((await bus.read(0x4, sel: 0x2) >> 8) & 1, 0);
+
+        // MSR is read only, so a write of MSR and SCR writes only SCR.
+        final w = await bus.access(
+          0x4,
+          data: 0xa5ff0000,
+          sel: 0xc,
+          write: true,
+        );
+        expect(w.err, isFalse);
+        expect((await bus.read(0x4, sel: 0x8) >> 24) & 0xff, 0xa5);
         await Simulator.endSimulation();
       },
     );
