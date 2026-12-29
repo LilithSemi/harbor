@@ -2,6 +2,7 @@ import 'package:rohd/rohd.dart';
 
 import '../bus/bus_slave_port.dart';
 import '../bus/port/reg_fifo.dart' show HarborFifoRam;
+import 'registers/spi_flash_port_registers.dart';
 
 /// The CPU register port of [HarborSpiFlashController]: registers that start
 /// a sector erase or a page program on the write engine, a 256-byte page
@@ -29,7 +30,8 @@ import '../bus/port/reg_fifo.dart' show HarborFifoRam;
 /// or locked. A go while err or locked is set is still accepted. A go while
 /// busy sets err and changes nothing. A refused op sets err, and locked when
 /// the lock refused it, and never reaches the engine. A write of 1 to status
-/// bit 2 clears err and locked together. Nothing else clears them.
+/// bit 2 clears err and locked together. Nothing else clears them. An engine
+/// error in the clock of that write keeps err set.
 ///
 /// A program sends page bytes 0 to len-1 whatever addr[7:0] is. Byte 0 is
 /// the low byte of the word at offset 0x100 and goes out first. The lock
@@ -122,27 +124,21 @@ class HarborSpiFlashCpuPort {
     final err = Logic(name: 'cp_err');
     final locked = Logic(name: 'cp_locked');
     final claimed = Logic(name: 'cp_claimed');
-    final lockMask = Logic(name: 'cp_lock_mask', width: 32);
-
-    Logic word(int o) =>
-        bus.dataIn.getRange((o % bytesW) * 8, (o % bytesW) * 8 + 32);
-    Logic laneSel(int o) => bus.sel[o % bytesW];
-    Logic hit(int o) =>
-        off.eq(Const(o - o % bytesW, width: 12)) & bus.selAny(o, 4);
 
     final busy = (pend | run).named('cp_busy');
 
+    final regs = harborSpiFlashPortRegisters().build(bus, clk, reset);
+    final lockMask = regs.field('LOCK_MASK.MASK');
+
     // The page buffer: one byte RAM per lane of the bus word.
-    final inPage = off.getRange(8).eq(Const(1, width: 4));
     final pageWord = off.getRange(lb, 8);
-    final access = bus.stb & ~bus.ack;
     final engWord = engIdx.getRange(lb, 8);
     final rams = [
       for (var i = 0; i < bytesW; i++)
         HarborFifoRam(
           name: 'cp_page_$i',
           clk: clk,
-          wrEn: access & bus.we & inPage & ~busy & bus.sel[i],
+          wrEn: regs.windowWrite('PAGE') & ~busy & bus.sel[i],
           wrAddr: pageWord,
           wrData: bus.dataIn.getRange(i * 8, i * 8 + 8),
           rdAddr: mux(run, engWord, pageWord),
@@ -159,13 +155,30 @@ class HarborSpiFlashCpuPort {
       }
     }
 
+    regs.live('CTRL.OP') <= opR;
+    regs.live('ADDR.ADDR') <= addrR;
+    regs.live('LEN.LEN') <= lenR;
+    regs.live('STATUS.BUSY') <= busy;
+    regs.live('STATUS.DONE') <= done;
+    regs.live('STATUS.ERR') <= err;
+    regs.live('STATUS.LOCKED') <= locked;
+    regs.live('QE_STATUS.DONE') <= qeDone;
+    regs.live('QE_STATUS.SET') <= qeSet;
+    regs.live('QE_STATUS.ERR') <= qeErr;
+    regs.live('QE_STATUS.ID_ERR') <= qeIdErr;
+    regs.live('CLAIM.FREE') <= ~claimed;
+    regs.windowData('PAGE') <= mux(busy, Const(0, width: busW), pageRead);
+    regs.checkDriven();
+
     // A go is checked against the registers. Width 34 holds addr + len.
-    final opNow = mux(laneSel(0x00), word(0x00).getRange(0, 2), opR);
+    final opNow = regs
+        .writeData('CTRL', base: opR.zeroExtend(32))
+        .getRange(0, 2);
     final isErase = opNow.eq(Const(1, width: 2));
     final isProg = opNow.eq(Const(2, width: 2));
     // On a 64-bit bus one store can write ctrl and addr together, so the
     // check uses the address with that store merged in.
-    final addrNow = bytesW >= 8 ? bus.selMerge(addrR, 0x04) : addrR;
+    final addrNow = regs.writeData('ADDR', base: addrR);
     final addr34 = addrNow.zeroExtend(34);
     final sector34 = addr34 & Const(((1 << 34) - 1) & ~0xfff, width: 34);
     final start = mux(isProg, addr34, sector34);
@@ -191,36 +204,7 @@ class HarborSpiFlashCpuPort {
       for (final (i, part) in partitions.indexed) lockMask[i] & meets(part),
     ].reduce((a, b) => a | b);
 
-    final status = [Const(0, width: 28), locked, err, done, busy].concat();
-    final qeStatus = [
-      Const(0, width: 28),
-      qeIdErr,
-      qeErr,
-      qeSet,
-      qeDone,
-    ].concat();
-    final regs = <int, Logic>{
-      0x00: opR.zeroExtend(32),
-      0x04: addrR,
-      0x08: lenR,
-      0x0c: status,
-      0x10: lockMask,
-      0x14: qeStatus,
-      claimOffset: (~claimed).zeroExtend(32),
-    };
-    final bases = {for (final o in regs.keys) o - o % bytesW};
-    Logic readWord(int base) => [
-      for (var j = 0; j < bytesW ~/ 4; j++)
-        regs[base + 4 * j] ?? Const(0, width: 32),
-    ].rconcat();
-
-    // Only an exact 32-bit read of the claim register takes the claim, so a
-    // 64-bit read of the word at 0x18 does not.
-    final claimRead =
-        off.eq(Const(claimOffset - claimOffset % bytesW, width: 12)) &
-        bus.sel.eq(Const(0xf << (claimOffset % bytesW), width: bytesW));
-
-    final goHit = hit(0x00) & laneSel(0x03) & word(0x00)[31];
+    final goHit = regs.writeLane('CTRL', 3) & regs.writeData('CTRL')[31];
 
     Sequential(clk, [
       If(
@@ -235,94 +219,50 @@ class HarborSpiFlashCpuPort {
           err < Const(0),
           locked < Const(0),
           claimed < Const(0),
-          lockMask < Const(0, width: 32),
-          bus.ack < Const(0),
-          bus.dataOut < Const(0, width: busW),
         ],
         orElse: [
-          bus.ack < Const(0),
-          bus.dataOut < Const(0, width: busW),
           If(take, then: [pend < Const(0), run < Const(1)]),
+          If(engDone & run, then: [run < Const(0), done < Const(1)]),
           If(
-            engDone & run,
+            regs.writeStrobe('CTRL') & ~busy,
             then: [
-              run < Const(0),
-              done < Const(1),
-              If(engErr, then: [err < Const(1)]),
-            ],
-          ),
-          If(
-            access,
-            then: [
-              bus.ack < Const(1),
+              If(regs.writeLane('CTRL', 0), then: [opR < opNow]),
               If(
-                bus.we,
+                goHit,
                 then: [
                   If(
-                    ~busy,
-                    then: [
-                      If(
-                        hit(0x00) & laneSel(0x00),
-                        then: [opR < word(0x00).getRange(0, 2)],
-                      ),
-                      If(hit(0x04), then: [addrR < bus.selMerge(addrR, 0x04)]),
-                      If(hit(0x08), then: [lenR < bus.selMerge(lenR, 0x08)]),
-                    ],
-                  ),
-                  If(
-                    goHit,
-                    then: [
-                      If(
-                        busy,
-                        then: [err < Const(1)],
-                        orElse: [
-                          If(
-                            formed & ~overlap,
-                            then: [pend < Const(1), done < Const(0)],
-                            orElse: [
-                              err < Const(1),
-                              If(formed, then: [locked < Const(1)]),
-                            ],
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
-                  If(
-                    hit(0x0c) & laneSel(0x0c) & word(0x0c)[2],
-                    then: [err < Const(0), locked < Const(0)],
-                  ),
-                  If(
-                    hit(0x10),
-                    then: [lockMask < (lockMask | bus.selMasked(0x10, 32))],
-                  ),
-                  If(
-                    hit(claimOffset) &
-                        laneSel(claimOffset) &
-                        word(claimOffset)[0],
-                    then: [claimed < Const(0)],
-                  ),
-                ],
-                orElse: [
-                  If(claimRead, then: [claimed < Const(1)]),
-                  If(
-                    inPage,
-                    then: [
-                      If(~busy, then: [bus.dataOut < pageRead]),
-                    ],
+                    formed & ~overlap,
+                    then: [pend < Const(1), done < Const(0)],
                     orElse: [
-                      Case(off, [
-                        for (final b in bases)
-                          CaseItem(Const(b, width: 12), [
-                            bus.dataOut < readWord(b),
-                          ]),
-                      ]),
+                      err < Const(1),
+                      If(formed, then: [locked < Const(1)]),
                     ],
                   ),
                 ],
               ),
             ],
           ),
+          If(regs.writeStrobe('CTRL') & busy & goHit, then: [err < Const(1)]),
+          If(
+            regs.writeStrobe('ADDR') & ~busy,
+            then: [addrR < regs.writeData('ADDR', base: addrR)],
+          ),
+          If(
+            regs.writeStrobe('LEN') & ~busy,
+            then: [lenR < regs.writeData('LEN', base: lenR)],
+          ),
+          If(
+            regs.writeStrobe('STATUS') & regs.writeData('STATUS')[2],
+            then: [err < Const(0), locked < Const(0)],
+          ),
+          If(regs.readExact('CLAIM') & ~claimed, then: [claimed < Const(1)]),
+          If(
+            regs.writeStrobe('CLAIM') & regs.writeData('CLAIM')[0],
+            then: [claimed < Const(0)],
+          ),
+          // An engine error sets err last, so it wins over a clearing write
+          // in the same clock.
+          If(engDone & run & engErr, then: [err < Const(1)]),
         ],
       ),
     ]);
