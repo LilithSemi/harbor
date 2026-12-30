@@ -199,42 +199,44 @@ const String harborTypstTemplate = r'''
 }
 
 // Bus lines from the cores box straight down to the bar. A core with a link is
-// its own bus master. The masters with no core stand in a row, and the lines of
-// the cores run down the left side of that row. The columns match the grid that
-// draws the cores.
+// its own bus master and its line drops from the center of its box. The masters
+// with no core share the row and split into groups between the lines, with the
+// extra masters on the left. The columns match the grid that draws the cores.
 #let core-bus(cores, masters) = layout(size => {
   let w = size.width
   let k = calc.min(cores.len(), 4)
   let cw = (w - 12pt - 4pt * (k - 1)) / k
   let step = cw + 4pt
   let links = cores.enumerate().filter(x => x.at(1).at(2) != none)
-  let gutter = if masters.len() == 0 { 0pt } else { 10pt * links.len() + 4pt }
-  let right = if masters.len() > 0 {
-    box(width: w - gutter, box-row(
-      masters.map(m => dev-box(m.at(0), kind: "master", clock: m.at(2), tags: m.at(3))),
-      masters.map(m => m.at(1)),
-    ))
-  }
-  let elbow = if masters.len() == 0 { 0pt } else { 5mm + 1.5mm * links.len() }
-  let h = if right == none { 6mm } else { elbow + measure(right).height }
+  let xs = links.map(l => 6pt + calc.rem(l.at(0), 4) * step + cw / 2).sorted().dedup()
+  let label-w = calc.max(0pt, ..links.map(l => measure(text(6pt, weight: "bold")[#l.at(1).at(2)]).width))
+  let gap = label-w + 8pt
+  let n = xs.len() + 1
+  let groups = range(n).map(g => masters.slice(
+    calc.min(masters.len(), g * calc.quo(masters.len(), n) + calc.min(g, calc.rem(masters.len(), n))),
+    calc.min(masters.len(), (g + 1) * calc.quo(masters.len(), n) + calc.min(g + 1, calc.rem(masters.len(), n))),
+  ))
+  let starts = (0pt,) + xs.map(x => x + gap / 2)
+  let ends = xs.map(x => x - gap / 2) + (w,)
+  let rows = groups.enumerate().filter(g => g.at(1).len() > 0).map(g => {
+    let ms = g.at(1)
+    let sw = ends.at(g.at(0)) - starts.at(g.at(0))
+    (starts.at(g.at(0)), box(width: sw, box-row(
+      ms.map(m => dev-box(m.at(0), kind: "master", clock: m.at(2), tags: m.at(3))),
+      ms.map(m => m.at(1)),
+    )))
+  })
+  let h = if rows.len() == 0 { 6mm } else { 3mm + calc.max(..rows.map(r => measure(r.at(1)).height)) }
   let s = 1pt + accent
   box(width: w, height: h, {
-    for (n, (i, c)) in links.enumerate() {
+    for (i, c) in links {
       let x = 6pt + calc.rem(i, 4) * step + cw / 2
-      let t = if masters.len() == 0 { x } else { 4pt + 10pt * n }
-      let y = 2.5mm + 1.5mm * n
-      if masters.len() == 0 {
-        place(top + left, line(start: (x, 0pt), end: (x, h), stroke: s))
-      } else {
-        place(top + left, line(start: (x, 0pt), end: (x, y), stroke: s))
-        place(top + left, line(start: (x, y), end: (t, y), stroke: s))
-        place(top + left, line(start: (t, y), end: (t, h), stroke: s))
-      }
+      place(top + left, line(start: (x, 0pt), end: (x, h), stroke: s))
       if c.at(2) != "" {
-        place(top + left, dx: t + 3pt, dy: h - 6mm / 2 - 3pt, text(6pt, fill: rgb("#c00000"), weight: "bold")[#c.at(2)])
+        place(top + left, dx: x + 3pt, dy: h - 6mm / 2 - 3pt, text(6pt, fill: rgb("#c00000"), weight: "bold")[#c.at(2)])
       }
     }
-    if right != none { place(top + left, dx: gutter, dy: elbow, right) }
+    for (x, r) in rows { place(top + left, dx: x, dy: h - measure(r).height, r) }
   })
 })
 
