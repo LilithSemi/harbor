@@ -321,3 +321,89 @@ HarborSoC buildDocTwoHartSoc() {
   soc.buildFabric();
   return soc;
 }
+
+/// A UART with a second clock input `ddr_clk`, like a memory controller.
+class DocDdrUart extends HarborUart {
+  DocDdrUart({required super.baseAddress, super.name})
+    : super(busAddressWidth: 32, busDataWidth: 32) {
+    createPort('ddr_clk', PortDirection.input);
+  }
+}
+
+/// A SoC with two River harts on the master `cpu` in the `core` domain, a
+/// copy of `sys`. A UART, a CLINT, a PLIC and a RAM are on `sys`, a crossed
+/// GPIO is on `periph` and the UART `mc0` also takes the `ddr` clock. The
+/// fabric is built.
+HarborSoC buildDocClockSoc() {
+  final soc = HarborSoC(
+    name: 'DocClockSoc',
+    compatible: 'test,doc-clock',
+    target: const HarborSimTarget(frequency: 50000000),
+    cpus: [
+      for (final id in [0, 1])
+        HarborCpu(
+          hartId: id,
+          isa: 'rv64imac',
+          model: 'River RC1.f',
+          master: 'cpu',
+        ),
+    ],
+    interruptContexts: const [
+      HarborInterruptContext.machine(0),
+      HarborInterruptContext.machine(1),
+    ],
+    clocks: [
+      _clock('sys', 50000000, primary: true),
+      _clock('periph', 25000000),
+      _clock('ddr', 75000000),
+    ],
+  );
+  soc.addClockDomainFromNet(
+    _clock('core', 50000000),
+    soc.clockDomain('sys')!.clk.named('core_copy'),
+    phaseAlignedWith: 'sys',
+  );
+  final cpu = soc.addMaster(DocCpu(), clockDomainName: 'core');
+  soc.addPeripheral(
+    HarborClint(
+      baseAddress: 0x02000000,
+      hartCount: 2,
+      busAddressWidth: 32,
+      name: 'clint',
+    ),
+  );
+  soc.addPeripheral(
+    HarborPlic(
+      baseAddress: 0x0C000000,
+      sources: 32,
+      busAddressWidth: 32,
+      name: 'plic',
+    ),
+  );
+  soc.addPeripheral(
+    HarborUart(
+      baseAddress: 0x10000000,
+      busAddressWidth: 32,
+      busDataWidth: 32,
+      name: 'uart0',
+    ),
+  );
+  final mc = soc.addPeripheral(
+    DocDdrUart(baseAddress: 0x10002000, name: 'mc0'),
+  );
+  mc.input('ddr_clk').srcConnection! <= soc.clockDomain('ddr')!.clk;
+  soc.addPeripheral(
+    HarborGpio(
+      baseAddress: 0x10001000,
+      pinCount: 32,
+      busAddressWidth: 32,
+      crossFabricClock: true,
+      name: 'gpio0',
+    ),
+    clockDomainName: 'periph',
+  );
+  soc.addPeripheral(_Ram(0x80000000, 0x1000));
+  cpu.pullUp(soc);
+  soc.buildFabric();
+  return soc;
+}

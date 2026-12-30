@@ -167,7 +167,8 @@ const String harborTypstTemplate = r'''
 #let kind-fill(kind) = if kind == "core" { rgb("#e8e0f4") } else if kind == "master" { rgb("#d6e4f0") } else if kind == "irqc" { rgb("#fde9d9") } else if kind == "mem" { rgb("#e2efda") } else { white }
 
 // A box of one block. note is a line under the name, such as the base address.
-#let dev-box(name, kind: "dev", note: none, irq: none) = rect(
+// clock is the domain of the block, tags are its other domains.
+#let dev-box(name, kind: "dev", note: none, irq: none, clock: none, tags: none) = rect(
   width: 100%,
   inset: 4pt,
   radius: 2pt,
@@ -179,6 +180,8 @@ const String harborTypstTemplate = r'''
   #text(8pt, weight: "bold")[#name]
   #if note != none [\ #text(6pt, font: "DejaVu Sans Mono")[#note]]
   #if irq != none [\ #text(6pt, fill: gray)[IRQ #irq]]
+  #if clock != none [\ #text(6pt, fill: gray)[#clock]]
+  #if tags != none { for t in tags [\ #text(6pt, fill: rgb("#c00000"), weight: "bold")[#t]] }
 ]
 
 // A vertical bus line with an optional crossing label beside it.
@@ -190,7 +193,7 @@ const String harborTypstTemplate = r'''
 }))
 
 // Bus lines from the cores box down to the master of each core. A core is
-// (name, isa, master index or none). The columns match the grids that draw
+// (name, isa, master index or none, clock). The columns match the grids that draw
 // the cores and the masters.
 #let core-links(cores, masters) = layout(size => {
   let w = size.width
@@ -218,21 +221,25 @@ const String harborTypstTemplate = r'''
   grid(columns: (1fr,) * boxes.len(), ..labels.map(l => stub(label: l)))
 }
 
-// cores: array of (name, isa, index of its master or none)
-// masters: array of (name, cdc), cdc is a label or none
+// cores: array of (name, isa, index of its master or none, clock or none)
+// cores-label: label of the cores box, with the clocks of the harts
+// masters: array of (name, cdc, clock or none, tags or none), cdc is a label
+//   or none, tags are the other domains of the master
 // fabric: label of the fabric bar
 // domains: array of (name, clock, source, crossing label or none, devices)
-//   device: (name, kind, base, irq or none)
-#let block-diagram(cores: (), masters: (), fabric: "", domains: ()) = {
+//   device: (name, kind, base, irq or none, tags or none)
+// others: array of (name, clock, source, users), the domains with no device
+//   on the fabric
+#let block-diagram(cores: (), cores-label: "cores", masters: (), fabric: "", domains: (), others: ()) = {
   set block(spacing: 0pt)
   if cores.len() > 0 {
     rect(width: 100%, inset: 6pt, radius: 3pt, stroke: (paint: gray, dash: "dashed"))[
-      #text(7pt, fill: gray)[cores]
+      #text(7pt, fill: gray)[#cores-label]
       #v(3pt)
       #grid(
         columns: (1fr,) * calc.min(cores.len(), 4),
         gutter: 4pt,
-        ..cores.map(c => dev-box(c.at(0), kind: "core", note: c.at(1))),
+        ..cores.map(c => dev-box(c.at(0), kind: "core", note: c.at(1), clock: c.at(3))),
       )
     ]
     if masters.len() == 0 { stub() }
@@ -241,7 +248,10 @@ const String harborTypstTemplate = r'''
     if cores.len() > 0 {
       if cores.any(c => c.at(2) != none) { core-links(cores, masters) } else { stub() }
     }
-    box-row(masters.map(m => dev-box(m.at(0), kind: "master")), masters.map(m => m.at(1)))
+    box-row(
+      masters.map(m => dev-box(m.at(0), kind: "master", clock: m.at(2), tags: m.at(3))),
+      masters.map(m => m.at(1)),
+    )
   }
   rect(width: 100%, inset: 5pt, fill: accent, radius: 2pt)[
     #align(center)[#text(8pt, fill: white, weight: "bold")[#fabric]]
@@ -262,21 +272,42 @@ const String harborTypstTemplate = r'''
       #grid(
         columns: (1fr,) * calc.min(d.at(4).len(), if d.at(4).len() > 4 { 4 } else { 2 }),
         gutter: 4pt,
-        ..d.at(4).map(x => dev-box(x.at(0), kind: x.at(1), note: x.at(2), irq: x.at(3))),
+        ..d.at(4).map(x => dev-box(x.at(0), kind: x.at(1), note: x.at(2), irq: x.at(3), tags: x.at(4))),
       )
     ]),
   )
+  if others.len() > 0 {
+    v(8pt)
+    text(7pt, fill: gray)[Clock domains with no device on the fabric]
+    v(3pt)
+    grid(
+      columns: (1fr,) * calc.min(others.len(), 3),
+      gutter: 10pt,
+      ..others.map(o => rect(
+        width: 100%,
+        inset: 6pt,
+        radius: 3pt,
+        stroke: (paint: gray, dash: "dashed"),
+      )[
+        #text(7pt, fill: gray)[clock domain #strong(o.at(0)), #o.at(1) \ #o.at(2)]
+        #v(3pt)
+        #text(7pt)[#o.at(3)]
+      ]),
+    )
+  }
   let kinds = domains.map(d => d.at(4).map(x => x.at(1))).flatten()
   let crossing = masters.any(m => m.at(1) != none) or domains.any(d => d.at(3) != none)
+  let tagged = masters.any(m => m.at(3) != none) or domains.any(d => d.at(4).any(x => x.at(4) != none))
   let legend = (
     if cores.len() > 0 { dev-box("core", kind: "core") },
     if masters.len() > 0 { dev-box("bus master", kind: "master") },
     if "irqc" in kinds { dev-box("interrupt controller", kind: "irqc") },
     if "mem" in kinds { dev-box("memory", kind: "mem") },
     if crossing { text(7pt)[#text(fill: rgb("#c00000"), weight: "bold")[CDC] = clock crossing on the fabric port] },
+    if tagged { text(7pt)[#text(fill: rgb("#c00000"), weight: "bold")[#"+ domain"] = a second clock domain in the block] },
   ).filter(x => x != none)
   v(8pt)
-  grid(columns: 5, column-gutter: 8pt, ..legend)
+  grid(columns: 6, column-gutter: 8pt, ..legend)
 }
 
 // rows: array of (name, title, base, size, domain, interrupts)

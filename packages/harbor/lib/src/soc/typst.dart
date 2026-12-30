@@ -98,7 +98,7 @@ class HarborTypstGenerator {
         ('Base', _hex(d.base, 8)),
         ('Size', _hex(d.size, 8)),
         ('Clock domain', d.domain),
-        ('Crossing', d.crossed ? 'CDC on the fabric port' : 'none'),
+        ('Crossing', _crossing(d)),
         (
           'Interrupts',
           d.irqs.isEmpty
@@ -208,10 +208,37 @@ class HarborTypstGenerator {
     return !r.writable ? 'ro' : (!r.readable ? 'wo' : 'rw');
   }
 
-  int? _masterOf(int hart) {
-    final i = facts.masters.indexWhere((m) => m.hart == hart);
+  static String _crossing(HarborDocDevice d) {
+    final parts = [
+      if (d.fabricCrossed) 'CDC on the fabric port',
+      if (d.otherDomains.isNotEmpty) 'inside: ${d.domains.join(', ')}',
+    ];
+    return parts.isEmpty ? 'none' : parts.join(', ');
+  }
+
+  // The index of the master box of [h]: its named master, else the master
+  // that names the hart.
+  int? _masterOf(HarborDocHart h) {
+    final i = facts.masters.indexWhere(
+      (m) => h.master != null ? m.name == h.master : m.hart == h.id,
+    );
     return i < 0 ? null : i;
   }
+
+  // A domain and its rate, such as `ddr, 83.333 MHz`. A name that is not in
+  // the clock list, such as a private PLL, has no rate.
+  String _clockLabel(String domain, [String gap = ', ']) {
+    final c = facts.clocks.where((c) => c.name == domain).firstOrNull;
+    return c == null ? domain : '$domain$gap${_mhz(c.frequency)}';
+  }
+
+  // The tags of the other domains of a block, such as `+ ddr 83.333 MHz`.
+  String _tags(List<String> other) => other.isEmpty
+      ? 'none'
+      : _list([for (final d in other) _s('+ ${_clockLabel(d, ' ')}')]);
+
+  static String _hartClock(HarborDocHart h, [String gap = ', ']) =>
+      h.frequency == 0 ? h.domain : '${h.domain}$gap${_mhz(h.frequency)}';
 
   String _blockDiagram() {
     // A SoC with no clock list runs every device on the input port `clk`,
@@ -226,19 +253,47 @@ class HarborTypstGenerator {
         );
       }
     }
-    final cores = [
+    // Harts in a row with the same model, ISA, clock and master share a box.
+    final groups = <List<HarborDocHart>>[];
+    for (final h in facts.harts) {
+      final last = groups.lastOrNull?.last;
+      if (last != null &&
+          last.id + 1 == h.id &&
+          last.model == h.model &&
+          last.isa == h.isa &&
+          last.domain == h.domain &&
+          last.frequency == h.frequency &&
+          _masterOf(last) == _masterOf(h)) {
+        groups.last.add(h);
+      } else {
+        groups.add([h]);
+      }
+    }
+    final cores = <String>[];
+    for (final g in groups) {
+      final h = g.first;
+      final ids = g.length == 1 ? 'hart ${h.id}' : 'harts ${h.id}-${g.last.id}';
+      final name = h.model == null ? ids : '${h.model}, $ids';
+      cores.add(
+        '(${_s(name)}, ${_s(h.isa)}, ${_masterOf(h) ?? 'none'}, '
+        '${h.domain.isEmpty ? 'none' : _s(_hartClock(h))})',
+      );
+    }
+    final coreClocks = {
       for (final h in facts.harts)
-        '(${_s('hart ${h.id}')}, ${_s(h.isa)}, '
-            '${_masterOf(h.id) ?? 'none'})',
-    ];
+        if (h.domain.isNotEmpty) _hartClock(h, ' '),
+    };
     final masters = [
       for (final m in facts.masters)
-        '(${_s(m.name)}, ${m.crossed ? '"CDC"' : 'none'})',
+        '(${_s(m.name)}, ${m.crossed ? '"CDC"' : 'none'}, '
+            '${m.domain.isEmpty ? 'none' : _s(_clockLabel(m.domain))}, '
+            '${_tags(m.otherDomains)})',
     ];
     final digits = facts.devices.any((d) => d.base + d.size - 1 > 0xffffffff)
         ? 16
         : 8;
     final domains = <String>[];
+    final others = <String>[];
     final shown = plain
         ? const [
             HarborDocClock(
@@ -254,12 +309,23 @@ class HarborTypstGenerator {
       final ds = facts.devices
           .where((d) => d.domain == (plain ? '' : c.name))
           .toList();
-      if (ds.isEmpty) continue;
-      final cdc = ds.any((d) => d.crossed) ? '"CDC"' : 'none';
+      if (ds.isEmpty) {
+        if (plain) continue;
+        final users = c.devices.isEmpty
+            ? 'No device or master uses it.'
+            : 'Used by ${c.devices.join(', ')}.';
+        others.add(
+          '(${_s(c.name)}, ${_s(_mhz(c.frequency))}, ${_s(c.source)}, '
+          '${_s(users)})',
+        );
+        continue;
+      }
+      final cdc = ds.any((d) => d.fabricCrossed) ? '"CDC"' : 'none';
       final devs = [
         for (final d in ds)
           '(${_s(d.name)}, ${_s(d.kind)}, ${_s(_hex(d.base, digits))}, '
-              '${d.irqs.isEmpty ? 'none' : _s(d.irqs.join(','))})',
+              '${d.irqs.isEmpty ? 'none' : _s(d.irqs.join(','))}, '
+              '${_tags(d.otherDomains)})',
       ];
       final rate = plain ? 'rate set by the host' : _mhz(c.frequency);
       domains.add(
@@ -274,8 +340,9 @@ class HarborTypstGenerator {
         ? '${facts.fabricKind}, $fabricAt'
         : '${facts.fabricKind} $width-bit, $fabricAt';
     return '${_head('Block diagram')}#block-diagram(cores: ${_list(cores)}, '
+        'cores-label: ${_s(['cores', ...coreClocks].join(', '))}, '
         'masters: ${_list(masters)}, fabric: ${_s(fabric)}, '
-        'domains: ${_list(domains)})\n';
+        'domains: ${_list(domains)}, others: ${_list(others)})\n';
   }
 
   String _peripherals() {

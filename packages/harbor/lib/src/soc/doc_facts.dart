@@ -41,11 +41,45 @@ class HarborDocMaster {
   /// hart runs on.
   final int? hart;
 
+  /// The other clock domains that the input ports of the master take.
+  final List<String> otherDomains;
+
   const HarborDocMaster({
     required this.name,
     required this.domain,
     required this.crossed,
     this.hart,
+    this.otherDomains = const [],
+  });
+
+  /// The bus domain first, then [otherDomains].
+  List<String> get domains => [domain, ...otherDomains];
+}
+
+/// A hart of the SoC.
+class HarborDocHart {
+  final int id;
+  final String isa;
+
+  /// The product name, such as `River RC1.f`, or null.
+  final String? model;
+
+  /// The clock domain of the hart, or empty with no clock list.
+  final String domain;
+
+  /// The real rate of [domain] in Hz, or 0 when it is not known.
+  final int frequency;
+
+  /// The name of the master that runs the hart, or null.
+  final String? master;
+
+  const HarborDocHart({
+    required this.id,
+    required this.isa,
+    this.model,
+    this.domain = '',
+    this.frequency = 0,
+    this.master,
   });
 }
 
@@ -86,7 +120,11 @@ class HarborDocDevice {
   final String domain;
 
   /// True when the fabric port has a clock crossing.
-  final bool crossed;
+  final bool fabricCrossed;
+
+  /// The other clock domains that the input ports of the device take, such
+  /// as the DDR clock of a memory controller.
+  final List<String> otherDomains;
 
   /// `mem`, `irqc` or `dev`.
   final String kind;
@@ -112,7 +150,8 @@ class HarborDocDevice {
     required this.base,
     required this.size,
     required this.domain,
-    required this.crossed,
+    required this.fabricCrossed,
+    this.otherDomains = const [],
     required this.kind,
     required this.irqs,
     required this.controller,
@@ -120,6 +159,12 @@ class HarborDocDevice {
     this.lineNames = const [],
     this.sections = const [],
   });
+
+  /// The bus domain first, then [otherDomains].
+  List<String> get domains => [domain, ...otherDomains];
+
+  /// True when the device has a clock crossing on its fabric port or inside.
+  bool get crossed => fabricCrossed || otherDomains.isNotEmpty;
 }
 
 /// One row of the memory map.
@@ -155,7 +200,8 @@ class HarborDocClock {
   /// in the path. A simulator clock port is such a port.
   final bool primary;
 
-  /// Names of the devices on the domain, in device order.
+  /// Names of the devices on the domain in device order, then the names of
+  /// the masters on it. A device or master is on each domain that it takes.
   final List<String> devices;
 
   const HarborDocClock({
@@ -238,7 +284,7 @@ class HarborDocFacts {
   final String fabricDomain;
 
   /// The harts, by hart ID.
-  final List<({int id, String isa})> harts;
+  final List<HarborDocHart> harts;
   final List<HarborDocMaster> masters;
   final List<HarborDocDevice> devices;
   final List<HarborDocMemoryRow> memoryMap;

@@ -2199,18 +2199,63 @@ class HarborSoC extends BridgeModule {
 
   // The domain, or the DDR3 tree net with no domain, that drives [port]
   // through wires and clock buffers. Null when the source is not known.
-  Object? _ddrClkSource(Logic port) {
+  Object? _ddrClkSource(Logic port) => _clockSourceOf(port, ddrNets: true);
+
+  // The domain whose clock or buffer input drives [port] through wires and
+  // clock buffers. With [ddrNets], a DDR3 tree net with no domain stops the
+  // walk and is the result. Without it, the walk also goes through the
+  // buffers of [_docClockStep] and gives the name of the cell of a PLL net
+  // with no domain. Null when the source is not known.
+  Object? _clockSourceOf(Logic port, {bool ddrNets = false}) {
     Logic? x = port.srcConnection;
     final seen = <Logic>{};
     while (x != null && seen.add(x)) {
       for (final d in _clockDomains.values) {
         if (identical(x, d.clk) || identical(x, d.bufferInput)) return d;
       }
-      if (ddr3ControllerClockHz[x] != null) return x;
+      if (ddrNets && ddr3ControllerClockHz[x] != null) return x;
       final b = _bufferOf(x);
-      x = b != null ? b.clockBufferInput : x.srcConnection;
+      if (b != null) {
+        x = b.clockBufferInput;
+        continue;
+      }
+      final m = x.parentModule;
+      if (!ddrNets && m != null && !identical(m, this) && x.isOutput) {
+        final step = _docClockStep(m);
+        if (step?.kind == 'pll') return m.definitionName;
+        if (step?.kind == 'buffer') {
+          x = step!.input;
+          continue;
+        }
+      }
+      x = x.srcConnection;
     }
     return null;
+  }
+
+  // The clock domains other than [bus] that the input ports of [m] take,
+  // in port order. The bus clock, the bus reset and the fabric clock inputs
+  // are not walked, since they give the bus domain.
+  List<String> _otherDomainsOf(BridgeModule m, String bus) {
+    const skip = {
+      'clk',
+      'reset',
+      BusSlavePort.fabricClkPort,
+      BusSlavePort.fabricResetPort,
+    };
+    final found = <String>[];
+    for (final p in m.inputs.entries) {
+      if (p.value.width != 1 || skip.contains(p.key)) continue;
+      final name = switch (_clockSourceOf(p.value)) {
+        final HarborClockDomain d => d.name,
+        final String cell => cell,
+        _ => null,
+      };
+      if (name != null && name != bus && !found.contains(name)) {
+        found.add(name);
+      }
+    }
+    return found;
   }
 
   // The device tree clock provider of each domain. A dynamic domain is a
@@ -4248,6 +4293,7 @@ class HarborSoC extends BridgeModule {
               .where((c) => c.master == e.module.name)
               .map((c) => c.hartId)
               .firstOrNull,
+          otherDomains: _otherDomainsOf(e.module, domainOf(e.clockDomainName)),
         ),
     ];
 
@@ -4285,7 +4331,8 @@ class HarborSoC extends BridgeModule {
             base: e.addressRange.start,
             size: e.addressRange.size,
             domain: domainOf(e.clockDomainName),
-            crossed: harborCrossedPorts(m)['bus'] != null,
+            fabricCrossed: harborCrossedPorts(m)['bus'] != null,
+            otherDomains: _otherDomainsOf(m, domainOf(e.clockDomainName)),
             kind: kindOf(m),
             irqs: List.of(irqs),
             controller: irqs.isEmpty ? null : controller?.name,
@@ -4334,7 +4381,9 @@ class HarborSoC extends BridgeModule {
             primary: primary,
             devices: [
               for (final dev in devices)
-                if (dev.domain == d.name) dev.name,
+                if (dev.domains.contains(d.name)) dev.name,
+              for (final m in masters)
+                if (m.domains.contains(d.name)) m.name,
             ],
           ),
     ]..sort((a, b) => harborNaturalCompare(a.name, b.name));
@@ -4541,8 +4590,24 @@ class HarborSoC extends BridgeModule {
       fabricKind: fabricKind.name,
       fabricDataWidth: channelWidths()?.dataWidth,
       fabricDomain: fabricName,
-      harts: [for (final c in cpus) (id: c.hartId, isa: c.isa)]
-        ..sort((a, b) => a.id.compareTo(b.id)),
+      harts: [
+        for (final c in _resolvedCpus())
+          () {
+            // The hart runs on the clock of its master when it has one.
+            final m = masters.where((m) => m.name == c.master).firstOrNull;
+            final domain = m?.domain ?? domainOf(c.clockDomain);
+            return HarborDocHart(
+              id: c.hartId,
+              isa: c.isa,
+              model: c.model,
+              domain: domain,
+              master: m?.name,
+              frequency: _clockDomains.containsKey(domain)
+                  ? realHzOf(domain).round()
+                  : c.clockFrequency ?? 0,
+            );
+          }(),
+      ]..sort((a, b) => a.id.compareTo(b.id)),
       masters: masters,
       devices: devices,
       memoryMap: memoryMap,

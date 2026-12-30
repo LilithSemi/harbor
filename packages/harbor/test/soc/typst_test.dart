@@ -177,7 +177,7 @@ void main() {
       fabricKind: 'wishbone',
       fabricDataWidth: 32,
       fabricDomain: 'sys',
-      harts: [(id: 0, isa: bad)],
+      harts: [HarborDocHart(id: 0, isa: bad)],
       masters: [],
       memoryMap: [],
       clocks: [
@@ -200,7 +200,7 @@ void main() {
           base: 0,
           size: 0x1000,
           domain: 'sys',
-          crossed: false,
+          fabricCrossed: false,
           kind: 'dev',
           irqs: [],
           controller: null,
@@ -323,7 +323,7 @@ void main() {
             base: 0,
             size: 0x100,
             domain: 'sys',
-            crossed: false,
+            fabricCrossed: false,
             kind: 'dev',
             irqs: const [],
             controller: null,
@@ -376,7 +376,7 @@ void main() {
             base: 0x1000A000,
             size: 0x2000,
             domain: 'sys',
-            crossed: false,
+            fabricCrossed: false,
             kind: 'dev',
             irqs: [],
             controller: null,
@@ -483,12 +483,13 @@ void main() {
     expect(
       page,
       contains(
-        '#block-diagram(cores: (("hart 0", "rv64imac", none), '
-        '("hart 1", "rv64imac", none),), masters: (("cpu", none),), ',
+        '#block-diagram(cores: (("harts 0-1", "rv64imac", none, '
+        '"sys, 100 MHz"),), cores-label: "cores, sys 100 MHz", '
+        'masters: (("cpu", none, "sys, 100 MHz", none),), ',
       ),
     );
     expect(page, contains('("uart0", "dev", "0x10000000", "'));
-    expect(page, contains('("flash", "mem", "0x20000000", none)'));
+    expect(page, contains('("flash", "mem", "0x20000000", none, none)'));
     expect(page, contains('("sys", "100 MHz", "PLL MMCME2_ADV", none, '));
   });
 
@@ -501,7 +502,10 @@ void main() {
       fabricKind: 'axi4',
       fabricDataWidth: 64,
       fabricDomain: 'sys',
-      harts: const [(id: 0, isa: 'rv64i'), (id: 1, isa: 'rv64i')],
+      harts: const [
+        HarborDocHart(id: 0, isa: 'rv64i'),
+        HarborDocHart(id: 1, isa: 'rv64i'),
+      ],
       masters: [m('dma'), m('core1', 1), m('display'), m('core0', 0)],
       devices: const [],
       memoryMap: const [],
@@ -512,8 +516,45 @@ void main() {
     final page = HarborTypstGenerator(facts).generate()['block-diagram.typ']!;
     expect(
       page,
-      contains('cores: (("hart 0", "rv64i", 3), ("hart 1", "rv64i", 1),)'),
+      contains(
+        'cores: (("hart 0", "rv64i", 3, none), ("hart 1", "rv64i", 1, none),)',
+      ),
     );
+  });
+
+  test('the block diagram shows every domain and second domain tag', () {
+    final out = HarborTypstGenerator(buildDocClockSoc().docFacts()).generate();
+    final page = out['block-diagram.typ']!;
+    expect(
+      page,
+      contains(
+        'cores: (("River RC1.f, harts 0-1", "rv64imac", 0, "core, 50 MHz"),), '
+        'cores-label: "cores, core 50 MHz", '
+        'masters: (("cpu", none, "core, 50 MHz", none),), ',
+      ),
+    );
+    expect(
+      page,
+      contains('("mc0", "dev", "0x10002000", "2", ("+ ddr 75 MHz",))'),
+    );
+    expect(
+      page,
+      contains(
+        'others: (("core", "50 MHz", "simulator port clk", "Used by cpu."), '
+        '("ddr", "75 MHz", "simulator port ddr_clk", "Used by mc0."),)',
+      ),
+    );
+    expect(
+      out['peripherals/mc0.typ'],
+      contains('("Crossing", [#"inside: sys, ddr"])'),
+    );
+    expect(
+      out['peripherals/gpio0.typ'],
+      contains('("Crossing", [#"CDC on the fabric port"])'),
+    );
+    expect(out['clocks.typ'], contains('("ddr", "75 MHz", '));
+    expect(out['clocks.typ'], contains('[#"mc0"])'));
+    expect(out['clocks.typ'], contains('[#"cpu"])'));
   });
 
   test('the peripherals chapter comes before the peripheral pages', () {
@@ -577,7 +618,7 @@ void main() {
               base: 0,
               size: 0x1000,
               domain: 'sys',
-              crossed: false,
+              fabricCrossed: false,
               kind: 'dev',
               irqs: const [],
               controller: null,
@@ -675,7 +716,7 @@ void main() {
           base: 0,
           size: 0x1000,
           domain: 'nope',
-          crossed: false,
+          fabricCrossed: false,
           kind: 'dev',
           irqs: [],
           controller: null,
@@ -741,7 +782,7 @@ void main() {
       facts,
     ).generate()['block-diagram.typ']!;
     expect(diagram, contains('("clk", "rate set by the host", "input clk"'));
-    expect(diagram, contains('("uart0", "dev", "0x10000000", "1")'));
+    expect(diagram, contains('("uart0", "dev", "0x10000000", "1", none)'));
     expect(diagram, contains(', clk"'));
     Simulator.reset();
   });

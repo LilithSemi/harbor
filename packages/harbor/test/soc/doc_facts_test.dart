@@ -69,6 +69,7 @@ void main() {
       'plic',
       'uart0',
       'ram',
+      'cpu',
     ]);
     expect(facts.fabricDataWidth, 32);
   });
@@ -475,7 +476,10 @@ void main() {
 
   test('the harts are in the facts by hart ID', () {
     final facts = buildDocTwoHartSoc().docFacts();
-    expect(facts.harts, [(id: 0, isa: 'rv64imac'), (id: 1, isa: 'rv64imac')]);
+    expect(facts.harts.map((h) => (h.id, h.isa, h.domain, h.frequency)), [
+      (0, 'rv64imac', 'sys', 100000000),
+      (1, 'rv64imac', 'sys', 100000000),
+    ]);
     expect(facts.masters.map((m) => m.name), ['cpu']);
   });
 
@@ -518,6 +522,46 @@ void main() {
       pinMap: {'a': '34'},
     );
     expect(ice.padFacts().map((p) => p.standard), ['-']);
+  });
+
+  group('clock domains', () {
+    late HarborDocFacts facts;
+
+    setUpAll(() => facts = buildDocClockSoc().docFacts());
+
+    test('the walk finds the domain of an extra clock port', () {
+      final mc = facts.devices.singleWhere((d) => d.name == 'mc0');
+      expect(mc.domains, ['sys', 'ddr']);
+      expect(mc.fabricCrossed, isFalse);
+      expect(mc.crossed, isTrue);
+      final uart = facts.devices.singleWhere((d) => d.name == 'uart0');
+      expect(uart.domains, ['sys']);
+      expect(uart.crossed, isFalse);
+      expect(facts.clocks.singleWhere((c) => c.name == 'ddr').devices, ['mc0']);
+      expect(
+        facts.clocks.singleWhere((c) => c.name == 'sys').devices,
+        contains('mc0'),
+      );
+    });
+
+    test('a domain with only a master lists the master', () {
+      expect(facts.masters.single.domains, ['core']);
+      expect(facts.clocks.singleWhere((c) => c.name == 'core').devices, [
+        'cpu',
+      ]);
+    });
+
+    test('a hart has its model and the clock of its master', () {
+      expect(
+        facts.harts.map(
+          (h) => (h.id, h.model, h.domain, h.frequency, h.master),
+        ),
+        [
+          (0, 'River RC1.f', 'core', 50000000, 'cpu'),
+          (1, 'River RC1.f', 'core', 50000000, 'cpu'),
+        ],
+      );
+    });
   });
 }
 
