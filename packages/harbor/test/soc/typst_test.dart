@@ -89,6 +89,60 @@ void main() {
     expect(inPage, inSvd);
   });
 
+  test('the fields with a read side effect are the SVD readAction fields', () {
+    final page = pages['peripherals/uart0.typ']!;
+    final marked = <String>{};
+    for (final line in page.split('\n')) {
+      final reg = RegExp(r'^#register\("([A-Z0-9_]+)"').firstMatch(line);
+      if (reg == null) continue;
+      final starts = RegExp(
+        r'\("\d+(?::\d+)?", "([A-Z0-9_]+)", ',
+      ).allMatches(line).toList();
+      for (final (i, s) in starts.indexed) {
+        final end = i + 1 < starts.length ? starts[i + 1].start : line.length;
+        if (line.substring(s.start, end).contains(RegExp(r', true\)[,)]'))) {
+          marked.add('${reg[1]}.${s[1]}');
+        }
+      }
+    }
+    final svdName = soc
+        .docFacts()
+        .devices
+        .firstWhere((d) => d.name == 'uart0')
+        .svd
+        .first
+        .name;
+    final uartBlock = RegExp(
+      '<peripheral>\\s*<name>$svdName</name>(.*?)</peripheral>',
+      dotAll: true,
+    ).firstMatch(soc.generateSvd())![1]!;
+    final withAction = <String>{};
+    for (final r in RegExp(
+      r'<register>\s*<name>([A-Z0-9_]+)</name>(.*?)</register>',
+      dotAll: true,
+    ).allMatches(uartBlock)) {
+      for (final f in RegExp(
+        r'<field>\s*<name>([A-Z0-9_]+)</name>(.*?)</field>',
+        dotAll: true,
+      ).allMatches(r[2]!)) {
+        if (f[2]!.contains('<readAction>')) withAction.add('${r[1]}.${f[1]}');
+      }
+    }
+    expect(marked, {'RBR.DATA', 'IIR.IID', 'LSR.OE'});
+    expect(marked, withAction);
+    expect(
+      harborTypstTemplate,
+      contains('#let read-effect(f) = f.len() > 6 and f.at(6)'),
+    );
+    expect(
+      harborTypstTemplate,
+      contains(
+        '#super[R] A read of this field changes the device state, '
+        'such as a FIFO pop.',
+      ),
+    );
+  });
+
   test('the memory and interrupt pages follow the SoC', () {
     final facts = soc.docFacts();
     for (final r in facts.memoryMap) {

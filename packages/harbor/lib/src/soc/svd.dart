@@ -329,13 +329,7 @@ class HarborSvdGenerator {
           '              <modifiedWriteValues>$m</modifiedWriteValues>',
         );
       }
-      final readAction = f.hook.onRead
-          ? 'modify'
-          : switch (f.access) {
-              HarborAccess.rc => 'clear',
-              HarborAccess.rs => 'set',
-              _ => null,
-            };
+      final readAction = f.svdReadAction;
       if (readAction != null)
         buf.writeln('              <readAction>$readAction</readAction>');
       if (f.values.isNotEmpty) {

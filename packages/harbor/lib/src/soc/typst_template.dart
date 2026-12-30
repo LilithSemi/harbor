@@ -116,33 +116,42 @@ const String harborTypstTemplate = r'''
   }
 }
 
-// fields: array of (bits, name, access, reset, description) and an optional
-// sixth element, an array of (name, value, description).
-#let field-table(fields) = grid-table(
-  columns: (auto, auto, auto, auto, 1fr),
-  header: ("Bits", "Field", "Access", "Reset", "Description"),
-  rows: fields.enumerate().map(((i, f)) => {
-    let fill = if calc.odd(i) { rgb("#eef3f8") }
-    let row = (raw(f.at(0)), strong(f.at(1)), f.at(2), raw(f.at(3)), f.at(4))
-      .map(c => table.cell(fill: fill)[#c])
-    let values = if f.len() > 5 { f.at(5) } else { () }
-    if values.len() > 0 {
-      row + (
-        table.cell(colspan: 4, stroke: none, fill: fill)[],
-        table.cell(fill: fill)[
-          #table(
-            columns: (auto, auto, 1fr),
-            inset: 3pt,
-            stroke: 0.3pt + gray,
-            ..values.map(v => (raw(v.at(0)), raw(v.at(1)), v.at(2))).flatten(),
-          )
-        ],
-      )
-    } else {
-      row
-    }
-  }),
-)
+// fields: array of (bits, name, access, reset, description), an optional
+// sixth element, an array of (name, value, description), and an optional
+// seventh element, true when a read of the field has a side effect.
+#let read-effect(f) = f.len() > 6 and f.at(6)
+
+#let field-table(fields) = {
+  grid-table(
+    columns: (auto, auto, auto, auto, 1fr),
+    header: ("Bits", "Field", "Access", "Reset", "Description"),
+    rows: fields.enumerate().map(((i, f)) => {
+      let fill = if calc.odd(i) { rgb("#eef3f8") }
+      let access = if read-effect(f) [#f.at(2)#super[R]] else { f.at(2) }
+      let row = (raw(f.at(0)), strong(f.at(1)), access, raw(f.at(3)), f.at(4))
+        .map(c => table.cell(fill: fill)[#c])
+      let values = if f.len() > 5 { f.at(5) } else { () }
+      if values.len() > 0 {
+        row + (
+          table.cell(colspan: 4, stroke: none, fill: fill)[],
+          table.cell(fill: fill)[
+            #table(
+              columns: (auto, auto, 1fr),
+              inset: 3pt,
+              stroke: 0.3pt + gray,
+              ..values.map(v => (raw(v.at(0)), raw(v.at(1)), v.at(2))).flatten(),
+            )
+          ],
+        )
+      } else {
+        row
+      }
+    }),
+  )
+  if fields.any(read-effect) {
+    text(8pt)[#super[R] A read of this field changes the device state, such as a FIFO pop.]
+  }
+}
 
 #let register(name, offset, desc, strip, fields, width: 32) = {
   block(breakable: false)[

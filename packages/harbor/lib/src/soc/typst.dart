@@ -148,7 +148,7 @@ class HarborTypstGenerator {
               '${_s(f.name)}, ${_s(f.access.label)}, '
               '${_s(f.source == HarborFieldSource.live ? '-' : _bigHex(f.resetBits >> f.bit, (f.width + 3) ~/ 4))}, '
               '${_c(f.description)}, '
-              '${_list([for (final v in f.values) '(${_s(v.name)}, ${_s(_hex(v.value, 1))}, ${_c(v.description)})'])})',
+              '${_list([for (final v in f.values) '(${_s(v.name)}, ${_s(_hex(v.value, 1))}, ${_c(v.description)})'])}${f.svdReadAction != null ? ', true' : ''})',
       ];
       b.writeln(
         '#register(${_s(r.name)}, ${_s(_where(r))}, ${_c(r.description)}, '

@@ -131,6 +131,15 @@ class HarborField {
   BigInt get mask => _ones(width) << bit;
 
   BigInt get resetBits => BigInt.from(reset).toUnsigned(width) << bit;
+
+  /// The SVD readAction of the field, or null when a read has no side effect.
+  String? get svdReadAction => hook.onRead
+      ? 'modify'
+      : switch (access) {
+          HarborAccess.rc => 'clear',
+          HarborAccess.rs => 'set',
+          _ => null,
+        };
 }
 
 /// A register, or an array of [count] registers [stride] bytes apart.
