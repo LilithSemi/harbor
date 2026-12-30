@@ -15,6 +15,7 @@ import '../bus/bus_error_source.dart';
 import '../bus/bus_slave_port.dart';
 import '../bus/fabric.dart';
 import '../bus/fabric_narrow.dart';
+import '../bus/guard/master_guard.dart';
 import '../bus/port/memory_port.dart';
 import '../bus/port/port_cdc.dart';
 import '../bus/tilelink/tilelink_interface.dart';
@@ -113,6 +114,18 @@ enum HarborMemConverge {
   /// Let the channels keep separate decoders but share one decode map. Not
   /// built yet.
   sharedDecode,
+}
+
+/// The reset that a bus master takes (see [HarborSoC.addMaster]).
+enum HarborMasterResetSource {
+  /// The SoC reset: the reset pin, the power-on reset, the SoC reset
+  /// request and the soft reset.
+  system,
+
+  /// The reset pin and the power-on reset only. The master keeps running
+  /// through a SoC reset request and a soft reset, which includes a watchdog
+  /// reset.
+  hard,
 }
 
 /// A composable SoC built on rohd_bridge.
@@ -314,21 +327,41 @@ class HarborSoC extends BridgeModule {
   final Set<BridgeModule> _wired = {};
   final Set<BridgeModule> _fabricWired = {};
   final Map<BridgeModule, String?> _boundDomain = {};
+  final Set<BridgeModule> _hardResetModules = {};
+
+  // The reset of [domain] from the reset pin and the power-on reset only.
+  Logic _pinResetFor(HarborClockDomain? domain) =>
+      domain != null ? _clockGen.pinResetOf(domain) : _hardResetSync;
 
   static bool _hasOwnClock(Object module) =>
       module is HarborOwnClockModule && module.ownClock;
 
   /// Adds [module] as a submodule and wires its clk/reset exactly once, even if
   /// it is registered as both a master and a peripheral. A module with
-  /// [HarborOwnClockModule.ownClock] gets neither.
-  void _wireOnce(BridgeModule module, String? clockDomainName) {
-    if (!_wired.add(module)) return;
+  /// [HarborOwnClockModule.ownClock] gets neither. With [hardReset], the
+  /// module reset is the hard reset of its domain.
+  void _wireOnce(
+    BridgeModule module,
+    String? clockDomainName, {
+    bool hardReset = false,
+  }) {
+    if (_wired.contains(module)) {
+      if (hardReset != _hardResetModules.contains(module)) {
+        throw ArgumentError(
+          '${module.name} is added with the hard reset and with the system '
+          'reset. One module takes one reset.',
+        );
+      }
+      return;
+    }
+    _wired.add(module);
+    if (hardReset) _hardResetModules.add(module);
     addSubModule(module);
     if (module case HarborOwnClockModule(ownClock: true)) return;
     final domain = domainFor(clockDomainName);
     final (clk, reset) = domain != null
-        ? (domain.clk, domain.reset)
-        : (_boardClk, _systemReset);
+        ? (domain.clk, hardReset ? _pinResetFor(domain) : domain.reset)
+        : (_boardClk, hardReset ? _hardResetSync : _systemReset);
     module.input('clk').srcConnection! <= clk;
     if (module is HarborResetController) {
       // The controller makes the soft reset, so its own reset is the hard
@@ -528,6 +561,10 @@ class HarborSoC extends BridgeModule {
   late final Logic? _pinReset;
 
   Logic? _softResetRequest;
+
+  // The SoC takes a reset request, so its reset can assert without the
+  // reset pin or the power-on reset.
+  late final bool _resetRequested;
 
   // The reset request of the power controller, for the reset controller.
   final Logic _powerResetRequest = Logic(name: 'powerResetRequest');
@@ -806,7 +843,9 @@ class HarborSoC extends BridgeModule {
     int copies,
   ) {
     final t = target;
-    final taps = domain == null ? null : _clockGen.resetBranchSource(domain);
+    final taps = domain == null
+        ? null
+        : _clockGen.resetBranchSourceOf(fallback);
     if (domain == null ||
         taps == null ||
         !localResetDomains.contains(domain.config.name) ||
@@ -974,6 +1013,7 @@ class HarborSoC extends BridgeModule {
     // A module in the SoC can reset the logic of every domain. The request
     // is stretched here, and only the pin or the power-on reset clears the
     // stretch, so a request that its own reset clears still holds.
+    _resetRequested = resetRequest != null;
     if (resetRequest != null) {
       final requestSync = addSubModule(
         HarborCdcSync(name: 'resetRequestSync', powerUpValue: 0),
@@ -1036,6 +1076,7 @@ class HarborSoC extends BridgeModule {
       inputClk: passthroughBuffer ?? _boardClk,
       inputReset: _hardReset,
       softReset: _softResetRequest,
+      pinReset: resetRequest != null ? boardReset : null,
       target: target,
     );
     if (passthroughBuffer != null) {
@@ -1722,6 +1763,14 @@ class HarborSoC extends BridgeModule {
   /// the raw `clk`/`reset` inputs if no domains were configured.
   HarborClockDomain? clockDomain(String name) => _clockDomains[name];
 
+  /// The reset of the clock domain [name] from the reset pin, the power-on
+  /// reset and the PLL lock only, or null when there is no such domain. A
+  /// SoC reset request and a soft reset do not assert it.
+  Logic? pinResetOf(String name) {
+    final domain = _clockDomains[name];
+    return domain == null ? null : _clockGen.pinResetOf(domain);
+  }
+
   /// The inputs of a [HarborRegisteredResetBranch] for the domain [name], or
   /// null when there is no such domain.
   ({Logic hold, Logic release})? resetBranchSource(String name) {
@@ -2321,6 +2370,17 @@ class HarborSoC extends BridgeModule {
   /// master port. Its master then takes the name
   /// `<module>_<busInterfaceName>` on the fabric.
   ///
+  /// [resetSource] picks the reset of the master. With
+  /// [HarborMasterResetSource.hard], the master, its reset copies, its fabric
+  /// clock inputs and its register stages reset only on the reset pin and
+  /// the power-on reset ([hardResetOf] of their domains). A guard between the
+  /// port and the fabric answers the accesses in flight with an error when
+  /// the fabric resets. A SoC with no soft reset and no reset request has one
+  /// reset, so it builds no guard. An ownClock master cannot use it, and a
+  /// hard master that is also added as a peripheral throws. On an AXI4 fabric
+  /// it needs a full AXI4 port, and on a TileLink fabric a TL-UL or TL-UH
+  /// port.
+  ///
   /// Clock and reset are auto-wired.
   T addMaster<T extends BridgeModule>(
     T master, {
@@ -2337,6 +2397,7 @@ class HarborSoC extends BridgeModule {
     List<BusAddressRange>? targetRanges,
     List<BusAddressRange>? burstRanges,
     bool reachTargetsOnly = false,
+    HarborMasterResetSource resetSource = HarborMasterResetSource.system,
   }) {
     if (reachTargetsOnly && (targetRanges == null || targetRanges.isEmpty)) {
       throw ArgumentError.value(
@@ -2345,8 +2406,36 @@ class HarborSoC extends BridgeModule {
         'reachTargetsOnly needs target ranges',
       );
     }
+    if (resetSource == HarborMasterResetSource.hard && _hasOwnClock(master)) {
+      throw ArgumentError(
+        '${master.name} has its own clock and reset, so it cannot take '
+        'the hard reset',
+      );
+    }
     _requireDomain(master, clockDomainName);
     clockDomainName = _bindDomain(master, clockDomainName);
+    final hardReset =
+        resetSource == HarborMasterResetSource.hard &&
+        (softReset || _resetRequested);
+    if (hardReset &&
+        fabricKind == HarborFabricKind.axi4 &&
+        master.interface(busInterfaceName).interface is! Axi4Interface) {
+      throw ArgumentError(
+        '${master.name}: the hard reset needs a full AXI4 port',
+      );
+    }
+    if (hardReset && fabricKind == HarborFabricKind.tilelink) {
+      final port = master.interface(busInterfaceName).interface;
+      if (port is TileLinkInterface &&
+          (port.bValid != null || port.cValid != null || port.eValid != null)) {
+        throw ArgumentError(
+          '${master.name}: the hard reset needs a TL-UL or TL-UH port, '
+          'without B, C or E channels',
+        );
+      }
+    }
+    _wireOnce(master, clockDomainName, hardReset: hardReset);
+    _wireFabricClock(master);
     _masters.add(
       _MasterEntry(
         module: master,
@@ -2363,10 +2452,9 @@ class HarborSoC extends BridgeModule {
         targetRanges: targetRanges,
         burstRanges: burstRanges,
         reachTargetsOnly: reachTargetsOnly,
+        hardReset: hardReset,
       ),
     );
-    _wireOnce(master, clockDomainName);
-    _wireFabricClock(master);
     return master;
   }
 
@@ -3052,15 +3140,42 @@ class HarborSoC extends BridgeModule {
     for (final m in _masters) {
       var port = m.module.interface(m.busInterfaceName);
       if (m.pipeline && fabricKind == HarborFabricKind.wishbone) {
-        port = _registerStage(port);
+        port = _registerStage(port, hardReset: m.hardReset);
       }
       if (pipeline && fabricKind == HarborFabricKind.wishbone) {
-        port = _registerStage(port);
+        port = _registerStage(port, hardReset: m.hardReset);
       }
-      final intf = port.interface;
+      final name = masterName(m);
+      var intf = port.interface;
+      if (m.hardReset) {
+        final guard = harborMasterGuard(
+          fabricKind,
+          intf,
+          config: const HarborMasterGuardConfig(),
+          outstanding: m.outstanding ?? 4,
+          name: '${name}_reset_guard',
+        );
+        addSubModule(guard);
+        final (fabricClk, fabricReset) = defaultClock;
+        guard.input('clk').srcConnection! <= fabricClk;
+        guard.input('reset').srcConnection! <=
+            _localReset(
+              _fabricDomain,
+              _pinResetFor(_fabricDomain),
+              '${name}_reset_guard_branch',
+            );
+        guard.input('fabric_reset').srcConnection! <=
+            _localReset(
+              _fabricDomain,
+              fabricReset,
+              '${name}_reset_guard_fabric_branch',
+            );
+        guard.input('reset_request').srcConnection! <= Const(0);
+        intf = guard.down;
+      }
       (masters[m.channel] ??= []).add(
         HarborFabricMaster(
-          name: masterName(m),
+          name: name,
           interface: intf,
           outstanding: m.outstanding,
           memory: m.isMemoryPort,
@@ -3379,7 +3494,13 @@ class HarborSoC extends BridgeModule {
     final (clk, reset) = defaultClock;
     module.input(BusSlavePort.fabricClkPort).srcConnection! <= clk;
     module.input(BusSlavePort.fabricResetPort).srcConnection! <=
-        _localReset(_fabricDomain, reset, '${module.name}_fabric_reset_branch');
+        _localReset(
+          _fabricDomain,
+          _hardResetModules.contains(module)
+              ? _pinResetFor(_fabricDomain)
+              : reset,
+          '${module.name}_fabric_reset_branch',
+        );
   }
 
   // True when [fabricClk], the fabric clock a port crosses to, is the
@@ -3516,7 +3637,10 @@ class HarborSoC extends BridgeModule {
   // fabric side.
   int _registerStages = 0;
 
-  InterfaceReference _registerStage(InterfaceReference port) {
+  InterfaceReference _registerStage(
+    InterfaceReference port, {
+    bool hardReset = false,
+  }) {
     final cfg = (port.interface as WishboneInterface).config;
     final reg = WishboneRegisterStage(config: cfg);
     addSubModule(reg);
@@ -3526,7 +3650,7 @@ class HarborSoC extends BridgeModule {
     reg.input('reset').srcConnection! <=
         _localReset(
           _fabricDomain,
-          reset,
+          hardReset ? _pinResetFor(_fabricDomain) : reset,
           '${reg.name}_${_registerStages++}_reset_branch',
         );
     connectInterfaces(port, reg.interface('up'));
@@ -5261,6 +5385,9 @@ class _MasterEntry {
   /// The channel reaches only the slaves that overlap [targetRanges].
   final bool reachTargetsOnly;
 
+  /// The master takes the hard reset and a guard on its port.
+  final bool hardReset;
+
   /// The memory port flag: [memory], else true for a full AXI4 port.
   bool get isMemoryPort =>
       memory ?? module.interface(busInterfaceName).interface is Axi4Interface;
@@ -5280,6 +5407,7 @@ class _MasterEntry {
     this.targetRanges,
     this.burstRanges,
     this.reachTargetsOnly = false,
+    this.hardReset = false,
   });
 }
 

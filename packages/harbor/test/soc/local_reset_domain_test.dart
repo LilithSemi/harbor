@@ -373,4 +373,73 @@ void main() {
       expect(samples, 10);
     },
   );
+
+  test('a hard master, its stages and its guard take hard branches', () async {
+    final request = Logic(name: 'request');
+    final soc = HarborSoC(
+      name: 'LocalResetSoc',
+      compatible: 'test,local-reset',
+      target: _ecp5,
+      softReset: true,
+      resetRequest: request,
+      clocks: [
+        HarborClockConfig.fixed(
+          name: 'sys',
+          frequency: 50000000,
+          sourceFrequency: 25000000,
+          isPrimary: false,
+        ),
+      ],
+      localResetDomains: {'sys'},
+    );
+    soc.createPort('soc_reset_req', PortDirection.input);
+    request <= soc.input('soc_reset_req');
+    final cpu = soc.addMaster(
+      _Cpu(),
+      pipeline: true,
+      resetSource: HarborMasterResetSource.hard,
+    );
+    soc.addPeripheral(
+      HarborUart(
+        baseAddress: 0x10000000,
+        busAddressWidth: 32,
+        busDataWidth: 32,
+      ),
+    );
+    soc.addResetController(HarborResetController(baseAddress: 0x10005000));
+    cpu.pullUp(soc);
+    soc.buildFabric(pipeline: true);
+    await soc.build();
+    final branches = {
+      for (final b in soc.subModules.whereType<HarborRegisteredResetBranch>())
+        b.name: b,
+    };
+    // The parent net of each port is its own Logic, so compare its driver.
+    Logic? hold(String name) =>
+        branches[name]!.input('reset_assert').srcConnection!.srcConnection;
+    const hard = [
+      'cpu_reset_branch',
+      'wishbone_reg_0_reset_branch',
+      'wishbone_reg_1_reset_branch',
+      'cpu_reset_guard_branch',
+    ];
+    for (final name in hard) {
+      expect(hold(name), same(hold('cpu_reset_branch')), reason: name);
+    }
+    expect(hold('cpu_reset_branch'), isNot(same(hold('uart_reset_branch'))));
+    expect(
+      hold('cpu_reset_guard_fabric_branch'),
+      same(hold('uart_reset_branch')),
+    );
+    final raw = [soc.clockDomain('sys')!.reset, soc.pinResetOf('sys')];
+    final readers = [
+      for (final m in soc.subModules)
+        if (m is! HarborRegisteredResetBranch &&
+            (m.name.startsWith('cpu') || m.name.startsWith('wishbone_reg')))
+          for (final i in m.inputs.values)
+            if (raw.any((r) => identical(i.srcConnections.firstOrNull, r)))
+              '${m.name}.${i.name}',
+    ];
+    expect(readers, isEmpty);
+  });
 }
