@@ -395,6 +395,31 @@ void main() {
       );
       expect(root.dtNode.properties, isNot(contains('riscv,children')));
     });
+
+    // Firmware sets the D bits from the delegation list, so the list stays
+    // when the reset value of the D bits is 0.
+    test('device tree without reset delegation keeps the delegation list', () {
+      final aplic = HarborAplic(
+        baseAddress: 0x0C000000,
+        sources: 8,
+        harts: 2,
+        delivery: HarborAplicDelivery.msi,
+        msi: HarborAplicMsiConfig.forImsic(
+          HarborImsic(
+            harts: 2,
+            sBase: 0x28000000,
+            mBase: 0x24000000,
+            levels: HarborImsicLevels.supervisorAndMachine,
+          ),
+          resetDelegated: false,
+        ),
+      );
+      final m = aplic.extraDtNodes.single.properties;
+      expect((m['riscv,children']! as HarborDeviceTreeRef).label, 'aplic_s');
+      final cells = (m['riscv,delegation']! as HarborDeviceTreeCells).cells;
+      expect((cells[0] as HarborDeviceTreeRef).label, 'aplic_s');
+      expect(cells.skip(1), [1, 7]);
+    });
   });
 
   for (final kind in HarborFabricKind.values) {

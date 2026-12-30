@@ -290,6 +290,22 @@ void main() {
       expect(m, contains('riscv,delegation = <&aplic_s 1 7>;'));
       expect(dts, contains('interrupt-parent = <&aplic_s>;'));
     });
+
+    // Firmware sets the D bits from the delegation list, so the list stays
+    // when the reset value of the D bits is 0.
+    test('device tree without reset delegation keeps the delegation list', () {
+      final aplic = HarborAplic(
+        baseAddress: 0x0C000000,
+        sources: 8,
+        harts: 2,
+        direct: const HarborAplicDirectConfig(resetDelegated: false),
+      );
+      final m = aplic.extraDtNodes.single.properties;
+      expect((m['riscv,children']! as HarborDeviceTreeRef).label, 'aplic_s');
+      final cells = (m['riscv,delegation']! as HarborDeviceTreeCells).cells;
+      expect((cells[0] as HarborDeviceTreeRef).label, 'aplic_s');
+      expect(cells.skip(1), [1, 7]);
+    });
   });
 
   group('registers', () {
