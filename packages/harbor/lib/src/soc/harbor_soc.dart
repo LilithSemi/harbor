@@ -4244,6 +4244,10 @@ class HarborSoC extends BridgeModule {
           name: e.module.name,
           domain: domainOf(e.clockDomainName),
           crossed: harborCrossedPorts(e.module)[e.busInterfaceName] != null,
+          hart: cpus
+              .where((c) => c.master == e.module.name)
+              .map((c) => c.hartId)
+              .firstOrNull,
         ),
     ];
 

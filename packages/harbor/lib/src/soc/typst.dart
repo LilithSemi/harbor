@@ -208,6 +208,11 @@ class HarborTypstGenerator {
     return !r.writable ? 'ro' : (!r.readable ? 'wo' : 'rw');
   }
 
+  int? _masterOf(int hart) {
+    final i = facts.masters.indexWhere((m) => m.hart == hart);
+    return i < 0 ? null : i;
+  }
+
   String _blockDiagram() {
     // A SoC with no clock list runs every device on the input port `clk`,
     // and its devices have the empty domain name.
@@ -222,7 +227,9 @@ class HarborTypstGenerator {
       }
     }
     final cores = [
-      for (final h in facts.harts) '(${_s('hart ${h.id}')}, ${_s(h.isa)})',
+      for (final h in facts.harts)
+        '(${_s('hart ${h.id}')}, ${_s(h.isa)}, '
+            '${_masterOf(h.id) ?? 'none'})',
     ];
     final masters = [
       for (final m in facts.masters)

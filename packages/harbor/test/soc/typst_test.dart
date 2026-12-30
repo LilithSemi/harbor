@@ -483,13 +483,37 @@ void main() {
     expect(
       page,
       contains(
-        '#block-diagram(cores: (("hart 0", "rv64imac"), '
-        '("hart 1", "rv64imac"),), masters: (("cpu", none),), ',
+        '#block-diagram(cores: (("hart 0", "rv64imac", none), '
+        '("hart 1", "rv64imac", none),), masters: (("cpu", none),), ',
       ),
     );
     expect(page, contains('("uart0", "dev", "0x10000000", "'));
     expect(page, contains('("flash", "mem", "0x20000000", none)'));
     expect(page, contains('("sys", "100 MHz", "PLL MMCME2_ADV", none, '));
+  });
+
+  test('a hart in the block diagram names the index of its master', () {
+    HarborDocMaster m(String n, [int? hart]) =>
+        HarborDocMaster(name: n, domain: 'sys', crossed: false, hart: hart);
+    final facts = HarborDocFacts(
+      name: 'x',
+      title: 'X',
+      fabricKind: 'axi4',
+      fabricDataWidth: 64,
+      fabricDomain: 'sys',
+      harts: const [(id: 0, isa: 'rv64i'), (id: 1, isa: 'rv64i')],
+      masters: [m('dma'), m('core1', 1), m('display'), m('core0', 0)],
+      devices: const [],
+      memoryMap: const [],
+      clocks: const [],
+      interrupts: const [],
+      pads: const [],
+    );
+    final page = HarborTypstGenerator(facts).generate()['block-diagram.typ']!;
+    expect(
+      page,
+      contains('cores: (("hart 0", "rv64i", 3), ("hart 1", "rv64i", 1),)'),
+    );
   });
 
   test('the peripherals chapter comes before the peripheral pages', () {

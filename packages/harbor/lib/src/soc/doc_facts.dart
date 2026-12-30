@@ -37,10 +37,15 @@ class HarborDocMaster {
   /// True when the master port has a clock crossing to the fabric clock.
   final bool crossed;
 
+  /// The ID of the hart that this master serves, or null for a master that no
+  /// hart runs on.
+  final int? hart;
+
   const HarborDocMaster({
     required this.name,
     required this.domain,
     required this.crossed,
+    this.hart,
   });
 }
 

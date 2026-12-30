@@ -243,7 +243,7 @@ const _golden = <String, Map<String, (int, int)>>{
     'doc/SameSoc.typ': (-3193388833496620747, 326),
     'doc/block-diagram.typ': (8409281544713250034, 318),
     'doc/clocks.typ': (4195143383081593624, 197),
-    'doc/harbor.typ': (-6268109500926495578, 10306),
+    'doc/harbor.typ': (1542991727818665627, 11632),
     'doc/interrupts.typ': (-9117678037650150942, 133),
     'doc/memory-map.typ': (-4119143336893750728, 209),
     'doc/peripherals.typ': (1950302409508793854, 254),

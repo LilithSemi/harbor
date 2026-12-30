@@ -181,12 +181,36 @@ const String harborTypstTemplate = r'''
   #if irq != none [\ #text(6pt, fill: gray)[IRQ #irq]]
 ]
 
-// A vertical bus line with an optional crossing label.
-#let stub(label: none) = align(center, stack(
-  dir: ttb,
-  line(length: 6mm, angle: 90deg, stroke: 1pt + accent),
-  if label != none { text(6pt, fill: rgb("#c00000"), weight: "bold")[#label] },
-))
+// A vertical bus line with an optional crossing label beside it.
+#let stub(label: none) = align(center, box(width: 0pt, height: 6mm, {
+  place(top + left, line(start: (0pt, 0pt), end: (0pt, 6mm), stroke: 1pt + accent))
+  if label != none {
+    place(horizon + left, dx: 3pt, text(6pt, fill: rgb("#c00000"), weight: "bold")[#label])
+  }
+}))
+
+// Bus lines from the cores box down to the master of each core. A core is
+// (name, isa, master index or none). The columns match the grids that draw
+// the cores and the masters.
+#let core-links(cores, masters) = layout(size => {
+  let w = size.width
+  let k = calc.min(cores.len(), 4)
+  let cw = (w - 12pt - 4pt * (k - 1)) / k
+  let mw = (w - 12pt * (masters.len() - 1)) / masters.len()
+  let links = cores.enumerate().filter(x => x.at(1).at(2) != none)
+  let h = 8mm
+  box(width: w, height: h, {
+    for (n, (i, c)) in links.enumerate() {
+      let x1 = 6pt + calc.rem(i, 4) * (cw + 4pt) + cw / 2
+      let x2 = c.at(2) * (mw + 12pt) + mw / 2
+      let y = h * (n + 1) / (links.len() + 1)
+      let s = 1pt + accent
+      place(top + left, line(start: (x1, 0pt), end: (x1, y), stroke: s))
+      place(top + left, line(start: (x1, y), end: (x2, y), stroke: s))
+      place(top + left, line(start: (x2, y), end: (x2, h), stroke: s))
+    }
+  })
+})
 
 // A row of equal boxes, each with a bus line to the bar below.
 #let box-row(boxes, labels) = {
@@ -194,7 +218,7 @@ const String harborTypstTemplate = r'''
   grid(columns: (1fr,) * boxes.len(), ..labels.map(l => stub(label: l)))
 }
 
-// cores: array of (name, isa)
+// cores: array of (name, isa, index of its master or none)
 // masters: array of (name, cdc), cdc is a label or none
 // fabric: label of the fabric bar
 // domains: array of (name, clock, source, crossing label or none, devices)
@@ -214,7 +238,9 @@ const String harborTypstTemplate = r'''
     if masters.len() == 0 { stub() }
   }
   if masters.len() > 0 {
-    if cores.len() > 0 { stub() }
+    if cores.len() > 0 {
+      if cores.any(c => c.at(2) != none) { core-links(cores, masters) } else { stub() }
+    }
     box-row(masters.map(m => dev-box(m.at(0), kind: "master")), masters.map(m => m.at(1)))
   }
   rect(width: 100%, inset: 5pt, fill: accent, radius: 2pt)[
@@ -260,11 +286,14 @@ const String harborTypstTemplate = r'''
   rows: rows.map(r => (strong(r.at(0)), r.at(1), raw(r.at(2)), raw(r.at(3)), r.at(4), r.at(5))),
 )
 
+// A string with a line break point after each dot, underscore, comma and dash.
+#let breakable(s) = s.replace(regex("[._,-]"), m => m.text + "\u{200B}")
+
 // rows: array of (base, end, size, name, compatible, domain)
 #let memory-map(rows) = grid-table(
-  columns: (auto, auto, auto, 1fr, auto, auto),
+  columns: (auto, auto, auto, 1fr, 1fr, auto),
   header: ("Base", "End", "Size", "Name", "Compatible", "Clock domain"),
-  rows: rows.map(r => (raw(r.at(0)), raw(r.at(1)), raw(r.at(2)), strong(r.at(3)), raw(r.at(4)), r.at(5))),
+  rows: rows.map(r => (raw(r.at(0)), raw(r.at(1)), raw(r.at(2)), strong(breakable(r.at(3))), raw(breakable(r.at(4))), r.at(5))),
 )
 
 // rows: array of (controller, line, device, target, crossing)

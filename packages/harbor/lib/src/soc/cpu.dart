@@ -62,6 +62,10 @@ class HarborCpu with HarborPrettyString {
   /// (optional).
   final HarborCpuCache? dcache;
 
+  /// Name of the bus master module that runs this hart (optional). The manual
+  /// block diagram uses it to join the hart to its master.
+  final String? master;
+
   const HarborCpu({
     required this.hartId,
     required this.isa,
@@ -76,6 +80,7 @@ class HarborCpu with HarborPrettyString {
     this.flags = const [],
     this.icache,
     this.dcache,
+    this.master,
   });
 
   /// A copy of this hart with the given fields changed.
@@ -97,6 +102,7 @@ class HarborCpu with HarborPrettyString {
     flags: flags,
     icache: icache,
     dcache: dcache,
+    master: master,
   );
 
   @override
@@ -126,6 +132,7 @@ class HarborCpu with HarborPrettyString {
     if (flags.isNotEmpty) buf.writeln('${c}flags: ${flags.join(" ")},');
     if (icache != null) buf.writeln('${c}icache: $icache,');
     if (dcache != null) buf.writeln('${c}dcache: $dcache,');
+    if (master != null) buf.writeln('${c}master: $master,');
     buf.write('$p)');
     return buf.toString();
   }
