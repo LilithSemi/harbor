@@ -1,8 +1,10 @@
 import 'package:rohd/rohd.dart';
 import 'package:rohd_bridge/rohd_bridge.dart';
 
+import '../axi4/axi4_interface.dart';
 import '../port/fabric_kind.dart';
 import '../wishbone/wishbone_interface.dart';
+import 'axi4_master_guard.dart';
 import 'wishbone_master_guard.dart';
 
 /// Settings of a per-master guard.
@@ -46,19 +48,26 @@ abstract class HarborMasterGuard extends BridgeModule {
   Logic get drainTimedOut => output('drain_timed_out');
 }
 
-/// Builds the guard for a master [port] on a fabric of [kind].
+/// Builds the guard for a master [port] on a fabric of [kind]. An AXI4
+/// guard tracks [outstanding] reads and writes.
 HarborMasterGuard harborMasterGuard(
   HarborFabricKind kind,
   Interface port, {
   required HarborMasterGuardConfig config,
   required String name,
+  int outstanding = 4,
 }) => switch (kind) {
   HarborFabricKind.wishbone => HarborWishboneMasterGuard(
     port as WishboneInterface,
     config: config,
     name: name,
   ),
-  HarborFabricKind.axi4 => throw UnimplementedError('no master guard for axi4'),
+  HarborFabricKind.axi4 => HarborAxi4MasterGuard(
+    port as Axi4Interface,
+    config: config,
+    outstanding: outstanding,
+    name: name,
+  ),
   HarborFabricKind.tilelink => throw UnimplementedError(
     'no master guard for tilelink',
   ),
