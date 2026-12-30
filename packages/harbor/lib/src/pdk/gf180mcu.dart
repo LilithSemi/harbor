@@ -110,10 +110,13 @@ class Gf180mcuProvider extends PdkProvider {
     libertyPath:
         '$pdkRoot/libs.ref/$_libName/lib/${_libName}__tt_025C_3v30.lib',
     lefPath: '$pdkRoot/libs.ref/$_libName/lef/$_libName.lef',
-    techLefPath: '$pdkRoot/libs.ref/$_libName/lef/${_libName}__nom.tlef',
+    techLefPath: '$pdkRoot/libs.ref/$_libName/techlef/${_libName}__nom.tlef',
     verilogPath: '$pdkRoot/libs.ref/$_libName/verilog/$_libName.v',
     cellPrefix: '${_libName}__',
-    siteName: 'GF018hv5v_mcu_sc7',
+    siteName: switch (voltage) {
+      Gf180mcuVoltage.v3_3 => 'GF018hv5v_mcu_sc7',
+      Gf180mcuVoltage.v5_0 => 'GF018hv5v_green_sc9',
+    },
     tieHighCell: '${_libName}__tieh',
     tieLowCell: '${_libName}__tiel',
     tieHighPin: 'Z',
@@ -174,52 +177,44 @@ class Gf180mcuProvider extends PdkProvider {
     ),
   );
 
+  /// The bidir pad cell of [padLibrary], with its tie-offs.
   @override
-  AnalogBlock ioCell({required int index}) => AnalogBlock(
-    symbolPath: '$pdkRoot/libs.ref/gf180mcu_fd_io/lef/gf180mcu_fd_io.lef',
-    pinMapping: {
-      'padIn': 'PAD',
-      'padOut': 'A',
-      'padOutputEnable': 'EN',
-      'fabricIn': 'DIN',
-      'fabricOut': 'DOUT',
-    },
-    properties: {'name': 'io_$index'},
-  );
+  AnalogBlock ioCell({required int index}) {
+    final pads = padLibrary;
+    final cell = pads.cellName(HarborPadKind.bidir);
+    return AnalogBlock(
+      symbolPath: '$pdkRoot/libs.ref/${pads.libName}/lef/$cell.lef',
+      cell: cell,
+      pinMapping: {
+        'padIn': pads.padPin,
+        'padOut': pads.padPin,
+        'padOutputEnable': pads.oePin,
+        'fabricIn': pads.inPin,
+        'fabricOut': pads.outPin,
+      },
+      tieOffs: pads.tieOffs[HarborPadKind.bidir]!,
+      properties: {'name': 'io_$index'},
+    );
+  }
 
+  /// The core supply pad cell of [padLibrary] for [net], `VDD` or `VSS`. The
+  /// pad connects to the pad supply pin of the same cell.
   @override
-  AnalogBlock pll({required int index}) => AnalogBlock(
-    symbolPath:
-        '$pdkRoot/libs.ref/gf180mcu_fd_pr/cells/pll/gf180mcu_fd_pr__pll.lef',
-    pinMapping: {
-      'refClk': 'CLK',
-      'reset': 'RST',
-      'clkOut': 'CLKOUT',
-      'locked': 'LOCK',
-    },
-    properties: {'name': 'pll_$index'},
-  );
-
-  @override
-  AnalogBlock? powerPad({required String net}) => AnalogBlock(
-    symbolPath: '$pdkRoot/libs.ref/gf180mcu_fd_io/lef/gf180mcu_fd_io.lef',
-    pinMapping: {'pad': net},
-    properties: {'name': '${net.toLowerCase()}_pad', 'net': net},
-  );
-
-  @override
-  bool get hasTemperatureSensor => true;
-
-  @override
-  AnalogBlock? temperatureSensor() => AnalogBlock(
-    symbolPath:
-        '$pdkRoot/libs.ref/gf180mcu_fd_pr/cells/npn/gf180mcu_fd_pr__npn_10p00x10p00.lef',
-    pinMapping: {'vbe': 'B', 'collector': 'C', 'emitter': 'E'},
-    properties: {
-      'type': 'bandgap_bjt',
-      'description': 'BJT for bandgap temp sensing',
-    },
-  );
+  AnalogBlock powerPad({required String net}) {
+    final pads = padLibrary;
+    final (kind, pin) = switch (net) {
+      'VDD' => (HarborPadKind.corePower, coreRing.padPowerPins.single),
+      'VSS' => (HarborPadKind.coreGround, coreRing.padGroundPins.single),
+      _ => throw ArgumentError.value(net, 'net', 'must be VDD or VSS'),
+    };
+    final cell = pads.cellName(kind);
+    return AnalogBlock(
+      symbolPath: '$pdkRoot/libs.ref/${pads.libName}/lef/$cell.lef',
+      cell: cell,
+      pinMapping: {'pad': pin},
+      properties: {'name': '${net.toLowerCase()}_pad', 'net': net},
+    );
+  }
 
   @override
   bool get hasSramMacro => true;
@@ -252,6 +247,7 @@ class Gf180mcuProvider extends PdkProvider {
     final macroName = '${sramLibName}__sram${words}x${width}m8wm1';
     return AnalogBlock(
       symbolPath: '$pdkRoot/libs.ref/$sramLibName/lef/$macroName.lef',
+      cell: macroName,
       pinMapping: {
         'clk': 'CLK',
         'addr': 'A',
@@ -267,17 +263,6 @@ class Gf180mcuProvider extends PdkProvider {
       properties: {'name': macroName, 'words': '$words', 'width': '$width'},
     );
   }
-
-  @override
-  bool get hasEfuse => true;
-
-  @override
-  AnalogBlock? efuse({required int bits}) => AnalogBlock(
-    symbolPath:
-        '$pdkRoot/libs.ref/gf180mcu_fd_pr/cells/efuse/gf180mcu_fd_pr__efuse.lef',
-    pinMapping: {'program': 'PGM', 'sense': 'SNS', 'data': 'Q'},
-    properties: {'name': 'efuse_${bits}b', 'bits': '$bits'},
-  );
 }
 
 /// GF180MCU voltage variants.

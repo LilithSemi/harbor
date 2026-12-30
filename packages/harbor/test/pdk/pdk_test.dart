@@ -36,32 +36,6 @@ void main() {
       expect(cell, isA<AnalogBlock>());
       expect(cell.pinMapping, containsPair('padIn', 'PAD'));
     });
-
-    test('pll returns AnalogBlock', () {
-      final p = pdk.pll(index: 0);
-      expect(p, isA<AnalogBlock>());
-      expect(p.pinMapping, containsPair('refClk', 'CLK'));
-    });
-
-    test('hasEfuse is true', () {
-      expect(pdk.hasEfuse, isTrue);
-    });
-
-    test('efuse returns AnalogBlock', () {
-      final ef = pdk.efuse(bits: 256);
-      expect(ef, isA<AnalogBlock>());
-      expect(ef!.pinMapping, containsPair('program', 'PGM'));
-    });
-
-    test('hasTemperatureSensor is true', () {
-      expect(pdk.hasTemperatureSensor, isTrue);
-    });
-
-    test('temperatureSensor returns AnalogBlock', () {
-      final ts = pdk.temperatureSensor();
-      expect(ts, isA<AnalogBlock>());
-      expect(ts!.pinMapping, containsPair('vbe', 'B'));
-    });
   });
 
   group('Gf180mcuProvider', () {
@@ -88,33 +62,34 @@ void main() {
       final cell = pdk.ioCell(index: 0);
       expect(cell, isA<AnalogBlock>());
     });
-
-    test('pll returns AnalogBlock', () {
-      final pdk = Gf180mcuProvider(pdkRoot: '/pdk/gf180mcuD');
-      expect(pdk.pll(index: 0), isA<AnalogBlock>());
-    });
-
-    test('hasEfuse is true', () {
-      final pdk = Gf180mcuProvider(pdkRoot: '/pdk/gf180mcuD');
-      expect(pdk.hasEfuse, isTrue);
-    });
-
-    test('efuse returns AnalogBlock', () {
-      final pdk = Gf180mcuProvider(pdkRoot: '/pdk/gf180mcuD');
-      final ef = pdk.efuse(bits: 128);
-      expect(ef, isA<AnalogBlock>());
-    });
-
-    test('hasTemperatureSensor is true', () {
-      final pdk = Gf180mcuProvider(pdkRoot: '/pdk/gf180mcuD');
-      expect(pdk.hasTemperatureSensor, isTrue);
-    });
-
-    test('temperatureSensor returns AnalogBlock', () {
-      final pdk = Gf180mcuProvider(pdkRoot: '/pdk/gf180mcuD');
-      expect(pdk.temperatureSensor(), isA<AnalogBlock>());
-    });
   });
+
+  for (final pdk in <PdkProvider>[
+    Sky130Provider(pdkRoot: '/pdk/sky130A'),
+    Gf180mcuProvider(pdkRoot: '/pdk/gf180mcuD'),
+  ]) {
+    test('${pdk.name} has no PLL, eFuse or temperature sensor cell and names '
+        'the PDK', () {
+      expect(pdk.hasPll, isFalse);
+      expect(pdk.hasEfuse, isFalse);
+      expect(pdk.hasTemperatureSensor, isFalse);
+      final named = isA<UnsupportedError>().having(
+        (e) => e.message,
+        'message',
+        contains(pdk.name),
+      );
+      expect(() => pdk.pll(index: 0), throwsA(named));
+      expect(() => pdk.efuse(bits: 128), throwsA(named));
+      expect(pdk.temperatureSensor, throwsA(named));
+      expect(
+        () => HarborTemperatureSensor.fromTarget(
+          baseAddress: 0x10009000,
+          target: HarborAsicTarget(provider: pdk, topCell: 'top'),
+        ),
+        throwsA(named),
+      );
+    });
+  }
 
   group('AnalogBlock', () {
     test('symbolPath and pinMapping', () {

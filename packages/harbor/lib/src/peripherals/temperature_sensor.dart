@@ -105,8 +105,8 @@ class HarborTemperatureConverter extends Module {
 /// - **Xilinx 7-series**: instantiates [XilinxXadc], reads the temperature
 ///   register over the DRP after each end of conversion
 /// - **ECP5**: instantiates [Ecp5Dtr], latches DTROUT when DTROUT7 shows valid
-/// - **ASIC (Sky130/GF180)**: references the PDK bandgap sensor via
-///   [PdkProvider.temperatureSensor]
+/// - **ASIC**: exposes the raw ports when [PdkProvider.hasTemperatureSensor]
+///   is true. Sky130 and GF180 ship no sensor cell with pins, so they throw.
 /// - **iCE40**: not supported (no on-die sensor)
 ///
 /// If no target is given, the sensor exposes raw `temp_raw_in` / `temp_valid_in`
@@ -201,8 +201,8 @@ class HarborTemperatureSensor extends BridgeModule
       HarborSimTarget() => HarborTemperatureSource.external_,
       HarborAsicTarget(provider: final pdk) when pdk.hasTemperatureSensor =>
         HarborTemperatureSource.bandgap,
-      HarborAsicTarget() => throw ArgumentError(
-        'PDK does not provide a temperature sensor',
+      HarborAsicTarget(provider: final pdk) => throw UnsupportedError(
+        'The ${pdk.name} PDK has no temperature sensor cell with pins.',
       ),
     };
 

@@ -5,7 +5,7 @@ import 'standard_cell_library.dart';
 /// Abstract interface for PDK-specific configuration.
 ///
 /// Each PDK provides standard cell libraries, analog block
-/// definitions (IO pads, PLLs, ESD cells), and process-specific
+/// definitions (IO pads, SRAM macros), and process-specific
 /// parameters needed for synthesis and tapeout.
 ///
 /// Implementations:
@@ -33,8 +33,13 @@ abstract class PdkProvider {
   /// Returns an IO pad cell descriptor for pad [index].
   AnalogBlock ioCell({required int index});
 
-  /// Returns a PLL/clock generator descriptor for instance [index].
-  AnalogBlock pll({required int index});
+  /// Whether this PDK ships a PLL cell.
+  bool get hasPll => false;
+
+  /// Returns a PLL/clock generator descriptor for instance [index]. Throws an
+  /// [UnsupportedError] when [hasPll] is false.
+  AnalogBlock pll({required int index}) =>
+      throw UnsupportedError('The $name PDK has no PLL cell.');
 
   /// Returns an ESD protection cell descriptor for pad [index].
   AnalogBlock? esdCell({required int index}) => null;
@@ -52,17 +57,19 @@ abstract class PdkProvider {
 
   /// Returns an eFuse macro descriptor for OTP storage.
   ///
-  /// [bits] is the number of fuse bits requested. Returns `null`
-  /// if the PDK does not provide eFuse macros.
-  AnalogBlock? efuse({required int bits}) => null;
+  /// [bits] is the number of fuse bits requested. Throws an
+  /// [UnsupportedError] when [hasEfuse] is false.
+  AnalogBlock efuse({required int bits}) =>
+      throw UnsupportedError('The $name PDK has no eFuse cell.');
 
   /// Whether this PDK supports eFuse macros.
   bool get hasEfuse => false;
 
-  /// Returns a bandgap temperature sensor descriptor.
-  ///
-  /// Returns `null` if the PDK does not provide a temperature sensor.
-  AnalogBlock? temperatureSensor() => null;
+  /// Returns a bandgap temperature sensor descriptor. Throws an
+  /// [UnsupportedError] when [hasTemperatureSensor] is false.
+  AnalogBlock temperatureSensor() => throw UnsupportedError(
+    'The $name PDK has no temperature sensor cell with pins.',
+  );
 
   /// Whether this PDK provides an on-die temperature sensor.
   bool get hasTemperatureSensor => false;

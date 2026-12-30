@@ -480,10 +480,9 @@ void main() {
       test('PDK provides analog blocks', () {
         final pdk = Sky130Provider(pdkRoot: '/pdk/sky130A');
         final io = pdk.ioCell(index: 0);
-        final pll = pdk.pll(index: 0);
 
         expect(io.pinMapping, contains('padIn'));
-        expect(pll.pinMapping, contains('refClk'));
+        expect(() => pdk.pll(index: 0), throwsUnsupportedError);
         expect(pdk.standardCellLibrary.name, contains('sky130'));
         expect(pdk.metalLayers, equals(5));
         expect(pdk.supplyVoltage, equals(1.8));

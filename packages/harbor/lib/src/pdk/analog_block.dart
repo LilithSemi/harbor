@@ -10,11 +10,17 @@ class AnalogBlock with HarborPrettyString {
   /// Symbol or cell path (e.g., xschem `.sym`, LEF macro name).
   final String symbolPath;
 
+  /// The LEF macro name of the cell, or null when the block names no cell.
+  final String? cell;
+
   /// Maps canonical pin names to PDK-specific pin names.
   ///
-  /// Keys are Harbor names (e.g., `'refClk'`, `'padIn'`).
-  /// Values are the PDK pin names (e.g., `'CLK'`, `'PAD'`).
+  /// Keys are Harbor names (e.g., `'padIn'`, `'fabricOut'`).
+  /// Values are the PDK pin names (e.g., `'PAD'`, `'A'`).
   final Map<String, String> pinMapping;
+
+  /// PDK pins that get a constant value, as Verilog literals.
+  final Map<String, String> tieOffs;
 
   /// Additional instance properties (key=value pairs).
   final Map<String, String> properties;
@@ -30,6 +36,8 @@ class AnalogBlock with HarborPrettyString {
   const AnalogBlock({
     required this.symbolPath,
     required this.pinMapping,
+    this.cell,
+    this.tieOffs = const {},
     this.properties = const {},
     this.activeLow = const {},
     this.params = const {},
@@ -50,6 +58,7 @@ class AnalogBlock with HarborPrettyString {
     final c = options.childPrefix;
     final buf = StringBuffer('${p}AnalogBlock(\n');
     buf.writeln('${c}symbol: $symbolPath,');
+    if (cell != null) buf.writeln('${c}cell: $cell,');
     buf.writeln('${c}pins: {');
     for (final entry in pinMapping.entries) {
       final low = activeLow.contains(entry.key) ? ' (active low)' : '';
@@ -58,6 +67,7 @@ class AnalogBlock with HarborPrettyString {
       );
     }
     buf.writeln('$c},');
+    if (tieOffs.isNotEmpty) buf.writeln('${c}tieOffs: $tieOffs,');
     if (properties.isNotEmpty) {
       buf.writeln('${c}properties: $properties,');
     }

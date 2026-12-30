@@ -4,7 +4,7 @@ import 'standard_cell_library.dart';
 
 /// SkyWater 130nm PDK provider.
 ///
-/// Provides standard cell library paths, IO pad cells, and PLL
+/// Provides standard cell library paths, IO pad cells and SRAM macro
 /// descriptors for the Sky130 process.
 ///
 /// ```dart
@@ -138,6 +138,7 @@ class Sky130Provider extends PdkProvider {
   @override
   AnalogBlock ioCell({required int index}) => AnalogBlock(
     symbolPath: '$pdkRoot/libs.ref/sky130_fd_io/lef/sky130_fd_io.lef',
+    cell: 'sky130_fd_io__top_gpiov2',
     pinMapping: {
       'padIn': 'PAD',
       'padOut': 'PAD',
@@ -147,33 +148,6 @@ class Sky130Provider extends PdkProvider {
     },
     properties: {'name': 'io_$index'},
     activeLow: const {'padOutputEnable'},
-  );
-
-  @override
-  AnalogBlock pll({required int index}) => AnalogBlock(
-    symbolPath:
-        '$pdkRoot/libs.ref/sky130_fd_pr/cells/pll/sky130_fd_pr__pll.lef',
-    pinMapping: {
-      'refClk': 'CLK',
-      'reset': 'RST',
-      'clkOut': 'CLKOUT',
-      'locked': 'LOCK',
-    },
-    properties: {'name': 'pll_$index'},
-  );
-
-  @override
-  bool get hasTemperatureSensor => true;
-
-  @override
-  AnalogBlock? temperatureSensor() => AnalogBlock(
-    symbolPath:
-        '$pdkRoot/libs.ref/sky130_fd_pr/cells/npn_05v5/sky130_fd_pr__npn_05v5_W1p00L1p00.lef',
-    pinMapping: {'vbe': 'B', 'collector': 'C', 'emitter': 'E'},
-    properties: {
-      'type': 'bandgap_bjt',
-      'description': 'BJT for bandgap temp sensing',
-    },
   );
 
   @override
@@ -217,6 +191,7 @@ class Sky130Provider extends PdkProvider {
         'sky130_sram_${words * width ~/ 8192}kbyte_1rw1r_${width}x${words}_8';
     return AnalogBlock(
       symbolPath: '$pdkRoot/libs.ref/sky130_sram_macros/lef/$macroName.lef',
+      cell: macroName,
       pinMapping: {
         'clk': 'clk0',
         'addr': 'addr0',
@@ -235,17 +210,6 @@ class Sky130Provider extends PdkProvider {
       properties: {'name': macroName, 'words': '$words', 'width': '$width'},
     );
   }
-
-  @override
-  bool get hasEfuse => true;
-
-  @override
-  AnalogBlock? efuse({required int bits}) => AnalogBlock(
-    symbolPath:
-        '$pdkRoot/libs.ref/sky130_fd_pr/cells/efuse/sky130_fd_pr__efuse.lef',
-    pinMapping: {'program': 'PGM', 'sense': 'SNS', 'data': 'Q'},
-    properties: {'name': 'efuse_${bits}b', 'bits': '$bits'},
-  );
 }
 
 /// Sky130 standard cell library variants.

@@ -40,8 +40,9 @@ class HarborEfuseConfig {
 /// directly to the PDK eFuse cells. No bus interface or
 /// register abstraction: that's [HarborEfuseDevice]'s job.
 ///
-/// On ASIC, the fuse cell interface connects to the analog
-/// eFuse macros from `PdkProvider.efuse()`.
+/// On ASIC, the fuse cell interface connects to the eFuse macros from
+/// `PdkProvider.efuse()`. Sky130 and GF180 ship no eFuse macro, so it throws
+/// on them.
 /// On FPGA, can be backed by ECP5/Xilinx eFuse primitives.
 ///
 /// Signals:
