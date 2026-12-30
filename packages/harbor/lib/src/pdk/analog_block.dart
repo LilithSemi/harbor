@@ -22,6 +22,10 @@ class AnalogBlock with HarborPrettyString {
   /// PDK pins that get a constant value, as Verilog literals.
   final Map<String, String> tieOffs;
 
+  /// PDK input pins that connect to an output pin of the same cell, such as
+  /// a high voltage enable that the pad tie-high output drives.
+  final Map<String, String> selfTies;
+
   /// Additional instance properties (key=value pairs).
   final Map<String, String> properties;
 
@@ -38,6 +42,7 @@ class AnalogBlock with HarborPrettyString {
     required this.pinMapping,
     this.cell,
     this.tieOffs = const {},
+    this.selfTies = const {},
     this.properties = const {},
     this.activeLow = const {},
     this.params = const {},
@@ -68,6 +73,7 @@ class AnalogBlock with HarborPrettyString {
     }
     buf.writeln('$c},');
     if (tieOffs.isNotEmpty) buf.writeln('${c}tieOffs: $tieOffs,');
+    if (selfTies.isNotEmpty) buf.writeln('${c}selfTies: $selfTies,');
     if (properties.isNotEmpty) {
       buf.writeln('${c}properties: $properties,');
     }

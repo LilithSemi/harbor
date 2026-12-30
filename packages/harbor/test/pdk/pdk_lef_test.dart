@@ -60,12 +60,12 @@ class _Lefs {
   void expectPin(String cell, String pin) =>
       expect(width(cell, pin), greaterThan(0), reason: '$cell has no pin $pin');
 
-  /// Every input pin of [cell] is in [driven].
+  /// Every input pin of [cell] is in [driven]. A bus counts as one pin.
   void expectInputsDriven(String cell, Iterable<String> driven) {
-    final inputs = [
+    final inputs = {
       for (final e in pins(cell).entries)
-        if (e.value == 'INPUT') e.key,
-    ];
+        if (e.value == 'INPUT') e.key.replaceFirst(RegExp(r'\[\d+\]$'), ''),
+    };
     expect(driven.toSet(), containsAll(inputs), reason: '$cell inputs');
   }
 
@@ -186,9 +186,26 @@ void _checkProvider(
   test('the IO and power pad cells have the mapped and tied pins', () {
     final io = pdk.ioCell(index: 0);
     _expectFile(io.symbolPath);
-    for (final pin in [...io.pinMapping.values, ...io.tieOffs.keys]) {
-      lefs.expectPin(io.cell!, pin);
+    final cell = io.cell!;
+    final driven = [
+      ...io.pinMapping.values,
+      ...io.tieOffs.keys,
+      ...io.selfTies.keys,
+    ];
+    for (final pin in [...driven, ...io.selfTies.values]) {
+      lefs.expectPin(cell, pin);
     }
+    for (final MapEntry(:key, :value) in io.tieOffs.entries) {
+      expect(
+        value,
+        startsWith("${lefs.width(cell, key)}'b"),
+        reason: '$cell $key',
+      );
+    }
+    for (final pin in io.selfTies.values) {
+      expect(lefs.pins(cell)[pin], 'OUTPUT', reason: '$cell $pin');
+    }
+    lefs.expectInputsDriven(cell, driven);
     for (final net in ['VDD', 'VSS']) {
       final pad = pdk.powerPad(net: net);
       if (pad == null) continue;

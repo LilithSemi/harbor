@@ -36,6 +36,47 @@ void main() {
       expect(cell, isA<AnalogBlock>());
       expect(cell.pinMapping, containsPair('padIn', 'PAD'));
     });
+
+    test('ioCell ties the gpio pad as a strong push-pull bidir', () {
+      final cell = pdk.ioCell(index: 0);
+      expect(cell.cell, 'sky130_fd_io__top_gpiov2');
+      expect(cell.tieOffs, {
+        'ANALOG_EN': "1'b0",
+        'ANALOG_POL': "1'b0",
+        'ANALOG_SEL': "1'b0",
+        'ENABLE_VDDIO': "1'b1",
+        'HLD_OVR': "1'b0",
+        'IB_MODE_SEL': "1'b0",
+        'SLOW': "1'b0",
+        'VTRIP_SEL': "1'b0",
+        'DM': "3'b110",
+        'INP_DIS': "1'b0",
+      });
+      expect(cell.selfTies, {
+        'ENABLE_H': 'TIE_HI_ESD',
+        'HLD_H_N': 'TIE_HI_ESD',
+        'ENABLE_INP_H': 'TIE_LO_ESD',
+        'ENABLE_VDDA_H': 'TIE_LO_ESD',
+        'ENABLE_VSWITCH_H': 'TIE_LO_ESD',
+      });
+    });
+
+    test('gpioTieOffs sets the drive mode, input and output per pad kind', () {
+      const ties = Sky130Provider.gpioTieOffs;
+      String row(HarborPadKind k) => [
+        for (final p in ['DM', 'INP_DIS', 'OE_N', 'OUT']) ties[k]![p] ?? '-',
+      ].join(' ');
+      expect(row(HarborPadKind.input), "3'b001 1'b0 1'b1 1'b0");
+      expect(row(HarborPadKind.clockInput), "3'b001 1'b0 1'b1 1'b0");
+      expect(row(HarborPadKind.output), "3'b110 1'b1 1'b0 -");
+      expect(row(HarborPadKind.bidir), "3'b110 1'b0 - -");
+      expect(row(HarborPadKind.spare), "3'b000 1'b1 1'b1 1'b0");
+      for (final t in ties.values) {
+        expect(t, containsPair('ENABLE_VDDIO', "1'b1"));
+        expect(t, containsPair('ANALOG_EN', "1'b0"));
+        expect(t.keys, isNot(contains('ENABLE_H')));
+      }
+    });
   });
 
   group('Gf180mcuProvider', () {

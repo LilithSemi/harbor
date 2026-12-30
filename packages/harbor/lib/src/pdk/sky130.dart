@@ -1,4 +1,5 @@
 import 'analog_block.dart';
+import 'pad_library.dart';
 import 'pdk_provider.dart';
 import 'standard_cell_library.dart';
 
@@ -146,9 +147,66 @@ class Sky130Provider extends PdkProvider {
       'fabricIn': 'IN',
       'fabricOut': 'OUT',
     },
+    tieOffs: gpioTieOffs[HarborPadKind.bidir]!,
+    selfTies: gpioSelfTies,
     properties: {'name': 'io_$index'},
     activeLow: const {'padOutputEnable'},
   );
+
+  /// Constant ties of the `sky130_fd_io__top_gpiov2` core domain inputs for
+  /// each pad kind. DM `3'b110` is the strong push-pull drive, `3'b001` is
+  /// input only and `3'b000` turns off the input and the output.
+  static const Map<HarborPadKind, Map<String, String>> gpioTieOffs = {
+    HarborPadKind.input: {..._gpioCommonTies, ..._gpioInputTies},
+    HarborPadKind.clockInput: {..._gpioCommonTies, ..._gpioInputTies},
+    HarborPadKind.output: {
+      ..._gpioCommonTies,
+      'DM': "3'b110",
+      'INP_DIS': "1'b1",
+      'OE_N': "1'b0",
+    },
+    HarborPadKind.bidir: {
+      ..._gpioCommonTies,
+      'DM': "3'b110",
+      'INP_DIS': "1'b0",
+    },
+    HarborPadKind.spare: {
+      ..._gpioCommonTies,
+      'DM': "3'b000",
+      'INP_DIS': "1'b1",
+      'OE_N': "1'b1",
+      'OUT': "1'b0",
+    },
+  };
+
+  static const _gpioCommonTies = {
+    'ANALOG_EN': "1'b0",
+    'ANALOG_POL': "1'b0",
+    'ANALOG_SEL': "1'b0",
+    'ENABLE_VDDIO': "1'b1",
+    'HLD_OVR': "1'b0",
+    'IB_MODE_SEL': "1'b0",
+    'SLOW': "1'b0",
+    'VTRIP_SEL': "1'b0",
+  };
+
+  static const _gpioInputTies = {
+    'DM': "3'b001",
+    'INP_DIS': "1'b0",
+    'OE_N': "1'b1",
+    'OUT': "1'b0",
+  };
+
+  /// The VDDIO, VDDA and VSWITCH domain inputs of `sky130_fd_io__top_gpiov2`.
+  /// A core tie cell cannot drive them, so the TIE_HI_ESD and TIE_LO_ESD
+  /// outputs of the same pad drive them.
+  static const Map<String, String> gpioSelfTies = {
+    'ENABLE_H': 'TIE_HI_ESD',
+    'HLD_H_N': 'TIE_HI_ESD',
+    'ENABLE_INP_H': 'TIE_LO_ESD',
+    'ENABLE_VDDA_H': 'TIE_LO_ESD',
+    'ENABLE_VSWITCH_H': 'TIE_LO_ESD',
+  };
 
   @override
   bool get hasSramMacro => true;
