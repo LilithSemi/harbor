@@ -243,6 +243,11 @@ void main() {
       HarborResetController(baseAddress: 0, domainCount: 3, minHoldCycles: 4),
       harborResetControllerRegisters(domainCount: 3, minHoldCycles: 4),
     );
+    check(
+      'trng',
+      HarborTrng(target: null, testNoise: true),
+      harborTrngRegisters,
+    );
 
     test('a GPIO with banks lists the FUNC registers', () {
       final banks = [

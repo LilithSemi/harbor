@@ -137,5 +137,33 @@ void main() {
       trace.port('priv_mode').getsLogic(Const(0, width: 2));
       await _absoluteRoundTrip(trace, 0x30000000, 0x10, 0x1000);
     });
+
+    test('trng', () async {
+      // A constant noise input fails the repetition test after 21 samples.
+      const base = 0x40000010;
+      final trng = HarborTrng(
+        target: null,
+        testNoise: true,
+        interval: 8,
+        limits: HarborNoiseLimits.of(entropy: 1),
+        baseAddress: base,
+        busAddressWidth: 32,
+      );
+      trng.port('noise').getsLogic(Const(0, width: 4));
+      final tb = PeripheralTestBench(trng);
+      await tb.init();
+      final aw = tb.input('adr').width;
+      int at(int a) => a & ((1 << aw) - 1);
+
+      expect(await tb.read(at(base)), equals(0));
+      await tb.write(at(base + 0x8), HarborTrng.startCode);
+      for (var i = 0; i < 400; i++) {
+        await tb.clk.nextPosedge;
+      }
+      expect(await tb.read(at(base)), equals(0xF2));
+      expect(await tb.read(at(base + 0x4)), equals(0));
+
+      await Simulator.endSimulation();
+    });
   });
 }
