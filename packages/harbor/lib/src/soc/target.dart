@@ -2560,6 +2560,9 @@ class HarborAsicTarget extends HarborDeviceTarget {
     final ring = provider.coreRing;
     if (library == null || ring == null) {
       if (provider is Sky130Provider) {
+        // gpiov2 pulls are weak DM drives: up is DM 3'b010 with OE_N 0 and
+        // OUT 1, down is DM 3'b011 with OE_N 0 and OUT 0. The model has no
+        // Schmitt mode.
         throw ArgumentError('sky130 pad cells are not verified');
       }
       throw ArgumentError(

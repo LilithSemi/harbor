@@ -186,6 +186,23 @@ class HarborPowerPadRule {
   });
 }
 
+/// Input options of a pad port (all bits) or of one bit (`<port>[bit]`).
+class HarborPadOption {
+  /// Port name, or `<port>[bit]` for one bit.
+  final String signalName;
+
+  final HarborPadPull pull;
+
+  /// Use the Schmitt input of the pad.
+  final bool schmitt;
+
+  const HarborPadOption({
+    required this.signalName,
+    this.pull = HarborPadPull.none,
+    this.schmitt = false,
+  });
+}
+
 /// One pad cell in the pad ring.
 class HarborPlacedPad {
   /// Instance name.
@@ -203,12 +220,20 @@ class HarborPlacedPad {
   /// power or spare pad.
   final int bit;
 
+  /// Pull of a signal pad.
+  final HarborPadPull pull;
+
+  /// Whether a signal pad uses its Schmitt input.
+  final bool schmitt;
+
   const HarborPlacedPad({
     required this.inst,
     required this.kind,
     required this.master,
     required this.port,
     required this.bit,
+    this.pull = HarborPadPull.none,
+    this.schmitt = false,
   });
 
   @override
@@ -244,10 +269,15 @@ class HarborPadPlan {
   /// A pinned pad goes to its position index, power pairs go near their
   /// even spread points, signal pads fill the next free positions in port
   /// order and spare pads fill the rest.
+  ///
+  /// [options] set the pull and the Schmitt input of a port (all bits) or
+  /// of one bit (`<port>[bit]`). A pad gets one option at most. An option
+  /// that [library] cannot give on the pad kind is an error.
   factory HarborPadPlan.build({
     required List<HarborPadPort> ports,
     required HarborPadLibrary library,
     HarborIoRing? overrides,
+    List<HarborPadOption> options = const [],
     HarborPowerPadRule rule = const HarborPowerPadRule(),
     HarborFabSlot? slot,
   }) {
@@ -261,23 +291,56 @@ class HarborPadPlan {
     }
 
     final names = <String>{};
-    final signals = <HarborPlacedPad>[];
-    final byName = <String, HarborPlacedPad>{};
     for (final port in ports) {
       if (!names.add(port.name)) {
         throw ArgumentError('Pad port ${port.name} is in the list twice');
       }
-      final master = library.cellName(port.kind);
+    }
+    final optionOf = <String, HarborPadOption>{};
+    for (final o in options) {
+      final m = RegExp(r'^(.+)\[(0|[1-9]\d*)\]$').firstMatch(o.signalName);
+      final port = ports.where((p) => p.name == (m?.group(1) ?? o.signalName));
+      final bit = m == null ? null : int.parse(m.group(2)!);
+      if (port.isEmpty || (bit != null && bit >= port.single.width)) {
+        throw ArgumentError('Pad option ${o.signalName} is not a pad port');
+      }
+      for (var b = 0; b < port.single.width; b++) {
+        if (bit != null && b != bit) continue;
+        final key = '${port.single.name}[$b]';
+        if (optionOf.containsKey(key)) {
+          throw ArgumentError('Pad $key has two pad options');
+        }
+        optionOf[key] = o;
+      }
+    }
+
+    final signals = <HarborPlacedPad>[];
+    final byName = <String, HarborPlacedPad>{};
+    for (final port in ports) {
       for (var bit = 0; bit < port.width; bit++) {
+        final key = '${port.name}[$bit]';
+        final o = optionOf[key];
+        final pull = o?.pull ?? HarborPadPull.none;
+        final schmitt = o?.schmitt ?? false;
+        final String master;
+        try {
+          library.padTieOffs(port.kind, pull: pull, schmitt: schmitt);
+          master = library.padCellName(port.kind, schmitt: schmitt);
+        } on ArgumentError catch (e) {
+          if (o == null) rethrow;
+          throw ArgumentError('Pad option ${o.signalName}: ${e.message}');
+        }
         final pad = HarborPlacedPad(
           inst: '${port.name}_pad_$bit',
           kind: port.kind,
           master: master,
           port: port,
           bit: bit,
+          pull: pull,
+          schmitt: schmitt,
         );
         signals.add(pad);
-        byName['${port.name}[$bit]'] = pad;
+        byName[key] = pad;
       }
     }
 

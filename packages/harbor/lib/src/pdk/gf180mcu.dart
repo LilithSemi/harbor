@@ -78,6 +78,21 @@ class Gf180mcuProvider extends PdkProvider {
         'PD': "1'b0",
       },
     },
+    // The bi_24t model pulls PAD with PU and PD only while OE is low. The
+    // CDL turns on the receiver feedback when CS is high, and in_s ties that
+    // input high where in_c ties it low.
+    pullTieOffs: {
+      HarborPadKind.input: _gfPulls,
+      HarborPadKind.clockInput: _gfPulls,
+      HarborPadKind.bidir: _gfPulls,
+    },
+    schmittMaster: {
+      HarborPadKind.input: 'in_s',
+      HarborPadKind.clockInput: 'in_s',
+    },
+    schmittTieOffs: {
+      HarborPadKind.bidir: {'CS': "1'b1"},
+    },
     padPin: 'PAD',
     inPin: 'Y',
     outPin: 'A',
@@ -277,3 +292,8 @@ enum Gf180mcuVoltage {
   /// 5.0V.
   v5_0,
 }
+
+const _gfPulls = {
+  HarborPadPull.up: {'PU': "1'b1", 'PD': "1'b0"},
+  HarborPadPull.down: {'PU': "1'b0", 'PD': "1'b1"},
+};

@@ -192,7 +192,7 @@ class _DocAsicPorts extends Module {
 /// A GF180 SoC with a pad ring, one hart, a CLINT and a UART. The sys and
 /// periph clocks are 12 MHz from the clock pad, since an ASIC has no PLL.
 /// The fabric is built.
-HarborSoC buildDocAsicSoc() {
+HarborSoC buildDocAsicSoc({List<HarborPadOption> padOptions = const []}) {
   final pdk = Gf180mcuProvider(pdkRoot: '/pdk/gf180mcuD');
   final soc = HarborSoC(
     name: 'DocAsicSoc',
@@ -205,6 +205,7 @@ HarborSoC buildDocAsicSoc() {
       padPlan: HarborPadPlan.build(
         ports: HarborPadPort.fromModule(_DocAsicPorts(), clocks: {'clk'}),
         library: pdk.padLibrary,
+        options: padOptions,
       ),
     ),
     cpus: [HarborCpu(hartId: 0, isa: 'rv32imac')],

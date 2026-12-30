@@ -242,6 +242,107 @@ void main() {
     });
   });
 
+  group('pad options', () {
+    final ports = HarborPadPort.fromModule(
+      _Top(),
+      clocks: {'clk'},
+      analog: {'vref'},
+    );
+    HarborPadPlan build(List<HarborPadOption> options) =>
+        HarborPadPlan.build(ports: ports, library: _lib, options: options);
+    HarborPlacedPad pad(HarborPadPlan plan, String inst) =>
+        plan.all.singleWhere((p) => p.inst == inst);
+    Matcher refusal(String text) => throwsA(
+      isA<ArgumentError>().having(
+        (e) => '${e.message}',
+        'message',
+        contains(text),
+      ),
+    );
+
+    test('a Schmitt input uses in_s and a Schmitt bidir sets CS', () {
+      final plan = build(const [
+        HarborPadOption(signalName: 'rst_n', schmitt: true),
+        HarborPadOption(signalName: 'sd[1]', schmitt: true),
+      ]);
+      expect(pad(plan, 'rst_n_pad_0').master, 'gf180mcu_fd_io__in_s');
+      expect(pad(plan, 'sd_pad_1').master, 'gf180mcu_fd_io__bi_24t');
+      expect(pad(plan, 'sd_pad_1').schmitt, isTrue);
+      expect(pad(plan, 'sd_pad_0').schmitt, isFalse);
+      expect(_lib.padTieOffs(HarborPadKind.bidir, schmitt: true)['CS'], "1'b1");
+      expect(_lib.padTieOffs(HarborPadKind.bidir)['CS'], "1'b0");
+    });
+
+    test('a port option sets every bit and a pull sets PU and PD', () {
+      final plan = build(const [
+        HarborPadOption(signalName: 'btn', pull: HarborPadPull.down),
+        HarborPadOption(
+          signalName: 'clk',
+          pull: HarborPadPull.down,
+          schmitt: true,
+        ),
+        HarborPadOption(signalName: 'rst_n', pull: HarborPadPull.up),
+      ]);
+      for (final i in ['btn_pad_0', 'btn_pad_1', 'clk_pad_0']) {
+        expect(pad(plan, i).pull, HarborPadPull.down, reason: i);
+      }
+      expect(pad(plan, 'clk_pad_0').master, 'gf180mcu_fd_io__in_s');
+      String pu(HarborPadKind k, HarborPadPull p) {
+        final t = _lib.padTieOffs(k, pull: p);
+        return '${t['PU']} ${t['PD']}';
+      }
+
+      for (final k in [
+        HarborPadKind.input,
+        HarborPadKind.clockInput,
+        HarborPadKind.bidir,
+      ]) {
+        expect(pu(k, HarborPadPull.none), "1'b0 1'b0");
+        expect(pu(k, HarborPadPull.up), "1'b1 1'b0");
+        expect(pu(k, HarborPadPull.down), "1'b0 1'b1");
+      }
+    });
+
+    test('an option the pad kind cannot do is refused', () {
+      expect(
+        () => build(const [
+          HarborPadOption(signalName: 'led', pull: HarborPadPull.up),
+        ]),
+        refusal('Pad option led: gf180mcu_fd_io has no pull up on output pads'),
+      );
+      expect(
+        () => build(const [HarborPadOption(signalName: 'led', schmitt: true)]),
+        refusal('no Schmitt input on output pads'),
+      );
+      expect(
+        () => build(const [HarborPadOption(signalName: 'vref', schmitt: true)]),
+        refusal('no Schmitt input on analog pads'),
+      );
+    });
+
+    test('the option names follow the override grammar', () {
+      expect(
+        () => build(const [HarborPadOption(signalName: 'nope', schmitt: true)]),
+        refusal('Pad option nope is not a pad port'),
+      );
+      expect(
+        () => build(const [HarborPadOption(signalName: 'btn[2]')]),
+        refusal('Pad option btn[2] is not a pad port'),
+      );
+      expect(
+        () => build(const [HarborPadOption(signalName: 'btn[01]')]),
+        refusal('Pad option btn[01] is not a pad port'),
+      );
+      expect(
+        () => build(const [
+          HarborPadOption(signalName: 'btn', pull: HarborPadPull.up),
+          HarborPadOption(signalName: 'btn[1]', schmitt: true),
+        ]),
+        refusal('Pad btn[1] has two pad options'),
+      );
+    });
+  });
+
   group('wafer.space slot', () {
     final slot = HarborFabSlot.waferSpace['0p5x0p5']!;
     void refuses(void Function() f, String text) => expect(

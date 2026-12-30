@@ -167,4 +167,47 @@ void main() {
     );
     expect(v, contains('  (* keep *) gf180mcu_fd_io__dvdd dvdd_pad_0 ();'));
   });
+
+  test('pad options set the cell and the pull and CS ties', () {
+    final optPlan = HarborPadPlan.build(
+      ports: _ports,
+      library: _lib,
+      options: const [
+        HarborPadOption(signalName: 'btn[0]', pull: HarborPadPull.up),
+        HarborPadOption(
+          signalName: 'btn[1]',
+          pull: HarborPadPull.down,
+          schmitt: true,
+        ),
+        HarborPadOption(
+          signalName: 'sd',
+          pull: HarborPadPull.up,
+          schmitt: true,
+        ),
+      ],
+    );
+    final v = harborChipTopVerilog(
+      plan: optPlan,
+      library: _lib,
+      coreModule: 'soc',
+      corePorts: _ports,
+    );
+    String line(String inst) =>
+        v.split('\n').singleWhere((l) => l.contains(' $inst ('));
+    expect(
+      line('btn_pad_0'),
+      "  (* keep *) gf180mcu_fd_io__in_c btn_pad_0 (.PAD(btn_PAD[0]), "
+      ".Y(btn[0]), .PU(1'b1), .PD(1'b0));",
+    );
+    expect(
+      line('btn_pad_1'),
+      "  (* keep *) gf180mcu_fd_io__in_s btn_pad_1 (.PAD(btn_PAD[1]), "
+      ".Y(btn[1]), .PU(1'b0), .PD(1'b1));",
+    );
+    for (final i in ['sd_pad_0', 'sd_pad_1']) {
+      expect(line(i), contains(".CS(1'b1)"), reason: i);
+      expect(line(i), contains(".PU(1'b1), .PD(1'b0)"), reason: i);
+    }
+    expect(line('led_pad_0'), contains(".CS(1'b0)"));
+  });
 }

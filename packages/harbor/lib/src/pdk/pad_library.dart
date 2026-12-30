@@ -21,6 +21,9 @@ enum HarborPadKind {
       this == coreGround;
 }
 
+/// Pull resistor of a pad input.
+enum HarborPadPull { none, up, down }
+
 /// Pad cells of a PDK I/O library.
 class HarborPadLibrary {
   /// I/O library name, which is also the cell name prefix.
@@ -31,6 +34,18 @@ class HarborPadLibrary {
 
   /// Pins that get a constant value, as Verilog literals, for each kind.
   final Map<HarborPadKind, Map<String, String>> tieOffs;
+
+  /// Pins that a pull sets, for each pad kind that has a pull. These
+  /// replace the same pins of [tieOffs].
+  final Map<HarborPadKind, Map<HarborPadPull, Map<String, String>>> pullTieOffs;
+
+  /// Cell of the Schmitt input for each pad kind that has it in another
+  /// cell, without the library prefix.
+  final Map<HarborPadKind, String> schmittMaster;
+
+  /// Pins that select the Schmitt input, for each pad kind that has it in
+  /// the same cell. These replace the same pins of [tieOffs].
+  final Map<HarborPadKind, Map<String, String>> schmittTieOffs;
 
   /// Pad pin that goes off the chip.
   final String padPin;
@@ -57,6 +72,9 @@ class HarborPadLibrary {
     required this.libName,
     required this.master,
     required this.tieOffs,
+    this.pullTieOffs = const {},
+    this.schmittMaster = const {},
+    this.schmittTieOffs = const {},
     required this.padPin,
     required this.inPin,
     required this.outPin,
@@ -73,6 +91,36 @@ class HarborPadLibrary {
       throw ArgumentError('$libName has no pad cell for ${kind.name}');
     }
     return '${libName}__$m';
+  }
+
+  /// Full cell name of a signal pad of [kind] with a [schmitt] input.
+  String padCellName(HarborPadKind kind, {bool schmitt = false}) {
+    if (!schmitt) return cellName(kind);
+    final m = schmittMaster[kind];
+    if (m != null) return '${libName}__$m';
+    if (schmittTieOffs.containsKey(kind)) return cellName(kind);
+    throw ArgumentError('$libName has no Schmitt input on ${kind.name} pads');
+  }
+
+  /// Tie-offs of a signal pad of [kind] with [pull] and a [schmitt] input.
+  Map<String, String> padTieOffs(
+    HarborPadKind kind, {
+    HarborPadPull pull = HarborPadPull.none,
+    bool schmitt = false,
+  }) {
+    padCellName(kind, schmitt: schmitt);
+    final ties = {...?tieOffs[kind]};
+    if (schmitt) ties.addAll(schmittTieOffs[kind] ?? const {});
+    if (pull != HarborPadPull.none) {
+      final p = pullTieOffs[kind]?[pull];
+      if (p == null) {
+        throw ArgumentError(
+          '$libName has no pull ${pull.name} on ${kind.name} pads',
+        );
+      }
+      ties.addAll(p);
+    }
+    return ties;
   }
 }
 

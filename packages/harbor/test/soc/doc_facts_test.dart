@@ -239,7 +239,12 @@ void main() {
     final clk = pad('clk');
     expect(
       (clk.type, clk.standard, clk.voltage, clk.function),
-      ('clock input', 'gf180mcu_fd_io__in_s', '3.3 V', 'SoC clock input'),
+      (
+        'clock input, Schmitt',
+        'gf180mcu_fd_io__in_s',
+        '3.3 V',
+        'SoC clock input',
+      ),
     );
     expect(pad('uart0_tx').function, 'uart0.tx');
     expect(pad('uart0_tx').type, 'output');
@@ -258,6 +263,30 @@ void main() {
       }, reason: kind);
     }
     expect(power.map((p) => p.voltage).toSet(), {'3.3 V'});
+  });
+
+  test('the ASIC pad type lists the Schmitt input and the pull', () {
+    final pads = buildDocAsicSoc(
+      padOptions: const [
+        HarborPadOption(signalName: 'reset', pull: HarborPadPull.up),
+        HarborPadOption(
+          signalName: 'uart0_rx',
+          pull: HarborPadPull.down,
+          schmitt: true,
+        ),
+      ],
+    ).docFacts().pads;
+    HarborDocPad pad(String signal) =>
+        pads.firstWhere((p) => p.signal == signal);
+    expect(
+      (pad('reset').type, pad('reset').standard),
+      ('input, pull up', 'gf180mcu_fd_io__in_c'),
+    );
+    expect(
+      (pad('uart0_rx').type, pad('uart0_rx').standard),
+      ('input, Schmitt, pull down', 'gf180mcu_fd_io__in_s'),
+    );
+    expect(pad('uart0_tx').type, 'output');
   });
 
   test('the board pads give their standard, voltage and GPIO line', () {

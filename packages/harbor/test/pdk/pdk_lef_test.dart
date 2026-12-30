@@ -240,6 +240,20 @@ void _checkProvider(
         lefs.expectPin(cell, pin);
       }
       lefs.expectInputsDriven(cell, [...signals, ...ties.keys]);
+      final optionPins = {
+        for (final p in (pads.pullTieOffs[e.key] ?? const {}).values) ...p.keys,
+        ...?pads.schmittTieOffs[e.key]?.keys,
+      };
+      for (final pin in optionPins) {
+        lefs.expectPin(cell, pin);
+      }
+      final schmitt = pads.schmittMaster[e.key];
+      if (schmitt != null) {
+        final s = '${pads.libName}__$schmitt';
+        for (final pin in [...signals, ...ties.keys, ...optionPins]) {
+          lefs.expectPin(s, pin);
+        }
+      }
     }
     expect(lefs.layers, containsAll([...ring.layers, ring.padLayer]));
   }, skip: skip);

@@ -88,7 +88,9 @@ String harborChipTopVerilog({
           throw ArgumentError('Pad ${pad.inst} has a power kind and a port');
       }
       if (port.kind != HarborPadKind.analog) {
-        library.tieOffs[port.kind]?.forEach((k, v) => pin.add('.$k($v)'));
+        library
+            .padTieOffs(port.kind, pull: pad.pull, schmitt: pad.schmitt)
+            .forEach((k, v) => pin.add('.$k($v)'));
       }
       body = pin.join(', ');
     }

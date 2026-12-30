@@ -4494,14 +4494,22 @@ class HarborSoC extends BridgeModule {
             HarborDocPad(
               signal: signal,
               site: '${edge.name} $i',
-              type: switch (pad.kind) {
-                HarborPadKind.clockInput => 'clock input',
-                HarborPadKind.ioPower => 'I/O power',
-                HarborPadKind.ioGround => 'I/O ground',
-                HarborPadKind.corePower => 'core power',
-                HarborPadKind.coreGround => 'core ground',
-                final k => k.name,
-              },
+              type: [
+                switch (pad.kind) {
+                  HarborPadKind.clockInput => 'clock input',
+                  HarborPadKind.ioPower => 'I/O power',
+                  HarborPadKind.ioGround => 'I/O ground',
+                  HarborPadKind.corePower => 'core power',
+                  HarborPadKind.coreGround => 'core ground',
+                  final k => k.name,
+                },
+                if (pad.schmitt ||
+                    (library.schmittMaster.containsKey(pad.kind) &&
+                        pad.master ==
+                            library.padCellName(pad.kind, schmitt: true)))
+                  'Schmitt',
+                if (pad.pull != HarborPadPull.none) 'pull ${pad.pull.name}',
+              ].join(', '),
               standard: pad.master,
               voltage: switch (pad.kind) {
                 HarborPadKind.ioGround ||
