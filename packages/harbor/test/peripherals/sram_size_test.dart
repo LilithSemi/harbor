@@ -1,4 +1,5 @@
 import 'package:harbor/harbor.dart';
+import 'package:harbor/src/peripherals/sram_core.dart';
 import 'package:test/test.dart';
 
 /// A memory must be the size it was asked for, or say so.
@@ -31,22 +32,19 @@ void main() {
     );
     await sram.build();
 
-    final array = sram.subModules.whereType<HarborSramArray>().single;
+    final array = sram.subModules.whereType<HarborSramSimArray>().single;
     expect(array.words, equals(16384), reason: '64KiB of 32-bit words');
     final rtl = array.simRtl;
     expect(rtl, contains('module ${array.definitionName} ('));
     expect(rtl, contains('mem [0:16383]'));
-    // The protocol has to match the generic model, or a design behaves
-    // differently depending on which path built its memory.
-    expect(rtl, contains('if (stb && !ack)'));
-    expect(rtl, contains('ack <= 1\'b1;'));
-    expect(rtl, contains('if (sel[b])'), reason: 'per-lane write enables');
+    expect(rtl, contains('if (read) rdData <= mem[addr];'));
+    expect(rtl, contains('if (wrMask[b])'), reason: 'per-lane write enables');
   });
 
   test('two different memories get different definition names', () {
     // One emitted file per definition: a collision would clobber a body.
-    final small = HarborSramArray(words: 1024, dataWidth: 32, addrWidth: 10);
-    final big = HarborSramArray(words: 16384, dataWidth: 32, addrWidth: 14);
+    final small = HarborSramSimArray(words: 1024, dataWidth: 32);
+    final big = HarborSramSimArray(words: 16384, dataWidth: 32);
     expect(small.definitionName, isNot(equals(big.definitionName)));
   });
 }

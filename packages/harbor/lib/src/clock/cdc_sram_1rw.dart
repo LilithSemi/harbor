@@ -1,7 +1,7 @@
 import 'package:rohd/rohd.dart';
 
 import '../pdk/pdk_provider.dart';
-import '../peripherals/sram.dart';
+import '../peripherals/sram_core.dart';
 import 'cdc.dart';
 
 /// Words that must be visible on the read side before `rd_empty` falls
@@ -919,6 +919,10 @@ class HarborCdcSram1rw {
             macro: macro,
             addrWidth: addrWidth,
             dataWidth: shape.width,
+            holdsOutput: pdk.sramHoldsOutput(
+              words: shape.words,
+              width: shape.width,
+            ),
             name: 'storage_${r}_$cIdx',
           ),
         );

@@ -238,6 +238,10 @@ class Gf180mcuProvider extends PdkProvider {
   @override
   bool get hasSramMacro => true;
 
+  /// Q changes only on a read, see sram512x8m8wm1.v of the PDK.
+  @override
+  bool sramHoldsOutput({required int words, required int width}) => true;
+
   @override
   String get sramLibName => 'gf180mcu_fd_ip_sram';
 

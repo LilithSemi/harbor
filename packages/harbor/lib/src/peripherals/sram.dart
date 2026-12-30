@@ -9,15 +9,13 @@ import '../bus/bus.dart';
 import '../bus/port/fabric_kind.dart';
 import '../bus/port/memory_port.dart';
 import '../bus/port/memory_waist.dart';
-import '../memory/zero_init.dart';
-import '../pdk/analog_block.dart';
-import '../pdk/pdk_provider.dart';
 import '../soc/acpi.dart';
 import '../soc/device_tree.dart';
 import '../soc/svd.dart';
 import '../soc/target.dart';
 import 'bram.dart';
 import 'memory_waist_beats.dart';
+import 'sram_core.dart';
 
 /// On-chip SRAM memory module.
 ///
@@ -29,7 +27,7 @@ import 'memory_waist_beats.dart';
 /// Xilinx path through the RAMB36E1 per-byte WEA lanes, and the generic
 /// sim/inferred-BRAM model through an explicit per-lane read-merge. The ASIC
 /// path tiles PDK SRAM macros that write single bytes, see
-/// [asicSramMacroRows].
+/// [HarborSramCore.asicSramMacroRows].
 ///
 /// [bus] is a memory slave port of [protocol] with an outstanding depth of 1.
 /// [HarborMemoryBeats] runs each burst one beat at a time on the storage.
@@ -623,53 +621,6 @@ class HarborSram extends BridgeModule
     _ackOnce(clk, stb, ack);
   }
 
-  /// The PDK SRAM macro rows that hold [words] words of [width] bits on
-  /// [pdk], from address 0 up. A row is the macros side by side across one
-  /// word.
-  ///
-  /// Only shapes that write one byte with no read come in: 8 bit macros, and
-  /// wider macros with a write mask of one byte or less. The rows use the
-  /// shape with the fewest macros, then the fewest unused bits. The words
-  /// after the last full row use the same rule on the shapes that are not
-  /// deeper. Each row starts at a multiple of its depth, so the high address
-  /// bits select it.
-  static List<HarborSramMacroShape> asicSramMacroRows(
-    PdkProvider pdk,
-    int words,
-    int width,
-  ) {
-    bool byteWrite(HarborSramMacroShape s) {
-      if (s.width % 8 != 0 || s.words & (s.words - 1) != 0) return false;
-      final macro = pdk.sramMacro(words: s.words, width: s.width)!;
-      final grain = macro.pinMapping.containsKey('writeMask')
-          ? macro.params['writeMaskBits']!
-          : s.width;
-      return 8 % grain == 0;
-    }
-
-    final shapes = pdk.sramMacroShapes.where(byteWrite).toList();
-    if (shapes.isEmpty) {
-      throw ArgumentError(
-        'HarborSram needs an SRAM macro that writes one byte, and the '
-        '${pdk.name} PDK has none in ${pdk.sramMacroShapes.join(', ')}.',
-      );
-    }
-    final main = HarborSramMacroShape.fewest(shapes, words, width);
-    final rows = [for (var i = 0; i < words ~/ main.words; i++) main];
-    final rest = words % main.words;
-    if (rest > 0) {
-      final tail = HarborSramMacroShape.fewest(
-        shapes.where((s) => s.words <= main.words),
-        rest,
-        width,
-      );
-      rows.addAll([
-        for (var i = 0; i < (rest + tail.words - 1) ~/ tail.words; i++) tail,
-      ]);
-    }
-    return rows;
-  }
-
   // The macros write one byte lane with no read, so a write and a read each
   // take one access cycle, and the ack comes on the next cycle. An access past
   // the size selects no macro and reads 0.
@@ -717,7 +668,7 @@ class HarborSram extends BridgeModule
     ack <= ackReg;
 
     final lanes = dataWidth ~/ 8;
-    final shapes = asicSramMacroRows(pdk, numWords, dataWidth);
+    final shapes = HarborSramCore.asicSramMacroRows(pdk, numWords, dataWidth);
     final rowSel = <Logic>[];
     final rowData = <Logic>[];
     var start = 0;
@@ -757,6 +708,10 @@ class HarborSram extends BridgeModule
             macro: macro,
             addrWidth: localBits,
             dataWidth: shape.width,
+            holdsOutput: pdk.sramHoldsOutput(
+              words: shape.words,
+              width: shape.width,
+            ),
             name: 'sram_${r}_$c',
           ),
         );
@@ -830,9 +785,9 @@ class HarborSram extends BridgeModule
   /// The generic model builds one register and one mux leg per word, which
   /// stops scaling long before a framebuffer. A simulator does not need that:
   /// a SystemVerilog array is exact, unlimited, and compiles in constant time.
-  /// The protocol matches the generic model exactly (ack one cycle after the
-  /// strobe, registered read data, per-lane write enables), so a design behaves
-  /// the same whichever path it takes.
+  /// The protocol matches the generic model (ack one cycle after the strobe,
+  /// registered read data, per-lane write enables), so a design behaves the
+  /// same whichever path it takes.
   void _buildSimArray(
     Logic clk,
     Logic wordAddr,
@@ -844,21 +799,21 @@ class HarborSram extends BridgeModule
     Logic sel,
   ) {
     final array = addSubModule(
-      HarborSramArray(
+      HarborSramSimArray(
         words: size ~/ (dataWidth ~/ 8),
         dataWidth: dataWidth,
-        addrWidth: wordAddr.width,
         name: '${name}_array',
       ),
     );
+    final access = stb & ~ack & ~_reset;
     array.input('clk').srcConnection! <= clk;
     array.input('addr').srcConnection! <= wordAddr;
-    array.input('din').srcConnection! <= datIn;
-    array.input('we').srcConnection! <= we;
-    array.input('stb').srcConnection! <= stb;
-    array.input('sel').srcConnection! <= sel;
-    datOut <= array.output('dout');
-    ack <= array.output('ack');
+    array.input('wrData').srcConnection! <= datIn;
+    array.input('wrMask').srcConnection! <= sel;
+    array.input('write').srcConnection! <= access & we;
+    array.input('read').srcConnection! <= access & ~we;
+    datOut <= array.output('rdData');
+    _ackOnce(clk, stb, ack);
   }
 
   void _buildSimModel(
@@ -949,7 +904,7 @@ class HarborSram extends BridgeModule
 
   /// The bus handshake every storage path shares: ACK goes high the cycle
   /// after STB and drops for one cycle, so a held STB gets one ACK per
-  /// access. [HarborSramArray] has the same logic in its SystemVerilog.
+  /// access.
   void _ackOnce(Logic clk, Logic stb, Logic ack) {
     Sequential(clk, [
       ack < Const(0),
@@ -983,193 +938,4 @@ class HarborSram extends BridgeModule
     baseAddress: baseAddress,
     size: size,
   );
-}
-
-/// PDK SRAM macro instantiated as a blackbox leaf, with the pins and their
-/// polarity from the [AnalogBlock] of the PDK.
-class HarborPdkSramMacro extends BridgeModule {
-  HarborPdkSramMacro({
-    required AnalogBlock macro,
-    required int addrWidth,
-    required int dataWidth,
-    String? name,
-  }) : super(
-         macro.properties['name'] ?? 'sram_macro',
-         name: name,
-         isSystemVerilogLeaf: true,
-       ) {
-    final map = macro.pinMapping;
-    String pin(String name) => map[name] ?? name;
-    final maskBits = macro.params['writeMaskBits'] ?? dataWidth;
-    for (final (name, width) in [
-      ('clk', 1),
-      ('addr', addrWidth),
-      ('dataIn', dataWidth),
-      ('writeEnable', 1),
-      ('chipSelect', 1),
-      if (map.containsKey('writeMask')) ('writeMask', dataWidth ~/ maskBits),
-      if (map.containsKey('chipSelect1')) ...[
-        ('clk1', 1),
-        ('addr1', addrWidth),
-        ('chipSelect1', 1),
-      ],
-    ]) {
-      createPort(pin(name), PortDirection.input, width: width);
-    }
-    createPort(pin('dataOut'), PortDirection.output, width: dataWidth);
-    if (map.containsKey('dataOut1')) {
-      createPort(pin('dataOut1'), PortDirection.output, width: dataWidth);
-    }
-
-    // A behavioral body for simulation only. Synthesis keeps the leaf. Port 0
-    // reads into a register and writes the masked bits, with the pin
-    // polarity of the PDK.
-    final words = 1 << addrWidth;
-    if (words > 4096) return;
-    final clk = input(pin('clk'));
-    final addr = input(pin('addr'));
-    final din = input(pin('dataIn'));
-    final dout = output(pin('dataOut'));
-    final cs = macro.level('chipSelect', input(pin('chipSelect')));
-    final we = macro.level('writeEnable', input(pin('writeEnable')));
-    final mask = map.containsKey('writeMask')
-        ? [
-            for (var b = dataWidth - 1; b >= 0; b--)
-              macro.level('writeMask', input(pin('writeMask')))[b ~/ maskBits],
-          ].concat()
-        : Const(1, width: dataWidth, fill: true);
-    final mem = [
-      for (var i = 0; i < words; i++) Logic(name: 'm$i', width: dataWidth),
-    ];
-    // One merge of the addressed word, so a change of the inputs does not
-    // evaluate a merge for each word.
-    final cur = Logic(name: 'cur', width: dataWidth);
-    Combinational([
-      Case(
-        addr,
-        [
-          for (var i = 0; i < words; i++)
-            CaseItem(Const(i, width: addrWidth), [cur < mem[i]]),
-        ],
-        defaultItem: [cur < Const(0, width: dataWidth)],
-      ),
-    ]);
-    final merged = (cur & ~mask) | (din & mask);
-    Sequential(clk, [
-      If(
-        cs,
-        then: [
-          If(
-            we,
-            then: [
-              Case(addr, [
-                for (var i = 0; i < words; i++)
-                  CaseItem(Const(i, width: addrWidth), [mem[i] < merged]),
-              ]),
-            ],
-            orElse: [
-              Case(addr, [
-                for (var i = 0; i < words; i++)
-                  CaseItem(Const(i, width: addrWidth), [dout < mem[i]]),
-              ]),
-            ],
-          ),
-        ],
-      ),
-    ]);
-
-    // Port 1 reads on its own clock. Like the PDK model, the data is X after
-    // a clock edge with no read, so a user must keep the word in a register.
-    if (!map.containsKey('dataOut1')) return;
-    final addr1 = input(pin('addr1'));
-    final dout1 = output(pin('dataOut1'));
-    Sequential(input(pin('clk1')), [
-      If(
-        macro.level('chipSelect1', input(pin('chipSelect1'))),
-        then: [
-          Case(addr1, [
-            for (var i = 0; i < words; i++)
-              CaseItem(Const(i, width: addrWidth), [dout1 < mem[i]]),
-          ]),
-        ],
-        orElse: [dout1 < Const(LogicValue.filled(dataWidth, LogicValue.x))],
-      ),
-    ]);
-  }
-}
-
-/// The behavioral memory behind [HarborSram] under a Verilator target.
-///
-/// A leaf: it has no ROHD body, only the SystemVerilog one below, because a
-/// word-per-register array does not scale to the sizes a simulation wants to
-/// model. Sized modules get sized definition names, so two different memories
-/// cannot collide on one emitted file.
-class HarborSramArray extends BridgeModule with HarborSimLeaf {
-  /// Words of storage.
-  final int words;
-
-  /// Bits per word.
-  final int dataWidth;
-
-  /// Width of the word address port.
-  final int addrWidth;
-
-  HarborSramArray({
-    required this.words,
-    required this.dataWidth,
-    required this.addrWidth,
-    String? name,
-  }) : super(
-         'HarborSramArray_${words}x$dataWidth',
-         name: name ?? 'sram_array',
-         isSystemVerilogLeaf: true,
-       ) {
-    createPort('clk', PortDirection.input);
-    createPort('addr', PortDirection.input, width: addrWidth);
-    createPort('din', PortDirection.input, width: dataWidth);
-    createPort('we', PortDirection.input);
-    createPort('stb', PortDirection.input);
-    createPort('sel', PortDirection.input, width: dataWidth ~/ 8);
-    addOutput('dout', width: dataWidth);
-    addOutput('ack');
-  }
-
-  @override
-  String get simRtl {
-    final lanes = dataWidth ~/ 8;
-    return '''
-// Auto-generated behavioral SRAM for the Verilator build.
-// Single-cycle ack, registered read data, per-lane write enables: the same
-// protocol the generic ROHD model implements, at a size it cannot reach.
-module $definitionName (
-  input  logic clk,
-  input  logic [${addrWidth - 1}:0] addr,
-  input  logic [${dataWidth - 1}:0] din,
-  input  logic we,
-  input  logic stb,
-  input  logic [${lanes - 1}:0] sel,
-  output logic [${dataWidth - 1}:0] dout,
-  output logic ack
-);
-  logic [${dataWidth - 1}:0] mem [0:${words - 1}];
-  initial begin
-${harborZeroInitLoops(words)}\
-  end
-  always_ff @(posedge clk) begin
-    ack <= 1'b0;
-    dout <= '0;
-    if (stb && !ack) begin
-      ack <= 1'b1;
-      if (we) begin
-        for (int b = 0; b < $lanes; b++) begin
-          if (sel[b]) mem[addr][b*8 +: 8] <= din[b*8 +: 8];
-        end
-      end else begin
-        dout <= mem[addr];
-      end
-    end
-  end
-endmodule
-''';
-  }
 }

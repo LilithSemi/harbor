@@ -211,6 +211,10 @@ class Sky130Provider extends PdkProvider {
   @override
   bool get hasSramMacro => true;
 
+  /// The OpenRAM model sets dout0 to X after each clock edge.
+  @override
+  bool sramHoldsOutput({required int words, required int width}) => false;
+
   /// The 1rw1r macros in `libs.ref/sky130_sram_macros` of the sky130A PDK.
   @override
   List<HarborSramMacroShape> get sramMacroShapes => const [

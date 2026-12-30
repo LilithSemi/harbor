@@ -5,7 +5,7 @@ import 'package:rohd_bridge/rohd_bridge.dart';
 
 import '../pdk/pdk_provider.dart';
 import '../peripherals/bram.dart';
-import '../peripherals/sram.dart';
+import '../peripherals/sram_core.dart';
 import '../soc/target.dart';
 import 'cdc_sram_1rw.dart';
 
@@ -902,6 +902,10 @@ class HarborCdcFifo extends BridgeModule {
             macro: macro,
             addrWidth: macroAddrWidth,
             dataWidth: shape.width,
+            holdsOutput: pdk.sramHoldsOutput(
+              words: shape.words,
+              width: shape.width,
+            ),
             name: 'storage_${r}_$c',
           ),
         );

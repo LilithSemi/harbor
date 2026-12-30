@@ -469,7 +469,11 @@ void main() {
         'gf180mcu_fd_ip_sram__sram256x8m8wm1': 4,
       });
       expect(
-        HarborSram.asicSramMacroRows(gf180, 2560 ~/ 4, 32).map((s) => s.words),
+        HarborSramCore.asicSramMacroRows(
+          gf180,
+          2560 ~/ 4,
+          32,
+        ).map((s) => s.words),
         [512, 128],
       );
     });

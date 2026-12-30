@@ -96,6 +96,11 @@ abstract class PdkProvider {
   /// Whether this PDK provides SRAM macros.
   bool get hasSramMacro => false;
 
+  /// Whether port 0 of the [sramMacro] of [words] entries of [width] bits
+  /// keeps its read data until the next read. When false, the SRAM keeps the
+  /// word in a register.
+  bool sramHoldsOutput({required int words, required int width}) => false;
+
   /// The [sramMacro] shapes that the PDK ships. Empty when the PDK does not
   /// list them.
   List<HarborSramMacroShape> get sramMacroShapes => const [];

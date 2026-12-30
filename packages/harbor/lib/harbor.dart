@@ -487,6 +487,8 @@ export 'src/peripherals/sdio.dart';
 export 'src/peripherals/spi.dart';
 export 'src/peripherals/spi_flash.dart';
 export 'src/peripherals/sram.dart';
+export 'src/peripherals/sram_core.dart'
+    hide HarborSramModel, HarborSramSimArray;
 export 'src/peripherals/temperature_sensor.dart';
 export 'src/peripherals/unit_id.dart';
 export 'src/peripherals/jtag_uart.dart';
