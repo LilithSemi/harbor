@@ -41,6 +41,10 @@ class HarborDocMaster {
   /// hart runs on.
   final int? hart;
 
+  /// True when the master takes the hard reset: the reset pin and the
+  /// power-on reset only, with a guard on its port.
+  final bool hardReset;
+
   /// The other clock domains that the input ports of the master take.
   final List<String> otherDomains;
 
@@ -50,6 +54,7 @@ class HarborDocMaster {
     required this.crossed,
     this.hart,
     this.otherDomains = const [],
+    this.hardReset = false,
   });
 
   /// The bus domain first, then [otherDomains].
@@ -73,6 +78,10 @@ class HarborDocHart {
   /// The name of the master that runs the hart, or null.
   final String? master;
 
+  /// The address of the first fetch after reset from the boot sequencer of
+  /// the SoC, or null when the core sets it.
+  final int? resetVector;
+
   const HarborDocHart({
     required this.id,
     required this.isa,
@@ -80,6 +89,7 @@ class HarborDocHart {
     this.domain = '',
     this.frequency = 0,
     this.master,
+    this.resetVector,
   });
 }
 
@@ -271,6 +281,170 @@ class HarborDocPad {
   });
 }
 
+/// A reset source of the SoC.
+class HarborDocResetSource {
+  /// What makes the reset, such as `power-on reset` or `watchdog wdt`.
+  final String name;
+
+  /// The port or signal of the reset, such as `reset_n`.
+  final String signal;
+
+  /// What the reset resets.
+  final String resets;
+
+  /// The cycles of [holdClock] that the reset holds after its source, or 0
+  /// when it has no hold of its own.
+  final int holdCycles;
+
+  /// The clock domain or input port that counts [holdCycles], or empty.
+  final String holdClock;
+
+  /// The rate of [holdClock] in Hz, or 0 when it is not known.
+  final int holdHz;
+
+  const HarborDocResetSource({
+    required this.name,
+    required this.signal,
+    required this.resets,
+    this.holdCycles = 0,
+    this.holdClock = '',
+    this.holdHz = 0,
+  });
+}
+
+/// The release of the reset of one clock domain after power-up.
+class HarborDocDomainReset {
+  final String domain;
+
+  /// The real rate of [domain] in Hz, or 0 when it is not known.
+  final int frequency;
+
+  /// The PLL lock output that the reset waits for, such as `sys_pll LOCK`,
+  /// or null.
+  final String? lock;
+
+  /// The cycles of the input clock that the lock timer counts, or 0 for no
+  /// timer. With [lock], the first of the two releases the hold.
+  final int timerCycles;
+
+  /// True when the timer starts after the input reset releases, else it
+  /// starts at power-up.
+  final bool timerAfterReset;
+
+  /// The cycles of [afterLockClock] that the reset holds after [lock] rises,
+  /// or 0.
+  final int afterLockCycles;
+  final String afterLockClock;
+
+  /// The flops on the domain clock that release the reset, or 0 when the
+  /// domain takes the input reset with no synchronizer.
+  final int syncStages;
+
+  /// True when the reset also waits for the soft reset of the reset
+  /// controller.
+  final bool softReset;
+
+  /// The time of the release in ns after the start, when the generator knows
+  /// it, else null.
+  final double? releaseNs;
+
+  /// The latest time of the release in ns when the reset releases on a lock
+  /// or at the timer end, else null.
+  final double? latestNs;
+
+  const HarborDocDomainReset({
+    required this.domain,
+    required this.frequency,
+    this.lock,
+    this.timerCycles = 0,
+    this.timerAfterReset = false,
+    this.afterLockCycles = 0,
+    this.afterLockClock = '',
+    required this.syncStages,
+    this.softReset = false,
+    this.releaseNs,
+    this.latestNs,
+  });
+}
+
+/// A memory controller that runs a calibration or an init after its reset.
+class HarborDocMemoryInit {
+  final String device;
+  final String domain;
+
+  /// `calibration` or `init`.
+  final String step;
+
+  /// What the step does and what waits for it.
+  final String text;
+
+  /// The cycles of the power-up wait, or 0 when it is not known.
+  final int waitCycles;
+
+  /// The clock rate of [waitCycles] in Hz, or 0 when it is not known.
+  final int waitHz;
+
+  const HarborDocMemoryInit({
+    required this.device,
+    required this.domain,
+    required this.step,
+    required this.text,
+    this.waitCycles = 0,
+    this.waitHz = 0,
+  });
+}
+
+/// The reset tree and the power-up order of the SoC.
+class HarborDocPowerUp {
+  /// The rate of the input clock `clk` in Hz, or 0 when it is not known.
+  final int inputHz;
+
+  /// The cycles of `clk` that the power-on reset holds, or 0 when the SoC
+  /// takes a `reset` port in place of a power-on reset.
+  final int porCycles;
+
+  /// The reset input port: `reset` (active high), `reset_n` (active low), or
+  /// empty with none.
+  final String resetPort;
+
+  /// The flops on `clk` that release the hard reset of the board clock.
+  final int hardSyncStages;
+
+  final List<HarborDocResetSource> sources;
+
+  /// The time in ns at which the soft reset ends after power-up, when it is
+  /// known, else null.
+  final double? softReleaseNs;
+
+  /// The latest time in ns at which the soft reset ends, when only a bound is
+  /// known, else null.
+  final double? softLatestNs;
+
+  /// The domain resets in release order.
+  final List<HarborDocDomainReset> domains;
+  final List<HarborDocMemoryInit> memories;
+
+  const HarborDocPowerUp({
+    required this.inputHz,
+    required this.porCycles,
+    required this.resetPort,
+    required this.hardSyncStages,
+    required this.sources,
+    this.softReleaseNs,
+    this.softLatestNs,
+    required this.domains,
+    this.memories = const [],
+  });
+
+  /// The time in ns at which the power-on reset releases, or 0 with a reset
+  /// port. Null when the rate of `clk` is not known.
+  double? get porNs => porCycles == 0
+      ? 0
+      : inputHz == 0
+      ? null
+      : porCycles * 1e9 / inputHz;
+}
+
 /// The facts of a SoC that the generated manual pages print.
 class HarborDocFacts {
   final String name;
@@ -299,6 +473,12 @@ class HarborDocFacts {
   /// The width of each status port of the SoC module, by its name.
   final Map<String, int> statusPorts;
 
+  /// The reset tree and the power-up order, or null for none.
+  final HarborDocPowerUp? powerUp;
+
+  /// The extra SoC chapters, in page order after the power-up chapter.
+  final List<HarborDocSection> sections;
+
   const HarborDocFacts({
     required this.name,
     required this.title,
@@ -314,6 +494,8 @@ class HarborDocFacts {
     required this.pads,
     this.clockNets = const {},
     this.statusPorts = const {},
+    this.powerUp,
+    this.sections = const [],
   });
 }
 

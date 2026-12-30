@@ -50,6 +50,7 @@ import '../peripherals/spi_flash.dart';
 import '../peripherals/sram.dart';
 import 'acpi.dart';
 import 'board.dart';
+import 'boot_sequencer.dart';
 import 'board_zon.dart';
 import 'cpu.dart';
 import 'device_tree.dart';
@@ -553,6 +554,20 @@ class HarborSoC extends BridgeModule implements HarborStatusPortSource {
   /// SoC in reset.
   static const int resetRequestHoldCycles = 1024;
 
+  /// The number of [boardClk] cycles that the power-on reset holds.
+  static const int powerOnResetCycles = 128;
+
+  // The flops on [boardClk] that release [hardReset].
+  late final int _hardSyncStages;
+
+  // The name of the reset request signal, or null with none.
+  late final String? _resetRequestName;
+
+  // The flops of the reset request synchronizer, or null with no request.
+  int? _requestSyncStages;
+
+  final List<HarborDocSection> _docSections = [];
+
   // The reset of everything on the SoC, with the soft reset request.
   late final Logic _systemReset;
 
@@ -894,6 +909,9 @@ class HarborSoC extends BridgeModule implements HarborStatusPortSource {
   /// two board clocks after that edge. The reset then holds for at least
   /// [resetRequestHoldCycles] board clocks after it goes low. The PLLs and
   /// MMCMs keep running.
+  ///
+  /// [lockTimerCycles] is for tests only. It sets the length of the PLL lock
+  /// timers, see [HarborClockGenerator.lockTimerCycles].
   HarborSoC({
     required String name,
     required this.compatible,
@@ -924,11 +942,22 @@ class HarborSoC extends BridgeModule implements HarborStatusPortSource {
     XilinxDdr3TreeSpec? xilinxDdr3Tree,
     this.fabricClockDomain,
     this.localResetDomains = const {},
+    @visibleForTesting
+    int lockTimerCycles = HarborClockGenerator.defaultLockTimerCycles,
   }) : model = model ?? name,
        displayName = displayName ?? name,
        _explicitModel = model,
        super(name, name: name) {
     final t = target;
+    if (lockTimerCycles != HarborClockGenerator.defaultLockTimerCycles &&
+        t is! HarborSimTarget) {
+      throw ArgumentError.value(
+        lockTimerCycles,
+        'lockTimerCycles',
+        'only a HarborSimTarget test build takes a lock timer other than '
+            '${HarborClockGenerator.defaultLockTimerCycles}',
+      );
+    }
     if (localResetDomains.isNotEmpty &&
         t != null &&
         t is! HarborSimTarget &&
@@ -985,11 +1014,12 @@ class HarborSoC extends BridgeModule implements HarborStatusPortSource {
 
     Logic resetSignal;
     if (usePowerOnReset) {
-      final porCount = Logic(name: 'porCount', width: 8);
+      final porBit = powerOnResetCycles.bitLength - 1;
+      final porCount = Logic(name: 'porCount', width: porBit + 1);
       Sequential(_boardClk, [
-        If(~porCount[7], then: [porCount < porCount + 1]),
+        If(~porCount[porBit], then: [porCount < porCount + 1]),
       ]);
-      final por = (~porCount[7]).named('porReset');
+      final por = (~porCount[porBit]).named('porReset');
       _powerOnReset = por;
       resetSignal = externalReset
           ? (por | ~input('reset_n')).named('sysReset')
@@ -1010,10 +1040,12 @@ class HarborSoC extends BridgeModule implements HarborStatusPortSource {
       asyncReset: true,
     );
     _hardResetSync = hardSync[1].named('hardReset');
+    _hardSyncStages = hardSync.length;
     // A module in the SoC can reset the logic of every domain. The request
     // is stretched here, and only the pin or the power-on reset clears the
     // stretch, so a request that its own reset clears still holds.
     _resetRequested = resetRequest != null;
+    _resetRequestName = resetRequest?.name;
     if (resetRequest != null) {
       final requestSync = addSubModule(
         HarborCdcSync(name: 'resetRequestSync', powerUpValue: 0),
@@ -1021,6 +1053,7 @@ class HarborSoC extends BridgeModule implements HarborStatusPortSource {
       requestSync.input('async_in').srcConnection! <= resetRequest;
       requestSync.input('dst_clk').srcConnection! <= _boardClk;
       requestSync.input('dst_reset').srcConnection! <= _hardResetSync;
+      _requestSyncStages = requestSync.stages;
       final requestQ = requestSync.syncOut;
       final hold = Logic(name: 'resetRequestHold');
       final left = Logic(
@@ -1078,6 +1111,7 @@ class HarborSoC extends BridgeModule implements HarborStatusPortSource {
       softReset: _softResetRequest,
       pinReset: resetRequest != null ? boardReset : null,
       target: target,
+      lockTimerCycles: lockTimerCycles,
     );
     if (passthroughBuffer != null) {
       _clockGen
@@ -4141,6 +4175,11 @@ class HarborSoC extends BridgeModule implements HarborStatusPortSource {
     boardName: boardName,
   ).generate();
 
+  /// Adds [section] as a chapter of the manual. The chapters come right
+  /// after the power-up chapter, in call order. The text and the table
+  /// cells are plain text, as in a peripheral section.
+  void addDocSection(HarborDocSection section) => _docSections.add(section);
+
   /// Writes the Typst manual of the SoC into [directory].
   void generateDocs(Directory directory) {
     for (final e in HarborTypstGenerator(docFacts()).generate().entries) {
@@ -4386,6 +4425,7 @@ class HarborSoC extends BridgeModule implements HarborStatusPortSource {
           name: _masterKey(e),
           domain: domainOf(e.clockDomainName),
           crossed: harborCrossedPorts(e.module)[e.busInterfaceName] != null,
+          hardReset: e.hardReset,
           hart: cpus
               .where((c) => identical(_masterOfCpu(c), e))
               .map((c) => c.hartId)
@@ -4708,6 +4748,13 @@ class HarborSoC extends BridgeModule implements HarborStatusPortSource {
               model: c.model,
               domain: domain,
               master: m?.name,
+              resetVector: subModules
+                  .whereType<HarborBootSequencer>()
+                  .where(
+                    (s) => s.output('reset_vector').dstConnections.isNotEmpty,
+                  )
+                  .firstOrNull
+                  ?.resetVector,
               frequency: _clockDomains.containsKey(domain)
                   ? realHzOf(domain).round()
                   : c.clockFrequency ?? 0,
@@ -4722,6 +4769,288 @@ class HarborSoC extends BridgeModule implements HarborStatusPortSource {
       interrupts: [...interrupts, ...hartRows],
       pads: pads,
       statusPorts: {for (final s in _statusPorts) s: outputs[s]!.width},
+      powerUp: _powerUpFacts(domainOf),
+      sections: List.of(_docSections),
+    );
+  }
+
+  // The rate of the board clock `clk` in Hz, or 0 when it is not known.
+  int _boardHz() {
+    final b = board;
+    if (b != null) return b.oscillatorHz;
+    final mhz = _xilinxSourceClkMhz;
+    if (mhz != null) return (mhz * 1e6).round();
+    for (final d in _clockDomains.values) {
+      if (identical(d.clk, _boardClk) ||
+          identical(d.clk, _sharedOscillator) ||
+          identical(d.clk, _clockGen.bufferedInputClk)) {
+        return realHzOf(d.name).round();
+      }
+    }
+    final t = target;
+    if (t is HarborSimTarget) return t.frequency;
+    return _clockDomains.values
+            .map((d) => d.config.sourceFrequency)
+            .nonNulls
+            .firstOrNull ??
+        0;
+  }
+
+  HarborDocPowerUp _powerUpFacts(String Function(String?) domainOf) {
+    final inputHz = _boardHz();
+    final por = _powerOnReset;
+    final resetPort = inputs.containsKey('reset')
+        ? 'reset'
+        : inputs.containsKey('reset_n')
+        ? 'reset_n'
+        : '';
+    final hard = [
+      for (final e in _masters)
+        if (e.hardReset) _masterKey(e),
+    ];
+    final notHard = hard.isEmpty
+        ? ''
+        : ' Not the masters on the hard reset: ${hard.join(', ')}.';
+    const all =
+        'Every domain reset, the reset controller and the masters on the '
+        'hard reset.';
+    final ctrl = _resetController;
+    String moduleOf(Logic l) => l.parentModule?.name ?? l.name;
+    final powers = [
+      for (final e in _peripherals)
+        if (e.module is HarborPowerController) e.module.name,
+    ];
+    // The inputs that take the hard reset of their domain.
+    final hardInputs = [
+      for (final m in {
+        for (final e in _peripherals) e.module,
+        for (final e in _masters) e.module,
+      })
+        if (m case final HarborSystemResetInputs s
+            when s.systemResetInputs.isNotEmpty)
+          '${m.name} ${s.systemResetInputs.join(', ')}',
+    ];
+    final sources = <HarborDocResetSource>[
+      if (por != null)
+        HarborDocResetSource(
+          name: 'power-on reset',
+          signal: por.name,
+          resets: all,
+          holdCycles: powerOnResetCycles,
+          holdClock: 'clk',
+          holdHz: inputHz,
+        ),
+      if (resetPort == 'reset')
+        const HarborDocResetSource(
+          name: 'reset port',
+          signal: 'reset',
+          resets: 'Active high. $all',
+        ),
+      if (resetPort == 'reset_n')
+        const HarborDocResetSource(
+          name: 'reset pin',
+          signal: 'reset_n',
+          resets: 'Active low, with the power-on reset. $all',
+        ),
+      if (_resetRequestName case final r?)
+        HarborDocResetSource(
+          name: 'SoC reset request',
+          signal: r,
+          resets:
+              'Every domain reset and the reset controller, through '
+              '${_requestSyncStages} flops on clk.$notHard',
+          holdCycles: resetRequestHoldCycles,
+          holdClock: 'clk',
+          holdHz: inputHz,
+        ),
+      if (ctrl != null) ...[
+        HarborDocResetSource(
+          name: 'soft reset',
+          signal: '${ctrl.name}.system_reset',
+          resets:
+              'The system reset of every domain. A write of '
+              '0x${HarborResetController.swResetKey.toRadixString(16)} to '
+              'SW_RST_KEY at 0x${(ctrl.baseAddress + HarborResetController.swResetKeyOffset).toRadixString(16)} '
+              'starts it. It holds for HOLD_TIME + 1 cycles, which is '
+              '${HarborResetController.holdTimeReset + 1} after the hard '
+              'reset, and software can write HOLD_TIME. Not '
+              '${['the reset controller', ...powers, ...hardInputs].join(', ')}.'
+              '$notHard',
+          holdCycles: HarborResetController.holdTimeReset + 1,
+          holdClock: domainOf(_resetControllerDomain),
+          holdHz: inputClockHzFor(_resetControllerDomain),
+        ),
+        if (_resetWatchdog case final w?)
+          HarborDocResetSource(
+            name: 'watchdog ${moduleOf(w)}',
+            signal: '${ctrl.name}.wdog_reset',
+            resets:
+                'The soft reset, while WDOG_RST_EN is 1. It is 1 after '
+                'the hard reset.',
+          ),
+        if (_resetDebug case final d?)
+          HarborDocResetSource(
+            name: 'debug ${moduleOf(d)}',
+            signal: '${ctrl.name}.debug_reset',
+            resets: 'The soft reset.',
+          ),
+        for (final p in powers)
+          HarborDocResetSource(
+            name: 'power controller $p',
+            signal: '${ctrl.name}.soft_reset',
+            resets: 'The soft reset.',
+          ),
+      ],
+    ];
+
+    const _DocTime unknown = (at: null, atMost: null);
+    _DocTime exact(double? v) => v == null ? unknown : (at: v, atMost: null);
+    _DocTime later(_DocTime a, _DocTime b) {
+      final x = a.at ?? a.atMost;
+      final y = b.at ?? b.atMost;
+      if (x == null || y == null) return unknown;
+      final t = max(x, y);
+      return a.at != null && b.at != null
+          ? (at: t, atMost: null)
+          : (at: null, atMost: t);
+    }
+
+    _DocTime plus(_DocTime a, double? ns) => ns == null
+        ? unknown
+        : (
+            at: a.at == null ? null : a.at! + ns,
+            atMost: a.atMost == null ? null : a.atMost! + ns,
+          );
+
+    final porNs = por == null
+        ? 0.0
+        : inputHz == 0
+        ? null
+        : powerOnResetCycles * 1e9 / inputHz;
+    final inputNs = inputHz == 0 ? null : 1e9 / inputHz;
+    final info = _clockGen.resetInfo;
+    HarborDomainResetInfo infoOf(String name) =>
+        info[name] ??
+        (throw StateError('the reset of clock domain "$name" has no facts'));
+    double? periodNs(String name) {
+      final hz = realHzOf(name);
+      return hz == 0 ? null : 1e9 / hz;
+    }
+
+    // The fall of the reset source of [name] without the soft reset.
+    _DocTime own(String name) {
+      final w = infoOf(name).wait;
+      if (w.timerCycles == 0) {
+        return w.lock == null ? exact(porNs) : unknown;
+      }
+      double? end;
+      if (inputNs != null && porNs != null) {
+        end = w.timerAfterReset
+            ? porNs +
+                  (HarborClockGenerator.resetSyncStages + w.timerCycles) *
+                      inputNs
+            : max(porNs, w.timerCycles * inputNs);
+      }
+      final t = exact(end);
+      return w.lock == null ? t : (at: null, atMost: t.at);
+    }
+
+    _DocTime synced(String name, _DocTime t) {
+      final p = periodNs(name);
+      return plus(t, p == null ? null : infoOf(name).syncStages * p);
+    }
+
+    // The soft reset falls HOLD_TIME + 1 controller cycles after the hard
+    // reset of the controller domain releases.
+    var soft = unknown;
+    final ctrlDomain = domainFor(_resetControllerDomain)?.name;
+    if (ctrl != null && ctrlDomain != null) {
+      final p = periodNs(ctrlDomain);
+      soft = plus(
+        synced(ctrlDomain, own(ctrlDomain)),
+        p == null ? null : (HarborResetController.holdTimeReset + 1) * p,
+      );
+    }
+
+    final domains = <HarborDocDomainReset>[];
+    for (final d in _clockDomains.values) {
+      final r = infoOf(d.name);
+      final w = r.wait;
+      final waitsSoft = r.softReset && ctrl != null;
+      final t = synced(
+        d.name,
+        waitsSoft ? later(own(d.name), soft) : own(d.name),
+      );
+      domains.add(
+        HarborDocDomainReset(
+          domain: d.name,
+          frequency: realHzOf(d.name).round(),
+          lock: w.lock,
+          timerCycles: w.timerCycles,
+          timerAfterReset: w.timerAfterReset,
+          afterLockCycles: w.afterLockCycles,
+          afterLockClock: w.afterLockClock,
+          syncStages: r.syncStages,
+          softReset: waitsSoft,
+          releaseNs: t.at,
+          latestNs: t.atMost,
+        ),
+      );
+    }
+    int rank(HarborDocDomainReset r) => r.releaseNs != null
+        ? 0
+        : r.latestNs != null
+        ? 1
+        : 2;
+    domains.sort((a, b) {
+      final c = rank(a).compareTo(rank(b));
+      if (c != 0) return c;
+      final t = (a.releaseNs ?? a.latestNs ?? 0).compareTo(
+        b.releaseNs ?? b.latestNs ?? 0,
+      );
+      return t != 0 ? t : harborNaturalCompare(a.domain, b.domain);
+    });
+
+    final sim = target is HarborSimTarget;
+    final memories = [
+      for (final e in _peripherals)
+        if (e.module case final HarborDdr3 m)
+          HarborDocMemoryInit(
+            device: m.name,
+            domain: domainOf(e.clockDomainName),
+            step: 'calibration',
+            text:
+                'The controller calibrates after its reset releases. It '
+                'holds its bus until calibration ends, so an access to it '
+                'waits until then.',
+          )
+        else if (e.module case final HarborSdram m)
+          HarborDocMemoryInit(
+            device: m.name,
+            domain: domainOf(e.clockDomainName),
+            step: 'init',
+            text: sim
+                ? 'On this simulation target a HarborSimDram model takes the '
+                      'place of the controller.'
+                : 'After its memory reset, the controller waits for the '
+                      'power-up time, then runs the init sequence with '
+                      '${m.cycles.initRefreshes} auto refreshes. init_done '
+                      'goes high at the end.',
+            waitCycles: sim ? 0 : m.cycles.powerUp,
+            waitHz: sim ? 0 : m.clockHz,
+          ),
+    ];
+
+    return HarborDocPowerUp(
+      inputHz: inputHz,
+      porCycles: por == null ? 0 : powerOnResetCycles,
+      resetPort: resetPort,
+      hardSyncStages: _hardSyncStages,
+      sources: sources,
+      softReleaseNs: soft.at,
+      softLatestNs: soft.atMost,
+      domains: domains,
+      memories: memories,
     );
   }
 
@@ -5682,3 +6011,6 @@ harborSynthesisMarks(Module top) {
     keepFdre: keepFdre.toList(),
   );
 }
+
+// A time in ns: [at] when it is known, else at most [atMost], else not known.
+typedef _DocTime = ({double? at, double? atMost});

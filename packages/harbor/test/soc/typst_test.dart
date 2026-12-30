@@ -878,6 +878,112 @@ void main() {
     Simulator.reset();
   });
 
+  group('power-up chapter', () {
+    const bad = '"] #eval("1") [\\';
+    late HarborSoC power;
+    late Map<String, String> out;
+
+    setUp(() {
+      power = buildDocPowerUpSoc(
+        sections: const [
+          HarborDocSection(title: 'Boot flow', text: 'The mask ROM runs.'),
+          HarborDocSection(title: bad, text: bad, rows: [(bad, bad)]),
+        ],
+      );
+      out = HarborTypstGenerator(power.docFacts()).generate();
+    });
+
+    test('the chapter and the sections come after the clocks', () {
+      final top = out['${power.name}.typ']!.split('\n');
+      final at = [
+        for (final p in [
+          'clocks.typ',
+          'power-up.typ',
+          'section-1.typ',
+          'section-2.typ',
+          'pinout.typ',
+        ])
+          top.indexOf('#include ${harborTypstString(p)}'),
+      ];
+      expect(at, everyElement(greaterThan(0)));
+      expect([...at]..sort(), at);
+      expect(
+        out['section-1.typ'],
+        '#import "harbor.typ": *\n'
+        '#heading(level: 1, "Boot flow")\n'
+        '#par("The mask ROM runs.")\n',
+      );
+    });
+
+    test('a section escapes its title, text and rows', () {
+      final s = out['section-2.typ']!;
+      expect(s, contains('#heading(level: 1, ${harborTypstString(bad)})'));
+      expect(s, contains('#par(${harborTypstString(bad)})'));
+      expect(
+        s,
+        contains('(${harborTypstString(bad)}, [#${harborTypstString(bad)}])'),
+      );
+      expect(s, isNot(contains('#eval("1")]')));
+    });
+
+    test('the sources, the order and the release table', () {
+      final p = out['power-up.typ']!;
+      expect(p, contains('#heading(level: 1, "Power-up and reset")'));
+      expect(
+        p,
+        contains(
+          '([#"power-on reset"], [#"porReset"], '
+          '[#"128 cycles of clk (640 ns)"], ',
+        ),
+      );
+      expect(p, contains('[#"watchdog wdt"], [#"reset_ctrl.wdog_reset"]'));
+      expect(p, contains('[#"257 cycles of sys (2570 ns)"]'));
+      expect(p, contains('The master dbg takes the hard reset'));
+      expect(p, contains('The input clock clk runs at 200 MHz.'));
+      expect(p, contains('A low reset_n pin holds the same resets'));
+      expect(
+        p,
+        contains(
+          'sys waits for a timer of 131072 cycles of clk '
+          '(655360 ns) from power-up.',
+        ),
+      );
+      expect(
+        p,
+        contains(
+          '([#"1"], [#"osc, 200 MHz"], '
+          '[#"the input reset only, then the soft reset"], '
+          '[#"2 cycles of osc (10 ns)"], [#"657960 ns"],)',
+        ),
+      );
+      expect(p, contains('[#"2"], [#"sys, 100 MHz"]'));
+      expect(p, contains('[#"657970 ns"]'));
+      expect(
+        p,
+        contains('The soft reset of the reset controller ends at 657950 ns'),
+      );
+      expect(p, isNot(contains('after a PLL lock')));
+      expect(
+        p,
+        contains(
+          '([#"0"], [#"sys, 100 MHz"], [#"cpu"], [#"system"], '
+          '[#"set by the core"],)',
+        ),
+      );
+    });
+
+    test('a sim SoC gives its reset port and no lock wait', () async {
+      Simulator.reset();
+      final sim = HarborTypstGenerator(
+        (await buildDocSoc()).docFacts(),
+      ).generate()['power-up.typ']!;
+      expect(sim, contains('The reset port holds every reset while it is'));
+      expect(sim, contains('No domain waits for a PLL lock or a lock timer.'));
+      expect(sim, contains('[#"set by the core"]'));
+      expect(sim, isNot(contains('power-on reset')));
+    });
+  });
+
   test('generateDocs writes the files', () {
     final dir = Directory.systemTemp.createTempSync('harbor_doc');
     addTearDown(() => dir.deleteSync(recursive: true));

@@ -70,8 +70,12 @@ class HarborResetController extends BridgeModule
   /// Number of independently resettable domains.
   final int domainCount;
 
+  /// The value of HOLD_TIME after the hard reset. The reset holds for
+  /// HOLD_TIME + 1 cycles.
+  static const holdTimeReset = 256;
+
   /// Most that [minHoldCycles] takes: the default hold time.
-  static const maxMinHoldCycles = 256;
+  static const maxMinHoldCycles = holdTimeReset;
 
   /// Least reset hold time in controller clock cycles. A write to HOLD_TIME
   /// below it sets this value. Pick it so the slowest domain sees a few
@@ -192,7 +196,7 @@ class HarborResetController extends BridgeModule
       If(
         por,
         then: [
-          holdTime < Const(256, width: 16),
+          holdTime < Const(holdTimeReset, width: 16),
           holdCounter < Const(0, width: 16),
           resetActive < Const(1),
           // The reset pin held in reset is an external reset.

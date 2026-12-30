@@ -50,6 +50,15 @@ class HarborTypstGenerator {
     pages['memory-map.typ'] = _memoryMap();
     pages['interrupts.typ'] = _interrupts();
     pages['clocks.typ'] = _clocks();
+    final powerUp = facts.powerUp;
+    if (powerUp != null) pages['power-up.typ'] = _powerUp(powerUp);
+    final sections = [
+      for (final (i, s) in facts.sections.indexed)
+        ('section-${i + 1}.typ', _section(s)),
+    ];
+    for (final (path, page) in sections) {
+      pages[path] = page;
+    }
     pages['pinout.typ'] = _pinout();
     pages['peripherals.typ'] = _peripherals();
     final width = facts.fabricDataWidth;
@@ -67,6 +76,8 @@ class HarborTypstGenerator {
       'memory-map.typ',
       'interrupts.typ',
       'clocks.typ',
+      if (powerUp != null) 'power-up.typ',
+      for (final (path, _) in sections) path,
       'pinout.typ',
       'peripherals.typ',
       ...order,
@@ -402,6 +413,279 @@ class HarborTypstGenerator {
             '${_s(c.primary ? 'yes' : 'no')}, ${_c(c.devices.join(', '))})',
     ];
     return '${_head('Clocks')}#clock-table(${_list(rows)})\n';
+  }
+
+  static String _ns(double ns) =>
+      '${ns.toStringAsFixed(3).replaceFirst(RegExp(r'\.?0+$'), '')} ns';
+
+  static String _cycles(int n, String clock, int hz) {
+    final text = '$n cycles of $clock';
+    return hz == 0 ? text : '$text (${_ns(n * 1e9 / hz)})';
+  }
+
+  // A table whose column [wide] takes the free width, the last one by
+  // default.
+  static String _grid(
+    List<String> header,
+    List<List<String>> rows, {
+    int? wide,
+  }) {
+    final cols = [
+      for (var i = 0; i < header.length; i++)
+        i == (wide ?? header.length - 1) ? '1fr' : 'auto',
+    ];
+    return '#grid-table(columns: ${_list(cols)}, '
+        'header: ${_list([for (final h in header) _s(h)])}, '
+        'rows: ${_list([
+          for (final r in rows) _list([for (final c in r) _c(c)]),
+        ])})';
+  }
+
+  String _wait(HarborDocDomainReset r, int inputHz) {
+    final timer = _cycles(r.timerCycles, 'clk', inputHz);
+    final from = r.timerAfterReset
+        ? 'from the input reset release'
+        : 'from power-up';
+    final lock = r.lock;
+    if (lock != null && r.afterLockCycles > 0) {
+      final hz =
+          facts.clocks
+              .where((c) => c.name == r.afterLockClock)
+              .firstOrNull
+              ?.frequency ??
+          0;
+      return 'lock $lock, then '
+          '${_cycles(r.afterLockCycles, r.afterLockClock, hz)}';
+    }
+    if (lock != null && r.timerCycles > 0) {
+      return 'lock $lock or the timer end, whichever is first. Timer: '
+          '$timer $from';
+    }
+    if (lock != null) return 'lock $lock';
+    if (r.timerCycles > 0) return 'a timer of $timer $from';
+    return r.syncStages == 0
+        ? 'the input reset, with no synchronizer'
+        : 'the input reset only';
+  }
+
+  String _powerUp(HarborDocPowerUp p) {
+    final b = StringBuffer(_head('Power-up and reset'));
+    b.writeln(
+      _p(
+        'This chapter gives the reset sources of this build and the order '
+        'of events after power-up. The times come from the cycle counts and '
+        'the clock rates that the generator knows. The generator does not '
+        'know the lock time of a PLL, so a step that waits for a lock has '
+        'no time. A time is the latest edge. A reset can release up to one '
+        'cycle earlier for each clock crossing on its path.',
+      ),
+    );
+    b.writeln('#heading(level: 3, numbering: none, "Reset sources")');
+    b.writeln(
+      _grid(
+        ['Source', 'Signal', 'Hold', 'Resets'],
+        [
+          for (final s in p.sources)
+            [
+              s.name,
+              s.signal,
+              s.holdCycles == 0
+                  ? '-'
+                  : _cycles(s.holdCycles, s.holdClock, s.holdHz),
+              s.resets,
+            ],
+        ],
+      ),
+    );
+    final hard = [
+      for (final m in facts.masters)
+        if (m.hardReset) m.name,
+    ];
+    if (hard.isNotEmpty) {
+      final who = hard.length == 1
+          ? 'The master ${hard.single} takes'
+          : 'The masters ${hard.join(', ')} take';
+      b.writeln(
+        _p(
+          '$who the hard reset: the reset pin and the power-on reset only. '
+          'A guard between each port and the fabric answers the accesses in '
+          'flight with an error when the fabric resets.',
+        ),
+      );
+    }
+
+    final inputClock = p.inputHz == 0
+        ? 'The input clock clk runs. The generator does not know its rate.'
+        : 'The input clock clk runs at ${_mhz(p.inputHz)}.';
+    final start = p.porCycles > 0
+        ? 'The power-on reset holds every reset for '
+              '${_cycles(p.porCycles, 'clk', p.inputHz)} after the FPGA '
+              'configuration ends. Time 0 is the end of configuration.'
+              '${p.resetPort == 'reset_n' ? ' A low reset_n pin holds the same resets, and the times start at its release.' : ''}'
+        : p.resetPort.isEmpty
+        ? 'The SoC has no reset input.'
+        : 'The ${p.resetPort} port holds every reset while it is high. '
+              'Time 0 is its release.';
+    final hardSync =
+        'The hard reset on clk releases ${p.hardSyncStages} cycles of clk '
+        'after that, through ${p.hardSyncStages} flops.';
+    final waits = [
+      for (final r in p.domains)
+        if (r.lock != null || r.timerCycles > 0)
+          '${r.domain} waits for ${_wait(r, p.inputHz)}.',
+    ];
+    final soft = p.softReleaseNs != null
+        ? ' The soft reset of the reset controller ends at '
+              '${_ns(p.softReleaseNs!)}, and the domain resets wait for it.'
+        : p.softLatestNs != null
+        ? ' The soft reset of the reset controller ends at most at '
+              '${_ns(p.softLatestNs!)}, and the domain resets wait for it.'
+        : p.domains.any((r) => r.softReset)
+        ? ' The domain resets wait for the soft reset of the reset '
+              'controller, whose end is not known.'
+        : '';
+    final stages = {for (final r in p.domains) r.syncStages}.toList()..sort();
+    final synced = stages.where((s) => s > 0).toList();
+    final syncText = p.domains.isEmpty
+        ? 'The SoC has no clock domains, so the logic takes the input reset.'
+        : synced.isEmpty
+        ? 'Each domain takes the input reset with no synchronizer.'
+        : 'Each domain reset asserts at once and releases through '
+              '${synced.join(' or ')} flops on the domain '
+              'clock. The release table gives the order.$soft'
+              '${stages.contains(0) ? ' A domain with no synchronizer takes the input reset as it is.' : ''}';
+    final memory = p.memories.isEmpty
+        ? 'No memory controller has a calibration or an init step.'
+        : [for (final m in p.memories) '${m.device}: ${m.text}'].join(' ');
+    final harts = facts.harts.isEmpty
+        ? 'The SoC has no harts.'
+        : 'Each hart leaves reset when the reset of its master releases, '
+              'and fetches from its reset vector. The hart table gives them.';
+    b.writeln('#heading(level: 3, numbering: none, "Power-up order")');
+    final steps = [
+      inputClock,
+      '$start $hardSync',
+      if (waits.isEmpty)
+        'No domain waits for a PLL lock or a lock timer.'
+      else
+        waits.join(' '),
+      syncText,
+      memory,
+      harts,
+    ];
+    b.writeln('#enum(${steps.map(_c).join(', ')})');
+
+    List<String> row(HarborDocDomainReset r) => [
+      r.frequency == 0 ? r.domain : '${r.domain}, ${_mhz(r.frequency)}',
+      '${_wait(r, p.inputHz)}${r.softReset ? ', then the soft reset' : ''}',
+      r.syncStages == 0 ? 'none' : _cycles(r.syncStages, r.domain, r.frequency),
+      r.releaseNs != null
+          ? _ns(r.releaseNs!)
+          : r.latestNs != null
+          ? 'at most ${_ns(r.latestNs!)}'
+          : 'not known',
+    ];
+    final known = [
+      for (final r in p.domains)
+        if (r.releaseNs != null) r,
+    ];
+    final open = [
+      for (final r in p.domains)
+        if (r.releaseNs == null) r,
+    ];
+    if (known.isNotEmpty) {
+      b.writeln('#heading(level: 3, numbering: none, "Domain reset release")');
+      b.writeln(
+        _grid(
+          ['Order', 'Domain', 'Waits for', 'Sync', 'Release'],
+          [
+            for (final (i, r) in known.indexed) ['${i + 1}', ...row(r)],
+          ],
+          wide: 2,
+        ),
+      );
+    }
+    if (open.isNotEmpty) {
+      b.writeln(
+        '#heading(level: 3, numbering: none, "Domain resets after a PLL lock")',
+      );
+      b.writeln(
+        _p(
+          'These resets wait for a PLL lock, directly or through the soft '
+          'reset, and the generator does not know the lock time. Their order '
+          'is not known.',
+        ),
+      );
+      b.writeln(
+        _grid(
+          ['Domain', 'Waits for', 'Sync', 'Release'],
+          [for (final r in open) row(r)],
+          wide: 1,
+        ),
+      );
+    }
+
+    if (p.memories.isNotEmpty) {
+      b.writeln(
+        '#heading(level: 3, numbering: none, "Memory calibration and init")',
+      );
+      b.writeln(
+        _grid(
+          ['Device', 'Domain', 'Step', 'Wait', 'Description'],
+          [
+            for (final m in p.memories)
+              [
+                m.device,
+                m.domain,
+                m.step,
+                m.waitCycles == 0
+                    ? '-'
+                    : m.waitHz == 0
+                    ? '${m.waitCycles} cycles'
+                    : '${m.waitCycles} cycles (${_ns(m.waitCycles * 1e9 / m.waitHz)})',
+                m.text,
+              ],
+          ],
+        ),
+      );
+    }
+
+    if (facts.harts.isNotEmpty) {
+      b.writeln('#heading(level: 3, numbering: none, "Harts")');
+      b.writeln(
+        _grid(
+          ['Hart', 'Domain', 'Master', 'Reset', 'Reset vector'],
+          [
+            for (final h in facts.harts)
+              () {
+                final mi = _masterOf(h);
+                final m = mi == null ? null : facts.masters[mi];
+                return [
+                  '${h.id}',
+                  h.domain.isEmpty ? '-' : _hartClock(h),
+                  m?.name ?? '-',
+                  m == null ? '-' : (m.hardReset ? 'hard' : 'system'),
+                  h.resetVector == null
+                      ? 'set by the core'
+                      : _hex(h.resetVector!, 8),
+                ];
+              }(),
+          ],
+        ),
+      );
+    }
+    return b.toString();
+  }
+
+  String _section(HarborDocSection s) {
+    final b = StringBuffer(_head(s.title));
+    b.writeln(_p(s.text));
+    if (s.rows.isNotEmpty) {
+      b.writeln(
+        '#info-table(${_list([for (final r in s.rows) '(${_s(r.$1)}, ${_c(r.$2)})'])})',
+      );
+    }
+    return b.toString();
   }
 
   String _pinout() {

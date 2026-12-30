@@ -609,6 +609,121 @@ void main() {
       }
     });
   });
+
+  group('power-up', () {
+    late HarborSoC soc;
+    late HarborDocPowerUp p;
+
+    setUp(() {
+      soc = buildDocPowerUpSoc();
+      p = soc.docFacts().powerUp!;
+    });
+
+    test('the board clock, the power-on reset and the reset pin', () {
+      expect(p.inputHz, 200000000);
+      expect(p.porCycles, HarborSoC.powerOnResetCycles);
+      expect(p.porNs, 640);
+      expect(p.resetPort, 'reset_n');
+      expect(p.hardSyncStages, 2);
+    });
+
+    test('each reset source and what it resets', () {
+      expect(p.sources.map((s) => (s.name, s.signal)), [
+        ('power-on reset', 'porReset'),
+        ('reset pin', 'reset_n'),
+        ('soft reset', 'reset_ctrl.system_reset'),
+        ('watchdog wdt', 'reset_ctrl.wdog_reset'),
+      ]);
+      final por = p.sources.first;
+      expect(
+        (por.holdCycles, por.holdClock, por.holdHz),
+        (128, 'clk', 200000000),
+      );
+      final soft = p.sources[2];
+      expect(
+        (soft.holdCycles, soft.holdClock, soft.holdHz),
+        (HarborResetController.holdTimeReset + 1, 'sys', 100000000),
+      );
+      expect(soft.resets, contains('SW_RST_KEY at 0x10005030'));
+      expect(soft.resets, contains('HOLD_TIME + 1 cycles, which is 257'));
+      expect(soft.resets, contains('Not the masters on the hard reset: dbg.'));
+    });
+
+    test('the domains release in order with the real sync depth', () {
+      expect(p.domains.map((d) => d.domain), ['osc', 'sys']);
+      final osc = p.domains.first;
+      expect(osc.lock, isNull);
+      expect(osc.timerCycles, 0);
+      expect(osc.syncStages, HarborClockGenerator.resetSyncStages);
+      expect(osc.softReset, isTrue);
+      // The sys MMCM timer of 131072 clk cycles, 2 sys flops for the hard
+      // reset of the controller, 257 sys cycles of soft reset hold, then 2
+      // osc flops.
+      expect(p.softReleaseNs, closeTo(131072 * 5 + 20 + 2570, 1e-6));
+      expect(osc.releaseNs, closeTo(131072 * 5 + 20 + 2570 + 10, 1e-6));
+      final sys = p.domains.last;
+      expect(sys.timerCycles, HarborClockGenerator.defaultLockTimerCycles);
+      expect(sys.timerAfterReset, isFalse);
+      expect(sys.syncStages, 2);
+      expect(sys.releaseNs, closeTo(131072 * 5 + 20 + 2570 + 20, 1e-6));
+      expect(sys.latestNs, isNull);
+    });
+
+    test('the masters give their reset and the hart its vector', () {
+      final f = soc.docFacts();
+      expect(f.masters.map((m) => (m.name, m.hardReset)), [
+        ('cpu', false),
+        ('dbg', true),
+      ]);
+      expect(f.harts.single.resetVector, isNull);
+      Simulator.reset();
+      final seq = buildDocPowerUpSoc(bootSequencer: true).docFacts();
+      expect(seq.harts.single.resetVector, 0x80000000);
+    });
+
+    test('the counts are the widths of the built flops', () async {
+      await soc.build();
+      int width(String name) => soc.internalSignals
+          .firstWhere((s) => s.name == name, orElse: () => throw name)
+          .width;
+      expect(1 << (width('porCount') - 1), p.porCycles);
+      expect(width('oscRstSync'), p.domains.first.syncStages);
+      expect(width('sysRstSync'), p.domains.last.syncStages);
+      expect(1 << (width('sys_mmcmLockCnt') - 1), p.domains.last.timerCycles);
+      final hard = soc.internalSignals
+          .where((s) => s.name.startsWith('hardResetSync'))
+          .length;
+      expect(hard, p.hardSyncStages);
+    });
+
+    test('a sim target has a reset port and no PLL wait', () async {
+      Simulator.reset();
+      final sim = (await buildDocSoc()).docFacts().powerUp!;
+      expect(sim.porCycles, 0);
+      expect(sim.porNs, 0);
+      expect(sim.resetPort, 'reset');
+      expect(sim.inputHz, 50000000);
+      expect(sim.sources.map((s) => s.name), ['reset port']);
+      expect(sim.domains.map((d) => (d.domain, d.lock, d.timerCycles)), [
+        ('sys', null, 0),
+        ('periph', null, 0),
+      ]);
+      // Two cycles of each domain clock after the reset port releases.
+      expect(sim.domains.map((d) => d.releaseNs), [40, 80]);
+      expect(sim.memories, isEmpty);
+    });
+
+    test('the doc sections keep their call order', () {
+      Simulator.reset();
+      final f = buildDocPowerUpSoc(
+        sections: const [
+          HarborDocSection(title: 'Boot flow', text: 'a'),
+          HarborDocSection(title: 'Firmware', text: 'b'),
+        ],
+      ).docFacts();
+      expect(f.sections.map((s) => s.title), ['Boot flow', 'Firmware']);
+    });
+  });
 }
 
 class _BareSlave extends BridgeModule {

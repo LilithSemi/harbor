@@ -1,4 +1,5 @@
 import '../register_map.dart';
+import '../reset_controller.dart';
 
 /// The registers of the reset controller. Each register is in its own 64-bit
 /// slot.
@@ -78,7 +79,7 @@ HarborRegisterMap harborResetControllerRegisters({
             'CYCLES',
             bit: 0,
             width: 16,
-            reset: 256,
+            reset: HarborResetController.holdTimeReset,
             source: live,
             hook: write,
             description:

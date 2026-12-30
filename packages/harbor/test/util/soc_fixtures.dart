@@ -21,7 +21,7 @@ class _Ram extends HarborSram with HarborSystemMemoryProvider {
 
 /// A Wishbone bus master with its ports on plain ports of the SoC.
 class DocCpu extends BridgeModule {
-  DocCpu() : super('DocCpu', name: 'cpu') {
+  DocCpu({String name = 'cpu'}) : super('DocCpu', name: name) {
     createPort('clk', PortDirection.input);
     createPort('reset', PortDirection.input);
     final i = addInterface(
@@ -41,7 +41,7 @@ class DocCpu extends BridgeModule {
   void pullUp(HarborSoC soc) {
     for (final n in [...inputs.keys, ...outputs.keys]) {
       if (!n.startsWith('p_')) continue;
-      soc.pullUpPort(port(n), newPortName: 'cpu_${n.substring(2)}');
+      soc.pullUpPort(port(n), newPortName: '${name}_${n.substring(2)}');
     }
   }
 }
@@ -531,6 +531,73 @@ HarborSoC buildDocSnoopSoc({
   dram.input('sys_clk').srcConnection! <= sys.bufferInput!;
   snoop.pullUp(soc);
   dma.pullUp(soc);
+  soc.buildFabric();
+  return soc;
+}
+
+/// A KC705 SoC with the power-on reset, the reset_n pin, a reset controller
+/// with a watchdog, a hart on the master `cpu`, a master `dbg` on the hard
+/// reset, the MMCM domain `sys` and the board clock domain `osc`. [sections]
+/// go to [HarborSoC.addDocSection] in order. With [bootSequencer], the SoC
+/// has a [HarborBootSequencer] with the reset vector 0x80000000 on a load.
+/// The fabric is built.
+HarborSoC buildDocPowerUpSoc({
+  List<HarborDocSection> sections = const [],
+  bool bootSequencer = false,
+}) {
+  final board = HarborBoard.get('kc705');
+  final soc = HarborSoC(
+    name: 'DocPowerSoc',
+    compatible: 'test,doc-power',
+    target: board.fpgaTarget(pins: ['clk']),
+    externalReset: true,
+    softReset: true,
+    cpus: [HarborCpu(hartId: 0, isa: 'rv64imac', master: 'cpu')],
+    clocks: [
+      HarborClockConfig.fixed(
+        name: 'sys',
+        frequency: 100000000,
+        sourceFrequency: board.oscillatorHz,
+      ),
+      HarborClockConfig.fixed(
+        name: 'osc',
+        frequency: board.oscillatorHz,
+        isPrimary: true,
+      ),
+    ],
+  );
+  final cpu = soc.addMaster(DocCpu(), clockDomainName: 'sys');
+  final dbg = soc.addMaster(
+    DocCpu(name: 'dbg'),
+    clockDomainName: 'sys',
+    resetSource: HarborMasterResetSource.hard,
+  );
+  final wdt = soc.addPeripheral(
+    HarborWatchdog(baseAddress: 0x10006000, name: 'wdt'),
+    clockDomainName: 'sys',
+  );
+  soc.addResetController(
+    HarborResetController(baseAddress: 0x10005000),
+    clockDomainName: 'sys',
+    watchdog: wdt.resetOut,
+  );
+  soc.addPeripheral(
+    HarborGpio(
+      baseAddress: 0x10001000,
+      pinCount: 8,
+      busAddressWidth: 32,
+      crossFabricClock: true,
+      name: 'gpio0',
+    ),
+    clockDomainName: 'osc',
+  );
+  cpu.pullUp(soc);
+  dbg.pullUp(soc);
+  sections.forEach(soc.addDocSection);
+  if (bootSequencer) {
+    final seq = soc.addSubModule(HarborBootSequencer(resetVector: 0x80000000));
+    Logic(name: 'boot_vector', width: 32) <= seq.output('reset_vector');
+  }
   soc.buildFabric();
   return soc;
 }

@@ -410,6 +410,59 @@ class HarborClockDomain {
   bool get isDynamic => config.isDynamic;
 }
 
+/// What the reset of a clock domain waits for after the input reset.
+class HarborResetWait {
+  /// The PLL lock output, such as `sys_pll LOCK`, or null when the reset does
+  /// not wait for a lock.
+  final String? lock;
+
+  /// The cycles of the input clock that the lock timer counts, or 0 for no
+  /// timer. With [lock], the reset releases on the lock or at the timer end,
+  /// whichever comes first.
+  final int timerCycles;
+
+  /// True when the timer starts after the input reset releases, through its
+  /// own synchronizer. Else it starts at power-up.
+  final bool timerAfterReset;
+
+  /// The cycles of [afterLockClock] that the reset holds after [lock] rises,
+  /// or 0.
+  final int afterLockCycles;
+
+  /// The domain whose clock counts [afterLockCycles], or empty.
+  final String afterLockClock;
+
+  const HarborResetWait({
+    this.lock,
+    this.timerCycles = 0,
+    this.timerAfterReset = false,
+    this.afterLockCycles = 0,
+    this.afterLockClock = '',
+  });
+
+  /// The reset waits only for the input reset.
+  static const none = HarborResetWait();
+}
+
+/// The reset of one clock domain, as [HarborClockGenerator] built it.
+class HarborDomainResetInfo {
+  /// The extra wait of the reset.
+  final HarborResetWait wait;
+
+  /// The flops on the domain clock that release the reset, or 0 when the
+  /// domain takes the input reset with no synchronizer.
+  final int syncStages;
+
+  /// True when the soft reset request also asserts the reset.
+  final bool softReset;
+
+  const HarborDomainResetInfo({
+    required this.wait,
+    required this.syncStages,
+    required this.softReset,
+  });
+}
+
 /// Generates clock domains using target-appropriate PLL primitives.
 ///
 /// For primary clocks (no PLL needed), passes through the input.
@@ -494,7 +547,43 @@ class HarborClockGenerator {
     this.target,
     this.softReset,
     this.pinReset,
-  });
+    this.lockTimerCycles = defaultLockTimerCycles,
+  }) : _lockTimerBit = lockTimerCycles.bitLength - 1 {
+    if (lockTimerCycles < 2 || lockTimerCycles & (lockTimerCycles - 1) != 0) {
+      throw ArgumentError.value(
+        lockTimerCycles,
+        'lockTimerCycles',
+        'must be a power of two of at least 2',
+      );
+    }
+    if (lockTimerCycles != defaultLockTimerCycles &&
+        target is! HarborSimTarget) {
+      throw ArgumentError.value(
+        lockTimerCycles,
+        'lockTimerCycles',
+        'only a HarborSimTarget test build takes a lock timer other than '
+            '$defaultLockTimerCycles',
+      );
+    }
+  }
+
+  /// The flops on the domain clock that release a domain reset.
+  static const int resetSyncStages = 2;
+
+  /// The cycles of the input clock that a PLL lock timer counts by default.
+  static const int defaultLockTimerCycles = 1 << 17;
+
+  /// The cycles of the input clock that a PLL lock timer counts. Only a test
+  /// sets a value other than [defaultLockTimerCycles].
+  final int lockTimerCycles;
+
+  final int _lockTimerBit;
+
+  final Map<String, HarborDomainResetInfo> _resetInfo = {};
+
+  /// The reset of each created domain, by domain name.
+  Map<String, HarborDomainResetInfo> get resetInfo =>
+      Map.unmodifiable(_resetInfo);
 
   /// The reset of [domain] without the software reset request: its reset
   /// source and PLL lock, with the same re-timing. It is the reset of
@@ -534,12 +623,24 @@ class HarborClockGenerator {
   /// flops power up to zero (reset asserted), and on ASIC the externally
   /// held reset clears the pipe within two edges regardless of power-up
   /// state.
-  Logic _domainReset(Logic domClk, Logic? hold, String name) => _domainResetOf(
-    domClk,
-    hold == null ? inputReset : inputReset | hold,
-    name,
-    hold: hold,
-  );
+  /// [wait] tells what [hold] is, and a [hold] needs one.
+  Logic _domainReset(
+    Logic domClk,
+    Logic? hold,
+    String name, {
+    HarborResetWait? wait,
+  }) {
+    if ((hold == null) != (wait == null)) {
+      throw StateError('the reset hold of domain "$name" needs a wait fact');
+    }
+    return _domainResetOf(
+      domClk,
+      hold == null ? inputReset : inputReset | hold,
+      name,
+      hold: hold,
+      wait: wait ?? HarborResetWait.none,
+    );
+  }
 
   // With [pin], [pinResetOf] can build the reset again from [pinReset] and
   // [hold].
@@ -547,9 +648,15 @@ class HarborClockGenerator {
     Logic domClk,
     Logic assertSrc,
     String name, {
+    required HarborResetWait wait,
     Logic? hold,
     bool pin = true,
   }) {
+    _resetInfo[name] = HarborDomainResetInfo(
+      wait: wait,
+      syncStages: resetSyncStages,
+      softReset: softReset != null,
+    );
     final soft = softReset;
     final full = _retimed(
       domClk,
@@ -564,7 +671,7 @@ class HarborClockGenerator {
   }
 
   Logic _retimed(Logic domClk, Logic assertSrc, String name) {
-    final pipe = Logic(name: '${name}RstSync', width: 2);
+    final pipe = Logic(name: '${name}RstSync', width: resetSyncStages);
     Sequential(
       domClk,
       [
@@ -608,16 +715,19 @@ class HarborClockGenerator {
     // MUST be SSTL135, not LVCMOS33): if LOCKED never arrives, the timer releases
     // anyway. The release is re-synchronised onto [providedClk]. No counter reset.
     // The FPGA INIT=0 power-up value initialises it.
-    final lockCnt = Logic(name: '${config.name}_provLockCnt', width: 18);
+    final lockCnt = Logic(
+      name: '${config.name}_provLockCnt',
+      width: _lockTimerBit + 1,
+    );
     // A target that is not an FPGA has no defined power-up value, so the
     // timer takes the hard reset there, with a synchronized release.
     final timerReset = target is HarborFpgaTarget
         ? null
         : _retimed(inputClk, inputReset, '${config.name}Timer');
     Sequential(inputClk, reset: timerReset, [
-      If(~lockCnt[17], then: [lockCnt < lockCnt + 1]),
+      If(~lockCnt[_lockTimerBit], then: [lockCnt < lockCnt + 1]),
     ]);
-    final timerHold = ~lockCnt[17];
+    final timerHold = ~lockCnt[_lockTimerBit];
     // Assert while NOT-locked AND timer-not-expired => release on LOCKED or timer.
     final lockHold = locked != null ? (~locked & timerHold) : timerHold;
     // [hardReset] holds the domain whatever the lock state.
@@ -638,6 +748,11 @@ class HarborClockGenerator {
         assertSrc,
         config.name,
         hold: lockHold,
+        wait: HarborResetWait(
+          lock: locked == null ? null : _lockName(locked),
+          timerCycles: lockTimerCycles,
+          timerAfterReset: timerReset != null,
+        ),
         pin: identical(hardReset, inputReset),
       ),
       locked: locked,
@@ -781,7 +896,12 @@ class HarborClockGenerator {
     final domain = HarborClockDomain(
       config: config,
       clk: pllClk,
-      reset: _domainReset(pllClk, ~pllLock, config.name),
+      reset: _domainReset(
+        pllClk,
+        ~pllLock,
+        config.name,
+        wait: HarborResetWait(lock: _lockName(pllLock)),
+      ),
       locked: pllLock,
     );
     _domains.add(domain);
@@ -1109,7 +1229,12 @@ class HarborClockGenerator {
     final domain = HarborClockDomain(
       config: config,
       clk: outClk,
-      reset: _domainReset(outClk, ~pll.output('LOCK'), config.name),
+      reset: _domainReset(
+        outClk,
+        ~pll.output('LOCK'),
+        config.name,
+        wait: HarborResetWait(lock: _lockName(pll.output('LOCK'))),
+      ),
       locked: pll.output('LOCK'),
     );
     _domains.add(domain);
@@ -1639,14 +1764,24 @@ class HarborClockGenerator {
     final primary = HarborClockDomain(
       config: config,
       clk: pll.output('CLKOP'),
-      reset: _domainReset(pll.output('CLKOP'), ~lock, config.name),
+      reset: _domainReset(
+        pll.output('CLKOP'),
+        ~lock,
+        config.name,
+        wait: HarborResetWait(lock: _lockName(lock)),
+      ),
       locked: lock,
       achievedFrequencyHz: tolerant ? sol.achievedPrimaryHz : null,
     );
     final secondary = HarborClockDomain(
       config: secConfig,
       clk: pll.output('CLKOS'),
-      reset: _domainReset(pll.output('CLKOS'), ~lock, secName),
+      reset: _domainReset(
+        pll.output('CLKOS'),
+        ~lock,
+        secName,
+        wait: HarborResetWait(lock: _lockName(lock)),
+      ),
       locked: lock,
       achievedFrequencyHz: tolerant ? sol.achievedSecondaryHz : null,
     );
@@ -1729,11 +1864,14 @@ class HarborClockGenerator {
                 clk: rootDomain.clk,
                 bufferInput: rootDomain.bufferInput,
                 reset: t is HarborAsicTarget
-                    ? rootDomain.reset
+                    ? _sharedReset(rootDomain, m.config.name)
                     : _domainReset(
                         rootDomain.clk,
                         lock == null ? null : ~lock,
                         m.config.name,
+                        wait: lock == null
+                            ? null
+                            : HarborResetWait(lock: _lockName(lock)),
                       ),
                 locked: lock,
               ),
@@ -1746,6 +1884,20 @@ class HarborClockGenerator {
       case HarborFpgaTarget():
         return _createXilinxGroup(group, members, sourceFreq, namePllClock);
     }
+  }
+
+  // The reset of [root] for the domain [name] that shares it.
+  Logic _sharedReset(HarborClockDomain root, String name) {
+    _resetInfo[name] = _resetInfo[root.name]!;
+    return root.reset;
+  }
+
+  // A lock output of a PLL as `<instance> <port>`, else the net name.
+  String _lockName(Logic lock) {
+    final m = lock.parentModule;
+    return lock.isOutput && m != null && !identical(m, parent)
+        ? '${m.name} ${lock.name}'
+        : lock.name;
   }
 
   HarborClockDomain _add(HarborClockDomain domain) {
@@ -1791,6 +1943,7 @@ class HarborClockGenerator {
               pll.output(outs[i]),
               ~lock,
               members[i].config.name,
+              wait: HarborResetWait(lock: _lockName(lock)),
             ),
             locked: lock,
           ),
@@ -1834,11 +1987,14 @@ class HarborClockGenerator {
 
     // LOCKED does not reach the fabric on openXC7, so the reset holds on a
     // timer on the input clock, as in [_createXilinxPll].
-    final lockCnt = Logic(name: '${group}_pllLockCnt', width: 18);
+    final lockCnt = Logic(
+      name: '${group}_pllLockCnt',
+      width: _lockTimerBit + 1,
+    );
     Sequential(inputClk, [
-      If(~lockCnt[17], then: [lockCnt < lockCnt + 1]),
+      If(~lockCnt[_lockTimerBit], then: [lockCnt < lockCnt + 1]),
     ]);
-    final lockHold = (~lockCnt[17]).named('${group}_pllLockHold');
+    final lockHold = (~lockCnt[_lockTimerBit]).named('${group}_pllLockHold');
 
     return [
       for (var i = 0; i < members.length; i++)
@@ -1857,7 +2013,12 @@ class HarborClockGenerator {
               config: config,
               clk: domClk,
               bufferInput: out,
-              reset: _domainReset(domClk, lockHold, config.name),
+              reset: _domainReset(
+                domClk,
+                lockHold,
+                config.name,
+                wait: HarborResetWait(timerCycles: lockTimerCycles),
+              ),
               locked: pll.output('LOCKED'),
               pllClock: namePllClock
                   ? (net: '${config.name}_clk', hz: sol.vcoHz / d[i])
@@ -2161,7 +2322,16 @@ class HarborClockGenerator {
             config: members[i].config,
             clk: clocks[i],
             bufferInput: buffered[i],
-            reset: _domainReset(clocks[i], lockHold, members[i].config.name),
+            reset: _domainReset(
+              clocks[i],
+              lockHold,
+              members[i].config.name,
+              wait: HarborResetWait(
+                lock: _lockName(pll.output('locked')),
+                afterLockCycles: lockSync.width + cyclone4LockHoldCycles + 1,
+                afterLockClock: members.first.config.name,
+              ),
+            ),
             locked: pll.output('locked'),
             achievedFrequencyHz:
                 sol.achievedHz[i] == members[i].config.frequency
@@ -2228,11 +2398,16 @@ class HarborClockGenerator {
     // ~11 ms at 12 MHz. The core boots only after the MMCM has locked and O is
     // a clean clock. Mirrors the SoC power-on counter (no reset of its own, the
     // FPGA INIT=0 power-up value is its initializer).
-    final lockCnt = Logic(name: '${config.name}_mmcmLockCnt', width: 18);
+    final lockCnt = Logic(
+      name: '${config.name}_mmcmLockCnt',
+      width: _lockTimerBit + 1,
+    );
     Sequential(inputClk, [
-      If(~lockCnt[17], then: [lockCnt < lockCnt + 1]),
+      If(~lockCnt[_lockTimerBit], then: [lockCnt < lockCnt + 1]),
     ]);
-    final lockHold = (~lockCnt[17]).named('${config.name}_mmcmLockHold');
+    final lockHold = (~lockCnt[_lockTimerBit]).named(
+      '${config.name}_mmcmLockHold',
+    );
 
     // A stable name lets the generated nextpnr clock script find this net.
     final domClk = namePllClock
@@ -2242,7 +2417,12 @@ class HarborClockGenerator {
       config: config,
       clk: domClk,
       bufferInput: mmcm.output('CLKOUT0'),
-      reset: _domainReset(domClk, lockHold, config.name),
+      reset: _domainReset(
+        domClk,
+        lockHold,
+        config.name,
+        wait: HarborResetWait(timerCycles: lockTimerCycles),
+      ),
       locked: mmcm.output('LOCKED'),
       pllClock: namePllClock
           ? (
@@ -2263,6 +2443,11 @@ class HarborClockGenerator {
     if (soft != null) _hardResets[reset] = inputReset;
     _directResets.add(reset);
     _inputResetDirect = true;
+    _resetInfo[config.name] = HarborDomainResetInfo(
+      wait: HarborResetWait.none,
+      syncStages: 0,
+      softReset: soft != null,
+    );
     final domain = HarborClockDomain(
       config: config,
       clk: inputClk,
