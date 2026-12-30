@@ -55,6 +55,7 @@ void main() {
         'reset',
         'watchdog',
         'unit-id',
+        'trng',
       ]),
     );
   });
@@ -136,6 +137,43 @@ void main() {
       final b = _spec(set, 'b=watchdog:0x2000');
       final r = _spec(set, 'reset:0x3000');
       expect(set.check([a, b, r], _ctx()).single.device, 'b');
+    });
+
+    test('trng needs a target with ring cells and a 0x10 window', () {
+      final t = _spec(set, 'trng:0x7000');
+      expect(t.size, 0x10);
+      expect(t.get<int>('interval'), 256);
+      final device = _device(set, 'trng');
+      expect(device.check(t, _ctx()).single.device, 'trng0');
+      for (final target in [
+        HarborDeviceTarget.parse('ecp5:LFE5U-85F:CABGA381'),
+        const HarborSimTarget(),
+      ]) {
+        expect(device.check(t, _ctx(target: target)), hasLength(1));
+      }
+      final arty = HarborBoard.get(
+        'arty-s7-50',
+      ).fpgaTarget(pins: const [], frequency: 50000000);
+      expect(device.check(t, _ctx(target: arty)), isEmpty);
+      final sky = HarborAsicTarget(
+        provider: Sky130Provider(pdkRoot: ''),
+        topCell: 'top',
+      );
+      expect(device.check(t, _ctx(target: sky)), isEmpty);
+      expect(HarborTrngDevice(testNoise: true).check(t, _ctx()), isEmpty);
+      for (final text in ['trng:0x7000:0x20', 'trng:0x7008']) {
+        final bad = _spec(set, text);
+        expect(device.check(bad, _ctx(target: arty)), hasLength(1));
+      }
+      expect(device.interrupts(t), 0);
+    });
+
+    test('trng interval has limits', () {
+      final issues = <HarborDeviceIssue>[];
+      for (final v in [4, 2048]) {
+        set.parseAll(['trng:0x7000:interval=$v'], _ctx(), issues);
+      }
+      expect(issues, hasLength(2));
     });
 
     test('unit-id needs a Xilinx 7-series target', () {
@@ -253,6 +291,32 @@ void main() {
 
       test('unit-id with no source throws', () {
         expect(() => build('unit-id:0x6000'), throwsStateError);
+      });
+
+      test('trng', () {
+        final arty = HarborBoard.get(
+          'arty-s7-50',
+        ).fpgaTarget(pins: const [], frequency: 50000000);
+        final p = build(
+          'trng:0x7000:interval=64',
+          _ctx(fabric: kind, target: arty),
+        );
+        final trng = p.peripheral! as HarborTrng;
+        expect(trng.interval, 64);
+        expect(trng.testNoise, isFalse);
+        expect(_ports(p), contains(bus));
+        expect(_ports(p), isNot(contains('noise')));
+        expect(p.pins, isEmpty);
+      });
+
+      test('trng with test noise has a noise pin', () {
+        final s = _spec(set, 'trng:0x7000');
+        final p = HarborTrngDevice(testNoise: true).build(s, ctx);
+        expect((p.peripheral! as HarborTrng).testNoise, isTrue);
+        expect(
+          {for (final pin in p.pins) pin.port: pin.pad},
+          {'noise': 'trng0_noise'},
+        );
       });
 
       test('soc facts reach the peripherals', () {

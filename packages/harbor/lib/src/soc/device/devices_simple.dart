@@ -3,12 +3,14 @@ import 'dart:math' as math;
 import '../../bus/port/fabric_kind.dart';
 import '../../peripherals/clint.dart';
 import '../../peripherals/gpio.dart';
+import '../../peripherals/noise_ring.dart';
 import '../../peripherals/pinmux_controller.dart';
 import '../../peripherals/registers/gpio_registers.dart'
     show harborGpioFuncOffset;
 import '../../peripherals/plic.dart';
 import '../../peripherals/reset_controller.dart';
 import '../../peripherals/sram.dart';
+import '../../peripherals/trng.dart';
 import '../../peripherals/uart.dart';
 import '../../peripherals/unit_id.dart';
 import '../../peripherals/watchdog.dart';
@@ -457,6 +459,60 @@ class HarborUnitIdDevice extends HarborDevice {
   }
 }
 
+/// The [HarborTrng] noise source. The rings are inside, so it has no pins.
+/// With [testNoise] the samples come from the pin `noise`, for simulation
+/// only.
+class HarborTrngDevice extends HarborDevice {
+  final bool testNoise;
+
+  HarborTrngDevice({this.testNoise = false});
+
+  @override
+  String get type => 'trng';
+  @override
+  int? get defaultSize => HarborTrng.size;
+  @override
+  List<HarborDeviceParam> get params => const [
+    HarborDeviceParam.integer(
+      'interval',
+      doc: 'Cycles between two samples of a ring.',
+      defaultValue: 256,
+      min: 8,
+      max: 1024,
+    ),
+  ];
+
+  @override
+  List<HarborDeviceIssue> check(
+    HarborDeviceSpec spec,
+    HarborDeviceContext ctx,
+  ) => [
+    if (spec.size != HarborTrng.size)
+      spec.issue('must be ${HarborTrng.size}', key: 'size'),
+    if (spec.address! % HarborTrng.size != 0)
+      spec.issue('must be a multiple of the size', key: 'address'),
+    if (!testNoise && !HarborNoiseRing.supports(ctx.target))
+      spec.issue(
+        'needs a target with ring cells: Xilinx 7-series, GF180MCU or Sky130',
+      ),
+  ];
+
+  @override
+  HarborDeviceParts build(HarborDeviceSpec spec, HarborDeviceContext ctx) =>
+      HarborDeviceParts(
+        peripheral: HarborTrng(
+          target: testNoise ? null : ctx.target,
+          testNoise: testNoise,
+          interval: spec.get<int>('interval'),
+          baseAddress: spec.address!,
+          fabricKind: ctx.fabric,
+          busAddressWidth: ctx.busAddressWidth,
+          name: spec.name,
+        ),
+        pins: [if (testNoise) HarborDevicePin('noise', '${spec.name}_noise')],
+      );
+}
+
 /// Registers the simple devices through [register].
 void registerSimpleDevices(void Function(HarborDevice) register) {
   register(HarborSramDevice());
@@ -468,4 +524,5 @@ void registerSimpleDevices(void Function(HarborDevice) register) {
   register(HarborResetDevice());
   register(HarborWatchdogDevice());
   register(HarborUnitIdDevice());
+  register(HarborTrngDevice());
 }
