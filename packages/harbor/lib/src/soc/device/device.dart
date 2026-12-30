@@ -265,6 +265,11 @@ abstract class HarborDevice {
   bool get needsAddress => true;
   int? get defaultSize => null;
 
+  /// The size of a spec with [values] when the text gives no size. A device
+  /// whose region follows its params overrides it.
+  int? sizeFor(Map<String, Object?> values, HarborDeviceContext ctx) =>
+      defaultSize;
+
   /// Interrupt lines that the peripheral of [spec] gives to the PLIC.
   int interrupts(HarborDeviceSpec spec) => 0;
 

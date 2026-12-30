@@ -1892,6 +1892,10 @@ class HarborSoC extends BridgeModule {
   // tieOff does.
   final List<HarborImsicHart> _imsicHarts = [];
 
+  /// The CSR ports of every IMSIC that [HarborSoCImsic.addImsic] added with
+  /// internal ports, for a core in the SoC.
+  List<HarborImsicHart> get imsicHarts => List.unmodifiable(_imsicHarts);
+
   @override
   Future<void> build() async {
     _tieDdr3DebugSel();

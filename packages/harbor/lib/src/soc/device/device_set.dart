@@ -9,6 +9,7 @@ import '../target.dart';
 import '../harbor_soc.dart';
 import 'device.dart';
 import 'device_context.dart';
+import 'devices_aia.dart';
 import 'devices_display_pcie.dart';
 import 'devices_io.dart';
 import 'devices_memory.dart';
@@ -29,6 +30,7 @@ class HarborDeviceSet {
   factory HarborDeviceSet.standard() {
     final set = HarborDeviceSet();
     registerSimpleDevices(set.register);
+    registerAiaDevices(set.register);
     registerIoDevices(set.register);
     registerMemoryDevices(set.register);
     registerDisplayPcieDevices(set.register);
@@ -128,7 +130,6 @@ class HarborDeviceSet {
     } else if (!device.needsAddress && addressGiven) {
       issues.add(issue('takes no address', key: 'address'));
     }
-    size ??= numbers < 2 ? device.defaultSize : null;
 
     final givenValues = <String, String>{};
     if (paramsToken != null) {
@@ -180,6 +181,7 @@ class HarborDeviceSet {
     }
 
     if (issues.isNotEmpty) return (null, issues);
+    if (numbers < 2) size ??= device.sizeFor(values, pctx);
     return (
       HarborDeviceSpec(
         name: name,

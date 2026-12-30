@@ -126,11 +126,13 @@ class HarborPlicDevice extends HarborDevice {
       doc: 'Number of interrupt sources, with source 0 reserved.',
       min: 1,
       max: 1023,
-      defaultFrom: _plicSources,
+      defaultFrom: sourcesFor,
     ),
   ];
 
-  static int _plicSources(HarborDeviceContext ctx) {
+  /// Source 0 and one source for each interrupt line of the context devices,
+  /// or 31 with no devices.
+  static int sourcesFor(HarborDeviceContext ctx) {
     if (ctx.devices.isEmpty) return 31;
     var count = 1;
     for (final d in ctx.devices) {
