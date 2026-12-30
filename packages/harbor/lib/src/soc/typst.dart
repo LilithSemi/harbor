@@ -117,6 +117,16 @@ class HarborTypstGenerator {
           '#info-table(${_list([for (final r in s.rows) '(${_s(r.$1)}, ${_c(r.$2)})'])})',
         );
       }
+    } else if (svd != null) {
+      if (svd.description != null) b.writeln(_p(svd.description!));
+      final rows = [
+        ('Device', '${d.title} (${d.name})'),
+        ('Base', _hex(svd.baseAddress, 8)),
+        ('Size', _hex(svd.size, 8)),
+      ];
+      b.writeln(
+        '#info-table(${_list([for (final r in rows) '(${_s(r.$1)}, ${_c(r.$2)})'])})',
+      );
     }
     final map = svd?.registers;
     if (map == null) return b.toString();

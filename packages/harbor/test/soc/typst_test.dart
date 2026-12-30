@@ -345,6 +345,64 @@ void main() {
     expect(page, contains('("0x0008", "PLAIN", "rw", '));
   });
 
+  test('a sub region page has an info table with its base', () {
+    final page = HarborTypstGenerator(
+      const HarborDocFacts(
+        name: 'sub',
+        title: 'Sub',
+        fabricKind: 'wishbone',
+        fabricDataWidth: 32,
+        fabricDomain: 'sys',
+        harts: [],
+        masters: [],
+        memoryMap: [],
+        clocks: [
+          HarborDocClock(
+            name: 'sys',
+            frequency: 50000000,
+            source: 'fixed',
+            primary: true,
+            devices: ['core'],
+          ),
+        ],
+        interrupts: [],
+        pads: [],
+        devices: [
+          HarborDocDevice(
+            name: 'core',
+            title: 'Core',
+            description: 'Core.',
+            compatible: null,
+            base: 0x1000A000,
+            size: 0x2000,
+            domain: 'sys',
+            crossed: false,
+            kind: 'dev',
+            irqs: [],
+            controller: null,
+            svd: [
+              HarborSvdPeripheral(
+                name: 'CORE',
+                baseAddress: 0x1000A000,
+                size: 0x1000,
+              ),
+              HarborSvdPeripheral(
+                name: 'LED',
+                baseAddress: 0x1000B000,
+                size: 0x1000,
+              ),
+            ],
+            lineNames: [],
+          ),
+        ],
+      ),
+    ).generate()['peripherals/core-led.typ']!;
+    expect(page, contains('#info-table('));
+    expect(page, contains('("Device", [#"Core (core)"])'));
+    expect(page, contains('("Base", [#"0x1000b000"])'));
+    expect(page, contains('("Size", [#"0x00001000"])'));
+  });
+
   test('a two hart CLINT gives the hart stride and one MTIME', () {
     final clint = HarborTypstGenerator(
       buildDocTwoHartSoc().docFacts(),
