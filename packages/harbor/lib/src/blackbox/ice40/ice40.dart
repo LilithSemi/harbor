@@ -1,3 +1,6 @@
+import 'dart:async';
+
+import 'package:rohd/rohd.dart';
 import 'package:rohd_bridge/rohd_bridge.dart';
 
 /// iCE40 SB_PLL40_CORE: Phase-locked loop (internal clock input).
@@ -120,6 +123,12 @@ class Ice40SbRam40_4kNR extends BridgeModule {
 }
 
 /// iCE40 SB_SPRAM256KA: 256Kbit single-port RAM.
+///
+/// The sim body follows the SB_SPRAM256KA model in yosys
+/// techlibs/ice40/cells_sim.v. A clock with CHIPSELECT high and WREN low
+/// reads ADDRESS to DATAOUT. A write changes the nibbles that MASKWREN
+/// selects and makes DATAOUT X. With CHIPSELECT low DATAOUT holds. SLEEP high
+/// or POWEROFF low sets DATAOUT to 0, and POWEROFF low makes the words X.
 class Ice40SbSpram256ka extends BridgeModule {
   Ice40SbSpram256ka({super.name = 'spram'})
     : super('SB_SPRAM256KA', isSystemVerilogLeaf: true) {
@@ -133,5 +142,56 @@ class Ice40SbSpram256ka extends BridgeModule {
     createPort('STANDBY', PortDirection.input);
     createPort('SLEEP', PortDirection.input);
     createPort('POWEROFF', PortDirection.input);
+
+    final unknown = LogicValue.filled(16, LogicValue.x);
+    final zero = LogicValue.filled(16, LogicValue.zero);
+    final mem = List<LogicValue>.filled(16384, unknown);
+    final dout = output('DATAOUT')..put(unknown);
+    LogicValue at(String port) {
+      final s = input(port);
+      return s.previousValue ?? s.value;
+    }
+
+    void later(LogicValue value) => unawaited(
+      Simulator.clkStable.first
+          .then((_) => dout.put(value))
+          .catchError((_) {}, test: (e) => e is StateError),
+    );
+    final sleep = input('SLEEP');
+    final power = input('POWEROFF');
+    for (final pin in [sleep, power]) {
+      pin.changed.listen((_) {
+        if (power.value != LogicValue.one) {
+          mem.fillRange(0, mem.length, unknown);
+        }
+        if (sleep.value != LogicValue.zero || power.value != LogicValue.one) {
+          dout.put(zero);
+        }
+      });
+    }
+    input('CLOCK').posedge.listen((_) {
+      if (at('SLEEP') != LogicValue.zero || at('POWEROFF') != LogicValue.one) {
+        return later(zero);
+      }
+      if (at('STANDBY') != LogicValue.zero) return later(unknown);
+      final cs = at('CHIPSELECT');
+      if (cs == LogicValue.zero) return;
+      final a = at('ADDRESS');
+      final we = at('WREN');
+      if (!cs.isValid || !we.isValid || !a.isValid) return later(unknown);
+      final i = a.toInt();
+      if (we == LogicValue.zero) return later(mem[i]);
+      final mask = at('MASKWREN');
+      final data = at('DATAIN');
+      mem[i] = LogicValue.of([
+        for (var n = 0; n < 4; n++)
+          switch (mask[n]) {
+            LogicValue.one => data,
+            LogicValue.zero => mem[i],
+            _ => unknown,
+          }.getRange(n * 4, n * 4 + 4),
+      ]);
+      later(unknown);
+    });
   }
 }

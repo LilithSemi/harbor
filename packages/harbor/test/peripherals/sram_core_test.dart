@@ -11,6 +11,17 @@ final _sky130 = Sky130Provider(pdkRoot: '/pdk/sky130A');
 final _targets = <String, HarborDeviceTarget?>{
   'generic': null,
   'ecp5': const HarborFpgaTarget.ecp5(device: '85f', package: 'CABGA381'),
+  'ice40': const HarborFpgaTarget.ice40(device: 'up5k', package: 'sg48'),
+  'openxc7': const HarborFpgaTarget.spartan7(
+    device: 'xc7s50',
+    package: 'csga324',
+    useOpenXc7: true,
+  ),
+  'vivado': const HarborFpgaTarget.kintex7(
+    device: 'xc7k325t',
+    package: 'ffg900',
+  ),
+  'cyclone4': const HarborFpgaTarget.cyclone4e(),
   'gf180': HarborAsicTarget(provider: _gf180, topCell: 'top'),
   'sky130': HarborAsicTarget(provider: _sky130, topCell: 'top'),
 };
@@ -121,6 +132,24 @@ void main() {
         await b.stop();
       },
     );
+
+    if (tag case 'ecp5' || 'openxc7' || 'vivado') {
+      test('$tag: past the size of 3000 words in more than one bank', () async {
+        final b = await _bench(target, 3000);
+        await b.step(addr: 5, write: 0x00000005);
+        await b.step(addr: 2999, write: 0x00000bb7);
+        await b.step(addr: 3000, write: 0x12345678);
+        await b.step(addr: 4095, write: 0x87654321);
+        expect(await b.read(2999), 0xbb7);
+        expect(await b.read(3000), 0);
+        expect(await b.idle(), 0, reason: 'the 0 holds');
+        expect(await b.read(5), 5);
+        expect(await b.read(4095), 0);
+        expect(await b.read(2999), 0xbb7);
+        expect(await b.idle(), 0xbb7);
+        await b.stop();
+      });
+    }
 
     test('$tag: a read and a write in the same cycle is an error', () async {
       final b = _Bench(HarborSramCore(target, words: 256, dataWidth: 32));
@@ -290,4 +319,134 @@ void main() {
       await done;
     },
   );
+
+  group('fpga block RAM', () {
+    Future<String> sv(String tag, int words) async {
+      final core = HarborSramCore(_targets[tag], words: words, dataWidth: 32);
+      await core.build();
+      return SystemVerilogService(core, register: false).allContents;
+    }
+
+    int count(String sv, String pattern) =>
+        RegExp(pattern).allMatches(sv).length;
+
+    for (final words in [256, 1024, 16384]) {
+      final banks = (words + 2047) ~/ 2048;
+      test('ecp5 $words x 32: x9 DP16KD blocks with the read on CEA', () async {
+        final s = await sv('ecp5', words);
+        expect(count(s, r'DP16KD #\('), 4 * banks);
+        expect(s, contains('.CEA(bram_0_0_ce)'));
+        expect(
+          s,
+          contains('assign bram_0_0_ce = (bram_bank0 & read) | bram_0_0_we;'),
+        );
+        expect(
+          s,
+          contains('assign bram_0_0_we = (write & bram_bank0) & (wrMask[0]);'),
+        );
+        expect(count(s, RegExp.escape(".OCEA(1'h0)")), 4 * banks);
+        expect(s, isNot(contains('REGMODE_A')), reason: 'NOREG');
+        expect(s, isNot(contains('WRITEMODE_A')), reason: 'NORMAL');
+        expect(s.contains('sram_read_bank'), banks > 1);
+      });
+
+      final xilinxBanks = (words + 1023) ~/ 1024;
+      for (final tag in ['openxc7', 'vivado']) {
+        test(
+          '$tag $words x 32: RAMB36E1 NO_CHANGE with the read on ENARDEN',
+          () async {
+            final s = await sv(tag, words);
+            expect(count(s, r'RAMB36E1 #\('), xilinxBanks);
+            expect(count(s, r'\.WRITE_MODE_A\("NO_CHANGE"\)'), xilinxBanks);
+            expect(s, contains('.ENARDEN(bram_0_0_en)'));
+            expect(
+              s,
+              contains('assign bram_0_0_en = (bram_bank0 & read) | (|WEA);'),
+            );
+            expect(
+              s,
+              contains('(_write_and_bram_bank0 & (wrMask[3])), /* 3 */'),
+            );
+            expect(s, contains('.REGCEAREGCE(1\'h0)'));
+            expect(s.contains('sram_read_bank'), xilinxBanks > 1);
+          },
+        );
+      }
+
+      test('ice40 $words x 32: two SPRAM blocks with the read on CHIPSELECT '
+          'and a capture register', () async {
+        final s = await sv('ice40', words);
+        expect(count(s, r'SB_SPRAM256KA\s+spram_'), 2);
+        expect(count(s, r'\.CHIPSELECT\(spram_0_cs\)'), 2);
+        expect(
+          s,
+          contains('assign spram_0_cs = spram_bank0 & (read | write);'),
+        );
+        // Each byte mask drives two nibbles, high nibble first.
+        final flat = s.replaceAll(RegExp(r'/\*[^*]*\*/|\s'), '');
+        expect(
+          flat,
+          contains(
+            '.MASKWREN(({(wrMask[1]),wrMask[1:0],(wrMask[0])})),.WREN(write)',
+          ),
+        );
+        expect(
+          flat,
+          contains(
+            '.MASKWREN(({(wrMask[3]),wrMask[3:2],(wrMask[2])})),.WREN(write)',
+          ),
+        );
+        expect(s, contains('sram_held'));
+      });
+
+      test(
+        'cyclone4 $words x 32: one M9K memory per lane, loaded on read',
+        () async {
+          final s = await sv('cyclone4', words);
+          expect(count(s, r'HarborSramModel_\d+x8_l8\s+m9k_lane\d'), 4);
+          expect(s, contains('logic [7:0] mem [0:${words - 1}];'));
+          expect(s, contains('if (read) rdData <= mem[addr];'));
+          expect(count(s, r'\.read\(read\)'), 4);
+        },
+      );
+    }
+
+    test('the block counts past the device limits throw', () {
+      expect(
+        () => HarborSramCore(_targets['ice40'], words: 65536, dataWidth: 32),
+        throwsArgumentError,
+      );
+      expect(
+        () => HarborSramCore(_targets['cyclone4'], words: 32768, dataWidth: 32),
+        throwsArgumentError,
+      );
+      expect(
+        () => HarborSramCore(_targets['ecp5'], words: 65536, dataWidth: 32),
+        throwsArgumentError,
+      );
+      expect(
+        () => HarborSramCore(_targets['openxc7'], words: 131072, dataWidth: 32),
+        throwsArgumentError,
+      );
+    });
+
+    test(
+      'ice40 spram DATAOUT is X after a write, and the capture holds rdData',
+      () async {
+        final b = await _bench(_targets['ice40'], 1024);
+        final dout = b.core.subModules
+            .whereType<Ice40SbSpram256ka>()
+            .first
+            .output('DATAOUT');
+        await b.step(addr: 5, write: 0xcafe0005);
+        expect(await b.read(5), 0xcafe0005);
+        expect(await b.idle(), 0xcafe0005);
+        expect(dout.value.toInt(), 0x0005, reason: 'CHIPSELECT low holds');
+        await b.step(addr: 7, write: 0x1234);
+        expect(dout.value.isValid, isFalse, reason: 'the yosys model gives X');
+        expect(await b.idle(), 0xcafe0005);
+        await b.stop();
+      },
+    );
+  });
 }
