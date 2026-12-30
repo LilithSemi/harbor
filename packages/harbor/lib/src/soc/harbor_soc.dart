@@ -2378,8 +2378,8 @@ class HarborSoC extends BridgeModule {
   /// the fabric resets. A SoC with no soft reset and no reset request has one
   /// reset, so it builds no guard. An ownClock master cannot use it, and a
   /// hard master that is also added as a peripheral throws. On an AXI4 fabric
-  /// it needs a full AXI4 port, and on a TileLink fabric a TL-UL or TL-UH
-  /// port.
+  /// it needs an AXI4 or AXI4-Lite port, and on a TileLink fabric a TL-UL or
+  /// TL-UH port.
   ///
   /// Clock and reset are auto-wired.
   T addMaster<T extends BridgeModule>(
@@ -2417,12 +2417,13 @@ class HarborSoC extends BridgeModule {
     final hardReset =
         resetSource == HarborMasterResetSource.hard &&
         (softReset || _resetRequested);
-    if (hardReset &&
-        fabricKind == HarborFabricKind.axi4 &&
-        master.interface(busInterfaceName).interface is! Axi4Interface) {
-      throw ArgumentError(
-        '${master.name}: the hard reset needs a full AXI4 port',
-      );
+    if (hardReset && fabricKind == HarborFabricKind.axi4) {
+      final port = master.interface(busInterfaceName).interface;
+      if (port is! Axi4Interface && port is! Axi4LiteInterface) {
+        throw ArgumentError(
+          '${master.name}: the hard reset needs an AXI4 or AXI4-Lite port',
+        );
+      }
     }
     if (hardReset && fabricKind == HarborFabricKind.tilelink) {
       final port = master.interface(busInterfaceName).interface;

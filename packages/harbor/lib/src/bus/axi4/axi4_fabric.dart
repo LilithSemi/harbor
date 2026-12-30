@@ -12,6 +12,7 @@ import '../fabric_util.dart';
 import '../port/fabric_kind.dart';
 import '../port/reg_fifo.dart';
 import 'axi4_exclusive.dart';
+import 'axi4_from_lite.dart';
 import 'axi4_interface.dart';
 import 'axi4_lite_interface.dart';
 
@@ -3402,37 +3403,7 @@ class HarborAxi4Fabric extends HarborFabricModule {
     }
     final l = (i as Axi4LiteInterface).clone()
       ..pairConnectIO(this, i, PairRole.consumer, uniquify: uniq);
-    final a = Axi4Interface(
-      addressWidth: l.addressWidth,
-      dataWidth: l.dataWidth,
-      idWidth: 1,
-    );
-    for (final d in ['AW', 'AR']) {
-      a.port('${d}ID') <= Const(0);
-      a.port('${d}ADDR') <= l.port('${d}ADDR');
-      a.port('${d}LEN') <= Const(0, width: Axi4Interface.lenWidth);
-      a.port('${d}SIZE') <= _fullSize(l.dataWidth);
-      a.port('${d}BURST') <= Const(1, width: Axi4Interface.burstWidth);
-      a.port('${d}LOCK') <= Const(0);
-      a.port('${d}CACHE') <= Const(0, width: Axi4Interface.cacheWidth);
-      a.port('${d}PROT') <= l.port('${d}PROT');
-      a.port('${d}QOS') <= Const(0, width: Axi4Interface.qosWidth);
-      a.port('${d}VALID') <= l.port('${d}VALID');
-      l.port('${d}READY') <= a.port('${d}READY');
-    }
-    a.wData <= l.wData;
-    a.wStrb <= l.wStrb;
-    a.wLast <= Const(1);
-    a.wValid <= l.wValid;
-    l.wReady <= a.wReady;
-    l.bValid <= a.bValid;
-    l.bResp <= a.bResp;
-    a.bReady <= l.bReady;
-    l.rValid <= a.rValid;
-    l.rData <= a.rData;
-    l.rResp <= a.rResp;
-    a.rReady <= l.rReady;
-    return a;
+    return harborAxi4FromLiteMaster(l);
   }
 
   // The slave port as AXI4. For an AXI4-Lite slave, the AXI4 side only

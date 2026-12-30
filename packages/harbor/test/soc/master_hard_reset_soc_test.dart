@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:harbor/harbor.dart';
+import 'package:harbor/src/bus/guard/axi4_lite_master_guard.dart';
 import 'package:rohd/rohd.dart';
 import 'package:rohd_bridge/rohd_bridge.dart';
 import 'package:test/test.dart';
@@ -234,19 +235,25 @@ Set<Logic> _cone(Logic from) {
 void main() {
   tearDown(() async => Simulator.reset());
 
-  for (final (kind, pipeline) in [
-    (HarborFabricKind.wishbone, false),
-    (HarborFabricKind.wishbone, true),
-    (HarborFabricKind.axi4, false),
-    (HarborFabricKind.tilelink, false),
+  for (final (kind, pipeline, full) in [
+    (HarborFabricKind.wishbone, false, false),
+    (HarborFabricKind.wishbone, true, false),
+    (HarborFabricKind.axi4, false, true),
+    (HarborFabricKind.axi4, false, false),
+    (HarborFabricKind.tilelink, false, false),
   ]) {
+    final port = kind != HarborFabricKind.axi4
+        ? ''
+        : full
+        ? ' full'
+        : ' lite';
     final tag = pipeline ? ' with a register stage' : '';
     test(
-      '${kind.name}: a hard master$tag lives through a soft reset',
+      '${kind.name}: a hard$port master$tag lives through a soft reset',
       () async {
         final soc = _newSoc(kind);
         final dbg = soc.addMaster(
-          _Cpu(kind, 'dbg', full: kind == HarborFabricKind.axi4),
+          _Cpu(kind, 'dbg', full: full),
           pipeline: pipeline,
           resetSource: HarborMasterResetSource.hard,
         );
@@ -560,15 +567,22 @@ void main() {
     );
   });
 
-  test('hard on an AXI4-Lite master throws', () {
-    final soc = _newSoc(HarborFabricKind.axi4);
-    expect(
-      () => soc.addMaster(
-        _Cpu(HarborFabricKind.axi4, 'cpu'),
-        resetSource: HarborMasterResetSource.hard,
-      ),
-      throwsArgumentError,
+  test('hard on an AXI4-Lite master builds a lite guard', () {
+    const kind = HarborFabricKind.axi4;
+    final soc = _newSoc(kind);
+    soc
+        .addMaster(_Cpu(kind, 'cpu'), resetSource: HarborMasterResetSource.hard)
+        .pullUp(soc);
+    soc.addPeripheral(_Slave(kind, _echo, 0, 'echo'));
+    soc.addResetController(
+      HarborResetController(baseAddress: _reset, fabricKind: kind),
     );
+    soc.buildFabric();
+    final guard = soc.subModules.singleWhere(
+      (s) => s.name == 'cpu_reset_guard',
+    );
+    expect(guard, isA<HarborAxi4LiteMasterGuard>());
+    expect((guard as HarborAxi4LiteMasterGuard).down, isA<Axi4LiteInterface>());
   });
 
   test('hard on an AXI4-Lite master with no soft reset is legal', () {
