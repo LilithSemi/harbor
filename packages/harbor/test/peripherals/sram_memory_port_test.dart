@@ -11,6 +11,12 @@ import 'memory_port_bench.dart';
 
 const _ecp5 = HarborFpgaTarget.ecp5(device: '85f', package: 'CABGA381');
 
+Iterable<HarborPdkSramMacro> _macros(HarborSram sram) => sram.subModules
+    .whereType<HarborSramCore>()
+    .single
+    .subModules
+    .whereType<HarborPdkSramMacro>();
+
 String _tag(HarborDeviceTarget? t) => switch (t) {
   null => 'generic',
   HarborAsicTarget() => 'asic',
@@ -157,7 +163,7 @@ void main() {
       final s = Sim(top);
       final errors = <String>[];
       final req = WaistRequester(s, 'up', Random(2), errors: errors);
-      final macros = top.sram.subModules.whereType<HarborPdkSramMacro>();
+      final macros = _macros(top.sram);
       final shape = pdk().sramMacroShapes.firstWhere(
         (sh) =>
             pdk()
@@ -254,7 +260,7 @@ void main() {
       final s = Sim(top);
       final errors = <String>[];
       final req = WaistRequester(s, 'up', Random(3), errors: errors);
-      final macros = top.sram.subModules.whereType<HarborPdkSramMacro>();
+      final macros = _macros(top.sram);
       final shape = pdk().sramMacroShapes.first;
       final block = pdk().sramMacro(words: shape.words, width: shape.width)!;
       final csPin = block.pinMapping['chipSelect']!;
@@ -335,9 +341,7 @@ void main() {
           size: 1024,
           dataWidth: 8,
         );
-        final macro = top.sram.subModules
-            .whereType<HarborPdkSramMacro>()
-            .single;
+        final macro = _macros(top.sram).single;
         expect(macro.definitionName, 'sky130_sram_1kbyte_1rw1r_8x1024_8');
         expect(macro.input('wmask0').width, 1);
         final s = Sim(top);
@@ -385,7 +389,7 @@ void main() {
           .previousValue!
           .toInt();
       final trace = <(int, int)>[];
-      s.onRise(() => trace.add((at('sram_bus_access'), at('sram_ack'))));
+      s.onRise(() => trace.add((at('beats_stb'), at('mem_ack'))));
       await s.start();
       await s.cycles(4);
       req.send(
@@ -444,7 +448,7 @@ void main() {
         target: HarborAsicTarget(provider: pdk, topCell: 'top'),
       );
       final counts = <String, int>{};
-      for (final m in sram.subModules.whereType<HarborPdkSramMacro>()) {
+      for (final m in _macros(sram)) {
         counts[m.definitionName] = (counts[m.definitionName] ?? 0) + 1;
       }
       return counts;

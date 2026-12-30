@@ -3,23 +3,13 @@ import 'package:harbor/src/peripherals/sram_core.dart';
 import 'package:test/test.dart';
 
 /// A memory must be the size it was asked for, or say so.
-///
-/// The generic model builds a register and a mux leg per word, so it cannot
-/// reach far. Quietly building a smaller memory is the dangerous outcome:
-/// every access above the cut vanishes (writes dropped, reads zero) while the
-/// device tree still advertises the full size, so the failure appears far from
-/// its cause.
 void main() {
-  test('a memory too large for the generic model is refused', () {
-    expect(
-      () => HarborSram(baseAddress: 0, size: 16 * 1024, busAddressWidth: 32),
-      throwsArgumentError,
-    );
-    // Just inside the limit still builds.
-    expect(
-      HarborSram(baseAddress: 0, size: 4 * 1024, busAddressWidth: 32),
-      isA<HarborSram>(),
-    );
+  test('a generic memory builds at full size', () async {
+    final sram = HarborSram(baseAddress: 0, size: 64 * 1024);
+    await sram.build();
+    final core = sram.subModules.whereType<HarborSramCore>().single;
+    expect(core.words, equals(16384), reason: '64KiB of 32-bit words');
+    expect(core.subModules.whereType<HarborSramModel>(), hasLength(1));
   });
 
   test('a Verilator target gets a behavioral array at full size', () async {
@@ -32,7 +22,8 @@ void main() {
     );
     await sram.build();
 
-    final array = sram.subModules.whereType<HarborSramSimArray>().single;
+    final core = sram.subModules.whereType<HarborSramCore>().single;
+    final array = core.subModules.whereType<HarborSramSimArray>().single;
     expect(array.words, equals(16384), reason: '64KiB of 32-bit words');
     final rtl = array.simRtl;
     expect(rtl, contains('module ${array.definitionName} ('));

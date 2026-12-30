@@ -165,7 +165,7 @@ void main() {
       expect(sram.definitionName, contains('cyclone4'));
       final sv = _sv(sram);
       expect(
-        RegExp(r'HarborDualClockBram_8x1024_m9k\s+\w+').allMatches(sv),
+        RegExp(r'HarborSramModel_1024x8_l8\s+\w+').allMatches(sv),
         hasLength(4),
       );
     });
