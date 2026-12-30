@@ -247,7 +247,7 @@ const _golden = <String, Map<String, (int, int)>>{
     'doc/interrupts.typ': (-9117678037650150942, 133),
     'doc/memory-map.typ': (-4119143336893750728, 209),
     'doc/peripherals.typ': (1950302409508793854, 254),
-    'doc/peripherals/uart.typ': (5246523483536160660, 6460),
+    'doc/peripherals/uart.typ': (-2671866916265241272, 6463),
     'doc/pinout.typ': (-7889794684850573365, 88),
     'filelist.f': (8253695743297555114, 86),
     'rtl/HarborRegFifoRam_8x16_z.sv': (751694156358841185, 391),

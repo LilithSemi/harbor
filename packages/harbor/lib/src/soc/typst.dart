@@ -191,8 +191,12 @@ class HarborTypstGenerator {
       ? '${_hex(r.offset, 4)} + n * ${_hex(r.stride, 1)}'
       : _hex(r.offset, 4);
 
-  static String _regAccess(HarborRegister r) =>
-      !r.writable ? 'ro' : (!r.readable ? 'wo' : 'rw');
+  static String _regAccess(HarborRegister r) {
+    final kinds = {for (final f in r.fields) f.access};
+    if (kinds.length == 1) return kinds.first.label;
+    if (kinds.length > 1) return 'mixed';
+    return !r.writable ? 'ro' : (!r.readable ? 'wo' : 'rw');
+  }
 
   String _blockDiagram() {
     // A SoC with no clock list runs every device on the input port `clk`,

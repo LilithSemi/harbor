@@ -265,6 +265,86 @@ void main() {
     expect(clint, contains('((0, 0, "MSIP"),)'));
   });
 
+  test('a register gets the access of its fields', () {
+    HarborField f(String n, int bit, HarborAccess a) =>
+        HarborField(n, bit: bit, description: 'x', access: a);
+    final map = HarborRegisterMap(
+      name: 'acc',
+      description: 'Access.',
+      size: 0x100,
+      registers: [
+        HarborRegister(
+          'STATUS',
+          offset: 0,
+          description: 'a',
+          fields: [f('A', 0, HarborAccess.w1c)],
+        ),
+        HarborRegister(
+          'MIXED',
+          offset: 4,
+          description: 'b',
+          fields: [f('A', 0, HarborAccess.w1c), f('B', 1, HarborAccess.ro)],
+        ),
+        HarborRegister(
+          'PLAIN',
+          offset: 8,
+          description: 'c',
+          fields: [f('A', 0, HarborAccess.rw), f('B', 1, HarborAccess.rw)],
+        ),
+      ],
+    );
+    final page = HarborTypstGenerator(
+      HarborDocFacts(
+        name: 'x',
+        title: 'X',
+        fabricKind: 'wishbone',
+        fabricDataWidth: 32,
+        fabricDomain: 'sys',
+        harts: const [],
+        masters: const [],
+        memoryMap: const [],
+        clocks: const [
+          HarborDocClock(
+            name: 'sys',
+            frequency: 50000000,
+            source: 'fixed',
+            primary: true,
+            devices: ['acc'],
+          ),
+        ],
+        interrupts: const [],
+        pads: const [],
+        devices: [
+          HarborDocDevice(
+            name: 'acc',
+            title: 'Acc',
+            description: 'Access.',
+            compatible: null,
+            base: 0,
+            size: 0x100,
+            domain: 'sys',
+            crossed: false,
+            kind: 'dev',
+            irqs: const [],
+            controller: null,
+            svd: [
+              HarborSvdPeripheral(
+                name: 'ACC',
+                baseAddress: 0,
+                size: 0x100,
+                registers: map,
+              ),
+            ],
+            lineNames: const [],
+          ),
+        ],
+      ),
+    ).generate()['peripherals/acc.typ']!;
+    expect(page, contains('("0x0000", "STATUS", "w1c", '));
+    expect(page, contains('("0x0004", "MIXED", "mixed", '));
+    expect(page, contains('("0x0008", "PLAIN", "rw", '));
+  });
+
   test('a two hart CLINT gives the hart stride and one MTIME', () {
     final clint = HarborTypstGenerator(
       buildDocTwoHartSoc().docFacts(),
