@@ -2,6 +2,7 @@ import 'package:rohd_bridge/rohd_bridge.dart';
 
 import '../../peripherals/ethernet.dart';
 import '../../peripherals/ethernet/eth_config.dart';
+import '../../peripherals/i2c.dart';
 import '../../peripherals/sdio.dart';
 import '../../peripherals/spi.dart';
 import '../board.dart' show HarborSdCardDetect;
@@ -120,6 +121,52 @@ class HarborSpiDevice extends HarborDevice {
           for (final MapEntry(key: role, value: port) in _spiRoles.entries)
             HarborDevicePin(port, '${spec.name}_$role'),
       ],
+    );
+  }
+}
+
+class HarborI2cDevice extends HarborDevice {
+  @override
+  String get type => 'i2c';
+  @override
+  int? get defaultSize => 0x1000;
+  @override
+  int interrupts(HarborDeviceSpec spec) => 1;
+  @override
+  List<HarborDeviceParam> get params => const [harborDeviceClockParam];
+
+  @override
+  HarborDeviceParts build(HarborDeviceSpec spec, HarborDeviceContext ctx) {
+    // An FPGA gets open-drain inout pads. An ASIC pad ring makes a bidir pad
+    // from each _in, _out and _oe group.
+    final pads = ctx.target is HarborFpgaTarget;
+    final i2c = HarborI2cController(
+      baseAddress: spec.address!,
+      clockFrequency: ctx.clockHz(spec.clock),
+      busAddressWidth: ctx.busAddressWidth ?? 12,
+      busDataWidth: ctx.busDataWidth ?? 32,
+      pads: pads,
+      fabricKind: ctx.fabric,
+      crossFabricClock: spec.clock != null,
+      name: spec.name,
+    );
+    return HarborDeviceParts(
+      peripheral: i2c,
+      clockDomain: spec.clock,
+      pins: HarborDevicePin.all(
+        i2c,
+        pads
+            ? const ['scl', 'sda']
+            : const [
+                'scl_in',
+                'scl_out',
+                'scl_oe',
+                'sda_in',
+                'sda_out',
+                'sda_oe',
+              ],
+        device: spec.name,
+      ),
     );
   }
 }
@@ -473,6 +520,7 @@ class HarborEthernetDevice extends HarborDevice {
 /// Registers the IO devices through [register].
 void registerIoDevices(void Function(HarborDevice) register) {
   register(HarborSpiDevice());
+  register(HarborI2cDevice());
   register(HarborSdioDevice());
   register(HarborEthernetDevice());
 }

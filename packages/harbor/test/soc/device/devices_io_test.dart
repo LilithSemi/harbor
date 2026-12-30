@@ -73,14 +73,14 @@ void main() {
   test('the standard set has the io devices', () {
     expect(
       set.devices.map((d) => d.type),
-      containsAll(['spi', 'sdio', 'ethernet']),
+      containsAll(['spi', 'i2c', 'sdio', 'ethernet']),
     );
   });
 
   group('defaults', () {
     test('sizes and interrupts', () {
       expect(_device(set, 'ethernet').needsAddress, isTrue);
-      for (final t in ['spi', 'sdio', 'ethernet']) {
+      for (final t in ['spi', 'i2c', 'sdio', 'ethernet']) {
         final s = _spec(set, '$t:0x1000');
         expect(_device(set, t).interrupts(s), 1, reason: t);
       }
@@ -276,6 +276,103 @@ void main() {
           'spi_miso': 's_miso',
           'spi_clk': 's_sck',
         },
+      );
+    });
+
+    test('i2c gives split pins with no fpga target', () {
+      for (final target in [const HarborSimTarget(), null]) {
+        final parts = build('i2c:0x1000', _ctx(target: target));
+        final i2c = parts.peripheral! as HarborI2cController;
+        expect(i2c.pads, isFalse);
+        expect(parts.clockDomain, isNull);
+        expect(
+          {for (final p in parts.pins) p.port: p.pad},
+          {
+            'scl_in': 'i2c0_scl_in',
+            'scl_out': 'i2c0_scl_out',
+            'scl_oe': 'i2c0_scl_oe',
+            'sda_in': 'i2c0_sda_in',
+            'sda_out': 'i2c0_sda_out',
+            'sda_oe': 'i2c0_sda_oe',
+          },
+        );
+      }
+    });
+
+    test('i2c on an fpga target has open-drain inout pads', () {
+      final s7 = HarborDeviceTarget.parse(
+        'spartan7:xc7s50:csga324',
+        frequency: 50000000,
+      );
+      final parts = build('i2c:0x1000', _ctx(target: s7));
+      final i2c = parts.peripheral! as HarborI2cController;
+      expect(i2c.pads, isTrue);
+      expect(i2c.inOuts.keys, containsAll(['scl', 'sda']));
+      expect(i2c.inputs.keys, isNot(contains('scl_in')));
+      expect(
+        {for (final p in parts.pins) p.port: p.pad},
+        {'scl': 'i2c0_scl', 'sda': 'i2c0_sda'},
+      );
+    });
+
+    test('i2c takes the clock domain and its rate', () {
+      final ctx = _ctx(clocks: {'periph': 25000000});
+      final parts = build('i2c:0x1000:clock=periph', ctx);
+      final i2c = parts.peripheral! as HarborI2cController;
+      expect(parts.clockDomain, 'periph');
+      expect(i2c.clockFrequency, 25000000);
+      expect(i2c.inputs.keys, contains('fabric_clk'));
+    });
+
+    Future<String> i2cSv(HarborDeviceTarget? target) async {
+      final parts = build('i2c:0x1000', _ctx(target: target));
+      final m = parts.peripheral!;
+      await m.build();
+      return SynthBuilder(m, SystemVerilogSynthesizer()).synthesisResults
+          .expand((r) => r.toSynthFileContents())
+          .map((f) => f.contents)
+          .join('\n');
+    }
+
+    test('the split i2c pins drive 0 and take the oe registers', () async {
+      final sv = await i2cSv(null);
+      for (final l in ['scl', 'sda']) {
+        expect(sv, contains("assign ${l}_out = 1'h0;"), reason: l);
+        expect(sv, contains('assign ${l}_oe = ${l}_oe_reg;'), reason: l);
+        expect(sv, isNot(contains(RegExp('assign ${l}_out = (?!1\'h0;)'))));
+      }
+      expect(sv, isNot(contains('HarborOpenDrainPad')));
+    });
+
+    test('the i2c fpga pads are open-drain pads on the oe registers', () async {
+      final s7 = HarborDeviceTarget.parse(
+        'spartan7:xc7s50:csga324',
+        frequency: 50000000,
+      );
+      final sv = await i2cSv(s7);
+      for (final l in ['scl', 'sda']) {
+        expect(sv, contains('assign ${l}_drive = ${l}_oe_reg;'), reason: l);
+        expect(
+          sv,
+          contains('HarborOpenDrainPad  ${l}_pad(.oe(${l}_drive),.pad($l));'),
+          reason: l,
+        );
+      }
+      expect(
+        RegExp(r'HarborOpenDrainPad\s+\w+\(').allMatches(sv),
+        hasLength(2),
+      );
+      expect(sv, contains("assign pad = oe ? 1'b0 : 1'bz;"));
+    });
+
+    test('an arbitrated i2c controller has no pads', () {
+      expect(
+        () => HarborI2cController(
+          baseAddress: 0x1000,
+          arbitrated: true,
+          pads: true,
+        ),
+        throwsArgumentError,
       );
     });
 

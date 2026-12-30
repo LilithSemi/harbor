@@ -8,6 +8,7 @@ import '../clock/cdc.dart' show harborInterruptFlop;
 import '../soc/acpi.dart';
 import '../soc/device_tree.dart';
 import '../soc/svd.dart';
+import '../video/adv7511_initializer.dart' show HarborOpenDrainPad;
 import 'i2c_arbiter.dart' show HarborI2cArbiter;
 import 'pcie/device_table.dart';
 import 'registers/i2c_registers.dart';
@@ -106,6 +107,11 @@ class HarborI2cController extends BridgeModule
   /// The bus is shared through a [HarborI2cArbiter].
   final bool arbitrated;
 
+  /// The controller has the open-drain inout pads `scl` and `sda` in place
+  /// of the split `_in`, `_out` and `_oe` ports. This is for an FPGA pad. An
+  /// arbitrated controller cannot have pads, because the arbiter has them.
+  final bool pads;
+
   /// Device tree nodes on the bus, such as a mux and its channels.
   List<HarborDeviceTreeChild> children;
 
@@ -122,6 +128,7 @@ class HarborI2cController extends BridgeModule
     this.busAddressWidth = 12,
     this.busDataWidth = 32,
     this.arbitrated = false,
+    this.pads = false,
     this.children = const [],
     HarborFabricKind fabricKind = HarborFabricKind.wishbone,
     bool crossFabricClock = false,
@@ -135,19 +142,28 @@ class HarborI2cController extends BridgeModule
              cross: crossFabricClock,
            ),
            if (arbitrated) 'arb',
+           if (pads) 'pads',
          ]),
          name: name ?? 'i2c',
        ) {
+    if (arbitrated && pads) {
+      throw ArgumentError('an arbitrated i2c controller has no pads');
+    }
     createPort('clk', PortDirection.input);
     createPort('reset', PortDirection.input);
 
-    // I2C pins (directly exposed, directly active or active-low variants)
-    createPort('scl_in', PortDirection.input);
-    addOutput('scl_out');
-    addOutput('scl_oe'); // output enable (active high)
-    createPort('sda_in', PortDirection.input);
-    addOutput('sda_out');
-    addOutput('sda_oe');
+    // The split pins drive the line low while the oe output is high.
+    if (pads) {
+      createPort('scl', PortDirection.inOut);
+      createPort('sda', PortDirection.inOut);
+    } else {
+      createPort('scl_in', PortDirection.input);
+      addOutput('scl_out');
+      addOutput('scl_oe');
+      createPort('sda_in', PortDirection.input);
+      addOutput('sda_out');
+      addOutput('sda_oe');
+    }
     addOutput('interrupt');
     if (arbitrated) {
       createPort('i2c_grant', PortDirection.input);
@@ -175,15 +191,13 @@ class HarborI2cController extends BridgeModule
 
     final clk = input('clk');
     final reset = bus.reset;
-    final sclOut = output('scl_out');
-    final sclOe = output('scl_oe');
-    final sdaOut = output('sda_out');
-    final sdaOe = output('sda_oe');
+    final sclOe = pads ? Logic(name: 'scl_drive') : output('scl_oe');
+    final sdaOe = pads ? Logic(name: 'sda_drive') : output('sda_oe');
     // Raw pad inputs. Asynchronous relative to clk (the RTC and the
     // monitor can both change the shared bus on their own clock), so
     // nothing but the synchronizer below reads these directly.
-    final sclIn = input('scl_in');
-    final sdaIn = input('sda_in');
+    final sclIn = pads ? inOut('scl') : input('scl_in');
+    final sdaIn = pads ? inOut('sda') : input('sda_in');
 
     // Registers
     final regs = harborI2cRegisters(
@@ -258,8 +272,13 @@ class HarborI2cController extends BridgeModule
     const stAbortStop = 6;
     const stAbortCheck = 7;
 
-    sclOut <= Const(0);
-    sdaOut <= Const(0);
+    if (pads) {
+      HarborOpenDrainPad(oe: sclOe, pad: inOut('scl'), name: 'scl_pad');
+      HarborOpenDrainPad(oe: sdaOe, pad: inOut('sda'), name: 'sda_pad');
+    } else {
+      output('scl_out') <= Const(0);
+      output('sda_out') <= Const(0);
+    }
     sclOe <= sclOeReg;
     sdaOe <= sdaOeReg;
 
