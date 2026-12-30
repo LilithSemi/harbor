@@ -129,6 +129,35 @@ void main() {
   });
 
   group('check', () {
+    test('an ecp5 spi with no iface needs a pin for each pad', () {
+      final board = HarborBoard.get('ulx3s-85f');
+      HarborDeviceContext ctx(Map<String, String> pins) => _ctx(
+        board: board,
+        target: board.fpgaTarget(
+          pins: const [],
+          frequency: 25000000,
+          extraPins: pins,
+        ),
+      );
+      List<HarborDeviceIssue> issues(HarborDeviceContext c) =>
+          set.check([_spec(set, 'spi:0x1000', c)], c);
+      final some = issues(ctx(const {'spi0_miso': 'A1', 'spi0_cs': 'A2'}));
+      expect(some, hasLength(1));
+      expect(some.single.message, contains('spi0_mosi, spi0_sck'));
+      expect(some.single.message, isNot(contains('spi0_miso')));
+      expect(
+        issues(
+          ctx(const {
+            'spi0_cs': 'A1',
+            'spi0_mosi': 'A2',
+            'spi0_miso': 'A3',
+            'spi0_sck': 'A4',
+          }),
+        ),
+        isEmpty,
+      );
+    });
+
     test('spi iface needs a board interface with every role', () {
       final good = {
         'pmod@ja': {'cs': 'A1', 'mosi': 'A2', 'miso': 'A3', 'sck': 'A4'},
@@ -248,7 +277,7 @@ void main() {
       final plain = build('spi:0x1000');
       expect(plain.peripheral, isA<HarborSpiController>());
       expect(plain.masters, isEmpty);
-      expect(plain.pins, isEmpty);
+      expect(plain.pins, hasLength(4));
       final dma = build('spi:0x1000:dma=1');
       expect(dma.masters, hasLength(1));
       expect(dma.masters.single.busInterfaceName, 'dma');
@@ -277,6 +306,25 @@ void main() {
           'spi_clk': 's_sck',
         },
       );
+    });
+
+    test('spi gives the same four pins with no iface', () {
+      final asic = HarborAsicTarget(
+        provider: Gf180mcuProvider(pdkRoot: '/pdk/gf180mcuD'),
+        topCell: 't',
+      );
+      for (final target in [asic, const HarborSimTarget(), null]) {
+        final parts = build('s=spi:0x1000', _ctx(target: target));
+        expect(
+          {for (final p in parts.pins) p.port: p.pad},
+          {
+            'spi_cs_n': 's_cs',
+            'spi_mosi': 's_mosi',
+            'spi_miso': 's_miso',
+            'spi_clk': 's_sck',
+          },
+        );
+      }
     });
 
     test('i2c gives split pins with no fpga target', () {

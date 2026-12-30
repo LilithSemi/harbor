@@ -392,6 +392,7 @@ class HarborDeviceSet {
         for (final l in parts.pinmux)
           if (inputs.contains('${l.device}.${l.port}')) '${l.device}.${l.port}',
     };
+    _checkPads(soc, built, muxed);
     var next = 0;
     for (final (s, parts) in built) {
       final p = parts.peripheral;
@@ -431,6 +432,39 @@ class HarborDeviceSet {
     }
     _joinPinmux(built);
     return soc;
+  }
+
+  /// Throws [StateError] when two devices, or a device and a port that the SoC
+  /// has before [apply], give one top port name.
+  static void _checkPads(
+    HarborSoC soc,
+    List<(HarborDeviceSpec, HarborDeviceParts)> built,
+    Set<String> muxed,
+  ) {
+    final owners = <String, String>{};
+    final issues = <HarborDeviceIssue>[];
+    for (final (s, parts) in built) {
+      final pads = {
+        for (final pin in parts.pins)
+          if (!muxed.contains('${s.name}.${pin.port}')) pin.pad,
+        ...parts.extraPorts,
+      };
+      for (final pad in pads) {
+        final onSoc =
+            soc.inputs.containsKey(pad) ||
+            soc.outputs.containsKey(pad) ||
+            soc.inOuts.containsKey(pad);
+        final other = owners[pad] ?? (onSoc ? 'a port of the SoC' : null);
+        if (other != null) {
+          issues.add(s.issue('the pad $pad is also on $other'));
+        } else {
+          owners[pad] = s.name;
+        }
+      }
+    }
+    if (issues.isNotEmpty) {
+      throw StateError('device issues:\n${issues.join('\n')}');
+    }
   }
 
   /// Checks the pin source nets of every device against its declaration and

@@ -782,6 +782,16 @@ class HarborDramDevice extends HarborDevice {
         if (!ecp5 && spd?.muxResetPin != null)
           const HarborDevicePin('mux_reset_n', 'i2c_mux_reset_n'),
       ],
+      extraPorts: [
+        if (ecp5) ...[
+          'ddr_cal_failed',
+          if (vccio > 0) 'ddr_vccio',
+          if (gnd > 0) 'ddr_gnd',
+        ] else if (spd != null) ...[
+          'i2c_scl',
+          'i2c_sda',
+        ],
+      ],
       extra: (soc) {
         final sys = soc.clockDomain('sys');
         if (sys == null) {

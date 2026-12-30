@@ -77,7 +77,7 @@ class HarborSpiDevice extends HarborDevice {
     _dmaSharedParam,
     HarborDeviceParam.string(
       'iface',
-      doc: 'Board interface that gives the four SPI pins.',
+      doc: 'Board interface that gives the sites of the four SPI pins.',
       validate: _checkIface,
     ),
   ];
@@ -96,6 +96,29 @@ class HarborSpiDevice extends HarborDevice {
           '${missing.join(', ')}';
     }
     return null;
+  }
+
+  // Some FPGA flows do not refuse a port with no pin and put it on any free
+  // pin, so an FPGA spi with no iface needs all four pads in the pin map.
+  @override
+  List<HarborDeviceIssue> check(
+    HarborDeviceSpec spec,
+    HarborDeviceContext ctx,
+  ) {
+    final target = ctx.target;
+    if (target is! HarborFpgaTarget || spec.get<String?>('iface') != null) {
+      return const [];
+    }
+    final missing = target.missingPins({
+      for (final role in _spiRoles.keys) '${spec.name}_$role': 1,
+    });
+    return [
+      if (missing.isNotEmpty)
+        spec.issue(
+          'the pin map has no pin for ${missing.join(', ')}. Add the pins or '
+          'set iface',
+        ),
+    ];
   }
 
   @override
@@ -117,9 +140,8 @@ class HarborSpiDevice extends HarborDevice {
         if (dma) _dmaMaster(spi, spec, ctx, memory: false, outstanding: null),
       ],
       pins: [
-        if (spec.get<String?>('iface') != null)
-          for (final MapEntry(key: role, value: port) in _spiRoles.entries)
-            HarborDevicePin(port, '${spec.name}_$role'),
+        for (final MapEntry(key: role, value: port) in _spiRoles.entries)
+          HarborDevicePin(port, '${spec.name}_$role'),
       ],
     );
   }

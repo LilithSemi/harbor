@@ -234,6 +234,10 @@ class HarborDeviceParts {
   /// Runs [extra] at the place of the spec in the list, not after all devices.
   final bool extraAtPosition;
 
+  /// The top ports that [extra] makes. [HarborDeviceSet.apply] refuses a
+  /// name that a pin or a port of another device also has.
+  final List<String> extraPorts;
+
   /// The net of each pin source by port. For an output it is the output and
   /// its output enable. For an input it is the net that the pinmux drives.
   /// The device can fill the map in [extra].
@@ -249,6 +253,7 @@ class HarborDeviceParts {
     this.pins = const [],
     this.extra,
     this.extraAtPosition = false,
+    this.extraPorts = const [],
     this.pinSources = const {},
     this.pinmux = const [],
   });
