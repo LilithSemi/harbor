@@ -341,6 +341,34 @@ void main() {
         refusal('Pad btn[1] has two pad options'),
       );
     });
+
+    test('a note goes on each pad of its port and is one line', () {
+      final plan = build(const [
+        HarborPadOption(signalName: 'led', note: 'Drives the board LEDs'),
+      ]);
+      for (final i in ['led_pad_0', 'led_pad_2']) {
+        expect(pad(plan, i).note, 'Drives the board LEDs', reason: i);
+      }
+      expect(pad(plan, 'btn_pad_0').note, isNull);
+      for (final note in [
+        '',
+        ' ',
+        ' lead',
+        'trail ',
+        'two\nlines',
+        'tab\there',
+        'del\x7f',
+        'nel\u0085',
+        'ls\u2028',
+        'ps\u2029',
+      ]) {
+        expect(
+          () => build([HarborPadOption(signalName: 'led', note: note)]),
+          refusal('Pad option led needs a note of plain text on one line'),
+          reason: note,
+        );
+      }
+    });
   });
 
   group('wafer.space slot', () {

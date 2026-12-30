@@ -284,7 +284,10 @@ class HarborTypstGenerator {
     if (facts.pads.isEmpty) {
       return '${_head('Pinout')}${_p('The target has no pin map.')}\n';
     }
-    final rows = [for (final p in facts.pads) _pad(p, p.function)];
+    final rows = [
+      for (final p in facts.pads)
+        _pad(p, [p.function, p.note].where((s) => s.isNotEmpty).join('. ')),
+    ];
     return '${_head('Pinout')}#pin-table(${_list(rows)})\n';
   }
 }

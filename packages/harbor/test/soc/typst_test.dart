@@ -244,6 +244,28 @@ void main() {
     expect(out['pinout.typ'], isNot(contains('"ioPower"')));
   });
 
+  test('an ASIC pad note follows the function in the pin table', () {
+    Simulator.reset();
+    final out = HarborTypstGenerator(
+      buildDocAsicSoc(
+        padOptions: const [
+          HarborPadOption(
+            signalName: 'uart0_rx',
+            pull: HarborPadPull.up,
+            note: 'Keep the "rx" line below 3.3 V',
+          ),
+        ],
+      ).docFacts(),
+    ).generate();
+    expect(
+      out['pinout.typ'],
+      contains(
+        '"input, pull up", "gf180mcu_fd_io__in_c", "3.3 V", '
+        r'"uart0.rx. Keep the \"rx\" line below 3.3 V")',
+      ),
+    );
+  });
+
   test(
     'the SPI flash page has the XIP window and the write port registers',
     () {

@@ -4520,6 +4520,7 @@ class HarborSoC extends BridgeModule {
               },
               function: function,
               label: '',
+              note: pad.note ?? '',
             ),
           );
         }

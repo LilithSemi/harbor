@@ -186,7 +186,8 @@ class HarborPowerPadRule {
   });
 }
 
-/// Input options of a pad port (all bits) or of one bit (`<port>[bit]`).
+/// Input options and a note of a pad port (all bits) or of one bit
+/// (`<port>[bit]`).
 class HarborPadOption {
   /// Port name, or `<port>[bit]` for one bit.
   final String signalName;
@@ -196,10 +197,14 @@ class HarborPadOption {
   /// Use the Schmitt input of the pad.
   final bool schmitt;
 
+  /// Plain text for the pad table of the manual, on one line.
+  final String? note;
+
   const HarborPadOption({
     required this.signalName,
     this.pull = HarborPadPull.none,
     this.schmitt = false,
+    this.note,
   });
 }
 
@@ -226,6 +231,9 @@ class HarborPlacedPad {
   /// Whether a signal pad uses its Schmitt input.
   final bool schmitt;
 
+  /// Note of a signal pad for the pad table, or null.
+  final String? note;
+
   const HarborPlacedPad({
     required this.inst,
     required this.kind,
@@ -234,6 +242,7 @@ class HarborPlacedPad {
     required this.bit,
     this.pull = HarborPadPull.none,
     this.schmitt = false,
+    this.note,
   });
 
   @override
@@ -270,9 +279,9 @@ class HarborPadPlan {
   /// even spread points, signal pads fill the next free positions in port
   /// order and spare pads fill the rest.
   ///
-  /// [options] set the pull and the Schmitt input of a port (all bits) or
-  /// of one bit (`<port>[bit]`). A pad gets one option at most. An option
-  /// that [library] cannot give on the pad kind is an error.
+  /// [options] set the pull, the Schmitt input and the note of a port (all
+  /// bits) or of one bit (`<port>[bit]`). A pad gets one option at most. An
+  /// option that [library] cannot give on the pad kind is an error.
   factory HarborPadPlan.build({
     required List<HarborPadPort> ports,
     required HarborPadLibrary library,
@@ -303,6 +312,21 @@ class HarborPadPlan {
       final bit = m == null ? null : int.parse(m.group(2)!);
       if (port.isEmpty || (bit != null && bit >= port.single.width)) {
         throw ArgumentError('Pad option ${o.signalName} is not a pad port');
+      }
+      final note = o.note;
+      if (note != null &&
+          (note.isEmpty ||
+              note.trim() != note ||
+              note.runes.any(
+                (c) =>
+                    c < 0x20 ||
+                    (c >= 0x7f && c <= 0x9f) ||
+                    c == 0x2028 ||
+                    c == 0x2029,
+              ))) {
+        throw ArgumentError(
+          'Pad option ${o.signalName} needs a note of plain text on one line',
+        );
       }
       for (var b = 0; b < port.single.width; b++) {
         if (bit != null && b != bit) continue;
@@ -338,6 +362,7 @@ class HarborPadPlan {
           bit: bit,
           pull: pull,
           schmitt: schmitt,
+          note: o?.note,
         );
         signals.add(pad);
         byName[key] = pad;

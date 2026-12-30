@@ -204,6 +204,9 @@ class HarborDocPad {
   /// The pin name that a `gpio-line-names` entry can use, or empty.
   final String pin;
 
+  /// A note of the pad for the pin table, or empty.
+  final String note;
+
   const HarborDocPad({
     required this.signal,
     required this.site,
@@ -213,6 +216,7 @@ class HarborDocPad {
     required this.function,
     required this.label,
     this.pin = '',
+    this.note = '',
   });
 }
 

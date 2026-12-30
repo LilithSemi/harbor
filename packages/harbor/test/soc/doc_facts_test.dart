@@ -289,6 +289,24 @@ void main() {
     expect(pad('uart0_tx').type, 'output');
   });
 
+  test('an ASIC pad note goes to its doc pad only', () {
+    final pads = buildDocAsicSoc(
+      padOptions: const [
+        HarborPadOption(
+          signalName: 'reset',
+          note: 'Hold low for 2 clocks to reset',
+        ),
+      ],
+    ).docFacts().pads;
+    expect(
+      {
+        for (final p in pads)
+          if (p.note.isNotEmpty) p.signal: p.note,
+      },
+      {'reset': 'Hold low for 2 clocks to reset'},
+    );
+  });
+
   test('the board pads give their standard, voltage and GPIO line', () {
     final pads = buildDocBoardSoc().docFacts().pads;
     final led0 = pads.firstWhere((p) => p.signal == 'led[0]');
