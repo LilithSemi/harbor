@@ -104,11 +104,15 @@ class Gf180mcuProvider extends PdkProvider {
     Gf180mcuVoltage.v5_0 => 'gf180mcu_fd_sc_mcu9t5v0',
   };
 
+  String get _corner => switch (voltage) {
+    Gf180mcuVoltage.v3_3 => 'tt_025C_3v30',
+    Gf180mcuVoltage.v5_0 => 'tt_025C_5v00',
+  };
+
   @override
   StandardCellLibrary get standardCellLibrary => StandardCellLibrary(
     name: _libName,
-    libertyPath:
-        '$pdkRoot/libs.ref/$_libName/lib/${_libName}__tt_025C_3v30.lib',
+    libertyPath: '$pdkRoot/libs.ref/$_libName/lib/${_libName}__$_corner.lib',
     lefPath: '$pdkRoot/libs.ref/$_libName/lef/$_libName.lef',
     techLefPath: '$pdkRoot/libs.ref/$_libName/techlef/${_libName}__nom.tlef',
     verilogPath: '$pdkRoot/libs.ref/$_libName/verilog/$_libName.v',

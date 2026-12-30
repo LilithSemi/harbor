@@ -46,6 +46,13 @@ void main() {
       expect(pdk.metalLayers, equals(5));
       expect(pdk.supplyVoltage, equals(3.3));
       expect(pdk.standardCellLibrary.name, equals('gf180mcu_fd_sc_mcu7t5v0'));
+      expect(
+        pdk.standardCellLibrary.libertyPath,
+        equals(
+          '/pdk/gf180mcuD/libs.ref/gf180mcu_fd_sc_mcu7t5v0/lib/'
+          'gf180mcu_fd_sc_mcu7t5v0__tt_025C_3v30.lib',
+        ),
+      );
     });
 
     test('5.0V variant', () {
@@ -55,6 +62,13 @@ void main() {
       );
       expect(pdk.supplyVoltage, equals(5.0));
       expect(pdk.standardCellLibrary.name, equals('gf180mcu_fd_sc_mcu9t5v0'));
+      expect(
+        pdk.standardCellLibrary.libertyPath,
+        equals(
+          '/pdk/gf180mcuD/libs.ref/gf180mcu_fd_sc_mcu9t5v0/lib/'
+          'gf180mcu_fd_sc_mcu9t5v0__tt_025C_5v00.lib',
+        ),
+      );
     });
 
     test('ioCell returns AnalogBlock', () {

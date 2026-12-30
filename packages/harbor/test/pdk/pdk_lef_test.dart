@@ -243,7 +243,7 @@ void main() {
       (root) => Gf180mcuProvider(pdkRoot: root, voltage: Gf180mcuVoltage.v5_0),
       'GF180MCU_PDK_ROOT',
       'gf180mcuD',
-      'tt_025C_3v30',
+      'tt_025C_5v00',
     );
   });
 
