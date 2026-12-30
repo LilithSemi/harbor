@@ -195,7 +195,10 @@ class HarborTypstGenerator {
       !r.writable ? 'ro' : (!r.readable ? 'wo' : 'rw');
 
   String _blockDiagram() {
-    final known = {for (final c in facts.clocks) c.name};
+    // A SoC with no clock list runs every device on the input port `clk`,
+    // and its devices have the empty domain name.
+    final plain = facts.clocks.isEmpty;
+    final known = {for (final c in facts.clocks) c.name, if (plain) ''};
     for (final d in facts.devices) {
       if (!known.contains(d.domain)) {
         throw StateError(
@@ -215,8 +218,21 @@ class HarborTypstGenerator {
         ? 16
         : 8;
     final domains = <String>[];
-    for (final c in facts.clocks) {
-      final ds = facts.devices.where((d) => d.domain == c.name).toList();
+    final shown = plain
+        ? const [
+            HarborDocClock(
+              name: 'clk',
+              frequency: 0,
+              source: 'input clk',
+              primary: true,
+              devices: [],
+            ),
+          ]
+        : facts.clocks;
+    for (final c in shown) {
+      final ds = facts.devices
+          .where((d) => d.domain == (plain ? '' : c.name))
+          .toList();
       if (ds.isEmpty) continue;
       final cdc = ds.any((d) => d.crossed) ? '"CDC"' : 'none';
       final devs = [
@@ -224,15 +240,18 @@ class HarborTypstGenerator {
           '(${_s(d.name)}, ${_s(d.kind)}, ${_s(_hex(d.base, digits))}, '
               '${d.irqs.isEmpty ? 'none' : _s(d.irqs.join(','))})',
       ];
+      final rate = plain ? 'rate set by the host' : _mhz(c.frequency);
       domains.add(
-        '(${_s(c.name)}, ${_s(_mhz(c.frequency))}, ${_s(c.source)}, $cdc, '
-        '${_list(devs)})',
+        '(${_s(c.name)}, ${_s(rate)}, ${_s(c.source)}, $cdc, ${_list(devs)})',
       );
     }
+    final fabricAt = plain && facts.fabricDomain.isEmpty
+        ? 'clk'
+        : facts.fabricDomain;
     final width = facts.fabricDataWidth;
     final fabric = width == null
-        ? '${facts.fabricKind}, ${facts.fabricDomain}'
-        : '${facts.fabricKind} $width-bit, ${facts.fabricDomain}';
+        ? '${facts.fabricKind}, $fabricAt'
+        : '${facts.fabricKind} $width-bit, $fabricAt';
     return '${_head('Block diagram')}#block-diagram(cores: ${_list(cores)}, '
         'masters: ${_list(masters)}, fabric: ${_s(fabric)}, '
         'domains: ${_list(domains)})\n';

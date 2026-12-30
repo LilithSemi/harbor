@@ -554,6 +554,36 @@ void main() {
     Simulator.reset();
   });
 
+  test('a soc with no clock list draws its devices on clk', () {
+    Simulator.reset();
+    final plain = HarborSoC(
+      name: 'Plain',
+      compatible: 'test,plain',
+      target: const HarborSimTarget(frequency: 50000000),
+    );
+    final cpu = plain.addMaster(DocCpu());
+    plain.addPeripheral(
+      HarborUart(
+        baseAddress: 0x10000000,
+        busAddressWidth: 32,
+        busDataWidth: 32,
+        regShift: 2,
+        name: 'uart0',
+      ),
+    );
+    cpu.pullUp(plain);
+    plain.buildFabric();
+    final facts = plain.docFacts();
+    expect(facts.clocks, isEmpty);
+    final diagram = HarborTypstGenerator(
+      facts,
+    ).generate()['block-diagram.typ']!;
+    expect(diagram, contains('("clk", "rate set by the host", "input clk"'));
+    expect(diagram, contains('("uart0", "dev", "0x10000000", "1")'));
+    expect(diagram, contains(', clk"'));
+    Simulator.reset();
+  });
+
   test('generateDocs writes the files', () {
     final dir = Directory.systemTemp.createTempSync('harbor_doc');
     addTearDown(() => dir.deleteSync(recursive: true));
