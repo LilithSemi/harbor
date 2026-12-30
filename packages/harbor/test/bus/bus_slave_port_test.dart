@@ -15,12 +15,13 @@ int _fnv(String s) {
 }
 
 // FNV-1a and length of the netlist of a crossed GPIO built before
-// registerRequest was added, and for AXI4 after the access flops were added.
-// A crossed port without the flag must keep it.
+// registerRequest was added, for AXI4 after the access flops were added,
+// and after the GPIO decode moved to a register block. A crossed port
+// without the flag must keep it.
 const _crossedGpio = {
-  HarborFabricKind.wishbone: ('60a4ca2511691427', 18341),
-  HarborFabricKind.axi4: ('-71a7af55f85c701e', 21827),
-  HarborFabricKind.tilelink: ('445c08d40d56e3d7', 23803),
+  HarborFabricKind.wishbone: ('275907c2ed9dbec1', 25828),
+  HarborFabricKind.axi4: ('5f1d93ba88cef54a', 29295),
+  HarborFabricKind.tilelink: ('-1b8c7aec81039a37', 31285),
 };
 
 BusSlavePort _create(
