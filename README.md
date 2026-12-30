@@ -56,13 +56,14 @@ The multiplier builds from a plain `*` on sliced operands by default (`HarborFpu
 
 ### Linux Support
 
-16 kernel modules for Linux 7.0:
+19 kernel modules for Linux 7.0:
 
 ```
 harbor_gpio    harbor_spi      harbor_i2c     harbor_sdio
 harbor_dma     harbor_pwm      harbor_wdt     harbor_eth
 harbor_usb     harbor_display  harbor_pmu     harbor_pcie
 harbor_temp    harbor_media    harbor_audio   harbor_efuse
+harbor_power   harbor_spi_flash harbor_ps2
 ```
 
 OpenSBI platform definition for firmware integration.

@@ -31,6 +31,7 @@ stdenv.mkDerivation {
       ../../packages/harbor_kmod/audio
       ../../packages/harbor_kmod/efuse
       ../../packages/harbor_kmod/power
+      ../../packages/harbor_kmod/ps2
     ];
   };
 

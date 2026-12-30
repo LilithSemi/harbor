@@ -21,3 +21,4 @@ obj-$(CONFIG_HARBOR_MEDIA)	+= media/harbor_media.o
 obj-$(CONFIG_HARBOR_AUDIO)	+= audio/harbor_audio.o
 obj-$(CONFIG_HARBOR_EFUSE)	+= efuse/harbor_efuse.o
 obj-$(CONFIG_HARBOR_POWER)	+= power/harbor_power.o
+obj-$(CONFIG_HARBOR_PS2)		+= ps2/harbor_ps2.o

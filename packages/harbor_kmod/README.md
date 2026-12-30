@@ -12,6 +12,7 @@ Out-of-tree Linux kernel drivers for Harbor SoC peripherals.
 | `harbor_sdio` | `harbor,sdio`, `harbor,sdhci` | SD/SDIO/eMMC host controller (ADMA) |
 | `harbor_spi_flash` | `harbor,spi-flash-port` | MTD driver for the SPI flash write port |
 | `harbor_display` | `harbor,display` | DRM driver for the sdram scanout display, one fixed mode, vblank interrupt. It takes buffers of the full screen size only: a dumb buffer of another size is refused. It takes its buffers from the `memory-region` of the node, or from the default DMA pool or CMA area when the node has none. |
+| `harbor_ps2` | `harbor,ps2` | PS/2 host, one serio port for `atkbd` or `psmouse` |
 
 An image that loads only the modules on an allow list must name each driver it needs, for example `harbor_gpio`. Otherwise the device appears in the tree with no driver bound.
 

@@ -142,4 +142,11 @@ config HARBOR_POWER
 	  Driver for the Harbor power controller. It gives the power key and
 	  the reset cause. The module is harbor_power.
 
+config HARBOR_PS2
+	tristate "Harbor PS/2 host"
+	depends on SERIO
+	help
+	  Serio driver for the "harbor,ps2" host. It gives one port for a PS/2
+	  keyboard or mouse. The module is harbor_ps2.
+
 endif # HARBOR
