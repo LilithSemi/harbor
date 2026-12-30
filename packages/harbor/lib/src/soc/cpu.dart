@@ -68,6 +68,11 @@ class HarborCpu with HarborPrettyString {
   /// master. The SoC throws when it matches no master port or more than one.
   final String? master;
 
+  /// The address of the first fetch after reset (optional). The caller passes
+  /// the same value its core uses, from one source. The manual shows it. The
+  /// SoC throws when a boot sequencer with a load has another vector.
+  final int? resetVector;
+
   const HarborCpu({
     required this.hartId,
     required this.isa,
@@ -83,6 +88,7 @@ class HarborCpu with HarborPrettyString {
     this.icache,
     this.dcache,
     this.master,
+    this.resetVector,
   });
 
   /// A copy of this hart with the given fields changed.
@@ -105,6 +111,7 @@ class HarborCpu with HarborPrettyString {
     icache: icache,
     dcache: dcache,
     master: master,
+    resetVector: resetVector,
   );
 
   @override
@@ -135,6 +142,8 @@ class HarborCpu with HarborPrettyString {
     if (icache != null) buf.writeln('${c}icache: $icache,');
     if (dcache != null) buf.writeln('${c}dcache: $dcache,');
     if (master != null) buf.writeln('${c}master: $master,');
+    if (resetVector != null)
+      buf.writeln('${c}resetVector: 0x${resetVector!.toRadixString(16)},');
     buf.write('$p)');
     return buf.toString();
   }

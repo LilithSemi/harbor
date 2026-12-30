@@ -681,6 +681,33 @@ void main() {
       expect(seq.harts.single.resetVector, 0x80000000);
     });
 
+    test('the hart vector wins, and a conflict with the sequencer throws', () {
+      Simulator.reset();
+      final own = buildDocPowerUpSoc(cpuResetVector: 0x1000).docFacts();
+      expect(own.harts.single.resetVector, 0x1000);
+      Simulator.reset();
+      final same = buildDocPowerUpSoc(
+        bootSequencer: true,
+        cpuResetVector: 0x80000000,
+      ).docFacts();
+      expect(same.harts.single.resetVector, 0x80000000);
+      Simulator.reset();
+      final clash = buildDocPowerUpSoc(
+        bootSequencer: true,
+        cpuResetVector: 0x1000,
+      );
+      expect(
+        clash.docFacts,
+        throwsA(
+          isA<StateError>().having(
+            (e) => e.message,
+            'message',
+            allOf(contains('0x1000'), contains('0x80000000')),
+          ),
+        ),
+      );
+    });
+
     test('the counts are the widths of the built flops', () async {
       await soc.build();
       int width(String name) => soc.internalSignals

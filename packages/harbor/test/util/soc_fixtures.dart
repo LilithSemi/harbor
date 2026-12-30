@@ -540,10 +540,12 @@ HarborSoC buildDocSnoopSoc({
 /// reset, the MMCM domain `sys` and the board clock domain `osc`. [sections]
 /// go to [HarborSoC.addDocSection] in order. With [bootSequencer], the SoC
 /// has a [HarborBootSequencer] with the reset vector 0x80000000 on a load.
+/// [cpuResetVector] is the reset vector of the hart.
 /// The fabric is built.
 HarborSoC buildDocPowerUpSoc({
   List<HarborDocSection> sections = const [],
   bool bootSequencer = false,
+  int? cpuResetVector,
 }) {
   final board = HarborBoard.get('kc705');
   final soc = HarborSoC(
@@ -552,7 +554,14 @@ HarborSoC buildDocPowerUpSoc({
     target: board.fpgaTarget(pins: ['clk']),
     externalReset: true,
     softReset: true,
-    cpus: [HarborCpu(hartId: 0, isa: 'rv64imac', master: 'cpu')],
+    cpus: [
+      HarborCpu(
+        hartId: 0,
+        isa: 'rv64imac',
+        master: 'cpu',
+        resetVector: cpuResetVector,
+      ),
+    ],
     clocks: [
       HarborClockConfig.fixed(
         name: 'sys',

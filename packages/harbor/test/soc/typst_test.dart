@@ -972,6 +972,15 @@ void main() {
       );
     });
 
+    test('a hart reset vector is in the harts table', () {
+      Simulator.reset();
+      final p = HarborTypstGenerator(
+        buildDocPowerUpSoc(cpuResetVector: 0x1000).docFacts(),
+      ).generate()['power-up.typ']!;
+      expect(p, contains('[#"system"], [#"0x00001000"],)'));
+      expect(p, isNot(contains('set by the core')));
+    });
+
     test('a sim SoC gives its reset port and no lock wait', () async {
       Simulator.reset();
       final sim = HarborTypstGenerator(

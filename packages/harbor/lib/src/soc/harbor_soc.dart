@@ -2337,6 +2337,17 @@ class HarborSoC extends BridgeModule implements HarborStatusPortSource {
         HarborDeviceTreeClock.fixed(d.name, hz: realHzOf(d.name).round()),
   ];
 
+  int? _hartResetVector(HarborCpu cpu, int? sequencer) {
+    final own = cpu.resetVector;
+    if (own != null && sequencer != null && own != sequencer) {
+      throw StateError(
+        'hart ${cpu.hartId} has the reset vector 0x${own.toRadixString(16)} '
+        'but the boot sequencer has 0x${sequencer.toRadixString(16)}',
+      );
+    }
+    return own ?? sequencer;
+  }
+
   // The harts with their clock domain, clock rate and timebase from the SoC
   // clocks. The clock rate is the real rate of the hart domain. The timebase
   // is the real rate of the CLINT domain. A caller value that is not the real
@@ -4729,6 +4740,12 @@ class HarborSoC extends BridgeModule implements HarborStatusPortSource {
       return c != 0 ? c : harborNaturalCompare(a.site, b.site);
     });
 
+    final sequencerVector = subModules
+        .whereType<HarborBootSequencer>()
+        .where((s) => s.output('reset_vector').dstConnections.isNotEmpty)
+        .firstOrNull
+        ?.resetVector;
+
     return HarborDocFacts(
       name: name,
       title: displayName,
@@ -4748,13 +4765,7 @@ class HarborSoC extends BridgeModule implements HarborStatusPortSource {
               model: c.model,
               domain: domain,
               master: m?.name,
-              resetVector: subModules
-                  .whereType<HarborBootSequencer>()
-                  .where(
-                    (s) => s.output('reset_vector').dstConnections.isNotEmpty,
-                  )
-                  .firstOrNull
-                  ?.resetVector,
+              resetVector: _hartResetVector(c, sequencerVector),
               frequency: _clockDomains.containsKey(domain)
                   ? realHzOf(domain).round()
                   : c.clockFrequency ?? 0,
