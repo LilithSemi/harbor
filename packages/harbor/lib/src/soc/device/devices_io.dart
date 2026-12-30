@@ -3,6 +3,7 @@ import 'package:rohd_bridge/rohd_bridge.dart';
 import '../../peripherals/ethernet.dart';
 import '../../peripherals/ethernet/eth_config.dart';
 import '../../peripherals/i2c.dart';
+import '../../peripherals/ps2.dart';
 import '../../peripherals/sdio.dart';
 import '../../peripherals/spi.dart';
 import '../board.dart' show HarborSdCardDetect;
@@ -539,10 +540,108 @@ class HarborEthernetDevice extends HarborDevice {
   }
 }
 
+/// A PS/2 host. With the name `ps2`, the pads are the board pins `ps2_clk`
+/// and `ps2_data`. The error counts become status ports.
+class HarborPs2Device extends HarborDevice {
+  @override
+  String get type => 'ps2';
+  @override
+  int? get defaultSize => 0x1000;
+  @override
+  int interrupts(HarborDeviceSpec spec) => 1;
+  @override
+  List<HarborDeviceParam> get params => const [
+    HarborDeviceParam.integer(
+      'depth',
+      doc: 'Bytes in the RX FIFO, a power of two from 2 to 256.',
+      defaultValue: 16,
+      min: 2,
+      max: 256,
+      validate: _checkDepth,
+    ),
+    HarborDeviceParam.integer(
+      'filter-ns',
+      doc: 'Glitch filter on CLK and DATA in ns, 5000 or less.',
+      defaultValue: 1000,
+      min: 0,
+      max: HarborPs2.maxFilterNs,
+    ),
+    harborDeviceClockParam,
+  ];
+
+  static String? _checkDepth(Object value, HarborDeviceContext ctx) {
+    final d = value as int;
+    return d & (d - 1) == 0 ? null : 'must be a power of two';
+  }
+
+  @override
+  List<HarborDeviceIssue> check(
+    HarborDeviceSpec spec,
+    HarborDeviceContext ctx,
+  ) {
+    final hz = _clockHz(ctx, spec.clock);
+    if (hz == null) {
+      return [
+        spec.issue(
+          'the rate of clock domain ${spec.clock} is not known',
+          key: 'clock',
+        ),
+      ];
+    }
+    return [
+      for (final m in HarborPs2.issues(
+        clockHz: hz,
+        fifoDepth: spec.get<int>('depth'),
+        filterNs: spec.get<int>('filter-ns'),
+        busDataWidth: ctx.busDataWidth ?? 32,
+      ))
+        spec.issue(m),
+    ];
+  }
+
+  static const _lines = ['clk', 'data'];
+
+  @override
+  HarborDeviceParts build(HarborDeviceSpec spec, HarborDeviceContext ctx) {
+    final pads = ctx.target is HarborFpgaTarget;
+    final ps2 = HarborPs2(
+      baseAddress: spec.address!,
+      clockFrequency: ctx.clockHz(spec.clock),
+      fifoDepth: spec.get<int>('depth'),
+      filterNs: spec.get<int>('filter-ns'),
+      pads: pads,
+      busAddressWidth: ctx.busAddressWidth ?? 12,
+      busDataWidth: ctx.busDataWidth ?? 32,
+      fabricKind: ctx.fabric,
+      crossFabricClock: spec.clock != null,
+      name: spec.name,
+    );
+    return HarborDeviceParts(
+      peripheral: ps2,
+      clockDomain: spec.clock,
+      pins: [
+        for (final l in _lines)
+          if (pads)
+            HarborDevicePin('ps2_$l', '${spec.name}_$l')
+          else
+            for (final s in ['in', 'out', 'oe'])
+              HarborDevicePin('ps2_${l}_$s', '${spec.name}_${l}_$s'),
+      ],
+      extra: (soc) {
+        for (final p in HarborPs2.countPorts) {
+          soc.exposeStatus(ps2, p);
+        }
+      },
+      extraPorts: [for (final p in HarborPs2.countPorts) '${spec.name}_$p'],
+    );
+  }
+}
+
 /// Registers the IO devices through [register].
 void registerIoDevices(void Function(HarborDevice) register) {
   register(HarborSpiDevice());
   register(HarborI2cDevice());
   register(HarborSdioDevice());
   register(HarborEthernetDevice());
+  register(HarborPs2Device());
 }

@@ -406,6 +406,7 @@ export 'src/peripherals/registers/gpio_registers.dart';
 export 'src/peripherals/registers/i2c_registers.dart';
 export 'src/peripherals/registers/jtag_uart_registers.dart';
 export 'src/peripherals/registers/plic_registers.dart';
+export 'src/peripherals/registers/ps2_registers.dart';
 export 'src/peripherals/registers/reset_controller_registers.dart';
 export 'src/peripherals/registers/spi_registers.dart';
 export 'src/peripherals/registers/spi_flash_port_registers.dart';
@@ -493,6 +494,7 @@ export 'src/peripherals/sram_core.dart'
 export 'src/peripherals/temperature_sensor.dart';
 export 'src/peripherals/unit_id.dart';
 export 'src/peripherals/jtag_uart.dart';
+export 'src/peripherals/ps2.dart';
 export 'src/peripherals/uart.dart';
 export 'src/peripherals/usb.dart';
 export 'src/peripherals/usb_core.dart';
