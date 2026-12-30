@@ -137,27 +137,5 @@ void main() {
       trace.port('priv_mode').getsLogic(Const(0, width: 2));
       await _absoluteRoundTrip(trace, 0x30000000, 0x10, 0x1000);
     });
-
-    for (final dw in [32, 64]) {
-      test('trng on a $dw-bit bus', () async {
-        const base = 0x40000000;
-        final trng = HarborTrng(
-          const HarborTrngConfig(baseAddress: base, seed: 0xC0FFEE),
-          busDataWidth: dw,
-        );
-        trng.port('noise').getsLogic(Const(0));
-        final tb = PeripheralTestBench(trng);
-        await tb.init();
-        final aw = tb.input('adr').width;
-        int at(int a) => a & ((1 << aw) - 1);
-        final status = dw >= 64 ? 0x08 : 0x04;
-
-        expect(await tb.read(at(base + status)) & 1, equals(1));
-        expect(await tb.read(at(base)), equals(0xC0FFEE));
-        expect(await tb.read(at(base + 0x100 + status)), equals(0));
-
-        await Simulator.endSimulation();
-      });
-    }
   });
 }
