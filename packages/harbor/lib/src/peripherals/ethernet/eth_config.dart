@@ -1,6 +1,15 @@
 import '../../util/pretty_string.dart';
 import 'eth_rx_csum.dart' show HarborEthRxCsum;
 
+/// Which side adds the RGMII clock delays.
+enum HarborEthRgmiiDelay {
+  /// The MAC shifts the TX clock by 90 degrees and the PHY adds the RX delay.
+  mac,
+
+  /// The PHY adds both delays, device tree `phy-mode` is `rgmii-id`.
+  phy,
+}
+
 /// Ethernet PHY interface a MAC is built for.
 enum HarborEthPhy {
   /// Media independent interface.
@@ -209,19 +218,20 @@ class HarborEthernetConfig with HarborPrettyString {
       HarborEthernetConfig(phy: phy);
 
   /// Full MAC. Pause, TX checksum offload and PTP stay off until they exist.
-  factory HarborEthernetConfig.full({required HarborEthPhy phy}) =>
-      HarborEthernetConfig(
-        phy: phy,
-        maxSpeed: phy.gigabit
-            ? HarborEthSpeed.mbps1000
-            : HarborEthSpeed.mbps100,
-        multicastHash: true,
-        promiscuous: true,
-        txFifoBytes: 4096,
-        rxFifoBytes: 4096,
-        outstanding: 4,
-        burstBeats: 16,
-      );
+  factory HarborEthernetConfig.full({
+    required HarborEthPhy phy,
+    bool txClockShift = true,
+  }) => HarborEthernetConfig(
+    phy: phy,
+    txClockShift: txClockShift,
+    maxSpeed: phy.gigabit ? HarborEthSpeed.mbps1000 : HarborEthSpeed.mbps100,
+    multicastHash: true,
+    promiscuous: true,
+    txFifoBytes: 4096,
+    rxFifoBytes: 4096,
+    outstanding: 4,
+    burstBeats: 16,
+  );
 
   /// MAC for one KSZ9031 RGMII PHY of the Alinx AX7203, with the options
   /// of [HarborEthernetConfig.full].

@@ -28,6 +28,8 @@ import 'eth_phy_rx_stage.dart';
 /// `rgmii_txc` register runs on [clk125_90], so the clock is 2 ns after the
 /// data. When it is false, the clock has the phase of the data and the PHY
 /// must add the delay. The KSZ9031 can do this with its pad skew registers.
+/// Without the shift the front end has no `clk125_90` input and [clk125_90]
+/// can be null.
 /// With the shift, the `rgmii_txc` pattern goes from [clk125] flops to
 /// [clk125_90] flops. [constraints] gives that path 2 clocks of setup, so
 /// the shifted flops can take the pattern 2 ns or 10 ns after it changes.
@@ -94,7 +96,7 @@ class HarborEthPhyRgmii extends Module {
     required Logic reset,
     required Logic speed,
     required Logic clk125,
-    required Logic clk125_90,
+    Logic? clk125_90,
     required Logic rgmiiRxc,
     required Logic rgmiiRxd,
     required Logic rgmiiRxCtl,
@@ -146,7 +148,9 @@ class HarborEthPhyRgmii extends Module {
     reset = addInput('reset', reset);
     speed = addInput('speed', speed, width: 2);
     final tclk = addInput('clk125', clk125);
-    final tclk90 = addInput('clk125_90', clk125_90);
+    final tclk90 = config.txClockShift
+        ? addInput('clk125_90', clk125_90!)
+        : null;
     final rxcPin = addInput('rgmii_rxc', rgmiiRxc);
     final rxdPin = addInput('rgmii_rxd', rgmiiRxd, width: 4);
     final rxCtlPin = addInput('rgmii_rx_ctl', rgmiiRxCtl);
@@ -271,7 +275,7 @@ class HarborEthPhyRgmii extends Module {
             oddr(tclk, tRst, dD1[i], dD2[i], 'txd_oddr_$i'),
         ].rconcat();
     txCtlOut <= oddr(tclk, tRst, cD1, cD2, 'tx_ctl_oddr');
-    if (config.txClockShift) {
+    if (tclk90 != null) {
       // One register on the shifted clock, so the ODDR inputs come from
       // flops of its own clock. It takes the value 2 ns after the data
       // registers, so the clock stays in step with the data.

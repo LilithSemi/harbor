@@ -509,13 +509,9 @@ class EthMacBench {
         );
         final clk125 = SimpleClockGenerator(8).clk;
         drive('clk125', clk125);
-        // With no TX clock shift the front end does not use clk125_90.
-        drive(
-          'clk125_90',
-          config.txClockShift
-              ? ethShiftedClock(clk125, 2, name: 'clk125_90')
-              : clk125,
-        );
+        if (config.txClockShift) {
+          drive('clk125_90', ethShiftedClock(clk125, 2, name: 'clk125_90'));
+        }
         drive('rgmii_rxc', m.rxc);
         drive('rgmii_rxd', m.rxd);
         drive('rgmii_rx_ctl', m.rxCtl);

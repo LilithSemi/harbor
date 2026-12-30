@@ -241,6 +241,34 @@ void main() {
       expect(dev.check(kc, kcBoard), isEmpty);
     });
 
+    test('rgmii-delay selects who adds the delays', () {
+      final dev = _device(set, 'ethernet');
+      final nexys = _ctx(board: HarborBoard.get('nexys-video'));
+      final phy = _spec(set, 'ethernet:0x1000:tx-clock=a', nexys);
+      expect(phy.get<String?>('rgmii-delay'), 'phy');
+      expect(dev.check(phy, nexys), isEmpty);
+      final withTx90 = _spec(
+        set,
+        'ethernet:0x1000:tx-clock=a,tx90-clock=b',
+        nexys,
+      );
+      final issue = dev.check(withTx90, nexys).single;
+      expect(issue.key, 'tx90-clock');
+      expect(issue.message, contains('no clk125_90'));
+      final ax = _ctx(board: HarborBoard.get('ax7203'));
+      expect(
+        _spec(
+          set,
+          'ethernet:0x1000:tx-clock=a,tx90-clock=b',
+          ax,
+        ).get<String?>('rgmii-delay'),
+        'mac',
+      );
+      final mii = _ctx(board: _board(phy: HarborEthPhy.mii));
+      final onMii = _spec(set, 'ethernet:0x1000:rgmii-delay=phy', mii);
+      expect(dev.check(onMii, mii).single.key, 'rgmii-delay');
+    });
+
     test('a gmii board other than the kc705 has no known delay taps', () {
       final dev = _device(set, 'ethernet');
       final other = _ctx(board: _board(phy: HarborEthPhy.gmii));
@@ -614,6 +642,28 @@ void main() {
       expect(_driver(mac, 'clk125'), soc.clockDomain('tx')!.clk);
       expect(_driver(mac, 'clk125_90'), soc.clockDomain('tx90')!.clk);
       expect(mac.inputs.containsKey('clk200'), isFalse);
+    });
+
+    test('nexys-video builds an rgmii MAC with the phy delays', () {
+      final ctx = _ctx(
+        board: HarborBoard.get('nexys-video'),
+        clocks: {'tx': 125000000},
+      );
+      final soc = socWith(['tx']);
+      final mac = applyEth(soc, 'ethernet:0x1000:phy=rgmii,tx-clock=tx', ctx);
+      expect(_driver(mac, 'clk125'), soc.clockDomain('tx')!.clk);
+      expect(mac.inputs.containsKey('clk125_90'), isFalse);
+      expect(mac.inputs.containsKey('clk200'), isFalse);
+      expect(mac.inputs, isNot(contains(HarborIdelayCtrlUser.rdyPort)));
+      expect(mac.outputs, isNot(contains(HarborIdelayCtrlUser.rstPort)));
+      expect(mac.dtNode.properties['phy-mode'], 'rgmii-id');
+      expect(mac.dtNode.properties.containsKey('phy-handle'), isFalse);
+    });
+
+    test('rgmii-delay=mac on nexys-video needs tx90-clock', () {
+      final ctx = _ctx(board: HarborBoard.get('nexys-video'));
+      final s = _spec(set, 'ethernet:0x1000:rgmii-delay=mac,tx-clock=a', ctx);
+      expect(_device(set, 'ethernet').check(s, ctx).single.key, 'tx90-clock');
     });
 
     test('a missing domain throws', () {

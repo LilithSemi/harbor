@@ -747,7 +747,7 @@ class HarborEthernetMac extends BridgeModule
           reset: reset,
           speed: speed,
           clk125: inPort('clk125'),
-          clk125_90: inPort('clk125_90'),
+          clk125_90: config.txClockShift ? inPort('clk125_90') : null,
           rgmiiRxc: inPort('rgmii_rxc'),
           rgmiiRxd: inPort('rgmii_rxd', 4),
           rgmiiRxCtl: inPort('rgmii_rx_ctl'),

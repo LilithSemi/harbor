@@ -368,6 +368,17 @@ class HarborEthernetDevice extends HarborDevice {
       allowed: ['gmii', 'rgmii', 'mii', 'rmii'],
       defaultFrom: _boardPhy,
     ),
+    HarborDeviceParam.enumeration(
+      'rgmii-delay',
+      doc:
+          'RGMII only. mac: the MAC shifts the TX clock and needs tx90-clock. '
+          'phy: the PHY adds both delays and the device tree says rgmii-id. '
+          'The PHY sets the delays from phy-mode over MDIO (Linux realtek '
+          'does this for the RTL8211E). A boot stage that uses the net '
+          'without Linux must set them itself. Default from the board, else mac.',
+      allowed: ['mac', 'phy'],
+      defaultFrom: _boardDelay,
+    ),
     _dmaSharedParam,
     _outstandingParam,
     HarborDeviceParam.clock(
@@ -383,6 +394,14 @@ class HarborEthernetDevice extends HarborDevice {
 
   static Object? _boardPhy(HarborDeviceContext ctx) =>
       ctx.board?.ethernetPhy?.name;
+
+  static Object? _boardDelay(HarborDeviceContext ctx) =>
+      ctx.board?.ethernetPhy == HarborEthPhy.rgmii
+      ? ctx.board!.rgmiiDelay.name
+      : null;
+
+  bool _phyDelay(HarborDeviceSpec spec) =>
+      spec.get<String?>('rgmii-delay') == 'phy';
 
   static const _phyPins = {
     HarborEthPhy.gmii: [
@@ -441,7 +460,7 @@ class HarborEthernetDevice extends HarborDevice {
     final phy = _phy(spec)!;
     return phy == HarborEthPhy.gmii && _isKc705Gmii(ctx)
         ? HarborEthernetConfig.kc705()
-        : HarborEthernetConfig.full(phy: phy);
+        : HarborEthernetConfig.full(phy: phy, txClockShift: !_phyDelay(spec));
   }
 
   @override
@@ -451,6 +470,7 @@ class HarborEthernetDevice extends HarborDevice {
   ) {
     final phy = _phy(spec);
     final fact = ctx.board?.ethernetPhy;
+    final explicitDelay = spec.get<String?>('rgmii-delay') != null;
     return [
       if (phy == null)
         spec.issue('needs a phy, the board gives none', key: 'phy')
@@ -465,10 +485,19 @@ class HarborEthernetDevice extends HarborDevice {
           'no gmii delay taps are known for the board ${ctx.board!.name}',
           key: 'phy',
         ),
+      if (phy != null && phy != HarborEthPhy.rgmii && explicitDelay)
+        spec.issue(
+          'the  MAC has no RGMII delays for rgmii-delay',
+          key: 'rgmii-delay',
+        ),
       if (phy != null)
         for (final (key, port, needed) in [
           ('tx-clock', 'clk125', phy.gigabit),
-          ('tx90-clock', 'clk125_90', phy == HarborEthPhy.rgmii),
+          (
+            'tx90-clock',
+            'clk125_90',
+            phy == HarborEthPhy.rgmii && !_phyDelay(spec),
+          ),
         ])
           if (needed && spec.get<String?>(key) == null)
             spec.issue('the ${phy.name} PHY needs the $key key', key: key)

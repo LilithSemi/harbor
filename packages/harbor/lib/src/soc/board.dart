@@ -1,6 +1,7 @@
 import 'board_gpio.dart';
 import 'board_led.dart';
-import '../peripherals/ethernet/eth_config.dart' show HarborEthPhy;
+import '../peripherals/ethernet/eth_config.dart'
+    show HarborEthPhy, HarborEthRgmiiDelay;
 import 'target.dart';
 
 /// How the SD card slot detect pin of a board reads.
@@ -163,6 +164,9 @@ class HarborBoard {
   /// or the interface is not known.
   final HarborEthPhy? ethernetPhy;
 
+  /// Which side adds the RGMII clock delays on the board Ethernet port.
+  final HarborEthRgmiiDelay rgmiiDelay;
+
   const HarborBoard({
     required this.name,
     required this.vendor,
@@ -189,6 +193,7 @@ class HarborBoard {
     this.spiFlashPart,
     this.sdramPart,
     this.ethernetPhy,
+    this.rgmiiDelay = HarborEthRgmiiDelay.mac,
   }) : speedGrade =
            speedGrade ??
            (vendor == HarborFpgaVendor.ecp5
@@ -340,6 +345,7 @@ class HarborBoard {
         spiFlashPart: spiFlashPart,
         sdramPart: sdramPart,
         ethernetPhy: ethernetPhy,
+        rgmiiDelay: rgmiiDelay,
       );
 
   String get _vendorPrefix => switch (vendor) {
@@ -2073,6 +2079,7 @@ const _nexysVideo = HarborBoard(
   name: 'nexys-video',
   vivadoPins: true,
   ethernetPhy: HarborEthPhy.rgmii,
+  rgmiiDelay: HarborEthRgmiiDelay.phy,
   sdPowerSwitch: HarborSdPowerSwitch(pin: 'sd_reset', activeLow: true),
   vendor: HarborFpgaVendor.openXc7,
   device: 'xc7a200t',

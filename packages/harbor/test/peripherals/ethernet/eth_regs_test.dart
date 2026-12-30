@@ -869,6 +869,11 @@ void main() {
         ).dtNode.properties['phy-mode'],
         'rgmii-id',
       );
+      final noShift = mac(
+        HarborEthernetConfig(phy: HarborEthPhy.rgmii, txClockShift: false),
+      );
+      expect(noShift.inputs.keys, isNot(contains('clk125_90')));
+      expect(noShift.inputs.keys, isNot(contains('clk200')));
     });
 
     test('ACPI device carries the PHY properties of the device tree', () {
