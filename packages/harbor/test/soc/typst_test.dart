@@ -484,7 +484,7 @@ void main() {
       page,
       contains(
         '#block-diagram(cores: (("harts 0-1", "rv64imac", none, '
-        '"sys, 100 MHz"),), cores-label: "cores, sys 100 MHz", '
+        '"sys, 100 MHz", none),), cores-label: "cores, sys 100 MHz", '
         'masters: (("cpu", none, "sys, 100 MHz", none),), ',
       ),
     );
@@ -493,7 +493,7 @@ void main() {
     expect(page, contains('("sys", "100 MHz", "PLL MMCME2_ADV", none, '));
   });
 
-  test('a hart in the block diagram names the index of its master', () {
+  test('a hart in the block diagram links to its master', () {
     HarborDocMaster m(String n, [int? hart]) =>
         HarborDocMaster(name: n, domain: 'sys', crossed: false, hart: hart);
     final facts = HarborDocFacts(
@@ -517,9 +517,38 @@ void main() {
     expect(
       page,
       contains(
-        'cores: (("hart 0", "rv64i", 3, none), ("hart 1", "rv64i", 1, none),)',
+        'cores: (("hart 0", "rv64i", "", none, none), ("hart 1", "rv64i", "", none, none),)',
       ),
     );
+    expect(
+      page,
+      contains(
+        'masters: (("dma", none, "sys", none), ("display", none, "sys", none),)',
+      ),
+    );
+  });
+
+  test('a master that a hart names is not in the masters row', () {
+    HarborDocMaster m(String n, {int? hart, bool crossed = false}) =>
+        HarborDocMaster(name: n, domain: 'sys', crossed: crossed, hart: hart);
+    final facts = HarborDocFacts(
+      name: 'x',
+      title: 'X',
+      fabricKind: 'axi4',
+      fabricDataWidth: 64,
+      fabricDomain: 'sys',
+      harts: const [HarborDocHart(id: 0, isa: 'rv64i')],
+      masters: [m('dma'), m('core0', hart: 0, crossed: true)],
+      devices: const [],
+      memoryMap: const [],
+      clocks: const [],
+      interrupts: const [],
+      pads: const [],
+    );
+    final page = HarborTypstGenerator(facts).generate()['block-diagram.typ']!;
+    expect(page, contains('cores: (("hart 0", "rv64i", "CDC", none, none),)'));
+    expect(page, contains('masters: (("dma", none, "sys", none),)'));
+    expect(page, isNot(contains('"core0"')));
   });
 
   test('the block diagram shows every domain and second domain tag', () {
@@ -528,9 +557,9 @@ void main() {
     expect(
       page,
       contains(
-        'cores: (("River RC1.f, harts 0-1", "rv64imac", 0, "core, 50 MHz"),), '
+        'cores: (("River RC1.f, harts 0-1", "rv64imac", "", "core, 50 MHz", none),), '
         'cores-label: "cores, core 50 MHz", '
-        'masters: (("cpu", none, "core, 50 MHz", none),), ',
+        'masters: (), ',
       ),
     );
     expect(

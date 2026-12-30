@@ -192,36 +192,54 @@ const String harborTypstTemplate = r'''
   }
 }))
 
-// Bus lines from the cores box down to the master of each core. A core is
-// (name, isa, master index or none, clock). The columns match the grids that draw
-// the cores and the masters.
-#let core-links(cores, masters) = layout(size => {
-  let w = size.width
-  let k = calc.min(cores.len(), 4)
-  let cw = (w - 12pt - 4pt * (k - 1)) / k
-  let mw = (w - 12pt * (masters.len() - 1)) / masters.len()
-  let links = cores.enumerate().filter(x => x.at(1).at(2) != none)
-  let h = 8mm
-  box(width: w, height: h, {
-    for (n, (i, c)) in links.enumerate() {
-      let x1 = 6pt + calc.rem(i, 4) * (cw + 4pt) + cw / 2
-      let x2 = c.at(2) * (mw + 12pt) + mw / 2
-      let y = h * (n + 1) / (links.len() + 1)
-      let s = 1pt + accent
-      place(top + left, line(start: (x1, 0pt), end: (x1, y), stroke: s))
-      place(top + left, line(start: (x1, y), end: (x2, y), stroke: s))
-      place(top + left, line(start: (x2, y), end: (x2, h), stroke: s))
-    }
-  })
-})
-
 // A row of equal boxes, each with a bus line to the bar below.
 #let box-row(boxes, labels) = {
   grid(columns: (1fr,) * boxes.len(), column-gutter: 12pt, ..boxes)
   grid(columns: (1fr,) * boxes.len(), ..labels.map(l => stub(label: l)))
 }
 
-// cores: array of (name, isa, index of its master or none, clock or none)
+// Bus lines from the cores box straight down to the bar. A core with a link is
+// its own bus master. The masters with no core stand in a row, and the lines of
+// the cores run down the left side of that row. The columns match the grid that
+// draws the cores.
+#let core-bus(cores, masters) = layout(size => {
+  let w = size.width
+  let k = calc.min(cores.len(), 4)
+  let cw = (w - 12pt - 4pt * (k - 1)) / k
+  let step = cw + 4pt
+  let links = cores.enumerate().filter(x => x.at(1).at(2) != none)
+  let gutter = if masters.len() == 0 { 0pt } else { 10pt * links.len() + 4pt }
+  let right = if masters.len() > 0 {
+    box(width: w - gutter, box-row(
+      masters.map(m => dev-box(m.at(0), kind: "master", clock: m.at(2), tags: m.at(3))),
+      masters.map(m => m.at(1)),
+    ))
+  }
+  let elbow = if masters.len() == 0 { 0pt } else { 5mm + 1.5mm * links.len() }
+  let h = if right == none { 6mm } else { elbow + measure(right).height }
+  let s = 1pt + accent
+  box(width: w, height: h, {
+    for (n, (i, c)) in links.enumerate() {
+      let x = 6pt + calc.rem(i, 4) * step + cw / 2
+      let t = if masters.len() == 0 { x } else { 4pt + 10pt * n }
+      let y = 2.5mm + 1.5mm * n
+      if masters.len() == 0 {
+        place(top + left, line(start: (x, 0pt), end: (x, h), stroke: s))
+      } else {
+        place(top + left, line(start: (x, 0pt), end: (x, y), stroke: s))
+        place(top + left, line(start: (x, y), end: (t, y), stroke: s))
+        place(top + left, line(start: (t, y), end: (t, h), stroke: s))
+      }
+      if c.at(2) != "" {
+        place(top + left, dx: t + 3pt, dy: h - 6mm / 2 - 3pt, text(6pt, fill: rgb("#c00000"), weight: "bold")[#c.at(2)])
+      }
+    }
+    if right != none { place(top + left, dx: gutter, dy: elbow, right) }
+  })
+})
+
+// cores: array of (name, isa, link, clock or none, tags or none), link is none
+//   for a core with no master, else the crossing label of its master or ""
 // cores-label: label of the cores box, with the clocks of the harts
 // masters: array of (name, cdc, clock or none, tags or none), cdc is a label
 //   or none, tags are the other domains of the master
@@ -239,15 +257,13 @@ const String harborTypstTemplate = r'''
       #grid(
         columns: (1fr,) * calc.min(cores.len(), 4),
         gutter: 4pt,
-        ..cores.map(c => dev-box(c.at(0), kind: "core", note: c.at(1), clock: c.at(3))),
+        ..cores.map(c => dev-box(c.at(0), kind: "core", note: c.at(1), clock: c.at(3), tags: c.at(4))),
       )
     ]
-    if masters.len() == 0 { stub() }
+    if cores.any(c => c.at(2) != none) { core-bus(cores, masters) } else if masters.len() == 0 { stub() }
   }
-  if masters.len() > 0 {
-    if cores.len() > 0 {
-      if cores.any(c => c.at(2) != none) { core-links(cores, masters) } else { stub() }
-    }
+  if masters.len() > 0 and not cores.any(c => c.at(2) != none) {
+    if cores.len() > 0 { stub() }
     box-row(
       masters.map(m => dev-box(m.at(0), kind: "master", clock: m.at(2), tags: m.at(3))),
       masters.map(m => m.at(1)),
@@ -296,8 +312,8 @@ const String harborTypstTemplate = r'''
     )
   }
   let kinds = domains.map(d => d.at(4).map(x => x.at(1))).flatten()
-  let crossing = masters.any(m => m.at(1) != none) or domains.any(d => d.at(3) != none)
-  let tagged = masters.any(m => m.at(3) != none) or domains.any(d => d.at(4).any(x => x.at(4) != none))
+  let crossing = cores.any(c => c.at(2) == "CDC") or masters.any(m => m.at(1) != none) or domains.any(d => d.at(3) != none)
+  let tagged = cores.any(c => c.at(4) != none) or masters.any(m => m.at(3) != none) or domains.any(d => d.at(4).any(x => x.at(4) != none))
   let legend = (
     if cores.len() > 0 { dev-box("core", kind: "core") },
     if masters.len() > 0 { dev-box("bus master", kind: "master") },

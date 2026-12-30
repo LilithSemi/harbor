@@ -274,20 +274,30 @@ class HarborTypstGenerator {
       final h = g.first;
       final ids = g.length == 1 ? 'hart ${h.id}' : 'harts ${h.id}-${g.last.id}';
       final name = h.model == null ? ids : '${h.model}, $ids';
+      final mi = _masterOf(h);
+      final link = mi == null
+          ? 'none'
+          : (facts.masters[mi].crossed ? '"CDC"' : '""');
+      final tags = mi == null ? 'none' : _tags(facts.masters[mi].otherDomains);
       cores.add(
-        '(${_s(name)}, ${_s(h.isa)}, ${_masterOf(h) ?? 'none'}, '
-        '${h.domain.isEmpty ? 'none' : _s(_hartClock(h))})',
+        '(${_s(name)}, ${_s(h.isa)}, $link, '
+        '${h.domain.isEmpty ? 'none' : _s(_hartClock(h))}, $tags)',
       );
     }
+    final owned = {
+      for (final h in facts.harts)
+        if (_masterOf(h) case final i?) i,
+    };
     final coreClocks = {
       for (final h in facts.harts)
         if (h.domain.isNotEmpty) _hartClock(h, ' '),
     };
     final masters = [
-      for (final m in facts.masters)
-        '(${_s(m.name)}, ${m.crossed ? '"CDC"' : 'none'}, '
-            '${m.domain.isEmpty ? 'none' : _s(_clockLabel(m.domain))}, '
-            '${_tags(m.otherDomains)})',
+      for (final (i, m) in facts.masters.indexed)
+        if (!owned.contains(i))
+          '(${_s(m.name)}, ${m.crossed ? '"CDC"' : 'none'}, '
+              '${m.domain.isEmpty ? 'none' : _s(_clockLabel(m.domain))}, '
+              '${_tags(m.otherDomains)})',
     ];
     final digits = facts.devices.any((d) => d.base + d.size - 1 > 0xffffffff)
         ? 16
