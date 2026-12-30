@@ -67,16 +67,24 @@ abstract class PdkProvider {
   /// Whether this PDK provides an on-die temperature sensor.
   bool get hasTemperatureSensor => false;
 
-  /// Returns an SRAM macro descriptor for the given configuration.
+  /// Returns the SRAM macro of [words] entries of [width] bits.
   ///
-  /// [words] is the number of entries, [width] is the data width in bits,
-  /// [numPorts] is 1 (single-port) or 2 (dual-port).
-  /// Returns `null` if the PDK does not provide SRAM macros.
-  AnalogBlock? sramMacro({
-    required int words,
-    required int width,
-    int numPorts = 1,
-  }) => null;
+  /// Returns `null` if the PDK does not provide SRAM macros. A PDK with
+  /// macros throws an [ArgumentError] for a shape that is not in
+  /// [sramMacroShapes].
+  AnalogBlock? sramMacro({required int words, required int width}) => null;
+
+  /// The shape of [sramMacroShapes] with [words] entries of [width] bits.
+  /// Throws an [ArgumentError] when the PDK does not ship that shape.
+  HarborSramMacroShape shippedSramMacroShape(int words, int width) {
+    for (final s in sramMacroShapes) {
+      if (s.words == words && s.width == width) return s;
+    }
+    throw ArgumentError(
+      'The $name PDK has no SRAM macro of $words words of $width bits. Its '
+      'macros are ${sramMacroShapes.join(', ')}.',
+    );
+  }
 
   /// Whether this PDK provides SRAM macros.
   bool get hasSramMacro => false;
@@ -150,6 +158,26 @@ class HarborSramMacroShape {
     required this.width,
     this.readPort = false,
   });
+
+  /// The macros of this shape that tile [depth] words of [bits] bits.
+  int tiles(int depth, int bits) =>
+      ((depth + words - 1) ~/ words) * ((bits + width - 1) ~/ width);
+
+  /// The shape of [shapes] that tiles [depth] words of [bits] bits with the
+  /// fewest macros, then the fewest unused bits.
+  static HarborSramMacroShape fewest(
+    Iterable<HarborSramMacroShape> shapes,
+    int depth,
+    int bits,
+  ) {
+    int waste(HarborSramMacroShape s) =>
+        s.tiles(depth, bits) * s.words * s.width - depth * bits;
+    return shapes.reduce((a, b) {
+      final byCount = a.tiles(depth, bits).compareTo(b.tiles(depth, bits));
+      if (byCount != 0) return byCount < 0 ? a : b;
+      return waste(a) <= waste(b) ? a : b;
+    });
+  }
 
   @override
   String toString() => '${width}x$words ${readPort ? '1rw1r' : '1rw'}';

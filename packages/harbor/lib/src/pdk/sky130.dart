@@ -208,21 +208,13 @@ class Sky130Provider extends PdkProvider {
   String sramLibertyFile(String cell, String corner) => '${cell}_$corner.lib';
 
   @override
-  AnalogBlock? sramMacro({
-    required int words,
-    required int width,
-    int numPorts = 1,
-  }) {
-    // OpenRAM-generated Sky130 SRAM macros. A shape in [sramMacroShapes]
-    // takes the name of the PDK file. Every macro has the read port 1.
-    // csb0, web0 and csb1 are active low, and wmask0 has one active high bit
-    // per byte.
-    final shipped = sramMacroShapes.any(
-      (s) => s.words == words && s.width == width,
-    );
-    final macroName = shipped
-        ? 'sky130_sram_${words * width ~/ 8192}kbyte_1rw1r_${width}x${words}_8'
-        : 'sky130_sram_${numPorts}rw1r_${words}_${width}_8';
+  AnalogBlock sramMacro({required int words, required int width}) {
+    // OpenRAM-generated Sky130 SRAM macros with the name of the PDK file.
+    // Every macro has the read port 1. csb0, web0 and csb1 are active low,
+    // and wmask0 has one active high bit per byte.
+    shippedSramMacroShape(words, width);
+    final macroName =
+        'sky130_sram_${words * width ~/ 8192}kbyte_1rw1r_${width}x${words}_8';
     return AnalogBlock(
       symbolPath: '$pdkRoot/libs.ref/sky130_sram_macros/lef/$macroName.lef',
       pinMapping: {
@@ -240,12 +232,7 @@ class Sky130Provider extends PdkProvider {
       },
       activeLow: const {'writeEnable', 'chipSelect', 'chipSelect1'},
       params: const {'writeMaskBits': 8},
-      properties: {
-        'name': macroName,
-        'words': '$words',
-        'width': '$width',
-        'ports': '$numPorts',
-      },
+      properties: {'name': macroName, 'words': '$words', 'width': '$width'},
     );
   }
 

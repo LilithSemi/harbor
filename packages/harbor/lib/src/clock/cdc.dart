@@ -457,8 +457,7 @@ class HarborCdcFifo extends BridgeModule {
   /// The number of SRAM macros in the storage, or 0.
   int get sramMacroCount => sramMacro == null
       ? 0
-      : _tiles(depth ~/ sramPack, sramMacro!.words) *
-            _tiles(dataWidth * sramPack, sramMacro!.width);
+      : sramMacro!.tiles(depth ~/ sramPack, dataWidth * sramPack);
 
   /// The SRAM macro shape and the entries in one macro word.
   final (HarborSramMacroShape, int)? _sram;
@@ -847,32 +846,16 @@ class HarborCdcFifo extends BridgeModule {
         'value from its own sramClock option.',
       );
     }
-    (HarborSramMacroShape, int, int) best(
-      Iterable<HarborSramMacroShape> shapes,
-      int words,
-      int bits,
-    ) {
-      int count(HarborSramMacroShape s) =>
-          _tiles(words, s.words) * _tiles(bits, s.width);
-      int waste(HarborSramMacroShape s) =>
-          count(s) * s.words * s.width - words * bits;
-      final s = shapes.reduce((a, b) {
-        final byCount = count(a).compareTo(count(b));
-        if (byCount != 0) return byCount < 0 ? a : b;
-        return waste(a) <= waste(b) ? a : b;
-      });
-      return (s, count(s), waste(s));
-    }
-
     if (readPort.isNotEmpty) {
-      return (best(readPort, depth, width).$1, 1);
+      return (HarborSramMacroShape.fewest(readPort, depth, width), 1);
     }
-    final base = best(all, depth, width);
-    var pick = (base.$1, 1);
+    final base = HarborSramMacroShape.fewest(all, depth, width);
+    final baseCount = base.tiles(depth, width);
+    var pick = (base, 1);
     for (final k in const [2, 4]) {
       if (depth ~/ k < 2) break;
-      final packed = best(all, depth ~/ k, width * k);
-      if (packed.$2 <= base.$2) pick = (packed.$1, k);
+      final packed = HarborSramMacroShape.fewest(all, depth ~/ k, width * k);
+      if (packed.tiles(depth ~/ k, width * k) <= baseCount) pick = (packed, k);
     }
     return pick;
   }

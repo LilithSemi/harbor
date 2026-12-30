@@ -247,11 +247,8 @@ class Gf180mcuProvider extends PdkProvider {
   ];
 
   @override
-  AnalogBlock? sramMacro({
-    required int words,
-    required int width,
-    int numPorts = 1,
-  }) {
+  AnalogBlock sramMacro({required int words, required int width}) {
+    shippedSramMacroShape(words, width);
     final macroName = '${sramLibName}__sram${words}x${width}m8wm1';
     return AnalogBlock(
       symbolPath: '$pdkRoot/libs.ref/$sramLibName/lef/$macroName.lef',
@@ -267,12 +264,7 @@ class Gf180mcuProvider extends PdkProvider {
       // CEN, GWEN and the per bit WEN are all active low.
       activeLow: const {'writeEnable', 'chipSelect', 'writeMask'},
       params: const {'writeMaskBits': 1},
-      properties: {
-        'name': macroName,
-        'words': '$words',
-        'width': '$width',
-        'ports': '$numPorts',
-      },
+      properties: {'name': macroName, 'words': '$words', 'width': '$width'},
     );
   }
 

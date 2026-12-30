@@ -11,6 +11,7 @@ import '../bus/port/memory_port.dart';
 import '../bus/port/memory_waist.dart';
 import '../memory/zero_init.dart';
 import '../pdk/analog_block.dart';
+import '../pdk/pdk_provider.dart';
 import '../soc/acpi.dart';
 import '../soc/device_tree.dart';
 import '../soc/svd.dart';
@@ -27,8 +28,8 @@ import 'memory_waist_beats.dart';
 /// through MASKWREN, the ECP5 path through one x9 DP16KD per byte lane, the
 /// Xilinx path through the RAMB36E1 per-byte WEA lanes, and the generic
 /// sim/inferred-BRAM model through an explicit per-lane read-merge. The ASIC
-/// macro path reads the word, then writes it back with only the selected
-/// lanes changed.
+/// path tiles PDK SRAM macros that write single bytes, see
+/// [asicSramMacroRows].
 ///
 /// [bus] is a memory slave port of [protocol] with an outstanding depth of 1.
 /// [HarborMemoryBeats] runs each burst one beat at a time on the storage.
@@ -622,6 +623,56 @@ class HarborSram extends BridgeModule
     _ackOnce(clk, stb, ack);
   }
 
+  /// The PDK SRAM macro rows that hold [words] words of [width] bits on
+  /// [pdk], from address 0 up. A row is the macros side by side across one
+  /// word.
+  ///
+  /// Only shapes that write one byte with no read come in: 8 bit macros, and
+  /// wider macros with a write mask of one byte or less. The rows use the
+  /// shape with the fewest macros, then the fewest unused bits. The words
+  /// after the last full row use the same rule on the shapes that are not
+  /// deeper. Each row starts at a multiple of its depth, so the high address
+  /// bits select it.
+  static List<HarborSramMacroShape> asicSramMacroRows(
+    PdkProvider pdk,
+    int words,
+    int width,
+  ) {
+    bool byteWrite(HarborSramMacroShape s) {
+      if (s.width % 8 != 0 || s.words & (s.words - 1) != 0) return false;
+      final macro = pdk.sramMacro(words: s.words, width: s.width)!;
+      final grain = macro.pinMapping.containsKey('writeMask')
+          ? macro.params['writeMaskBits']!
+          : s.width;
+      return 8 % grain == 0;
+    }
+
+    final shapes = pdk.sramMacroShapes.where(byteWrite).toList();
+    if (shapes.isEmpty) {
+      throw ArgumentError(
+        'HarborSram needs an SRAM macro that writes one byte, and the '
+        '${pdk.name} PDK has none in ${pdk.sramMacroShapes.join(', ')}.',
+      );
+    }
+    final main = HarborSramMacroShape.fewest(shapes, words, width);
+    final rows = [for (var i = 0; i < words ~/ main.words; i++) main];
+    final rest = words % main.words;
+    if (rest > 0) {
+      final tail = HarborSramMacroShape.fewest(
+        shapes.where((s) => s.words <= main.words),
+        rest,
+        width,
+      );
+      rows.addAll([
+        for (var i = 0; i < (rest + tail.words - 1) ~/ tail.words; i++) tail,
+      ]);
+    }
+    return rows;
+  }
+
+  // The macros write one byte lane with no read, so a write and a read each
+  // take one access cycle, and the ack comes on the next cycle. An access past
+  // the size selects no macro and reads 0.
   void _buildWithAsicSram(
     HarborAsicTarget target,
     Logic clk,
@@ -639,78 +690,139 @@ class HarborSram extends BridgeModule
       _buildSimModel(clk, wordAddr, datIn, datOut, stb, we, ack, numWords, sel);
       return;
     }
-
-    final macro = pdk.sramMacro(words: numWords, width: dataWidth);
-    if (macro == null) {
-      _buildSimModel(clk, wordAddr, datIn, datOut, stb, we, ack, numWords, sel);
-      return;
+    if (pdk.sramMacroShapes.isEmpty) {
+      throw ArgumentError(
+        'The ${pdk.name} PDK has SRAM macros but lists no sramMacroShapes, so '
+        'HarborSram cannot tile them.',
+      );
     }
 
-    // Instantiate the PDK SRAM macro as a blackbox
-    final sramBlock = HarborPdkSramMacro(
-      macro: macro,
-      addrWidth: wordAddr.width,
-      dataWidth: dataWidth,
-    );
-    addSubModule(sramBlock);
-    String pin(String name) => macro.pinMapping[name] ?? name;
-
-    // A write is a read-modify-write, so it works with or without a write
-    // mask: the first cycle reads the word, the second writes it back merged
-    // with the selected lanes. A write with no lane selected writes nothing.
-    final rmw = Logic(name: 'rmw_read_done');
-    final ackReg = Logic(name: 'rmw_ack');
-    final access = (stb & ~ackReg).named('rmw_access');
-    final lanes = dataWidth ~/ 8;
-    final merged = [
-      for (var b = 0; b < lanes; b++)
-        mux(
-          sel[b],
-          datIn.getRange(b * 8, b * 8 + 8),
-          datOut.getRange(b * 8, b * 8 + 8),
-        ),
-    ].rconcat().named('rmw_merged');
+    final ackReg = Logic(name: 'sram_ack');
+    final readHit = Logic(name: 'sram_read_hit');
+    final busAccess = (stb & ~ackReg).named('sram_bus_access');
+    final inRange = numWords < (1 << wordAddr.width)
+        ? wordAddr.lt(numWords)
+        : Const(1);
+    final access = (busAccess & inRange).named('sram_access');
     Sequential(clk, [
       If(
         _reset,
-        then: [rmw < 0, ackReg < 0],
+        then: [ackReg < 0, readHit < 0],
         orElse: [
-          ackReg < 0,
-          If(
-            access,
-            then: [
-              If(we & ~rmw, then: [rmw < 1], orElse: [rmw < 0, ackReg < 1]),
-            ],
-          ),
+          ackReg < busAccess,
+          If(busAccess, then: [readHit < inRange]),
         ],
       ),
     ]);
     ack <= ackReg;
 
-    void drive(String name, Logic value) =>
-        sramBlock.input(pin(name)).srcConnection! <= value;
-    drive('clk', clk);
-    drive('addr', wordAddr);
-    drive('dataIn', merged);
-    drive('chipSelect', macro.level('chipSelect', access));
-    drive(
-      'writeEnable',
-      macro.level('writeEnable', access & we & rmw & sel.or()),
-    );
-    if (macro.pinMapping.containsKey('writeMask')) {
-      final bits = dataWidth ~/ macro.params['writeMaskBits']!;
-      drive(
-        'writeMask',
-        macro.level('writeMask', Const(1, width: bits, fill: true)),
-      );
+    final lanes = dataWidth ~/ 8;
+    final shapes = asicSramMacroRows(pdk, numWords, dataWidth);
+    final rowSel = <Logic>[];
+    final rowData = <Logic>[];
+    var start = 0;
+    for (var r = 0; r < shapes.length; r++) {
+      final shape = shapes[r];
+      final macro = pdk.sramMacro(words: shape.words, width: shape.width)!;
+      String pin(String name) => macro.pinMapping[name] ?? name;
+      final localBits = (shape.words - 1).bitLength;
+      final local = wordAddr.width >= localBits
+          ? wordAddr.getRange(0, localBits)
+          : wordAddr.zeroExtend(localBits);
+      final selected =
+          (wordAddr.width > localBits
+                  ? wordAddr.getRange(localBits).eq(start >> localBits)
+                  : Const(1))
+              .named('sram_row${r}_sel');
+      rowSel.add(selected);
+      start += shape.words;
+      final rowAccess = (access & selected).named('sram_row${r}_access');
+
+      final cols = (dataWidth + shape.width - 1) ~/ shape.width;
+      final data = datIn.zeroExtend(cols * shape.width);
+      final grain = macro.params['writeMaskBits'] ?? shape.width;
+      final slices = <Logic>[];
+      for (var c = 0; c < cols; c++) {
+        Logic lane(int bit) {
+          final b = (c * shape.width + bit) ~/ 8;
+          return b < lanes ? sel[b] : Const(0);
+        }
+
+        final colLanes = [
+          for (var bit = 0; bit < shape.width; bit += 8) lane(bit),
+        ];
+        final write = colLanes.rconcat().or();
+        final m = addSubModule(
+          HarborPdkSramMacro(
+            macro: macro,
+            addrWidth: localBits,
+            dataWidth: shape.width,
+            name: 'sram_${r}_$c',
+          ),
+        );
+        void drive(String name, Logic value) =>
+            m.input(pin(name)).srcConnection! <= value;
+        drive('clk', clk);
+        drive('addr', local);
+        drive('dataIn', data.getRange(c * shape.width, (c + 1) * shape.width));
+        drive(
+          'chipSelect',
+          macro.level('chipSelect', rowAccess & (~we | write)),
+        );
+        drive(
+          'writeEnable',
+          macro.level('writeEnable', rowAccess & we & write),
+        );
+        if (macro.pinMapping.containsKey('writeMask')) {
+          drive(
+            'writeMask',
+            macro.level(
+              'writeMask',
+              [
+                for (var bit = shape.width - grain; bit >= 0; bit -= grain)
+                  lane(bit),
+              ].concat(),
+            ),
+          );
+        }
+        // The second port only reads, so it stays deselected.
+        if (macro.pinMapping.containsKey('chipSelect1')) {
+          drive('chipSelect1', macro.level('chipSelect1', Const(0)));
+          drive('clk1', clk);
+          drive('addr1', Const(0, width: localBits));
+        }
+        slices.add(m.output(pin('dataOut')));
+      }
+      rowData.add(slices.rconcat().getRange(0, dataWidth));
     }
-    // The second port only reads, so it stays deselected.
-    if (macro.pinMapping.containsKey('chipSelect1')) {
-      drive('chipSelect1', macro.level('chipSelect1', Const(0)));
-      drive('clk1', clk);
-      drive('addr1', Const(0, width: wordAddr.width));
+
+    final zero = Const(0, width: dataWidth);
+    if (rowData.length == 1) {
+      datOut <= mux(readHit, rowData.first, zero);
+      return;
     }
-    datOut <= sramBlock.output(pin('dataOut'));
+    // The macro data comes out on the ack cycle, so a register keeps the row
+    // of the access for the read mux.
+    final rowBits = (rowData.length - 1).bitLength;
+    Logic row = Const(rowData.length - 1, width: rowBits);
+    for (var r = rowData.length - 2; r >= 0; r--) {
+      row = mux(rowSel[r], Const(r, width: rowBits), row);
+    }
+    final readRow = Logic(name: 'sram_read_row', width: rowBits);
+    Sequential(clk, [
+      If(
+        _reset,
+        then: [readRow < 0],
+        orElse: [
+          If(access, then: [readRow < row]),
+        ],
+      ),
+    ]);
+    var out = rowData.last;
+    for (var r = rowData.length - 2; r >= 0; r--) {
+      out = mux(readRow.eq(r), rowData[r], out);
+    }
+    datOut <= mux(readHit, out, zero);
   }
 
   /// A behavioral memory array for a Verilator build.

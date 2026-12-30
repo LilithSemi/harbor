@@ -303,7 +303,7 @@ void main() {
       expect(
         [
           for (final s in pdk.sramMacroShapes)
-            pdk.sramMacro(words: s.words, width: s.width)!.properties['name'],
+            pdk.sramMacro(words: s.words, width: s.width).properties['name'],
         ],
         [
           'sky130_sram_1kbyte_1rw1r_8x1024_8',
