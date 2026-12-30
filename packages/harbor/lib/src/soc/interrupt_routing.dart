@@ -94,7 +94,7 @@ class HarborInterruptRouting {
   /// Adds the MSI master of the APLIC to [soc] on its own channel. The
   /// channel reaches only the IMSIC files of the APLIC domains, so a write to
   /// another address is a counted bus error. The `msi_error_count` output
-  /// becomes the SoC port `<aplic>_msi_error_count`.
+  /// becomes the SoC status port `<aplic>_msi_error_count`.
   void addMsiMaster(HarborSoC soc, {String? clockDomainName}) {
     final a = aplic;
     final i = imsic;
@@ -110,7 +110,7 @@ class HarborInterruptRouting {
       targetRanges: [i.mRange!, if (msi.hasSupervisor) i.sRange],
       reachTargetsOnly: true,
     );
-    soc.exposePin(a, 'msi_error_count');
+    soc.exposeStatus(a, 'msi_error_count');
   }
 
   /// Map of peripheral name to assigned source index.

@@ -4,6 +4,12 @@ import 'fab_slot.dart';
 import 'io_ring.dart';
 import 'pad_library.dart';
 
+/// A module with status outputs, which [HarborPadPort.fromModule] does not
+/// give a pad. Add a [HarborPadPort] by hand to pin one on purpose.
+abstract interface class HarborStatusPortSource {
+  Set<String> get statusPorts;
+}
+
 /// A core top port, or a tristate port group, that gets one pad per bit.
 class HarborPadPort {
   /// Port name. For a bidir group this is the shared prefix.
@@ -58,12 +64,16 @@ class HarborPadPort {
   ///
   /// A bidir group is an output `<p>_out`, an output `<p>_oe` and an input
   /// `<p>_in`, all of one width. Names in [clocks] get clock input pads.
-  /// Only names in [analog] get analog pads.
+  /// Only names in [analog] get analog pads. When [top] is a
+  /// [HarborStatusPortSource], its status ports get no pad.
   static List<HarborPadPort> fromModule(
     Module top, {
     Set<String> clocks = const {},
     Set<String> analog = const {},
   }) {
+    final skip = top is HarborStatusPortSource
+        ? (top as HarborStatusPortSource).statusPorts
+        : const <String>{};
     final ports = {...top.inputs, ...top.outputs, ...top.inOuts};
     for (final name in {...clocks, ...analog}) {
       if (!ports.containsKey(name)) {
@@ -117,6 +127,7 @@ class HarborPadPort {
       );
     }
     for (final MapEntry(key: name, value: logic) in top.outputs.entries) {
+      if (skip.contains(name)) continue;
       if (analog.contains(name)) {
         result.add(
           HarborPadPort(

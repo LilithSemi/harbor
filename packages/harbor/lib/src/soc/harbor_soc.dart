@@ -163,7 +163,7 @@ enum HarborMasterResetSource {
 /// File('soc.dts').writeAsStringSync(soc.generateDts());
 /// File('soc.dot').writeAsStringSync(soc.generateDot());
 /// ```
-class HarborSoC extends BridgeModule {
+class HarborSoC extends BridgeModule implements HarborStatusPortSource {
   /// Root `compatible` string for the device tree.
   final String compatible;
 
@@ -2576,6 +2576,44 @@ class HarborSoC extends BridgeModule {
     return pullUpPort(peripheral.port(portName), newPortName: topName);
   }
 
+  /// Pulls a peripheral output up to a status port of the SoC, such as an
+  /// error count. The name is `<peripheral>_<portName>` when [externalName]
+  /// is null.
+  ///
+  /// A status port is an output of the SoC module, so a simulation or a scan
+  /// chain can read it. It does not need a pin. On an FPGA, synthesis removes
+  /// the net unless the port has a pin or an ILA keeps it. The pad ring
+  /// gives it no pad.
+  PortReference exposeStatus(
+    BridgeModule peripheral,
+    String portName, {
+    String? externalName,
+  }) {
+    if (!peripheral.outputs.containsKey(portName)) {
+      throw ArgumentError.value(
+        portName,
+        'portName',
+        'is not an output of ${peripheral.name}, so it cannot be a status port',
+      );
+    }
+    final topName = externalName ?? '${peripheral.name}_$portName';
+    _statusPorts.add(topName);
+    return pullUpPort(peripheral.port(portName), newPortName: topName);
+  }
+
+  /// Adds a status output [name] of [width] bits. Drive it with `<=`.
+  /// See [exposeStatus].
+  Logic addStatusOutput(String name, {int width = 1}) {
+    _statusPorts.add(name);
+    return addOutput(name, width: width);
+  }
+
+  final Set<String> _statusPorts = {};
+
+  /// The names of the status ports, in the order they were added.
+  @override
+  Set<String> get statusPorts => Set.unmodifiable(_statusPorts);
+
   /// Binds the pins of [driver] to the LED pins of [board].
   ///
   /// Channel `k` of [driver] drives `board.ledChannels[k]`. A catalog pin
@@ -4683,6 +4721,7 @@ class HarborSoC extends BridgeModule {
       clocks: clocks,
       interrupts: [...interrupts, ...hartRows],
       pads: pads,
+      statusPorts: {for (final s in _statusPorts) s: outputs[s]!.width},
     );
   }
 
@@ -4846,6 +4885,9 @@ class HarborSoC extends BridgeModule {
         }
       }
       final fpga = target;
+      if (fpga is HarborFpgaTarget && fileContents.name == name) {
+        contents = _dropTopOutputs(contents, _fpgaDroppedStatus(fpga));
+      }
       if (fpga is HarborFpgaTarget && fpga.vendor == HarborFpgaVendor.vivado) {
         syncMarks ??= _vivadoSyncMarks();
         contents = _vivadoAsyncReg(
@@ -5027,11 +5069,14 @@ class HarborSoC extends BridgeModule {
           // Pmod); a constraint for a port the netlist has no top-level signal
           // for makes nextpnr reject the design. inOuts covers the bidirectional
           // pads (DDR DQ, SD CMD/DAT).
-          final knownPorts = <String>{
-            ...inputs.keys,
-            ...outputs.keys,
-            ...inOuts.keys,
-          };
+          // The status ports with no pin are not ports of the FPGA top.
+          final dropped = _fpgaDroppedStatus(t);
+          final topPorts = [
+            ...inputs.values,
+            ...outputs.values.where((p) => !dropped.contains(p.name)),
+            ...inOuts.values,
+          ];
+          final knownPorts = {for (final p in topPorts) p.name};
           // nextpnr-xilinx and nextpnr cyclone4 reject a design with an
           // unconstrained IO, and Vivado stops at bitstream time. Fail here
           // and name the ports.
@@ -5039,9 +5084,7 @@ class HarborSoC extends BridgeModule {
               t.vendor == HarborFpgaVendor.vivado ||
               t.vendor == HarborFpgaVendor.cyclone4) {
             final missing = t.missingPins({
-              for (final p in [...inputs.values, ...outputs.values])
-                p.name: p.width,
-              for (final p in inOuts.values) p.name: p.width,
+              for (final p in topPorts) p.name: p.width,
             });
             if (missing.isNotEmpty) {
               throw StateError(
@@ -5053,14 +5096,7 @@ class HarborSoC extends BridgeModule {
           File('$path/$name.${t.constraintExtension}').writeAsStringSync(
             t.generateConstraints(
               knownPorts: knownPorts,
-              portWidths: {
-                for (final p in [
-                  ...inputs.values,
-                  ...outputs.values,
-                  ...inOuts.values,
-                ])
-                  p.name: p.width,
-              },
+              portWidths: {for (final p in topPorts) p.name: p.width},
               deviceLines: _devicePinConstraints(t),
             ),
           );
@@ -5364,6 +5400,59 @@ class HarborSoC extends BridgeModule {
     }
   }
 
+  /// The status ports that have no pin of [t] on any bit. Throws for a status
+  /// port with pins on some bits only, because some flows put the other bits
+  /// on any free pin.
+  Set<String> _fpgaDroppedStatus(HarborFpgaTarget t) {
+    final dropped = <String>{};
+    for (final s in _statusPorts) {
+      final width = outputs[s]!.width;
+      final missing = t.missingPins({s: width});
+      if (missing.length == width) {
+        dropped.add(s);
+      } else if (missing.isNotEmpty) {
+        throw StateError(
+          'Status port $s of $name has pins on some bits only. Add pins in '
+          'the ${t.name} pin map for ${missing.join(', ')} or remove the '
+          'others.',
+        );
+      }
+    }
+    return dropped;
+  }
+
+  /// [sv], the RTL of the SoC module, with the outputs in [ports] changed to
+  /// internal nets. Nothing reads the nets, so synthesis removes them.
+  String _dropTopOutputs(String sv, Set<String> ports) {
+    if (ports.isEmpty) return sv;
+    final head = RegExp(
+      '^module $name \\(\\n(.*?)\\n\\);\\n',
+      multiLine: true,
+      dotAll: true,
+    ).firstMatch(sv);
+    if (head == null) {
+      throw StateError('Generated top RTL of $name has no port list.');
+    }
+    final kept = <String>[];
+    final nets = <String>[];
+    for (final line in head.group(1)!.split(',\n')) {
+      final m = RegExp(r'^output (\w+ )?(\[[^\]]*\] )?(\w+)$').firstMatch(line);
+      if (m != null && ports.contains(m.group(3))) {
+        nets.add('logic ${m.group(2) ?? ''}${m.group(3)};');
+      } else {
+        kept.add(line);
+      }
+    }
+    if (nets.length != ports.length) {
+      throw StateError('Generated top RTL of $name misses a status output.');
+    }
+    return sv.replaceRange(
+      head.start,
+      head.end,
+      'module $name (\n${kept.join(',\n')}\n);\n${nets.join('\n')}\n',
+    );
+  }
+
   /// The distinct ports of [plan], each checked against a port of this SoC.
   List<HarborPadPort> _padCorePorts(HarborPadPlan plan) {
     void check(String port, int width, Map<String, Logic> dir, String kind) {
@@ -5402,7 +5491,7 @@ class HarborSoC extends BridgeModule {
           p.name,
     };
     for (final port in [...inputs.keys, ...outputs.keys, ...inOuts.keys]) {
-      if (!covered.contains(port)) {
+      if (!covered.contains(port) && !_statusPorts.contains(port)) {
         throw ArgumentError(
           'Port $port of $definitionName has no pad in the pad plan',
         );

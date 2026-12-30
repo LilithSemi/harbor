@@ -114,9 +114,10 @@ extension HarborSoCImsic on HarborSoC {
   /// With [HarborImsicPorts.internal], the ports are the nets of
   /// [HarborImsicHookup.harts], and the SoC has no top port for them.
   ///
-  /// In both modes the counts are top outputs: `<name>_ignored_msi_count`,
-  /// `<name>_illegal_csr_count`, `<name>_aborted_csr_count`,
-  /// `<name>_put_back_count` and `<name>_csr<h>_dropped_count` for each hart.
+  /// In both modes the counts are status ports (see [exposeStatus]):
+  /// `<name>_ignored_msi_count`, `<name>_illegal_csr_count`,
+  /// `<name>_aborted_csr_count`, `<name>_put_back_count` and
+  /// `<name>_csr<h>_dropped_count` for each hart.
   /// Call it before `buildFabric`.
   HarborImsicHookup addImsic({
     required int harts,
@@ -245,7 +246,7 @@ extension HarborSoCImsic on HarborSoC {
         if (imsic.meip case final m?) addOutput('${p}meip') <= m[h];
       }
       imsic.input('${p}core_reset').srcConnection! <= coreReset | coreSideReset;
-      addOutput('${name}_${p}dropped_count', width: 16) <=
+      addStatusOutput('${name}_${p}dropped_count', width: 16) <=
           imsic.output('${p}dropped_count');
     }
     for (final c in [
@@ -254,7 +255,7 @@ extension HarborSoCImsic on HarborSoC {
       'aborted_csr_count',
       'put_back_count',
     ]) {
-      addOutput('${name}_$c', width: 16) <= imsic.output(c);
+      addStatusOutput('${name}_$c', width: 16) <= imsic.output(c);
     }
     return HarborImsicHookup._(imsic, handles);
   }

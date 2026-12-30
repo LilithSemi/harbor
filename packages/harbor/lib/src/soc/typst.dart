@@ -405,13 +405,29 @@ class HarborTypstGenerator {
   }
 
   String _pinout() {
+    final head = _head('Pinout');
     if (facts.pads.isEmpty) {
-      return '${_head('Pinout')}${_p('The target has no pin map.')}\n';
+      return '$head${_p('The target has no pin map.')}\n${_statusPorts()}';
     }
     final rows = [
       for (final p in facts.pads)
         _pad(p, [p.function, p.note].where((s) => s.isNotEmpty).join('. ')),
     ];
-    return '${_head('Pinout')}#pin-table(${_list(rows)})\n';
+    return '$head#pin-table(${_list(rows)})\n${_statusPorts()}';
+  }
+
+  String _statusPorts() {
+    if (facts.statusPorts.isEmpty) return '';
+    final rows = [
+      for (final MapEntry(key: name, value: width) in facts.statusPorts.entries)
+        '(raw(${_s(name)}), ${_s('$width')})',
+    ];
+    return '#heading(level: 2, "Status ports")\n'
+        '${_p('Status ports are outputs of the SoC module, such as error '
+        'counts. On an FPGA, a status port with no pin is not a port of the '
+        'top and synthesis removes it. In a simulation and on an ASIC it '
+        'stays a port of the core, and the pad ring gives it no pad.')}\n'
+        '#grid-table(columns: (auto, 1fr), header: ("Port", "Bits"), '
+        'rows: ${_list(rows)})\n';
   }
 }

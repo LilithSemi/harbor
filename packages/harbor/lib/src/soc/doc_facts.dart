@@ -296,6 +296,9 @@ class HarborDocFacts {
   /// name in the other domains of a block, such as `ddr3clk_pll.CLKOUT0`.
   final Map<String, int> clockNets;
 
+  /// The width of each status port of the SoC module, by its name.
+  final Map<String, int> statusPorts;
+
   const HarborDocFacts({
     required this.name,
     required this.title,
@@ -310,6 +313,7 @@ class HarborDocFacts {
     required this.interrupts,
     required this.pads,
     this.clockNets = const {},
+    this.statusPorts = const {},
   });
 }
 
