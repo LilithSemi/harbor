@@ -292,6 +292,10 @@ class HarborDocFacts {
   final List<HarborDocIrq> interrupts;
   final List<HarborDocPad> pads;
 
+  /// The rate in Hz of each PLL output that no clock domain owns, by its
+  /// name in the other domains of a block, such as `ddr3clk_pll.CLKOUT0`.
+  final Map<String, int> clockNets;
+
   const HarborDocFacts({
     required this.name,
     required this.title,
@@ -305,6 +309,7 @@ class HarborDocFacts {
     required this.clocks,
     required this.interrupts,
     required this.pads,
+    this.clockNets = const {},
   });
 }
 

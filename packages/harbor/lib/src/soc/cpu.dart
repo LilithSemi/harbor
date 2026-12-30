@@ -62,8 +62,10 @@ class HarborCpu with HarborPrettyString {
   /// (optional).
   final HarborCpuCache? dcache;
 
-  /// Name of the bus master module that runs this hart (optional). The manual
-  /// block diagram uses it to join the hart to its master.
+  /// The bus master port that runs this hart (optional): the module name of
+  /// the master, or `module.busInterface` when the module has more than one
+  /// master port. The manual block diagram uses it to join the hart to its
+  /// master. The SoC throws when it matches no master port or more than one.
   final String? master;
 
   const HarborCpu({

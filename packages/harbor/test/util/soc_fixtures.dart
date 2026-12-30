@@ -407,3 +407,130 @@ HarborSoC buildDocClockSoc() {
   soc.buildFabric();
   return soc;
 }
+
+/// A module with one Wishbone master port for each name in [ports], like a
+/// snoop stage with a port for each core. Its ports go to plain SoC ports.
+class DocPortsMaster extends BridgeModule {
+  DocPortsMaster(String name, List<String> ports)
+    : super('DocPortsMaster', name: name) {
+    createPort('clk', PortDirection.input);
+    createPort('reset', PortDirection.input);
+    for (final p in ports) {
+      final i = addInterface(
+        WishboneInterface(WishboneConfig(addressWidth: 32, dataWidth: 32)),
+        name: p,
+        role: PairRole.provider,
+      ).internalInterface!;
+      for (final e in i.getPorts([PairDirection.fromProvider]).entries) {
+        final w = e.value.width;
+        e.value <= addInput('p_${p}_${e.key}', Logic(width: w), width: w);
+      }
+      for (final e in i.getPorts([PairDirection.fromConsumer]).entries) {
+        addOutput('p_${p}_${e.key}', width: e.value.width) <= e.value;
+      }
+    }
+  }
+
+  void pullUp(HarborSoC soc) {
+    for (final n in [...inputs.keys, ...outputs.keys]) {
+      if (!n.startsWith('p_')) continue;
+      soc.pullUpPort(port(n), newPortName: '${name}_${n.substring(2)}');
+    }
+  }
+}
+
+/// A UART that also takes a DDR3 tree clock and the raw core PLL output.
+class DocPllUart extends HarborUart {
+  DocPllUart({required super.baseAddress, super.name})
+    : super(busAddressWidth: 32, busDataWidth: 32) {
+    createPort('ddr_clk', PortDirection.input);
+    createPort('ddr_ck_fast', PortDirection.input);
+    createPort('sys_clk', PortDirection.input);
+  }
+}
+
+/// A KC705 SoC like a two core River build. `sys` is on the DDR3 core PLL,
+/// `bus` (the fabric) and `core` are clock gates on its output. Harts 0 and
+/// 1 name [masters], the ports `core0_down` and `core1_down` of the module
+/// `dma_snoop`. The UART `dram` takes the DDR3 controller clock, the fast CK
+/// of the DDR3 tree and the raw core PLL output. The fabric is built.
+HarborSoC buildDocSnoopSoc({
+  List<String> masters = const ['dma_snoop.core0_down', 'dma_snoop.core1_down'],
+}) {
+  final board = HarborBoard.get('kc705');
+  final soc = HarborSoC(
+    name: 'DocSnoopSoc',
+    compatible: 'test,doc-snoop',
+    target: board.fpgaTarget(pins: ['clk']),
+    fabricClockDomain: 'bus',
+    xilinxDdr3Tree: const XilinxDdr3TreeSpec(
+      sourceHz: 200000000,
+      ddrCkHz: 333333333,
+      coreClkHz: 100000000,
+    ),
+    cpus: [
+      for (final (id, master) in masters.indexed)
+        HarborCpu(
+          hartId: id,
+          isa: 'rv64imac',
+          model: 'River RC1.f',
+          master: master,
+        ),
+    ],
+    clocks: const [
+      HarborClockConfig(
+        name: 'sys',
+        rate: HarborFixedClockRate(100000000),
+        sourceFrequency: 200000000,
+        source: HarborClockSource.ddr3Core,
+      ),
+      HarborClockConfig(
+        name: 'ddr',
+        rate: HarborFixedClockRate(83333333),
+        sourceFrequency: 200000000,
+        source: HarborClockSource.ddr3Controller,
+      ),
+    ],
+  );
+  final sys = soc.clockDomain('sys')!;
+  for (final d in ['bus', 'core']) {
+    final gate = HarborTargetClockBuffer(
+      sys.bufferInput!,
+      target: soc.target,
+      name: '${d}_gate',
+    );
+    soc.addClockDomainFromNet(
+      HarborClockConfig.fixed(name: d, frequency: 100000000),
+      gate.clockBufferOutput,
+      locked: sys.locked,
+      phaseAlignedWith: 'sys',
+    );
+  }
+  final snoop = DocPortsMaster('dma_snoop', ['core0_down', 'core1_down']);
+  for (final p in ['core0_down', 'core1_down']) {
+    soc.addMaster(snoop, busInterfaceName: p, clockDomainName: 'core');
+  }
+  final dma = soc.addMaster(
+    DocPortsMaster('dma', ['bus']),
+    busInterfaceName: 'bus',
+  );
+  soc.addPeripheral(
+    HarborUart(
+      baseAddress: 0x10000000,
+      busAddressWidth: 32,
+      busDataWidth: 32,
+      name: 'uart0',
+    ),
+  );
+  final tree = soc.xilinxDdr3Clocks!;
+  final dram = soc.addPeripheral(
+    DocPllUart(baseAddress: 0x10001000, name: 'dram'),
+  );
+  dram.input('ddr_clk').srcConnection! <= tree.controllerClk;
+  dram.input('ddr_ck_fast').srcConnection! <= tree.ddrCk;
+  dram.input('sys_clk').srcConnection! <= sys.bufferInput!;
+  snoop.pullUp(soc);
+  dma.pullUp(soc);
+  soc.buildFabric();
+  return soc;
+}

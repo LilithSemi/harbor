@@ -166,10 +166,14 @@ const String harborTypstTemplate = r'''
 
 #let kind-fill(kind) = if kind == "core" { rgb("#e8e0f4") } else if kind == "master" { rgb("#d6e4f0") } else if kind == "irqc" { rgb("#fde9d9") } else if kind == "mem" { rgb("#e2efda") } else { white }
 
+// A string with a line break point after each dot, underscore, comma and dash.
+#let breakable(s) = s.replace(regex("[._,-]"), m => m.text + "\u{200B}")
+
 // A box of one block. note is a line under the name, such as the base address.
 // clock is the domain of the block, tags are its other domains.
-#let dev-box(name, kind: "dev", note: none, irq: none, clock: none, tags: none) = rect(
+#let dev-box(name, kind: "dev", note: none, irq: none, clock: none, tags: none, height: auto) = rect(
   width: 100%,
+  height: height,
   inset: 4pt,
   radius: 2pt,
   stroke: 0.6pt + accent,
@@ -177,7 +181,7 @@ const String harborTypstTemplate = r'''
 )[
   #set align(center)
   #set par(leading: 0.4em)
-  #text(8pt, weight: "bold")[#name]
+  #text(8pt, weight: "bold")[#breakable(name)]
   #if note != none [\ #text(6pt, font: "DejaVu Sans Mono")[#note]]
   #if irq != none [\ #text(6pt, fill: gray)[IRQ #irq]]
   #if clock != none [\ #text(6pt, fill: gray)[#clock]]
@@ -192,16 +196,154 @@ const String harborTypstTemplate = r'''
   }
 }))
 
-// A row of equal boxes, each with a bus line to the bar below.
-#let box-row(boxes, labels) = {
-  grid(columns: (1fr,) * boxes.len(), column-gutter: 12pt, ..boxes)
-  grid(columns: (1fr,) * boxes.len(), ..labels.map(l => stub(label: l)))
+// A box of the master m, (name, cdc, clock, tags).
+#let master-box(m, height: auto) = dev-box(m.at(0), kind: "master", clock: m.at(2), tags: m.at(3), height: height)
+
+// The clear space on each side of a bus line, for its crossing label.
+#let line-side() = 3pt + measure(text(6pt, weight: "bold")[CDC]).width + 8pt
+
+// The least box width that keeps the clock and tag lines on one line and the
+// name on two lines at most.
+#let master-min-width(masters) = calc.max(..masters.map(m => {
+  let t(s, size) = measure(text(size, weight: "bold")[#breakable(s)]).width
+  let lines = (t(m.at(0), 8pt) / 2,)
+  if m.at(2) != none { lines.push(t(m.at(2), 6pt)) }
+  if m.at(3) != none { lines += m.at(3).map(x => t(x, 6pt)) }
+  calc.max(..lines) + 16pt
+}))
+
+// The parts of the width w that no interval of blocked covers. The outer
+// parts go half a gutter past the edges, so the outer boxes are flush.
+#let free-slots(w, blocked) = {
+  let slots = ()
+  let at = -6pt
+  for b in blocked.sorted(key: b => b.at(0)) {
+    if b.at(0) > at { slots.push((at, b.at(0))) }
+    at = calc.max(at, b.at(1))
+  }
+  if w + 6pt > at { slots.push((at, w + 6pt)) }
+  slots
+}
+
+// The centers of n boxes of width bw in the slots, from left to right. Each
+// box goes to the slot with the most free space for its size, and the boxes
+// of a slot share it equally. None when the boxes do not fit.
+#let spread(slots, n, bw) = {
+  let caps = slots.map(s => calc.floor((s.at(1) - s.at(0)) / (bw + 12pt)))
+  let used = slots.map(_ => 0)
+  for _ in range(n) {
+    let best = none
+    for (i, c) in caps.enumerate() {
+      if used.at(i) < c {
+        let f = (c - used.at(i)) / c
+        if best == none or f > best.at(1) { best = (i, f) }
+      }
+    }
+    if best == none { return none }
+    used.at(best.at(0)) += 1
+  }
+  slots.zip(used).map(((s, u)) => range(u).map(j => s.at(0) + (j + 0.5) * (s.at(1) - s.at(0)) / u)).flatten()
+}
+
+// k of the items xs, spread evenly over them.
+#let pick(xs, k) = range(k).map(i => xs.at(calc.floor((i + 0.5) * xs.len() / k)))
+
+// The box centers of each row, top row first, for n boxes of width bw in r
+// rows between the core lines at xs. The rows are a brick pattern: each row
+// is offset from the row below, so the bus line of a box passes in a gap of
+// every row below it. None when the boxes do not fit.
+#let master-rows(w, xs, side, n, r, bw) = {
+  let d = bw / 2 + 9pt
+  let s = calc.max(bw + 12pt, (r - 1) * d + bw / 2 + 9pt)
+  let slots = free-slots(w, xs.map(x => (x - side, x + side)))
+  let pos = range(r).map(k => slots.map(sl => {
+    let a = sl.at(0) + 6pt + bw / 2 + k * d
+    let cs = ()
+    while a + bw / 2 <= sl.at(1) - 6pt {
+      cs.push(a)
+      a += s
+    }
+    cs
+  }).flatten())
+  if pos.map(p => p.len()).sum() < n { return none }
+  let used = pos.map(_ => 0)
+  for _ in range(n) {
+    let best = none
+    for (k, p) in pos.enumerate() {
+      if used.at(k) < p.len() {
+        let f = (p.len() - used.at(k)) / p.len()
+        if best == none or f > best.at(1) { best = (k, f) }
+      }
+    }
+    used.at(best.at(0)) += 1
+  }
+  range(r).rev().filter(k => used.at(k) > 0).map(k => pick(pos.at(k), used.at(k)))
+}
+
+// The masters in rows of boxes of one width, clear of the bus lines at xs,
+// each with a line from its bottom to the bar. A row takes the height of its
+// tallest box, and the first row starts at y0. The widest boxes in the fewest
+// rows win. Gives the height and the drawing.
+#let master-bus(masters, w, xs, y0) = {
+  let n = masters.len()
+  if n == 0 { return (height: 6mm, body: none) }
+  let side = line-side()
+  let minw = calc.min(master-min-width(masters), w)
+  let found = none
+  let bw = (w + 12pt) / n - 12pt
+  while found == none and bw >= minw {
+    let cs = spread(free-slots(w, xs.map(x => (x - side, x + side))), n, bw)
+    if cs != none { found = ((cs,), bw) }
+    bw -= 2pt
+  }
+  // More rows at the least width first, then narrower boxes. The crossing
+  // labels are under the last row, so a core line needs only a margin here.
+  let bw = minw
+  while found == none and bw >= 24pt {
+    for r in range(2, n + 1) {
+      let rows = master-rows(w, xs, 9pt, n, r, bw)
+      if rows != none {
+        found = (rows, bw)
+        break
+      }
+    }
+    bw -= 2pt
+  }
+  if found == none {
+    let k = calc.max(1, calc.floor((w + 12pt) / (minw + 12pt)))
+    let rows = range(calc.ceil(n / k)).map(i => spread(((-6pt, w + 6pt),), calc.min(k, n - i * k), minw))
+    found = (rows, minw)
+  }
+  let (rows, bw) = found
+  let s = 1pt + accent
+  let placed = ()
+  let i = 0
+  let y = y0
+  for cs in rows {
+    let ms = masters.slice(i, i + cs.len())
+    let rh = calc.max(..ms.map(m => measure(block(width: bw, master-box(m))).height))
+    placed.push((y, rh, ms.zip(cs)))
+    y += rh + 4mm
+    i += cs.len()
+  }
+  let h = y - 4mm + 6mm
+  (height: h, body: {
+    for (y, rh, row) in placed {
+      for (m, x) in row {
+        place(top + left, dx: x - bw / 2, dy: y, block(width: bw, master-box(m, height: rh)))
+        place(top + left, line(start: (x, y + rh), end: (x, h), stroke: s))
+        if m.at(1) != none {
+          place(top + left, dx: x + 3pt, dy: h - 6mm / 2 - 3pt, text(6pt, fill: rgb("#c00000"), weight: "bold")[#m.at(1)])
+        }
+      }
+    }
+  })
 }
 
 // Bus lines from the cores box straight down to the bar. A core with a link is
 // its own bus master and its line drops from the center of its box. The masters
-// with no core share the row and split into groups between the lines, with the
-// extra masters on the left. The columns match the grid that draws the cores.
+// with no core fill the row around the lines. The columns match the grid that
+// draws the cores.
 #let core-bus(cores, masters) = layout(size => {
   let w = size.width
   let k = calc.min(cores.len(), 4)
@@ -209,24 +351,8 @@ const String harborTypstTemplate = r'''
   let step = cw + 4pt
   let links = cores.enumerate().filter(x => x.at(1).at(2) != none)
   let xs = links.map(l => 6pt + calc.rem(l.at(0), 4) * step + cw / 2).sorted().dedup()
-  let label-w = calc.max(0pt, ..links.map(l => measure(text(6pt, weight: "bold")[#l.at(1).at(2)]).width))
-  let gap = label-w + 8pt
-  let n = xs.len() + 1
-  let groups = range(n).map(g => masters.slice(
-    calc.min(masters.len(), g * calc.quo(masters.len(), n) + calc.min(g, calc.rem(masters.len(), n))),
-    calc.min(masters.len(), (g + 1) * calc.quo(masters.len(), n) + calc.min(g + 1, calc.rem(masters.len(), n))),
-  ))
-  let starts = (0pt,) + xs.map(x => x + gap / 2)
-  let ends = xs.map(x => x - gap / 2) + (w,)
-  let rows = groups.enumerate().filter(g => g.at(1).len() > 0).map(g => {
-    let ms = g.at(1)
-    let sw = ends.at(g.at(0)) - starts.at(g.at(0))
-    (starts.at(g.at(0)), box(width: sw, box-row(
-      ms.map(m => dev-box(m.at(0), kind: "master", clock: m.at(2), tags: m.at(3))),
-      ms.map(m => m.at(1)),
-    )))
-  })
-  let h = if rows.len() == 0 { 6mm } else { 3mm + calc.max(..rows.map(r => measure(r.at(1)).height)) }
+  let mb = master-bus(masters, w, xs, 3mm)
+  let h = mb.height
   let s = 1pt + accent
   box(width: w, height: h, {
     for (i, c) in links {
@@ -236,8 +362,14 @@ const String harborTypstTemplate = r'''
         place(top + left, dx: x + 3pt, dy: h - 6mm / 2 - 3pt, text(6pt, fill: rgb("#c00000"), weight: "bold")[#c.at(2)])
       }
     }
-    for (x, r) in rows { place(top + left, dx: x, dy: h - measure(r).height, r) }
+    mb.body
   })
+})
+
+// A row of masters with no core lines.
+#let master-row(masters) = layout(size => {
+  let mb = master-bus(masters, size.width, (), 0pt)
+  box(width: size.width, height: mb.height, mb.body)
 })
 
 // cores: array of (name, isa, link, clock or none, tags or none), link is none
@@ -266,10 +398,7 @@ const String harborTypstTemplate = r'''
   }
   if masters.len() > 0 and not cores.any(c => c.at(2) != none) {
     if cores.len() > 0 { stub() }
-    box-row(
-      masters.map(m => dev-box(m.at(0), kind: "master", clock: m.at(2), tags: m.at(3))),
-      masters.map(m => m.at(1)),
-    )
+    master-row(masters)
   }
   rect(width: 100%, inset: 5pt, fill: accent, radius: 2pt)[
     #align(center)[#text(8pt, fill: white, weight: "bold")[#fabric]]
@@ -334,9 +463,6 @@ const String harborTypstTemplate = r'''
   header: ("Name", "Title", "Base", "Size", "Clock domain", "Interrupts"),
   rows: rows.map(r => (strong(r.at(0)), r.at(1), raw(r.at(2)), raw(r.at(3)), r.at(4), r.at(5))),
 )
-
-// A string with a line break point after each dot, underscore, comma and dash.
-#let breakable(s) = s.replace(regex("[._,-]"), m => m.text + "\u{200B}")
 
 // rows: array of (base, end, size, name, compatible, domain)
 #let memory-map(rows) = grid-table(

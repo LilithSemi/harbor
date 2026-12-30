@@ -208,10 +208,14 @@ class HarborTypstGenerator {
     return !r.writable ? 'ro' : (!r.readable ? 'wo' : 'rw');
   }
 
-  static String _crossing(HarborDocDevice d) {
+  String _crossing(HarborDocDevice d) {
+    final inside = [
+      for (final n in d.domains)
+        facts.clockNets.containsKey(n) ? _clockLabel(n, ' ') : n,
+    ];
     final parts = [
       if (d.fabricCrossed) 'CDC on the fabric port',
-      if (d.otherDomains.isNotEmpty) 'inside: ${d.domains.join(', ')}',
+      if (d.otherDomains.isNotEmpty) 'inside: ${inside.join(', ')}',
     ];
     return parts.isEmpty ? 'none' : parts.join(', ');
   }
@@ -226,10 +230,13 @@ class HarborTypstGenerator {
   }
 
   // A domain and its rate, such as `ddr, 83.333 MHz`. A name that is not in
-  // the clock list, such as a private PLL, has no rate.
+  // the clock list, such as a PLL output, takes its rate from the clock nets,
+  // or has no rate.
   String _clockLabel(String domain, [String gap = ', ']) {
-    final c = facts.clocks.where((c) => c.name == domain).firstOrNull;
-    return c == null ? domain : '$domain$gap${_mhz(c.frequency)}';
+    final hz =
+        facts.clocks.where((c) => c.name == domain).firstOrNull?.frequency ??
+        facts.clockNets[domain];
+    return hz == null ? domain : '$domain$gap${_mhz(hz)}';
   }
 
   // The tags of the other domains of a block, such as `+ ddr 83.333 MHz`.

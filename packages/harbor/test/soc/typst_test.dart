@@ -593,6 +593,26 @@ void main() {
     expect(page, isNot(contains('"core0"')));
   });
 
+  test('two harts on the ports of one module get a box each', () {
+    final out = HarborTypstGenerator(buildDocSnoopSoc().docFacts()).generate();
+    final page = out['block-diagram.typ']!;
+    expect(
+      page,
+      contains(
+        'cores: (("River RC1.f, hart 0", "rv64imac", "", "core, 100 MHz", '
+        'none), ("River RC1.f, hart 1", "rv64imac", "", "core, 100 MHz", '
+        'none),), ',
+      ),
+    );
+    expect(page, contains('masters: (("dma", none, "bus, 100 MHz", none),)'));
+    expect(page, contains('"+ ddr3clk_pll.CLKOUT0 333.333 MHz"'));
+    expect(page, isNot(contains('"+ PLLE2_ADV"')));
+    expect(
+      out['peripherals/dram.typ'],
+      contains('[#"inside: bus, ddr, ddr3clk_pll.CLKOUT0 333.333 MHz, sys"]'),
+    );
+  });
+
   test('the block diagram shows every domain and second domain tag', () {
     final out = HarborTypstGenerator(buildDocClockSoc().docFacts()).generate();
     final page = out['block-diagram.typ']!;

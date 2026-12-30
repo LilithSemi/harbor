@@ -563,6 +563,52 @@ void main() {
       );
     });
   });
+
+  group('two cores on the ports of one module', () {
+    late HarborDocFacts facts;
+
+    setUpAll(() => facts = buildDocSnoopSoc().docFacts());
+
+    test('each hart links to its own master port', () {
+      expect(facts.masters.map((m) => (m.name, m.hart)), [
+        ('dma_snoop.core0_down', 0),
+        ('dma_snoop.core1_down', 1),
+        ('dma', null),
+      ]);
+      expect(facts.harts.map((h) => (h.id, h.master, h.domain)), [
+        (0, 'dma_snoop.core0_down', 'core'),
+        (1, 'dma_snoop.core1_down', 'core'),
+      ]);
+    });
+
+    test('a PLL net gives its domain, or its PLL output with none', () {
+      final dram = facts.devices.singleWhere((d) => d.name == 'dram');
+      expect(dram.domains, ['bus', 'ddr', 'ddr3clk_pll.CLKOUT0', 'sys']);
+      expect(dram.domains, isNot(contains('PLLE2_ADV')));
+      expect(facts.clockNets, {'ddr3clk_pll.CLKOUT0': 333333333});
+      expect(facts.clocks.singleWhere((c) => c.name == 'sys').devices, [
+        'dram',
+      ]);
+    });
+
+    test('a master name that matches two ports or none throws', () {
+      for (final (name, text) in [
+        ('dma_snoop', 'dma_snoop.core0_down, dma_snoop.core1_down'),
+        ('snoop', 'names no master'),
+      ]) {
+        expect(
+          () => buildDocSnoopSoc(masters: [name]),
+          throwsA(
+            isA<ArgumentError>().having(
+              (e) => e.message,
+              'message',
+              contains(text),
+            ),
+          ),
+        );
+      }
+    });
+  });
 }
 
 class _BareSlave extends BridgeModule {

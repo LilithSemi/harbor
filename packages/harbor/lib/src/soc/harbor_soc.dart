@@ -2204,8 +2204,9 @@ class HarborSoC extends BridgeModule {
   // The domain whose clock or buffer input drives [port] through wires and
   // clock buffers. With [ddrNets], a DDR3 tree net with no domain stops the
   // walk and is the result. Without it, the walk also goes through the
-  // buffers of [_docClockStep] and gives the name of the cell of a PLL net
-  // with no domain. Null when the source is not known.
+  // buffers of [_docClockStep] and gives the PLL instance and output of a
+  // PLL net with no domain, such as `ddr3clk_pll.CLKOUT0`, with its rate when
+  // the PLL parameters give it. Null when the source is not known.
   Object? _clockSourceOf(Logic port, {bool ddrNets = false}) {
     Logic? x = port.srcConnection;
     final seen = <Logic>{};
@@ -2222,7 +2223,9 @@ class HarborSoC extends BridgeModule {
       final m = x.parentModule;
       if (!ddrNets && m != null && !identical(m, this) && x.isOutput) {
         final step = _docClockStep(m);
-        if (step?.kind == 'pll') return m.definitionName;
+        if (step?.kind == 'pll') {
+          return (net: '${m.name}.${x.name}', hz: _pllOutputHz(m, x.name));
+        }
         if (step?.kind == 'buffer') {
           x = step!.input;
           continue;
@@ -2233,10 +2236,31 @@ class HarborSoC extends BridgeModule {
     return null;
   }
 
+  // The rate in Hz of the output [port] of the Xilinx PLL or MMCM [m] from
+  // its parameters, or null when they do not give it.
+  static int? _pllOutputHz(Module m, String port) {
+    if (m is! XilinxPlle2Adv && m is! XilinxMmcme2Adv) return null;
+    final p = (m as BridgeModule).instantiationParameters;
+    double? get(String k) => double.tryParse(p[k] ?? p['${k}_F'] ?? '');
+    final period = get('CLKIN1_PERIOD');
+    final mult = get('CLKFBOUT_MULT');
+    final div = get('DIVCLK_DIVIDE');
+    final out = get('${port}_DIVIDE');
+    if (period == null || mult == null || div == null || out == null) {
+      return null;
+    }
+    return (1e9 / period * mult / div / out).round();
+  }
+
   // The clock domains other than [bus] that the input ports of [m] take,
   // in port order. The bus clock, the bus reset and the fabric clock inputs
-  // are not walked, since they give the bus domain.
-  List<String> _otherDomainsOf(BridgeModule m, String bus) {
+  // are not walked, since they give the bus domain. A PLL net with no
+  // domain puts its rate in [rates] when it is known.
+  List<String> _otherDomainsOf(
+    BridgeModule m,
+    String bus,
+    Map<String, int> rates,
+  ) {
     const skip = {
       'clk',
       'reset',
@@ -2248,7 +2272,10 @@ class HarborSoC extends BridgeModule {
       if (p.value.width != 1 || skip.contains(p.key)) continue;
       final name = switch (_clockSourceOf(p.value)) {
         final HarborClockDomain d => d.name,
-        final String cell => cell,
+        (:final String net, :final int? hz) => () {
+          if (hz != null) rates[net] = hz;
+          return net;
+        }(),
         _ => null,
       };
       if (name != null && name != bus && !found.contains(name)) {
@@ -2339,6 +2366,36 @@ class HarborSoC extends BridgeModule {
       clockDomain: domain,
       clockFrequency: hz,
       timebaseFrequency: timebase,
+    );
+  }
+
+  // The name of a master in the manual and in [HarborCpu.master]: its module
+  // name, or the module name and its bus interface name when two master
+  // ports have that module name.
+  String _masterKey(_MasterEntry e) =>
+      _masters.where((m) => m.module.name == e.module.name).length > 1
+      ? '${e.module.name}.${e.busInterfaceName}'
+      : e.module.name;
+
+  // The master port that runs [cpu], or null when it names no master.
+  // Throws when the name matches no master port or more than one.
+  _MasterEntry? _masterOfCpu(HarborCpu cpu) {
+    final key = cpu.master;
+    if (key == null) return null;
+    final found = [
+      for (final e in _masters)
+        if (_masterKey(e) == key || e.module.name == key) e,
+    ];
+    if (found.length == 1) return found.single;
+    throw ArgumentError.value(
+      key,
+      'HarborCpu.master',
+      found.isEmpty
+          ? 'hart ${cpu.hartId} names no master of $name (masters: '
+                '${_masters.map(_masterKey).join(', ')})'
+          : 'hart ${cpu.hartId} names ${found.length} master ports. Name '
+                'one of ${found.map(_masterKey).join(', ')}, and give two '
+                'master modules with one name different names',
     );
   }
 
@@ -2891,6 +2948,7 @@ class HarborSoC extends BridgeModule {
     if (errors.isNotEmpty) {
       throw StateError('Validation errors in $name:\n${errors.join("\n")}');
     }
+    cpus.forEach(_masterOfCpu);
     final fabricAddressWidth = channelWidths()?.addressWidth;
     for (final imsic in peripherals.whereType<HarborImsic>()) {
       if (fabricAddressWidth != null &&
@@ -4282,18 +4340,23 @@ class HarborSoC extends BridgeModule {
     final assign = interruptLineAssignments();
     String domainOf(String? domainName) => domainFor(domainName)?.name ?? '';
     final fabricName = _fabricDomain?.name ?? '';
+    final netRates = <String, int>{};
 
     final masters = [
       for (final e in _masters)
         HarborDocMaster(
-          name: e.module.name,
+          name: _masterKey(e),
           domain: domainOf(e.clockDomainName),
           crossed: harborCrossedPorts(e.module)[e.busInterfaceName] != null,
           hart: cpus
-              .where((c) => c.master == e.module.name)
+              .where((c) => identical(_masterOfCpu(c), e))
               .map((c) => c.hartId)
               .firstOrNull,
-          otherDomains: _otherDomainsOf(e.module, domainOf(e.clockDomainName)),
+          otherDomains: _otherDomainsOf(
+            e.module,
+            domainOf(e.clockDomainName),
+            netRates,
+          ),
         ),
     ];
 
@@ -4332,7 +4395,11 @@ class HarborSoC extends BridgeModule {
             size: e.addressRange.size,
             domain: domainOf(e.clockDomainName),
             fabricCrossed: harborCrossedPorts(m)['bus'] != null,
-            otherDomains: _otherDomainsOf(m, domainOf(e.clockDomainName)),
+            otherDomains: _otherDomainsOf(
+              m,
+              domainOf(e.clockDomainName),
+              netRates,
+            ),
             kind: kindOf(m),
             irqs: List.of(irqs),
             controller: irqs.isEmpty ? null : controller?.name,
@@ -4594,7 +4661,8 @@ class HarborSoC extends BridgeModule {
         for (final c in _resolvedCpus())
           () {
             // The hart runs on the clock of its master when it has one.
-            final m = masters.where((m) => m.name == c.master).firstOrNull;
+            final e = _masterOfCpu(c);
+            final m = e == null ? null : masters[_masters.indexOf(e)];
             final domain = m?.domain ?? domainOf(c.clockDomain);
             return HarborDocHart(
               id: c.hartId,
@@ -4610,6 +4678,7 @@ class HarborSoC extends BridgeModule {
       ]..sort((a, b) => a.id.compareTo(b.id)),
       masters: masters,
       devices: devices,
+      clockNets: netRates,
       memoryMap: memoryMap,
       clocks: clocks,
       interrupts: [...interrupts, ...hartRows],
