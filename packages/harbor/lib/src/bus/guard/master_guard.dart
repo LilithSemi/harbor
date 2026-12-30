@@ -3,8 +3,10 @@ import 'package:rohd_bridge/rohd_bridge.dart';
 
 import '../axi4/axi4_interface.dart';
 import '../port/fabric_kind.dart';
+import '../tilelink/tilelink_interface.dart';
 import '../wishbone/wishbone_interface.dart';
 import 'axi4_master_guard.dart';
+import 'tilelink_master_guard.dart';
 import 'wishbone_master_guard.dart';
 
 /// Settings of a per-master guard.
@@ -49,7 +51,8 @@ abstract class HarborMasterGuard extends BridgeModule {
 }
 
 /// Builds the guard for a master [port] on a fabric of [kind]. An AXI4
-/// guard tracks [outstanding] reads and writes.
+/// guard tracks [outstanding] reads and writes, a TileLink guard
+/// [outstanding] messages.
 HarborMasterGuard harborMasterGuard(
   HarborFabricKind kind,
   Interface port, {
@@ -68,7 +71,10 @@ HarborMasterGuard harborMasterGuard(
     outstanding: outstanding,
     name: name,
   ),
-  HarborFabricKind.tilelink => throw UnimplementedError(
-    'no master guard for tilelink',
+  HarborFabricKind.tilelink => HarborTileLinkMasterGuard(
+    port as TileLinkInterface,
+    config: config,
+    outstanding: outstanding,
+    name: name,
   ),
 };

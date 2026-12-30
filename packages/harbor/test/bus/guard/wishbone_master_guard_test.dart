@@ -390,21 +390,12 @@ void main() {
     await Simulator.endSimulation();
   });
 
-  test('the factory throws for tilelink', () {
+  test('the factory builds the wishbone guard and checks the config', () {
     final port = WishboneInterface(cfg);
     const c = HarborMasterGuardConfig();
     expect(
       harborMasterGuard(HarborFabricKind.wishbone, port, config: c, name: 'g'),
       isA<HarborWishboneMasterGuard>(),
-    );
-    expect(
-      () => harborMasterGuard(
-        HarborFabricKind.tilelink,
-        port,
-        config: c,
-        name: 'g',
-      ),
-      throwsUnimplementedError,
     );
     expect(
       () => HarborWishboneMasterGuard(

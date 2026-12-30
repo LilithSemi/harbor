@@ -9,32 +9,12 @@ import '../fabric_util.dart';
 import '../port/fabric_kind.dart';
 import '../port/reg_fifo.dart';
 import 'tilelink_interface.dart';
+import 'tilelink_message.dart';
 
 const _accessAckData = 1;
-const _hintAck = 2;
-
-// Beats less one of a message of [size] that carries data when [withData].
-Logic _beatsLess1(Logic withData, Logic size, int beatLog2, int width) {
-  final sw = size.width;
-  if (beatLog2 >= (1 << sw) - 1) return Const(0, width: width);
-  final over = size.gt(Const(beatLog2, width: sw));
-  final shift = size - Const(beatLog2, width: sw);
-  final n = (Const(1, width: width) << shift) - 1;
-  return mux(withData & over, n, Const(0, width: width));
-}
-
-// Put, ArithmeticData and LogicalData carry data on A.
-Logic _aHasData(Logic op) => ~op[2];
 
 // AccessAckData and GrantData carry data on D.
 Logic _dHasData(Logic op) => op.eq(_accessAckData) | op.eq(5);
-
-// The D opcode that answers A opcode [op].
-Logic _respOp(Logic op) => mux(
-  op.eq(TileLinkAOpcode.get.value) | op.eq(2) | op.eq(3),
-  Const(_accessAckData, width: 3),
-  mux<Logic>(op.eq(5), Const(_hintAck, width: 3), Const(0, width: 3)),
-);
 
 // A response stream from one target, with its slave side source.
 class _Resp {
@@ -223,7 +203,7 @@ class HarborTileLinkFabric extends HarborFabricModule {
       final [op, _, size, _, _, _] = harborUnpack(resp[t].payload, dWidths);
       final beat = Logic(name: '${tName[t]}_d_beat', width: cw);
       final last = beat
-          .eq(_beatsLess1(_dHasData(op), size, beatLog2, cw))
+          .eq(tileLinkBeatsLess1(_dHasData(op), size, beatLog2, cw))
           .named('${tName[t]}_d_last');
       Sequential(c, reset: r, [
         If(
@@ -281,7 +261,7 @@ class HarborTileLinkFabric extends HarborFabricModule {
       final beat = Logic(name: '${mn}_a_beat', width: cw);
       final first = beat.eq(0).named('${mn}_a_first');
       final last = beat
-          .eq(_beatsLess1(_aHasData(op), size, beatLog2, cw))
+          .eq(tileLinkBeatsLess1(tileLinkAHasData(op), size, beatLog2, cw))
           .named('${mn}_a_last');
       final ow = widthOf(masters[m].outstandingOn(HarborFabricKind.tilelink));
       final inflight = Logic(name: '${mn}_inflight', width: ow);
@@ -772,7 +752,7 @@ class HarborTileLinkFabric extends HarborFabricModule {
           Iff(fire & first & slot[i], [
             v[i] < 1,
             gsid[i] < sid,
-            gop[i] < _respOp(aOp),
+            gop[i] < tileLinkRespOp(aOp),
             gsize[i] < aSize,
             adone[i] < last,
           ]),
@@ -811,7 +791,7 @@ class HarborTileLinkFabric extends HarborFabricModule {
       reset: r,
       depth: errorOutstanding,
       pushValid: fire & last,
-      pushData: harborPack([sid, _respOp(op), size]),
+      pushData: harborPack([sid, tileLinkRespOp(op), size]),
       popReady: resp.fire & dLast,
     );
     ready <= f.pushReady;
