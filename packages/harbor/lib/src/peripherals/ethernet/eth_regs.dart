@@ -1,5 +1,7 @@
 import 'package:rohd/rohd.dart';
 
+import '../../bus/bus_slave_port.dart';
+import '../registers/ethernet_registers.dart';
 import 'eth_config.dart';
 import 'eth_dma_rx.dart' show HarborEthDmaRx;
 import 'eth_dma_tx.dart';
@@ -46,16 +48,18 @@ abstract final class HarborEthReg {
 
   /// Reset value of MDIO_DIV.
   static const mdioDivReset = 63;
+
+  /// Size of the register window.
+  static const windowBytes = 0x1000;
 }
 
 /// Register file of the Ethernet MAC on the sys clock.
 ///
-/// It decodes the register map at [HarborEthReg] in a window of 4 KB. The
-/// bus inputs follow the register waist of a 32-bit BusSlavePort: `stb`
-/// holds until `ack`, which goes high for one cycle with the read data on
-/// `rdata`. `ack` comes 2 cycles after `stb`. An offset with no register
-/// reads 0 and ignores writes. A write changes only the bytes that `sel`
-/// selects.
+/// It builds the decode of [harborEthernetRegisters], at the offsets of
+/// [HarborEthReg], from the requests of `bus`. The request goes into flops
+/// first, so `ack` comes 2 cycles after `stb`, with the read data on
+/// `rdata`. An offset with no register reads 0 and ignores writes. A write
+/// changes only the bytes that `sel` selects.
 ///
 /// The interrupt and counter events are one cycle pulses on the sys clock.
 /// INT_STATUS and the sticky STATUS bits are write 1 to clear. An event in
@@ -98,13 +102,14 @@ abstract final class HarborEthReg {
 /// TX_TAIL, RX_TAIL, INT_STATUS and the STATUS ring errors. The counters
 /// and the other registers keep their values.
 ///
-/// A write to a ring LO, HI or SIZE register pulses that `*_ring_reset` and
-/// sets TAIL to 0, so the driver writes TAIL after the ring. The DMA gets
-/// the new base and size only when it is idle, the same time it applies
-/// the ring reset, so a frame in flight finishes in its old ring. The ring
-/// base drops the bits below the descriptor size and the bits at or above
-/// the DMA address width, which read 0. SIZE is clamped to 1 to 12. TAIL
-/// reads and drives the stored value masked to the ring size.
+/// A write to a ring LO, HI or SIZE register that selects a byte of its
+/// field pulses that `*_ring_reset` and sets TAIL to 0, so the driver
+/// writes TAIL after the ring. The DMA gets the new base and size only
+/// when it is idle, the same time it applies the ring reset, so a frame in
+/// flight finishes in its old ring. The ring base drops the bits below the
+/// descriptor size and the bits at or above the DMA address width, which
+/// read 0. SIZE is clamped to 1 to 12. TAIL reads and drives the stored
+/// value masked to the ring size.
 ///
 /// STATUS tx_running is high while the TX DMA is busy, TX is enabled with no
 /// ring error, the TX FIFO holds a word, or the TX MAC is in a frame or its
@@ -142,6 +147,13 @@ class HarborEthRegs extends Module {
 
   /// Address width of the DMA master.
   final int dmaAddressWidth;
+
+  /// The MAC holds the PHY reset after reset, so PHY_RESET reads 1 at first.
+  final bool phyResetHold;
+
+  /// The RX inputs have an IDELAYCTRL, so IDELAY_RDY reads 0 until it is
+  /// calibrated.
+  final bool idelayCalibrates;
 
   Logic get ack => output('ack');
   Logic get rdata => output('rdata');
@@ -183,11 +195,7 @@ class HarborEthRegs extends Module {
     Logic reset, {
     required this.config,
     required this.dmaAddressWidth,
-    required Logic stb,
-    required Logic addr,
-    required Logic we,
-    required Logic wdata,
-    required Logic sel,
+    required BusSlavePort bus,
     required Logic txHead,
     required Logic rxHead,
     required Logic txBusy,
@@ -219,6 +227,8 @@ class HarborEthRegs extends Module {
     Logic? txSpeedAck,
     Logic? txStall,
     Logic? idelayRdy,
+    required this.phyResetHold,
+    required this.idelayCalibrates,
     super.name = 'eth_regs',
   }) : super(
          definitionName:
@@ -229,15 +239,26 @@ class HarborEthRegs extends Module {
     if (aw < 12 || aw > 64) {
       throw ArgumentError.value(aw, 'dmaAddressWidth', 'must be 12 to 64');
     }
+    if (bus.dataIn.width != 32) {
+      throw ArgumentError.value(
+        bus.dataIn.width,
+        'bus',
+        'must have 32-bit data',
+      );
+    }
     const iw = HarborEthDmaTx.indexWidth;
 
     clk = addInput('clk', clk);
     reset = addInput('reset', reset);
-    stb = addInput('stb', stb);
-    addr = addInput('addr', addr, width: 12);
-    we = addInput('we', we);
-    wdata = addInput('wdata', wdata, width: 32);
-    sel = addInput('sel', sel, width: 4);
+    final stb = addInput('stb', bus.stb);
+    final addr = addInput(
+      'addr',
+      bus.windowAddr(HarborEthReg.windowBytes),
+      width: HarborEthReg.windowBytes.bitLength - 1,
+    );
+    final we = addInput('we', bus.we);
+    final wdata = addInput('wdata', bus.dataIn, width: 32);
+    final sel = addInput('sel', bus.sel, width: 4);
     txHead = addInput('tx_head', txHead, width: iw);
     rxHead = addInput('rx_head', rxHead, width: iw);
     txBusy = addInput('tx_busy', txBusy);
@@ -272,63 +293,79 @@ class HarborEthRegs extends Module {
       idelayRdy = addInput('idelay_rdy', idelayRdy!);
     }
 
-    final ackR = Logic(name: 'ack_r');
-    final rdataR = Logic(name: 'rdata_r', width: 32);
-    addOutput('ack') <= ackR;
-    addOutput('rdata', width: 32) <= rdataR;
-
-    // The bus request goes into registers first, and the access is done one
-    // cycle later from them. So the decode and the read mux have a full
-    // cycle after a flop, and `ack` comes 2 cycles after `stb`.
+    // The bus request goes into registers first, and the register block
+    // does the access one cycle later from them. So the decode and the read
+    // mux have a full cycle after a flop, and `ack` comes 2 cycles after
+    // `stb`.
     final act = Logic(name: 'req_act');
     final addrR = Logic(name: 'req_addr', width: 12);
     final weR = Logic(name: 'req_we');
     final wdataR = Logic(name: 'req_wdata', width: 32);
     final selR = Logic(name: 'req_sel', width: 4);
-    Sequential(clk, reset: reset, [act < stb & ~ackR & ~act]);
+    final port = harborInnerSlavePort(
+      bus,
+      name: 'req',
+      addr: addrR,
+      dataIn: wdataR,
+      stb: act,
+      we: weR,
+      sel: selR,
+    );
+    Sequential(clk, reset: reset, [act < stb & ~port.ack & ~act]);
     Sequential(clk, [
       If(~act, then: [addrR < addr, weR < we, wdataR < wdata, selR < sel]),
     ]);
-    final latch = (stb & ~ackR & ~act).named('req_latch');
-    final addrIn = addr;
-    final weIn = we;
-    addr = addrR;
-    we = weR;
-    wdata = wdataR;
-    sel = selR;
+    addOutput('ack') <= port.ack;
+    addOutput('rdata', width: 32) <= port.dataOut;
 
     Logic c(int v, int w) => Const(v, width: w);
 
-    // Byte b of the write data where `sel` selects it, else of [old].
-    Logic merge(Logic old) => [
-      for (var b = 0; b < (old.width + 7) ~/ 8; b++)
-        mux(
-          sel[b],
-          wdata.getRange(8 * b, 8 * b + _bits(old.width, b)),
-          old.getRange(8 * b, 8 * b + _bits(old.width, b)),
-        ),
-    ].rconcat();
-    // Write data with the bytes that `sel` does not select set to 0.
-    final wMasked = [
-      for (var b = 0; b < 4; b++)
-        mux(sel[b], wdata.getRange(8 * b, 8 * b + 8), c(0, 8)),
-    ].rconcat().named('w_masked');
-    Logic wBit(int i) => wMasked[i];
-
-    final access = act;
-    // The write select of each register is decoded when the request is
-    // latched, so it is one flop in the access cycle.
-    final wrSel = <int, Logic>{};
-    Logic wrAt(int off) => wrSel.putIfAbsent(off, () {
-      final f = Logic(name: 'wr_${_hex(off)}');
-      Sequential(clk, [f < latch & weIn & addrIn.eq(c(off, 12))], reset: reset);
-      return f;
-    });
+    final softR = Logic(name: 'soft_reset_r');
+    final txRingErrD = Logic(name: 'tx_ring_err_d');
+    final rxRingErrD = Logic(name: 'rx_ring_err_d');
+    final txRingRise = (txRingErr & ~txRingErrD).named('tx_ring_rise');
+    final rxRingRise = (rxRingErr & ~rxRingErrD).named('rx_ring_rise');
+    final map = harborEthernetRegisters(
+      config: config,
+      dmaAddressWidth: aw,
+      phyResetHold: phyResetHold,
+      idelayCalibrates: idelayCalibrates,
+    );
+    final intNames = [
+      for (final f in map.register('INT_STATUS').fields) 'INT_STATUS.${f.name}',
+    ];
+    final regs = map.build(
+      port,
+      clk,
+      reset,
+      hwSet: {
+        'STATUS.TX_RING_ERR': txRingRise,
+        'STATUS.RX_RING_ERR': rxRingRise,
+        intNames[0]: txDone,
+        intNames[1]: rxDone,
+        intNames[2]: txErr,
+        intNames[3]: rxErr,
+        intNames[4]: rxMissed,
+      },
+      hwClear: {
+        'STATUS.TX_RING_ERR': softR,
+        'STATUS.RX_RING_ERR': softR,
+        for (final n in intNames) n: softR,
+      },
+    );
+    for (final name in ['ID', 'HW_CAPS']) {
+      for (final f in map.register(name).fields) {
+        regs.live('$name.${f.name}') <= c(f.reset, f.width);
+      }
+    }
 
     // CTRL.
-    final txEnR = Logic(name: 'ctrl_tx_en');
-    final rxEnR = Logic(name: 'ctrl_rx_en');
-    final keepBadR = Logic(name: 'ctrl_keep_bad');
+    final txEnR = regs.field('CTRL.TX_EN');
+    final rxEnR = regs.field('CTRL.RX_EN');
+    final keepBadR = regs.field('CTRL.KEEP_BAD');
+    final ctrlLo = regs.writeLane('CTRL', 0);
+    final ctrlHi = regs.writeLane('CTRL', 1);
+    final ctrlData = regs.writeRaw('CTRL');
     final gig = config.maxSpeed == HarborEthSpeed.mbps1000;
     // A GMII MAC keeps the written speed in speed_req and applies it only
     // while TX and RX are stopped.
@@ -343,21 +380,13 @@ class HarborEthRegs extends Module {
     final promiscR = config.promiscuous ? Logic(name: 'ctrl_promisc') : null;
     final padR = config.rxHeadPad ? Logic(name: 'ctrl_rx_pad') : null;
     final softPend = Logic(name: 'soft_pend');
-    final softR = Logic(name: 'soft_reset_r');
-    final speed2 = gig ? speedR : speedR.zeroExtend(2);
     final speedOut = gig ? speedA : speedA.zeroExtend(2);
-    final ctrlRead = [
-      c(0, 22),
-      padR ?? c(0, 1),
-      phyHold,
-      softPend,
-      c(1, 1),
-      speed2,
-      keepBadR,
-      promiscR ?? c(0, 1),
-      rxEnR,
-      txEnR,
-    ].concat().named('ctrl_read');
+    if (promiscR != null) regs.live('CTRL.PROMISC') <= promiscR;
+    regs.live('CTRL.SPEED') <= speedR;
+    regs.live('CTRL.DUPLEX') <= c(1, 1);
+    regs.live('CTRL.SOFT_RESET') <= softPend;
+    regs.live('CTRL.PHY_RESET') <= phyHold;
+    if (padR != null) regs.live('CTRL.RX_PAD') <= padR;
 
     // `tx_en` and `rx_en` are flops, one cycle after CTRL. They are low
     // while `soft_pend` or `soft_reset` was high in the cycle before. The
@@ -384,36 +413,26 @@ class HarborEthRegs extends Module {
     addOutput('phy_reset_start') <= phyStartR;
 
     // STATUS.
-    final txRingErrS = Logic(name: 'st_tx_ring_err');
-    final rxRingErrS = Logic(name: 'st_rx_ring_err');
-    final txRingErrD = Logic(name: 'tx_ring_err_d');
-    final rxRingErrD = Logic(name: 'rx_ring_err_d');
     final txRunning = (txBusy | txPathBusy | (txEnR & ~txRingErr)).named(
       'tx_running',
     );
     final rxRunning = (rxBusy | rxPathBusy | (rxEnR & ~rxRingErr)).named(
       'rx_running',
     );
-    final statusRead = [
-      c(0, 19),
-      phyHold,
-      if (txSpeedAck != null) ...[
-        idelayRdy!,
-        txStall!,
-        txSpeedAck,
-      ] else
-        c(0, 4),
-      busWLast,
-      busBadId,
-      txClkLost,
-      rxClkLost,
-      rxRingErrS,
-      txRingErrS,
-      rxRunning,
-      txRunning,
-    ].concat().named('status_read');
-    final txRingRise = (txRingErr & ~txRingErrD).named('tx_ring_rise');
-    final rxRingRise = (rxRingErr & ~rxRingErrD).named('rx_ring_rise');
+    regs.live('STATUS.TX_RUNNING') <= txRunning;
+    regs.live('STATUS.RX_RUNNING') <= rxRunning;
+    regs.live('STATUS.RX_CLK_LOST') <= rxClkLost;
+    regs.live('STATUS.TX_CLK_LOST') <= txClkLost;
+    regs.live('STATUS.BUS_BAD_ID') <= busBadId;
+    regs.live('STATUS.BUS_W_LAST') <= busWLast;
+    if (txSpeedAck != null) {
+      regs.live('STATUS.TX_SPEED') <= txSpeedAck;
+      regs.live('STATUS.TX_STALL') <= txStall!;
+      regs.live('STATUS.IDELAY_RDY') <= idelayRdy!;
+    }
+    regs.live('STATUS.PHY_RESET') <= phyHold;
+    final statusLo = regs.writeLane('STATUS', 0);
+    final statusData = regs.writeRaw('STATUS');
 
     final txClkClear = Logic(name: 'tx_clk_lost_clear_r');
     final rxClkClear = Logic(name: 'rx_clk_lost_clear_r');
@@ -421,21 +440,21 @@ class HarborEthRegs extends Module {
     addOutput('rx_clk_lost_clear') <= rxClkClear;
 
     // Interrupts.
-    final intStatus = Logic(name: 'int_status', width: 5);
-    final intEnable = Logic(name: 'int_enable', width: 5);
-    final intSet = [
-      rxMissed,
-      rxErr,
-      txErr,
-      rxDone,
-      txDone,
-    ].concat().named('int_set');
+    final intStatus = [
+      for (final n in intNames) regs.field(n),
+    ].rconcat().named('int_status');
+    final intEnable = [
+      for (final f in map.register('INT_ENABLE').fields)
+        regs.field('INT_ENABLE.${f.name}'),
+    ].rconcat().named('int_enable');
     final irqR = Logic(name: 'irq_r');
     addOutput('irq') <= irqR;
 
     // MAC address and multicast hash.
     final macLo = Logic(name: 'mac_lo', width: 32);
     final macHi = Logic(name: 'mac_hi', width: 16);
+    regs.live('MAC_LO.ADDR') <= macLo;
+    regs.live('MAC_HI.ADDR') <= macHi;
     addOutput('mac_addr', width: 48) <= [macHi, macLo].concat();
     final hashLo = config.multicastHash
         ? Logic(name: 'hash_lo', width: 32)
@@ -443,6 +462,10 @@ class HarborEthRegs extends Module {
     final hashHi = config.multicastHash
         ? Logic(name: 'hash_hi', width: 32)
         : null;
+    if (hashLo != null && hashHi != null) {
+      regs.live('MC_HASH_LO.HASH') <= hashLo;
+      regs.live('MC_HASH_HI.HASH') <= hashHi;
+    }
     addOutput('mc_hash', width: 64) <=
         (config.multicastHash ? [hashHi!, hashLo!].concat() : c(0, 64));
 
@@ -451,27 +474,19 @@ class HarborEthRegs extends Module {
     final loW = (aw < 32 ? aw : 32) - lowBits;
     final hiW = aw > 32 ? aw - 32 : 0;
     final rings = [
-      for (final (n, lo, size, tail, head, busy) in [
-        (
-          'tx',
-          HarborEthReg.txRingLo,
-          HarborEthReg.txRingSize,
-          HarborEthReg.txTail,
-          txHead,
-          txBusy,
-        ),
-        (
-          'rx',
-          HarborEthReg.rxRingLo,
-          HarborEthReg.rxRingSize,
-          HarborEthReg.rxTail,
-          rxHead,
-          rxBusy,
-        ),
+      for (final (n, head, busy) in [
+        ('tx', txHead, txBusy),
+        ('rx', rxHead, rxBusy),
       ])
-        _Ring(n, lo, size, tail, head, busy, loW, hiW, lowBits, aw),
+        _Ring(n, head, busy, loW, hiW, aw),
     ];
     for (final r in rings) {
+      final up = r.name.toUpperCase();
+      regs.live('${up}_RING_LO.BASE') <= r.lo;
+      if (r.hi != null) regs.live('${up}_RING_HI.BASE') <= r.hi!;
+      regs.live('${up}_RING_SIZE.SIZE') <= r.size;
+      regs.live('${up}_TAIL.TAIL') <= r.tailMasked;
+      regs.live('${up}_HEAD.HEAD') <= r.head;
       addOutput('${r.name}_ring_base', width: aw) <= r.appBase;
       addOutput('${r.name}_ring_size', width: 4) <= r.appSize;
       addOutput('${r.name}_tail', width: iw) <= r.tailOut;
@@ -480,14 +495,14 @@ class HarborEthRegs extends Module {
 
     // MDIO.
     final c45 = config.mdioC45;
-    final mReg = Logic(name: 'mdio_reg_r', width: 5);
-    final mPhy = Logic(name: 'mdio_phy_r', width: 5);
-    final mWrite = Logic(name: 'mdio_write_r');
-    final mC45 = c45 ? Logic(name: 'mdio_c45_r') : null;
-    final mDevad = c45 ? Logic(name: 'mdio_devad_r', width: 5) : null;
+    final mReg = regs.field('MDIO_CTRL.REG');
+    final mPhy = regs.field('MDIO_CTRL.PHY');
+    final mWrite = regs.field('MDIO_CTRL.WRITE');
+    final mC45 = c45 ? regs.field('MDIO_CTRL.C45') : null;
+    final mDevad = c45 ? regs.field('MDIO_CTRL.DEVAD') : null;
     final mData = Logic(name: 'mdio_data_r', width: 16);
-    final mAddr = c45 ? Logic(name: 'mdio_addr_r', width: 16) : null;
-    final mDiv = Logic(name: 'mdio_div_r', width: HarborEthMdio.divWidth);
+    final mAddr = c45 ? regs.field('MDIO_DATA.ADDR') : null;
+    final mDiv = regs.field('MDIO_DIV.DIV');
     final mStart = Logic(name: 'mdio_start_r');
     addOutput('mdio_start') <= mStart;
     addOutput('mdio_write') <= mWrite;
@@ -499,96 +514,40 @@ class HarborEthRegs extends Module {
     addOutput('mdio_addr', width: 16) <= (mAddr ?? c(0, 16));
     addOutput('mdio_div', width: HarborEthMdio.divWidth) <= mDiv;
     final mdioBusyRead = (mdioBusy | mStart).named('mdio_busy_read');
-    final mCtrlNext = merge(
-      [
-        c(0, 11),
-        mDevad ?? c(0, 5),
-        c(0, 4),
-        mC45 ?? c(0, 1),
-        mWrite,
-        mPhy,
-        mReg,
-      ].concat(),
-    ).named('mdio_ctrl_next');
-    final mdioCtrlRead = [
-      c(0, 11),
-      mDevad ?? c(0, 5),
-      c(0, 2),
-      mdioBusyRead,
-      c(0, 1),
-      mC45 ?? c(0, 1),
-      mWrite,
-      mPhy,
-      mReg,
-    ].concat().named('mdio_ctrl_read');
+    regs.live('MDIO_CTRL.BUSY') <= mdioBusyRead;
+    regs.live('MDIO_DATA.DATA') <= mData;
 
     // Counters.
-    final counters = <int, Logic>{};
-    for (final (off, name, ev) in [
-      (HarborEthReg.txFrames, 'tx_frames', evTxFrame),
-      (HarborEthReg.rxFrames, 'rx_frames', evRxFrame),
-      (HarborEthReg.rxFcsErr, 'rx_fcs_err', evRxFcs),
-      (HarborEthReg.rxMissed, 'rx_missed', rxMissed),
-      (HarborEthReg.rxOverflow, 'rx_overflow', rxOverflow),
-      (HarborEthReg.rxRunt, 'rx_runt', evRxRunt),
-      (HarborEthReg.rxOversize, 'rx_oversize', evRxOversize),
+    for (final (reg, name, ev) in [
+      ('TX_FRAMES', 'tx_frames', evTxFrame),
+      ('RX_FRAMES', 'rx_frames', evRxFrame),
+      ('RX_FCS_ERR', 'rx_fcs_err', evRxFcs),
+      ('RX_MISSED', 'rx_missed', rxMissed),
+      ('RX_OVERFLOW', 'rx_overflow', rxOverflow),
+      ('RX_RUNT', 'rx_runt', evRxRunt),
+      ('RX_OVERSIZE', 'rx_oversize', evRxOversize),
     ]) {
       final cnt = Logic(name: 'cnt_$name', width: 32);
       Sequential(clk, reset: reset, [
         If(ev, then: [cnt < cnt + 1]),
       ]);
-      counters[off] = cnt;
+      regs.live('$reg.COUNT') <= cnt;
     }
-
-    // Read mux.
-    final reads = <int, Logic>{
-      HarborEthReg.id: c(HarborEthReg.idValue, 32),
-      HarborEthReg.hwCaps: c(config.hwCaps, 32),
-      HarborEthReg.ctrl: ctrlRead,
-      HarborEthReg.status: statusRead,
-      HarborEthReg.intStatus: intStatus.zeroExtend(32),
-      HarborEthReg.intEnable: intEnable.zeroExtend(32),
-      HarborEthReg.macLo: macLo,
-      HarborEthReg.macHi: macHi.zeroExtend(32),
-      if (hashLo != null) HarborEthReg.mcHashLo: hashLo,
-      if (hashHi != null) HarborEthReg.mcHashHi: hashHi,
-      for (final r in rings) ...{
-        r.loOff: [r.lo, c(0, lowBits)].concat().zeroExtend(32),
-        if (hiW > 0) r.loOff + 4: r.hi!.zeroExtend(32),
-        r.sizeOff: r.size.zeroExtend(32),
-        r.tailOff: r.tailMasked.zeroExtend(32),
-        r.tailOff + 4: r.head.zeroExtend(32),
-      },
-      HarborEthReg.mdioCtrl: mdioCtrlRead,
-      HarborEthReg.mdioData: [mAddr ?? c(0, 16), mData].concat(),
-      HarborEthReg.mdioDiv: mDiv.zeroExtend(32),
-      ...counters,
-    };
-    final readData = Logic(name: 'read_data', width: 32);
-    Combinational([
-      Case(
-        addr,
-        [
-          for (final e in reads.entries)
-            CaseItem(c(e.key, 12), [readData < e.value]),
-        ],
-        defaultItem: [readData < c(0, 32)],
-      ),
-    ]);
+    regs.checkDriven();
 
     // Ring register writes and their ring_reset pulses.
     for (final r in rings) {
-      final baseWrite = wrAt(r.loOff) | wrAt(r.sizeOff);
-      final hiWrite = hiW > 0 ? wrAt(r.loOff + 4) : c(0, 1);
-      final sizeIn = wdata.getRange(0, 4);
+      final up = r.name.toUpperCase();
+      final baseWrite =
+          regs.writeStrobe('${up}_RING_LO') |
+          regs.writeStrobe('${up}_RING_SIZE');
+      final hiWrite = hiW > 0 ? regs.writeStrobe('${up}_RING_HI') : c(0, 1);
+      final sizeIn = regs.writeRaw('${up}_RING_SIZE').getRange(0, 4);
       final sizeClamped = mux(
         sizeIn.eq(0),
         c(1, 4),
         mux(sizeIn.gt(12), c(12, 4), sizeIn),
       );
-      final loNext = merge(
-        [r.lo, c(0, lowBits)].concat().zeroExtend(32),
-      ).getRange(lowBits, lowBits + loW);
       final base = [if (hiW > 0) r.hi!, r.lo, c(0, lowBits)].concat();
       // The DMA takes a new ring only in idle, where it also applies its
       // ring_reset. Until then it keeps the ring of its frame.
@@ -604,147 +563,101 @@ class HarborEthRegs extends Module {
             Iff(apply, [r.pend < 0]),
           ]),
           If(apply, then: [r.appBase < base, r.appSize < r.size]),
-          If(wrAt(r.loOff), then: [r.lo < loNext]),
+          If(
+            regs.writeStrobe('${up}_RING_LO'),
+            then: [
+              r.lo <
+                  regs
+                      .writeData('${up}_RING_LO')
+                      .getRange(lowBits, lowBits + loW),
+            ],
+          ),
           if (hiW > 0)
             If(
-              wrAt(r.loOff + 4),
-              then: [r.hi! < merge(r.hi!.zeroExtend(32)).getRange(0, hiW)],
+              hiWrite,
+              then: [r.hi! < regs.writeData('${up}_RING_HI').getRange(0, hiW)],
             ),
-          If(wrAt(r.sizeOff) & sel[0], then: [r.size < sizeClamped]),
+          If(regs.writeStrobe('${up}_RING_SIZE'), then: [r.size < sizeClamped]),
           If.block([
             Iff(softR | baseWrite | hiWrite, [r.tail < c(0, iw)]),
-            Iff(wrAt(r.tailOff), [
-              r.tail < merge(r.tail.zeroExtend(32)).getRange(0, iw) & r.mask,
+            Iff(regs.writeStrobe('${up}_TAIL'), [
+              r.tail < regs.writeData('${up}_TAIL').getRange(0, iw) & r.mask,
             ]),
           ]),
         ],
       );
     }
 
-    Sequential(
-      clk,
-      reset: reset,
-      resetValues: {mDiv: c(HarborEthReg.mdioDivReset, HarborEthMdio.divWidth)},
-      [
-        ackR < 0,
-        softR < 0,
-        txClkClear < 0,
-        rxClkClear < 0,
-        mStart < 0,
-        txRingErrD < txRingErr,
-        rxRingErrD < rxRingErr,
-        irqR < (intStatus & intEnable).or(),
-        If(access, then: [ackR < 1, rdataR < readData]),
+    Sequential(clk, reset: reset, [
+      softR < 0,
+      txClkClear < 0,
+      rxClkClear < 0,
+      mStart < 0,
+      txRingErrD < txRingErr,
+      rxRingErrD < rxRingErr,
+      irqR < (intStatus & intEnable).or(),
 
-        // CTRL.
+      // CTRL.
+      If(
+        ctrlLo,
+        then: [
+          if (promiscR != null) promiscR < ctrlData[2],
+          speedR < ctrlData.getRange(4, gig ? 6 : 5),
+          If(ctrlData[7], then: [softPend < 1]),
+        ],
+      ),
+      if (gate)
         If(
-          wrAt(HarborEthReg.ctrl) & sel[0],
+          (~txRunning | txClkLost | txStall!) & (~rxRunning | rxClkLost),
           then: [
-            txEnR < wdata[0],
-            rxEnR < wdata[1],
-            if (promiscR != null) promiscR < wdata[2],
-            keepBadR < wdata[3],
-            speedR < wdata.getRange(4, gig ? 6 : 5),
-            If(wdata[7], then: [softPend < 1]),
+            speedA < mux(ctrlLo, ctrlData.getRange(4, gig ? 6 : 5), speedR),
           ],
         ),
-        if (gate)
-          If(
-            (~txRunning | txClkLost | txStall!) & (~rxRunning | rxClkLost),
-            then: [
-              speedA <
-                  mux(
-                    wrAt(HarborEthReg.ctrl) & sel[0],
-                    wdata.getRange(4, gig ? 6 : 5),
-                    speedR,
-                  ),
-            ],
-          ),
-        If(softFire, then: [softPend < 0, softR < 1]),
-        phyStartR < wrAt(HarborEthReg.ctrl) & sel[1] & wdata[8],
-        if (padR != null)
-          If(wrAt(HarborEthReg.ctrl) & sel[1], then: [padR < wdata[9]]),
+      If(softFire, then: [softPend < 0, softR < 1]),
+      phyStartR < ctrlHi & ctrlData[8],
+      if (padR != null) If(ctrlHi, then: [padR < ctrlData[9]]),
 
-        // STATUS and INT_STATUS.
-        If.block([
-          Iff(softR, [txRingErrS < 0, rxRingErrS < 0]),
-          Else([
-            txRingErrS <
-                txRingRise |
-                    (txRingErrS & ~(wrAt(HarborEthReg.status) & wBit(2))),
-            rxRingErrS <
-                rxRingRise |
-                    (rxRingErrS & ~(wrAt(HarborEthReg.status) & wBit(3))),
-          ]),
-        ]),
+      // STATUS.
+      rxClkClear < statusLo & statusData[4],
+      txClkClear < statusLo & statusData[5],
+
+      // Addresses.
+      If(regs.writeStrobe('MAC_LO'), then: [macLo < regs.writeData('MAC_LO')]),
+      If(
+        regs.writeStrobe('MAC_HI'),
+        then: [macHi < regs.writeData('MAC_HI').getRange(0, 16)],
+      ),
+      if (hashLo != null && hashHi != null) ...[
         If(
-          wrAt(HarborEthReg.status),
-          then: [rxClkClear < wBit(4), txClkClear < wBit(5)],
+          regs.writeStrobe('MC_HASH_LO'),
+          then: [hashLo < regs.writeData('MC_HASH_LO')],
         ),
-        intStatus <
-            mux(
-              softR,
-              c(0, 5),
-              intSet |
-                  (intStatus &
-                      ~mux(
-                        wrAt(HarborEthReg.intStatus),
-                        wMasked.getRange(0, 5),
-                        c(0, 5),
-                      )),
-            ),
-        If(wrAt(HarborEthReg.intEnable), then: [intEnable < merge(intEnable)]),
-
-        // Addresses.
-        If(wrAt(HarborEthReg.macLo), then: [macLo < merge(macLo)]),
-        If(wrAt(HarborEthReg.macHi), then: [macHi < merge(macHi)]),
-        if (hashLo != null)
-          If(wrAt(HarborEthReg.mcHashLo), then: [hashLo < merge(hashLo)]),
-        if (hashHi != null)
-          If(wrAt(HarborEthReg.mcHashHi), then: [hashHi < merge(hashHi)]),
-
-        // MDIO.
         If(
-          wrAt(HarborEthReg.mdioCtrl),
-          then: [
-            mReg < mCtrlNext.getRange(0, 5),
-            mPhy < mCtrlNext.getRange(5, 10),
-            mWrite < mCtrlNext[10],
-            if (mC45 != null) mC45 < mCtrlNext[11],
-            if (mDevad != null) mDevad < mCtrlNext.getRange(16, 21),
-            If(wBit(12) & ~mdioBusyRead, then: [mStart < 1]),
-          ],
+          regs.writeStrobe('MC_HASH_HI'),
+          then: [hashHi < regs.writeData('MC_HASH_HI')],
         ),
-        If.block([
-          Iff(mdioRdone, [mData < mdioRdata]),
-          Iff(wrAt(HarborEthReg.mdioData), [mData < merge(mData)]),
-        ]),
-        if (mAddr != null)
-          If(
-            wrAt(HarborEthReg.mdioData),
-            then: [
-              mAddr < merge([mAddr, c(0, 16)].concat()).getRange(16, 32),
-            ],
-          ),
-        If(wrAt(HarborEthReg.mdioDiv), then: [mDiv < merge(mDiv)]),
       ],
-    );
-  }
 
-  static int _bits(int width, int b) {
-    final lo = b * 8;
-    return (lo + 8 > width ? width : lo + 8) - lo;
+      // MDIO.
+      If(
+        regs.writeLane('MDIO_CTRL', 1) &
+            regs.writeRaw('MDIO_CTRL')[12] &
+            ~mdioBusyRead,
+        then: [mStart < 1],
+      ),
+      If.block([
+        Iff(mdioRdone, [mData < mdioRdata]),
+        Iff(regs.writeStrobe('MDIO_DATA'), [
+          mData < regs.writeData('MDIO_DATA').getRange(0, 16),
+        ]),
+      ]),
+    ]);
   }
-
-  static String _hex(int v) => v.toRadixString(16).padLeft(3, '0');
 }
 
 /// Registers of one descriptor ring.
 class _Ring {
   final String name;
-  final int loOff;
-  final int sizeOff;
-  final int tailOff;
   final Logic head;
   final Logic lo;
   final Logic? hi;
@@ -759,18 +672,8 @@ class _Ring {
   late final Logic tailMasked;
   late final Logic tailOut;
 
-  _Ring(
-    this.name,
-    this.loOff,
-    this.sizeOff,
-    this.tailOff,
-    this.head,
-    this.busy,
-    int loW,
-    int hiW,
-    int lowBits,
-    int aw,
-  ) : pend = Logic(name: '${name}_ring_pend'),
+  _Ring(this.name, this.head, this.busy, int loW, int hiW, int aw)
+    : pend = Logic(name: '${name}_ring_pend'),
       appBase = Logic(name: '${name}_ring_base_applied', width: aw),
       appSize = Logic(name: '${name}_ring_size_applied', width: 4),
       lo = Logic(name: '${name}_ring_lo', width: loW),

@@ -727,12 +727,12 @@ class BusSlavePort {
   }
 }
 
-/// A waist for device logic behind an arbiter between [port] and a second
-/// master. The arbiter drives [addr], [dataIn], [stb], [we] and [sel]. The
-/// device logic drives `ack`, `dataOut` and, when [port] has one, `err`.
-/// The new signals have names that start with [name]. The waist has the
-/// kind, interface, reset and crossing of [port]. Only the arbiters in this
-/// package use it.
+/// A waist for device logic behind an arbiter or a request stage on [port].
+/// The arbiter or the stage drives [addr], [dataIn], [stb], [we] and [sel].
+/// The device logic drives `ack`, `dataOut` and, when [port] has one,
+/// `err`. The new signals have names that start with [name]. The waist has
+/// the kind, interface, reset and crossing of [port]. Only the arbiters and
+/// the Ethernet MAC in this package use it.
 BusSlavePort harborInnerSlavePort(
   BusSlavePort port, {
   required String name,

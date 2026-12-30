@@ -401,6 +401,7 @@ export 'src/peripherals/sdram_memory_port.dart';
 export 'src/peripherals/sdram_wishbone_port.dart';
 export 'src/peripherals/sim_dram.dart';
 export 'src/peripherals/registers/clint_registers.dart';
+export 'src/peripherals/registers/ethernet_registers.dart';
 export 'src/peripherals/registers/gpio_registers.dart';
 export 'src/peripherals/registers/i2c_registers.dart';
 export 'src/peripherals/registers/jtag_uart_registers.dart';

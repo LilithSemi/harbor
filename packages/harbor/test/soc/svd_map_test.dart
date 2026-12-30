@@ -248,6 +248,22 @@ void main() {
       HarborTrng(target: null, testNoise: true),
       harborTrngRegisters,
     );
+    check(
+      'ethernet',
+      HarborEthernetMac(
+        baseAddress: 0,
+        config: HarborEthernetConfig.full(phy: HarborEthPhy.gmii),
+        fabricKind: HarborFabricKind.wishbone,
+        target: const HarborSimTarget(),
+        dmaAddressWidth: 40,
+      ),
+      harborEthernetRegisters(
+        config: HarborEthernetConfig.full(phy: HarborEthPhy.gmii),
+        dmaAddressWidth: 40,
+        phyResetHold: true,
+        idelayCalibrates: false,
+      ),
+    );
 
     test('a GPIO with banks lists the FUNC registers', () {
       final banks = [

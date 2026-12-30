@@ -29,6 +29,7 @@ import 'ethernet/eth_phy_rgmii.dart';
 import 'ethernet/eth_phy_rmii.dart';
 import 'ethernet/eth_phy_rx_stage.dart';
 import 'ethernet/eth_regs.dart';
+import 'registers/ethernet_registers.dart';
 
 /// Ethernet MAC with descriptor DMA.
 ///
@@ -148,7 +149,7 @@ class HarborEthernetMac extends BridgeModule
   int clockFrequency;
 
   /// Size of the register window.
-  static const windowBytes = 0x1000;
+  static const windowBytes = HarborEthReg.windowBytes;
 
   /// Register slave port.
   late final BusSlavePort bus;
@@ -362,11 +363,7 @@ class HarborEthernetMac extends BridgeModule
       reset,
       config: config,
       dmaAddressWidth: dmaAddressWidth,
-      stb: bus.stb,
-      addr: bus.windowAddr(windowBytes),
-      we: bus.we,
-      wdata: bus.dataIn,
-      sel: bus.sel,
+      bus: bus,
       txHead: txHead,
       rxHead: rxHead,
       txBusy: txBusy,
@@ -398,6 +395,8 @@ class HarborEthernetMac extends BridgeModule
       txStall: txStall,
       idelayRdy: idelayRdy,
       phyHold: ~_phyRstN,
+      phyResetHold: phyResetHoldMs != 0,
+      idelayCalibrates: _delayLines,
     );
     _phyResetStart = regs.phyResetStart;
     // The register file resets one cycle after the port, so its ack stays
@@ -1295,5 +1294,11 @@ class HarborEthernetMac extends BridgeModule
     description: 'Ethernet MAC controller',
     baseAddress: baseAddress,
     size: windowBytes,
+    registers: harborEthernetRegisters(
+      config: config,
+      dmaAddressWidth: dmaAddressWidth,
+      phyResetHold: phyResetHoldMs != 0,
+      idelayCalibrates: _delayLines,
+    ),
   );
 }

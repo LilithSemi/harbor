@@ -250,6 +250,48 @@ void main() {
     expect(out['pinout.typ'], contains('The target has no pin map.'));
   });
 
+  test('the ethernet page lists the mac registers', () async {
+    await Simulator.reset();
+    final config = HarborEthernetConfig.basic(phy: HarborEthPhy.mii);
+    final s = await buildDocSoc(
+      extra: (soc) {
+        final mac = HarborEthernetMac(
+          baseAddress: 0x10002000,
+          config: config,
+          fabricKind: HarborFabricKind.wishbone,
+          target: const HarborSimTarget(),
+          busAddressWidth: 32,
+          phyResetHoldMs: 0,
+          name: 'eth0',
+        );
+        soc.addPeripheral(mac);
+        soc.addMaster(
+          mac,
+          busInterfaceName: 'dma',
+          memory: true,
+          outstanding: 1,
+        );
+      },
+    );
+    final page = HarborTypstGenerator(
+      s.docFacts(),
+    ).generate()['peripherals/eth0.typ']!;
+    final map = harborEthernetRegisters(
+      config: config,
+      dmaAddressWidth: 32,
+      phyResetHold: false,
+      idelayCalibrates: false,
+    );
+    for (final r in map.registers) {
+      expect(
+        page,
+        contains('#register(${harborTypstString(r.name)}'),
+        reason: r.name,
+      );
+    }
+    expect(page, contains('("0x0040", "TX_HEAD", "ro", "0x00000000", '));
+  });
+
   test('the printed reset and access follow the map', () {
     final clint = pages['peripherals/clint.typ']!;
     expect(clint, contains('("0x0000", "MSIP", "rw", "0x00000000", '));
