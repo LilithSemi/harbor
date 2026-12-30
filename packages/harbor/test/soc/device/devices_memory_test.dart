@@ -200,6 +200,65 @@ void main() {
         'spi_io_in',
       ]);
     });
+
+    group('bitstream slot', () {
+      HarborFpgaTarget artix(String device) => HarborFpgaTarget.artix7(
+        device: device,
+        package: 'fbg484',
+        useOpenXc7: true,
+      );
+
+      test('every known part gets its slot', () {
+        for (final (target, slot) in [
+          (
+            const HarborFpgaTarget.spartan7(device: 'xc7s50', package: 'x'),
+            0x300000,
+          ),
+          (artix('xc7a100t'), 0x400000),
+          (artix('xc7a200t'), 0xa00000),
+          (
+            const HarborFpgaTarget.kintex7(device: 'xc7k325t', package: 'x'),
+            0xb00000,
+          ),
+        ]) {
+          final layout = harborFlashLayout(target, 32 * 1024 * 1024, null);
+          expect(layout.first.label, 'fpga-bitstream');
+          expect(layout.first.size, slot, reason: target.device);
+          expect(layout[1].offset, slot, reason: target.device);
+        }
+      });
+
+      test('an unknown xc7 part throws', () {
+        expect(
+          () => harborFlashLayout(artix('xc7a35t'), 16 * 1024 * 1024, null),
+          throwsArgumentError,
+        );
+        final ctx = _ctx(target: artix('xc7a35t'));
+        final s = _spec(set, 'flash:0x20000000:16M:part=w25q128', ctx);
+        expect(_device(set, 'flash').check(s, ctx), hasLength(1));
+      });
+
+      test('the device tree holds the public layout', () {
+        final target = artix('xc7a200t');
+        final ctx = _ctx(target: target);
+        final s = _spec(set, 'flash:0x20000000:16M:part=w25q128', ctx);
+        final flash =
+            _device(set, 'flash').build(s, ctx).peripheral!
+                as HarborSpiFlashController;
+        final layout = harborFlashLayout(target, 16 * 1024 * 1024, null);
+        final children = flash.dtNode.children.single.children;
+        expect(
+          [for (final c in children) c.properties['label']],
+          [for (final p in layout) p.label],
+        );
+        expect(
+          [for (final c in children) c.properties['reg']],
+          [
+            for (final p in layout) [p.offset, p.size],
+          ],
+        );
+      });
+    });
   });
 
   group('sdram', () {

@@ -27,10 +27,17 @@ const _flashParts = [
   'generic',
 ];
 
+/// Bitstream size in bytes of each Xilinx 7-series part, the configuration bits
+/// of UG470 divided by 8.
 const _flashBitstreamBytes = <String, int>{
   'xc7s50': 2192012,
+  'xc7a100t': 3825788,
+  'xc7a200t': 9730652,
   'xc7k325t': 11443612,
 };
+
+/// The bitstream slot of a target that has no size in the table.
+const _flashDefaultBitSlot = 0x300000;
 
 const _flashFsblSize = 0x100000;
 const _flashFirmwareSize = 0x200000;
@@ -57,18 +64,21 @@ HarborSpiFlashConfig _flashConfig(
   ),
 };
 
-/// The partition map of a flash of [size] bytes. An FPGA target reserves the
-/// first slot for the configuration bitstream. [readOnly] names the
-/// partitions that the OS sees as read-only. It replaces the default, which is
-/// `river-vars`. A name can drop the `river-` prefix.
-List<HarborFlashPartition> _flashPartitions(
+/// The partition map of a flash of [size] bytes, in flash order:
+/// `fpga-bitstream` at offset 0 (an FPGA target only, rounded up to 1 MiB),
+/// `river-fsbl` (1 MiB), `river-firmware` (2 MiB) and `river-vars` (256 KiB).
+/// Each partition follows the one before it. [readOnly] names the partitions
+/// that the OS sees as read-only. It replaces the default, which is
+/// `river-vars`. A name can drop the `river-` prefix. It throws an
+/// [ArgumentError] when the partitions do not fit, or when a Xilinx 7-series
+/// target has no bitstream size.
+List<HarborFlashPartition> harborFlashLayout(
   HarborDeviceTarget? target,
   int size,
   List<String>? readOnly,
 ) {
   final bitSlot = target is HarborFpgaTarget
-      ? (((_flashBitstreamBytes[target.device] ?? 0x300000) + 0xfffff) &
-            ~0xfffff)
+      ? ((_flashBitstreamSize(target) + 0xfffff) & ~0xfffff)
       : 0;
   final firmwareOffset = bitSlot + _flashFsblSize;
   final varsOffset = firmwareOffset + _flashFirmwareSize;
@@ -123,6 +133,19 @@ List<HarborFlashPartition> _flashPartitions(
         osReadOnly: ro.contains(p.label),
       ),
   ];
+}
+
+int _flashBitstreamSize(HarborFpgaTarget target) {
+  final bytes = _flashBitstreamBytes[target.device];
+  if (bytes != null) return bytes;
+  if (target.device.startsWith('xc7')) {
+    throw ArgumentError.value(
+      target.device,
+      'target',
+      'has no bitstream size, known: ${_flashBitstreamBytes.keys.join(', ')}',
+    );
+  }
+  return _flashDefaultBitSlot;
 }
 
 class HarborFlashDevice extends HarborDevice {
@@ -201,9 +224,17 @@ class HarborFlashDevice extends HarborDevice {
       return issues;
     }
     try {
-      _flashPartitions(ctx.target, size, _readOnly(spec));
+      harborFlashLayout(ctx.target, size, _readOnly(spec));
     } on ArgumentError catch (e) {
-      issues.add(spec.issue('${e.message}', key: e.name ?? 'size'));
+      issues.add(
+        spec.issue(
+          '${e.message}',
+          key: switch (e.name) {
+            'target' => null,
+            final n => n ?? 'size',
+          },
+        ),
+      );
     }
     final ctrl = spec.get<int?>('ctrl');
     if (ctrl != null) {
@@ -259,7 +290,7 @@ class HarborFlashDevice extends HarborDevice {
     final config = _flashConfig(
       _part(spec, spec.size!),
       spec.size!,
-      _flashPartitions(target, spec.size!, _readOnly(spec)),
+      harborFlashLayout(target, spec.size!, _readOnly(spec)),
     );
     final isEcp5 =
         target is HarborFpgaTarget && target.vendor == HarborFpgaVendor.ecp5;
