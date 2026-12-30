@@ -4118,16 +4118,19 @@ class HarborSoC extends BridgeModule {
         ),
     ];
 
-    HarborDeviceTreeNode dtOf(BridgeModule m) =>
-        (m as HarborDeviceTreeNodeProvider).dtNode;
-    String kindOf(BridgeModule m) => dtOf(m).interruptController
+    // A second bus port can be on a module with no device tree node.
+    HarborDeviceTreeNode? dtOf(BridgeModule m) =>
+        m is HarborDeviceTreeNodeProvider
+        ? (m as HarborDeviceTreeNodeProvider).dtNode
+        : null;
+    String kindOf(BridgeModule m) => dtOf(m)?.interruptController ?? false
         ? 'irqc'
         : m is HarborSystemMemoryProvider || m is HarborSpiFlashController
         ? 'mem'
         : 'dev';
     final controller = _peripherals
         .map((e) => e.module)
-        .where((m) => dtOf(m).interruptController)
+        .where((m) => dtOf(m)?.interruptController ?? false)
         .firstOrNull;
 
     final devices = [
@@ -4145,7 +4148,7 @@ class HarborSoC extends BridgeModule {
             name: m.name,
             title: svd.isEmpty ? m.name : svd.first.name,
             description: svd.firstOrNull?.description ?? '',
-            compatible: dtOf(m).compatible.firstOrNull,
+            compatible: dtOf(m)?.compatible.firstOrNull,
             base: e.addressRange.start,
             size: e.addressRange.size,
             domain: domainOf(e.clockDomainName),
@@ -4181,7 +4184,7 @@ class HarborSoC extends BridgeModule {
               name: '${s.module.name}.${s.busInterfaceName}',
               kind: kindOf(s.module),
               domain: domainOf(entryOf[s.module]?.clockDomainName),
-              compatible: dtOf(s.module).compatible.firstOrNull ?? '-',
+              compatible: dtOf(s.module)?.compatible.firstOrNull ?? '-',
             ),
         ]..sort((a, b) {
           final c = a.base.compareTo(b.base);
@@ -4229,8 +4232,9 @@ class HarborSoC extends BridgeModule {
     final hartRows = <HarborDocIrq>[];
     for (final e in _peripherals) {
       final m = e.module;
-      final node = dtOf(m);
+      if (m is! HarborDeviceTreeNodeProvider) continue;
       final provider = m as HarborDeviceTreeNodeProvider;
+      final node = provider.dtNode;
       for (final n in [node, ...provider.extraDtNodes]) {
         final isContexts = n.hartInterrupts.isEmpty;
         final contexts = !isContexts

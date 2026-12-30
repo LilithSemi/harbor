@@ -1,5 +1,6 @@
 import 'package:harbor/harbor.dart';
 import 'package:rohd/rohd.dart';
+import 'package:rohd_bridge/rohd_bridge.dart';
 import 'package:test/test.dart';
 
 import '../util/soc_fixtures.dart';
@@ -431,6 +432,29 @@ void main() {
     expect(facts.masters.map((m) => m.name), ['cpu']);
   });
 
+  test(
+    'a bus port on a module with no device tree node is in the map',
+    () async {
+      final soc = await buildDocSoc(
+        extra: (soc) {
+          final bare = soc.addSubModule(_BareSlave());
+          soc.addPeripheralSlave(
+            bare,
+            'bus',
+            const BusAddressRange(0x20000000, 0x1000),
+          );
+        },
+      );
+      final facts = soc.docFacts();
+      final row = facts.memoryMap.singleWhere((r) => r.base == 0x20000000);
+      expect(row.name, 'bare.bus');
+      expect(row.size, 0x1000);
+      expect(row.kind, 'dev');
+      expect(row.compatible, '-');
+      expect(HarborTypstGenerator(facts).generate(), isNotEmpty);
+    },
+  );
+
   test('docFacts before the fabric is built throws', () {
     final soc = HarborSoC(name: 'EarlySoc', compatible: 'test,early');
     expect(soc.docFacts, throwsStateError);
@@ -448,4 +472,20 @@ void main() {
     );
     expect(ice.padFacts().map((p) => p.standard), ['-']);
   });
+}
+
+class _BareSlave extends BridgeModule {
+  _BareSlave() : super('BareSlave', name: 'bare') {
+    final bus =
+        addInterface(
+              WishboneInterface(
+                const WishboneConfig(addressWidth: 32, dataWidth: 32),
+              ),
+              name: 'bus',
+              role: PairRole.consumer,
+            ).internalInterface
+            as WishboneInterface;
+    bus.ack <= Const(0);
+    bus.datMiso <= Const(0, width: 32);
+  }
 }

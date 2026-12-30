@@ -65,11 +65,12 @@ HarborClockConfig _clock(String name, int hz, {bool primary = false}) =>
 
 /// A SoC with one hart and a bus master, a CLINT, a PLIC, a UART, a RAM on
 /// the sys clock and a 32 pin GPIO on the periph clock with a clock crossing.
-/// The fabric is built.
+/// The fabric is built. [extra] adds more parts before the fabric is built.
 Future<HarborSoC> buildDocSoc({
   List<HarborInterruptContext> contexts = const [
     HarborInterruptContext.machine(0),
   ],
+  void Function(HarborSoC soc)? extra,
 }) async {
   final soc = HarborSoC(
     name: 'DocSoc',
@@ -114,6 +115,7 @@ Future<HarborSoC> buildDocSoc({
   );
   soc.addPeripheral(_Ram(0x80000000, 0x1000));
   cpu.pullUp(soc);
+  extra?.call(soc);
   soc.buildFabric();
   return soc;
 }
