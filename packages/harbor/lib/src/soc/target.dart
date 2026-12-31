@@ -1388,10 +1388,14 @@ def require_net(net):
   /// [bitstreamPatches] entry is in the Makefile only when the design has its
   /// pin, with the rule of [generateConstraints]. With null the design is
   /// taken to have every pin of [pinMap].
+  ///
+  /// An iCE40 or ECP5 Makefile gives [designPnrFlags] to nextpnr, for example
+  /// the flags of `HarborNoiseRing.nextpnrFlags`.
   String generateMakefile(
     String topCell, {
     bool pllClockScript = false,
     Set<String>? knownPorts,
+    List<String> designPnrFlags = const [],
   }) {
     if (vendor == HarborFpgaVendor.vivado) {
       return _generateVivadoMakefile(topCell);
@@ -1507,7 +1511,8 @@ def require_net(net):
       buf.writeln(
         '\t$pnrCmd \$(PREPLACE) \$(PREROUTE)'
         '\$(if \$(SEED), --seed \$(SEED))'
-        '\$(if \$(THREADS), --threads \$(THREADS)) \$(PNRFLAGS)',
+        '\$(if \$(THREADS), --threads \$(THREADS))'
+        '${[for (final f in designPnrFlags) ' $f'].join()} \$(PNRFLAGS)',
       );
       buf.writeln();
       buf.writeln('pack: \$(TOP).$bitstreamExtension');

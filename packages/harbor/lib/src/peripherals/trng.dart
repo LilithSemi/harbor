@@ -31,8 +31,8 @@ class HarborTrng extends BridgeModule
   static const int startCode = 0xA;
   static const int stopCode = 0x5;
 
-  /// Different lengths, so that the rings do not follow each other.
-  static const List<int> ringCells = [5, 7, 9, 11];
+  /// The number of rings. [HarborNoiseRing.lengths] gives their lengths.
+  static const int rings = 4;
   static const int _samplesInWord = 8;
 
   final int baseAddress;
@@ -72,8 +72,8 @@ class HarborTrng extends BridgeModule
       throw ArgumentError.value(
         target,
         'target',
-        'has no ring cells, only Xilinx 7-series, GF180MCU and Sky130 have '
-            'them',
+        'has no ring cells, only Xilinx 7-series, ECP5, iCE40, GF180MCU and '
+            'Sky130 have them',
       );
     }
     final tests = limits ?? HarborNoiseLimits.of();
@@ -90,7 +90,6 @@ class HarborTrng extends BridgeModule
       dataWidth: 32,
     );
     final reset = bus.reset;
-    final rings = ringCells.length;
     final isOn = Logic(name: 'is_on');
 
     final Logic noise;
@@ -99,7 +98,7 @@ class HarborTrng extends BridgeModule
       noise = input('noise');
     } else {
       noise = [
-        for (final cells in ringCells)
+        for (final cells in HarborNoiseRing.lengths(target))
           HarborNoiseRing(
             isOn,
             cells: cells,

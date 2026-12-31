@@ -44,10 +44,12 @@ import '../peripherals/imsic.dart';
 import '../peripherals/jtag_uart.dart';
 import 'board_led.dart';
 import '../peripherals/maskrom.dart';
+import '../peripherals/noise_ring.dart';
 import '../peripherals/power_controller.dart';
 import '../peripherals/reset_controller.dart';
 import '../peripherals/spi_flash.dart';
 import '../peripherals/sram.dart';
+import '../peripherals/trng.dart';
 import 'acpi.dart';
 import 'board.dart';
 import 'boot_sequencer.dart';
@@ -5493,6 +5495,12 @@ class HarborSoC extends BridgeModule implements HarborStatusPortSource {
               name,
               pllClockScript: pllScript,
               knownPorts: knownPorts,
+              designPnrFlags: [
+                if (peripherals.whereType<HarborTrng>().any(
+                  (p) => !p.testNoise,
+                ))
+                  ...HarborNoiseRing.nextpnrFlags(t),
+              ],
             ),
           );
 

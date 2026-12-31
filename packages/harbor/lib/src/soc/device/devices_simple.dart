@@ -495,7 +495,8 @@ class HarborTrngDevice extends HarborDevice {
       spec.issue('must be a multiple of the size', key: 'address'),
     if (!testNoise && !HarborNoiseRing.supports(ctx.target))
       spec.issue(
-        'needs a target with ring cells: Xilinx 7-series, GF180MCU or Sky130',
+        'needs a target with ring cells: Xilinx 7-series, ECP5, iCE40, '
+        'GF180MCU or Sky130',
       ),
   ];
 

@@ -1,8 +1,10 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:math';
 
 import 'package:harbor/harbor.dart';
 import 'package:rohd/rohd.dart';
+import 'package:rohd_bridge/rohd_bridge.dart';
 import 'package:test/test.dart';
 
 import '../util/reg_bus.dart';
@@ -235,7 +237,7 @@ void main() {
       throwsArgumentError,
     );
     expect(
-      () => HarborTrng(target: HarborDeviceTarget.parse('ice40:up5k:sg48')),
+      () => HarborTrng(target: const HarborFpgaTarget.cyclone4e()),
       throwsArgumentError,
     );
     expect(
@@ -259,11 +261,107 @@ void main() {
     await trng.build();
     expect(trng.inputs.keys, isNot(contains('noise')));
     final rings = trng.subModules.whereType<HarborNoiseRing>();
-    expect(rings.map((r) => r.cells), HarborTrng.ringCells);
+    expect(rings.map((r) => r.cells), [5, 7, 9, 11]);
     final marked = {
       for (final s in trng.signals)
         if (harborIsSyncFlop(s)) s.name,
     };
     expect(marked, {'noise_sync', 'samples'});
   });
+
+  test('an ice40 build has shorter SB_LUT4 rings', () async {
+    final trng = HarborTrng(
+      target: HarborDeviceTarget.parse('ice40:up5k:sg48'),
+    );
+    await trng.build();
+    final rings = trng.subModules.whereType<HarborNoiseRing>();
+    expect(rings.map((r) => r.cells), [3, 5, 7, 9]);
+    final verilog = SynthBuilder(
+      trng,
+      SystemVerilogSynthesizer(),
+    ).getSynthFileContents().map((f) => f.contents).join();
+    expect(
+      "(* keep *) SB_LUT4 #(.LUT_INIT(16'h00FF))".allMatches(verilog),
+      hasLength(2 + 4 + 6 + 8),
+    );
+    expect(
+      "(* keep *) SB_LUT4 #(.LUT_INIT(16'h0FFF))".allMatches(verilog),
+      hasLength(4),
+    );
+  });
+
+  test('an iCE40 or ECP5 Makefile has the loop flag', () {
+    for (final target in [
+      HarborDeviceTarget.parse('ice40:up5k:sg48') as HarborFpgaTarget,
+      HarborBoard.get('ulx3s-85f').fpgaTarget(),
+    ]) {
+      final flags = HarborNoiseRing.nextpnrFlags(target);
+      final plain = target.generateMakefile('Top');
+      final mk = target.generateMakefile('Top', designPnrFlags: flags);
+      expect(plain, isNot(contains('--ignore-loops')));
+      expect(
+        mk,
+        contains(
+          r'$(if $(THREADS), --threads $(THREADS)) --ignore-loops '
+          r'$(PNRFLAGS)',
+        ),
+      );
+      expect(mk.replaceFirst(' --ignore-loops', ''), plain);
+    }
+  });
+
+  test('an ECP5 SoC with a TRNG gives nextpnr the loop flag', () async {
+    final dir = Directory.systemTemp.createTempSync('harbor_trng_');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final target = HarborBoard.get('ulx3s-85f').fpgaTarget();
+    final soc = HarborSoC(
+      name: 'TrngSoc',
+      compatible: 'test,trng',
+      target: target,
+      fabricKind: HarborFabricKind.axi4,
+      cpus: const [HarborCpu(hartId: 0, isa: 'rv32imac')],
+      clocks: [
+        HarborClockConfig.fixed(
+          name: 'sys',
+          frequency: target.frequency,
+          sourceFrequency: target.frequency,
+        ),
+      ],
+    );
+    soc.addMaster(_StubMaster());
+    soc.addPeripheral(
+      HarborTrng(
+        target: target,
+        baseAddress: 0x10006000,
+        fabricKind: HarborFabricKind.axi4,
+        busAddressWidth: 32,
+      ),
+    );
+    soc.buildFabric();
+    await soc.generateAll(dir, docs: false);
+    final mk = File('${dir.path}/Makefile').readAsStringSync();
+    expect(mk, contains('nextpnr-ecp5'));
+    expect(mk, contains(' --ignore-loops '));
+    final sv = [
+      for (final f in Directory('${dir.path}/rtl').listSync().whereType<File>())
+        f.readAsStringSync(),
+    ].join();
+    expect(sv, contains("(* keep *) LUT4 #(.INIT(16'h7777)) cell_0"));
+  });
+}
+
+/// A master with idle outputs, so that the fabric has a master to build.
+class _StubMaster extends BridgeModule {
+  _StubMaster() : super('TrngStubMaster', name: 'cpu') {
+    createPort('clk', PortDirection.input);
+    createPort('reset', PortDirection.input);
+    final i = addInterface(
+      Axi4LiteInterface(addressWidth: 32, dataWidth: 32),
+      name: 'dataBus',
+      role: PairRole.provider,
+    ).internalInterface!;
+    for (final p in i.getPorts([PairDirection.fromProvider]).values) {
+      p <= Const(0, width: p.width);
+    }
+  }
 }

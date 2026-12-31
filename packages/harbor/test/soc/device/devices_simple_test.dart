@@ -146,10 +146,18 @@ void main() {
       final device = _device(set, 'trng');
       expect(device.check(t, _ctx()).single.device, 'trng0');
       for (final target in [
-        HarborDeviceTarget.parse('ecp5:LFE5U-85F:CABGA381'),
+        const HarborFpgaTarget.cyclone4e(),
         const HarborSimTarget(),
       ]) {
         expect(device.check(t, _ctx(target: target)), hasLength(1));
+      }
+      for (final text in [
+        'ecp5:LFE5U-85F:CABGA381',
+        'ecp5:lfe5u-25f:CSFBGA285',
+        'ice40:up5k:sg48',
+      ]) {
+        final target = HarborDeviceTarget.parse(text);
+        expect(device.check(t, _ctx(target: target)), isEmpty, reason: text);
       }
       final arty = HarborBoard.get(
         'arty-s7-50',
@@ -307,6 +315,24 @@ void main() {
         expect(_ports(p), contains(bus));
         expect(_ports(p), isNot(contains('noise')));
         expect(p.pins, isEmpty);
+      });
+
+      test('trng builds on ecp5 and ice40', () async {
+        for (final (text, lengths) in [
+          ('ecp5:lfe5u-25f:CSFBGA285', [5, 7, 9, 11]),
+          ('ice40:up5k:sg48', [3, 5, 7, 9]),
+        ]) {
+          final target = HarborDeviceTarget.parse(text);
+          final s = _spec(set, 'trng=trng:0x10006000');
+          final c = _ctx(fabric: kind, target: target);
+          expect(_device(set, 'trng').check(s, c), isEmpty);
+          final trng = build('trng=trng:0x10006000', c).peripheral!;
+          await trng.build();
+          expect(
+            trng.subModules.whereType<HarborNoiseRing>().map((r) => r.cells),
+            lengths,
+          );
+        }
       });
 
       test('trng with test noise has a noise pin', () {

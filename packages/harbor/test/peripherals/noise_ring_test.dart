@@ -59,10 +59,52 @@ void main() {
     }
   });
 
+  test('ecp5 and ice40 rings are LUT4 cells with keep', () async {
+    for (final (target, nand, inverter, first, last) in [
+      (
+        HarborDeviceTarget.parse('ecp5:lfe5u-25f:CSFBGA285'),
+        "LUT4 #(.INIT(16'h7777))",
+        "LUT4 #(.INIT(16'h5555))",
+        ".A(node[4]), .B(enable), .C(1'b0), .D(1'b0), .Z(node[0])",
+        ".A(node[3]), .B(1'b0), .C(1'b0), .D(1'b0), .Z(node[4])",
+      ),
+      (
+        HarborDeviceTarget.parse('ice40:up5k:sg48'),
+        "SB_LUT4 #(.LUT_INIT(16'h0FFF))",
+        "SB_LUT4 #(.LUT_INIT(16'h00FF))",
+        ".I3(node[4]), .I2(enable), .I0(1'b0), .I1(1'b0), .O(node[0])",
+        ".I3(node[3]), .I0(1'b0), .I1(1'b0), .I2(1'b0), .O(node[4])",
+      ),
+    ]) {
+      final verilog = await verilogOf(target);
+      expect('(* keep *) $nand cell_'.allMatches(verilog), hasLength(1));
+      expect('(* keep *) $inverter cell_'.allMatches(verilog), hasLength(4));
+      expect(verilog, contains('$nand cell_0 ($first);'));
+      expect(verilog, contains('$inverter cell_4 ($last);'));
+      expect(verilog, contains('(* keep *) logic [4:0] node;'));
+      expect(verilog, isNot(contains('DONT_TOUCH')));
+      expect(HarborNoiseRing.nextpnrFlags(target), ['--ignore-loops']);
+    }
+  });
+
+  test('each target has four odd ring lengths', () {
+    final xilinx = HarborDeviceTarget.parse('kintex7:xc7k325t:ffg900');
+    final ecp5 = HarborDeviceTarget.parse('ecp5:lfe5u-25f:CSFBGA285');
+    final ice40 = HarborDeviceTarget.parse('ice40:up5k:sg48');
+    final sky = asic(Sky130Provider(pdkRoot: ''));
+    expect(HarborNoiseRing.lengths(xilinx), [5, 7, 9, 11]);
+    expect(HarborNoiseRing.lengths(ecp5), [5, 7, 9, 11]);
+    expect(HarborNoiseRing.lengths(ice40), [3, 5, 7, 9]);
+    expect(HarborNoiseRing.lengths(sky), [5, 7, 9, 11]);
+    for (final target in [xilinx, sky]) {
+      expect(HarborNoiseRing.nextpnrFlags(target), isEmpty);
+    }
+    expect(() => HarborNoiseRing.lengths(null), throwsArgumentError);
+  });
+
   test('a target with no known cells is refused', () {
     for (final target in [
-      HarborDeviceTarget.parse('ice40:up5k:sg48'),
-      HarborDeviceTarget.parse('ecp5:LFE5U-85F:CABGA381'),
+      const HarborFpgaTarget.cyclone4e(),
       const HarborSimTarget(),
       null,
     ]) {
