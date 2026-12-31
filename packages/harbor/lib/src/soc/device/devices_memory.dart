@@ -573,7 +573,7 @@ class HarborDramDevice extends HarborDevice {
   static int _ckHz(HarborDeviceSpec spec, HarborDeviceContext ctx, bool ecp5) =>
       spec.get<int?>('clockfreq') ??
       (ecp5
-          ? 96000000
+          ? 400000000
           : _separateOsc(spec, ctx) && spec.get<int>('oscfreq') == 100000000
           ? 400000000
           : 333333333);

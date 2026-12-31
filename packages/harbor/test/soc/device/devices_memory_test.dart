@@ -427,13 +427,20 @@ void main() {
       expect(ddr.clockHz, (sol.fout / 4).round());
     });
 
+    test('ecp5 dram with no clockfreq runs CK at 400 MHz', () {
+      final ctx = _boardCtx('orangecrab-25f');
+      final s = _spec(set, 'dram:0x90000000:128M', ctx);
+      expect(_device(set, 'dram').check(s, ctx), isEmpty);
+      final ddr = _device(set, 'dram').build(s, ctx).peripheral! as HarborDdr3;
+      expect(ddr.board.tCkPs, 2500);
+      expect(ddr.clockHz, 100000000);
+    });
+
     test('ecp5 dram refuses a CK below 333 MHz', () {
       final ctx = _boardCtx('orangecrab-25f');
-      for (final key in ['', ':clockfreq=100000000']) {
-        final s = _spec(set, 'dram:0x80000000:128M$key', ctx);
-        final issues = _device(set, 'dram').check(s, ctx);
-        expect(issues.map((i) => i.key), ['clockfreq'], reason: key);
-      }
+      final s = _spec(set, 'dram:0x80000000:128M:clockfreq=100000000', ctx);
+      final issues = _device(set, 'dram').check(s, ctx);
+      expect(issues.map((i) => i.key), ['clockfreq']);
     });
 
     test('ecp5 dram refuses a CK the PLL cannot make', () {
