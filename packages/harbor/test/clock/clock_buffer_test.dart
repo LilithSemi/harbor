@@ -74,29 +74,40 @@ void main() {
     expect(primitive(_fpga(HarborFpgaVendor.openXc7), true), 'BUFGCE');
     expect(primitive(_fpga(HarborFpgaVendor.openXc7), false), 'BUFG');
     expect(primitive(_fpga(HarborFpgaVendor.ecp5), false), 'DCCA');
+    expect(primitive(_fpga(HarborFpgaVendor.ice40), false), 'SB_GB');
     expect(primitive(_fpga(HarborFpgaVendor.cyclone4), false), 'CLKCTRL');
     expect(primitive(const HarborSimTarget(), true), 'LATCH');
     expect(primitive(const HarborSimTarget(), false), 'WIRE');
   });
 
-  for (final enable in [true, false]) {
-    test('an iCE40 target throws, enable $enable', () {
-      expect(
-        () => HarborTargetClockBuffer(
-          Logic(),
-          target: _fpga(HarborFpgaVendor.ice40),
-          enable: enable ? Logic() : null,
+  test('an iCE40 buffer is an SB_GB', () async {
+    final sv = await _sv(_fpga(HarborFpgaVendor.ice40), enable: false);
+    expect(
+      sv,
+      contains(
+        '(* keep = 1 *) SB_GB buffer (.USER_SIGNAL_TO_GLOBAL_BUFFER(clk), '
+        '.GLOBAL_BUFFER_OUTPUT(clk_out));',
+      ),
+    );
+    expect(sv, isNot(contains('enable')));
+  });
+
+  test('an iCE40 buffer refuses an enable', () {
+    expect(
+      () => HarborTargetClockBuffer(
+        Logic(),
+        target: _fpga(HarborFpgaVendor.ice40),
+        enable: Logic(),
+      ),
+      throwsA(
+        isA<UnsupportedError>().having(
+          (e) => e.message,
+          'message',
+          contains('SB_GB has no enable pin'),
         ),
-        throwsA(
-          isA<ArgumentError>().having(
-            (e) => e.message,
-            'message',
-            contains('no modeled global clock buffer'),
-          ),
-        ),
-      );
-    });
-  }
+      ),
+    );
+  });
 
   test('a Cyclone IV buffer ties the unused pins', () async {
     final sv = await _sv(_fpga(HarborFpgaVendor.cyclone4), enable: false);
