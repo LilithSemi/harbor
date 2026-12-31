@@ -1644,9 +1644,11 @@ class HarborClockGenerator {
   /// from the same PLL. On ECP5 this is one EHXPLLL driving CLKOP (primary) and
   /// CLKOS (secondary) off a shared VCO, with a single lock signal, so a design
   /// needing two related clocks (e.g. a 125 MHz pixel-serializer clock and its
-  /// 25 MHz pixel clock) spends one PLL block instead of two.
+  /// 25 MHz pixel clock) spends one PLL block instead of two. On Xilinx
+  /// 7-series it is one PLLE2_ADV on CLKOUT0 and CLKOUT1, and both rates must
+  /// be exact on one VCO. Cyclone IV uses one PLL too.
   ///
-  /// ECP5 only. With no target (simulation) both pass the input clock through.
+  /// With no target (simulation) both pass the input clock through.
   ({HarborClockDomain primary, HarborClockDomain secondary})
   createDomainWithSecondary(
     HarborClockConfig config, {
@@ -1681,30 +1683,24 @@ class HarborClockGenerator {
       return (primary: p, secondary: s);
     }
 
-    // Xilinx 7-series: TWO separate single-output MMCMs (each CLKOUT0), one per
-    // domain. A single dual-output MMCM (CLKOUT0 primary + CLKOUT1 secondary) is
-    // NOT used: the open nextpnr-xilinx / prjxray FASM backend does not
-    // configure the second MMCM output, so CLKOUT1 comes out dead (core held in
-    // reset, silent bring-up). Two MMCMs cost more (the 7S50 has plenty) but each
-    // uses the proven CLKOUT0 path from _createXilinxPll. The two domains cross
-    // through a CDC anyway, so a shared VCO buys nothing here.
+    // Xilinx 7-series: one PLLE2_ADV with CLKOUT0 and CLKOUT1 off one VCO, so
+    // the two clocks have a fixed phase, as a DDR serializer needs. Both rates
+    // must be exact. The open FASM flow leaves CLKOUT1 of an MMCME2 dead, so
+    // the group uses a PLLE2.
     if (t is HarborFpgaTarget &&
         (t.vendor == HarborFpgaVendor.vivado ||
             t.vendor == HarborFpgaVendor.openXc7)) {
-      if (config.sourceFrequency == null) {
+      final sourceFreq = config.sourceFrequency;
+      if (sourceFreq == null) {
         throw ArgumentError('Clock "${config.name}" requires sourceFrequency');
       }
-      final primaryX = _createXilinxPll(
-        config,
-        config.sourceFrequency!,
-        namePllClock: namePllClock,
+      final both = _createXilinxGroup(
+        config.name,
+        [(config: config, mul: 1, div: 1), (config: secConfig, mul: 1, div: 1)],
+        sourceFreq,
+        namePllClock,
       );
-      final secondaryX = _createXilinxPll(
-        secConfig,
-        secConfig.sourceFrequency!,
-        namePllClock: namePllClock,
-      );
-      return (primary: primaryX, secondary: secondaryX);
+      return (primary: both[0], secondary: both[1]);
     }
 
     if (t is HarborFpgaTarget && t.vendor == HarborFpgaVendor.cyclone4) {

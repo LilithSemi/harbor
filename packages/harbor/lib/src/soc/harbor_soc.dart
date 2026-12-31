@@ -1587,6 +1587,16 @@ class HarborSoC extends BridgeModule implements HarborStatusPortSource {
       // Register the secondary FIRST so a 'sys'-named secondary stays the
       // default clock (values.first), then the CLKOP primary.
       domains = [shared.secondary, shared.primary];
+      // On Xilinx both are exact outputs of one PLLE2, so the constraints
+      // keep the pair timed as related clocks.
+      if (_isXilinxFpga) {
+        final g = sec.frequency.gcd(clkConfig.frequency);
+        _clockRatios[sec.name] = (
+          root: clkConfig.name,
+          mul: sec.frequency ~/ g,
+          div: clkConfig.frequency ~/ g,
+        );
+      }
     } else {
       final domain = _clockGen.createDomain(
         clkConfig,

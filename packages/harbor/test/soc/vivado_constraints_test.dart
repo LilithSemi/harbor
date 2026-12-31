@@ -985,6 +985,75 @@ void main() {
       expect(top, contains('eth0_gmii_rxd[7]'));
       expect(top.where((p) => p.startsWith('sdram_')), isEmpty);
     });
+
+    test('the dvi shift and pixel clocks come from one PLL and stay timed '
+        'as related clocks', () async {
+      final soc = HarborSoC(
+        name: 'DviSoc',
+        compatible: 'test,dvi',
+        target: HarborBoard.get('nexys-video:toolchain=vivado').fpgaTarget(
+          pins: [
+            'clk',
+            for (var i = 0; i < 4; i++) ...['gpdi_dp[$i]', 'gpdi_dn[$i]'],
+          ],
+        ),
+        fabricKind: HarborFabricKind.axi4,
+        clocks: [
+          HarborClockConfig.fixed(
+            name: 'sys',
+            frequency: 50000000,
+            sourceFrequency: 100000000,
+          ),
+        ],
+      );
+      soc.addPeripheral(
+        HarborSram(
+          baseAddress: 0x80000000,
+          size: 0x10000,
+          busAddressWidth: 32,
+          protocol: HarborFabricKind.axi4,
+        ),
+      );
+      final display = soc.addFabricScanoutDisplay(
+        memory: BusAddressRange(0x80000000, 0x10000),
+        timing: const HarborDisplayTiming.vga640x480(),
+        baseAddress: 0x10008000,
+      );
+      // 25.175 MHz is not exact on a PLLE2 from 100 MHz. 25.2 MHz is the
+      // nearest pixel clock with a shift clock of 5 times its rate.
+      expect(display.timing.pixelClock, 25200000);
+      expect(soc.clockDomain('shift')!.config.frequency, 126000000);
+      expect(soc.realHzOf('pixel'), 25200000);
+      final out = await _generate(soc);
+      final params = out.rtl
+          .split('\n')
+          .singleWhere((l) => l.contains(' shift_pll('));
+      expect(params, startsWith('PLLE2_ADV #('));
+      expect(params, contains('.CLKFBOUT_MULT(63)'));
+      expect(params, contains('.DIVCLK_DIVIDE(5)'));
+      expect(params, contains('.CLKOUT0_DIVIDE(10)'));
+      expect(params, contains('.CLKOUT1_DIVIDE(50)'));
+      expect(out.rtl, isNot(contains('shift_mmcm')));
+      expect(out.rtl, isNot(contains('pixel_mmcm')));
+      final pairs = out.xdc
+          .split('\n')
+          .where((l) => l.startsWith('set_max_delay -datapath_only'))
+          .toList();
+      bool between(String l, String a, String b) =>
+          RegExp('-from [^\\n]*$a/O[^\\n]*-to [^\\n]*$b/O').hasMatch(l);
+      expect(
+        pairs.where((l) => between(l, 'shift_bufg', 'pixel_bufg')),
+        isEmpty,
+      );
+      expect(
+        pairs.where((l) => between(l, 'pixel_bufg', 'shift_bufg')),
+        isEmpty,
+      );
+      expect(
+        pairs.where((l) => between(l, 'sys_bufg', 'pixel_bufg')),
+        isNotEmpty,
+      );
+    });
   });
 
   group('vivado port filter', () {
