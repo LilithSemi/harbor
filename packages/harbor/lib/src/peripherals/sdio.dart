@@ -17,6 +17,7 @@ import '../soc/idelay_ctrl.dart';
 import '../soc/svd.dart';
 import '../soc/target.dart';
 import '../util/pretty_string.dart';
+import 'registers/sdio_registers.dart';
 
 /// SD/SDIO bus width.
 enum HarborSdioBusWidth {
@@ -227,46 +228,8 @@ class HarborSdioConfig with HarborPrettyString {
 
 /// SD/SDIO/eMMC host controller.
 ///
-/// Register map (each register in its own 8-byte slot; the byte-addressed fabric
-/// decodes byte-offset >> 3, so these byte offsets map to indices 0,1,2,...):
-/// - 0x00: CTRL      ([0] enable, [5:4] bus width, [8] sample edge (a build with
-///   sampleReadOnFall holds it at 1), [9] DAT
-///   reset, write 1. It also stops a command in flight. Wait for STATUS[8] to
-///   clear before the buffer is used again, since memory writes already sent
-///   still finish. [10] card power off, 0 after reset so the card is
-///   powered, only with a power switch. [11] reads 1 when the build has the
-///   power switch. A write of 1 to [10] cuts the power and a write of 0 turns
-///   it on again.)
-/// - 0x08: STATUS    ([0] card detect, [8] busy, [9] data ready, [15:12]
-///   DAT engine state, 0 when idle, for diagnostics)
-/// - 0x10: CLK_DIV   (clock divider)
-/// - 0x18: CMD       (command index + argument trigger)
-/// - 0x20: CMD_ARG   (command argument)
-/// - 0x28: RESP0     (response bits 31:0)
-/// - 0x30: RESP1     (response bits 63:32)
-/// - 0x38: RESP2     (response bits 95:64)
-/// - 0x40: RESP3     (response bits 127:96)
-/// - 0x48: DATA      (read/write data FIFO)
-/// - 0x50: BLK_SIZE  (block size for data transfers)
-/// - 0x58: BLK_COUNT (block count for multi-block transfers)
-/// - 0x60: INT_STATUS (interrupt status, write-1-to-clear)
-/// - 0x68: INT_ENABLE (interrupt enable)
-/// - 0x70: ADMA_ADDR  (DMA buffer address, or descriptor table base)
-/// - 0x78: DATA_TIMEOUT (SD clocks a card read waits for a block start bit,
-///   0 is off, reset 4194304). A timeout on a PIO read raises only the
-///   timeout bit, there is no data-done. A DMA read adds data-done once the
-///   ADMA has drained.
-/// - 0x80: ADMA_ERR (read only, ADMA Error State of the first ADMA error:
-///   1 fetching a descriptor, 3 transferring data, 0 no error). The codes
-///   are those of the ADMA Error State field of the SD Host Controller
-///   Simplified Specification. It has no Length Mismatch bit.
-/// - 0x88: ADMA_ERR_ADDR (read only, the address of the access that failed:
-///   the descriptor word for state 1 and the data address for state 3, or
-///   for a write error the start address of the burst that failed. The
-///   specification gives a descriptor address for both states.)
-/// - 0x90: DIAG     (read only, the raw bus: [0] sampled CMD level, [1] CMD
-///   pad enable, [11:4] sampled DAT levels, [23:16] DAT pad enables. The
-///   same value leaves the `sd_diag` port.)
+/// Each register sits in its own 8-byte slot. [harborSdioRegisters] gives the
+/// offset, fields and reset value of each, and the decode is built from it.
 ///
 /// The first error stays in ADMA_ERR and ADMA_ERR_ADDR until a write of 1
 /// to INT_STATUS[7] clears them. A later error does not replace it.
@@ -568,6 +531,13 @@ class HarborSdioController extends BridgeModule
         'must be a power of two, at least 2',
       );
     }
+    if (busDataWidth != 32 && busDataWidth != 64) {
+      throw ArgumentError.value(
+        busDataWidth,
+        'busDataWidth',
+        'must be 32 or 64',
+      );
+    }
     if (clockFrequency > 0) _checkSampleEdge();
     if (this.writeBusyTimeout <= writeBusyStartClocks) {
       throw ArgumentError.value(
@@ -725,6 +695,34 @@ class HarborSdioController extends BridgeModule
     const respTimeout = 128;
     final timeoutW = respTimeout.bitLength;
 
+    // One register access per bus cycle. ACK is a single-cycle pulse, so a
+    // master that keeps STB asserted after seeing it would re-enter the handler
+    // and run the access a second time. On a DATA read that pops the RX FIFO
+    // twice and skips a word. `busServed` holds until STB drops.
+    // Only a direct Wishbone port needs this. The AXI4 and TileLink ports and
+    // the crossing present each access once, and can keep STB high across two
+    // accesses, which this hold would stall forever.
+    final busServed = Logic(name: 'bus_served');
+    final holdServed =
+        bus.kind == HarborFabricKind.wishbone && bus.cdcDepth == 0;
+    // On a 32-bit bus the decode ignores address bit 2, as the register
+    // index is the byte offset >> 3.
+    final regPort = harborInnerSlavePort(
+      bus,
+      name: 'regs',
+      addr: dw == 32
+          ? (bus.addr & ~Const(4, width: bus.addr.width)).named('regs_addr')
+          : bus.addr,
+      dataIn: bus.dataIn,
+      stb: holdServed ? (bus.stb & ~busServed).named('regs_stb') : bus.stb,
+      we: bus.we,
+      sel: bus.sel,
+    );
+    bus.ack <= regPort.ack;
+    bus.dataOut <= regPort.dataOut;
+    final busAccess = (regPort.stb & ~regPort.ack).named('bus_access');
+    final regs = harborSdioRegisters(config: config).build(regPort, clk, reset);
+
     // Registers
     final ctrlEnable = Logic(name: 'ctrl_enable');
     // Read-data sample edge (CTRL[8]). 0 samples the read DAT lines on the SD
@@ -734,9 +732,9 @@ class HarborSdioController extends BridgeModule
     final sampleFall = Logic(name: 'sample_fall');
     // CTRL[10]: 1 cuts the card power. It resets to 0, so the card is powered.
     final powerOff = Logic(name: 'card_power_off');
-    final clkDiv = Logic(name: 'clk_div', width: 16);
+    final clkDiv = regs.field('CLK_DIV.DIV');
     final cmdIndex = Logic(name: 'cmd_index', width: 6);
-    final cmdArg = Logic(name: 'cmd_arg', width: 32);
+    final cmdArg = regs.field('CMD_ARG.ARG');
     final cmdRespType = Logic(name: 'cmd_resp_type', width: 2);
     final cmdDataPresent = Logic(name: 'cmd_data_present');
     final cmdDataDir = Logic(name: 'cmd_data_dir');
@@ -764,10 +762,10 @@ class HarborSdioController extends BridgeModule
       for (var i = 1; i < 4; i++)
         respRaw.getRange(32 * i, 32 * i + 32) & respLong.replicate(32),
     ];
-    final blkSize = Logic(name: 'blk_size', width: 12);
-    final blkCount = Logic(name: 'blk_count', width: 16);
+    final blkSize = regs.field('BLK_SIZE.SIZE');
+    final blkCount = regs.field('BLK_COUNT.COUNT');
     // SD clocks a card read waits for a block start bit. 0 turns it off.
-    final dataTimeout = Logic(name: 'data_timeout', width: 24);
+    final dataTimeout = regs.field('DATA_TIMEOUT.CLOCKS');
     final dataTimeoutCnt = Logic(name: 'data_timeout_cnt', width: 24);
     final dataTimeoutNext =
         (dataTimeoutCnt.zeroExtend(25) + Const(1, width: 25)).named(
@@ -803,7 +801,10 @@ class HarborSdioController extends BridgeModule
           else
             intBits[i] < Const(1),
     ];
-    final intEnable = Logic(name: 'int_enable', width: 12);
+    final intEnable = [
+      for (final f in regs.map.register('INT_ENABLE').fields)
+        regs.field('INT_ENABLE.${f.name}'),
+    ].rconcat().named('int_enable');
     final busy = Logic(name: 'busy');
     final divCount = Logic(name: 'div_count', width: 16);
     // Equals divCount == 0 at all times.
@@ -1004,7 +1005,7 @@ class HarborSdioController extends BridgeModule
       resetValue: Const(512, width: descBytesW),
     ).named('blk_bytes');
     final descEnd = Logic(name: 'adma_end');
-    final admaBase = Logic(name: 'adma_base', width: 32);
+    final admaBase = regs.field('ADMA_ADDR.ADDR');
     final fetchHi = Logic(name: 'adma_fetch_hi');
     final admaErr = Logic(name: 'adma_err');
     // The transfer in flight got a bus error. Clears when a command starts.
@@ -1295,33 +1296,11 @@ class HarborSdioController extends BridgeModule
     rxPushNow <= rxPush;
     final rxWord = [asmB0, asmB1, asmB2, rdFull].rconcat().named('rx_word');
 
-    // One register access per bus cycle. ACK is a single-cycle pulse, so a
-    // master that keeps STB asserted after seeing it would re-enter the handler
-    // and run the access a second time - which on a DATA read pops the RX FIFO
-    // twice and skips a word. `busServed` holds until STB drops.
-    // Only a direct Wishbone port needs this. The AXI4 and TileLink ports and
-    // the crossing present each access once, and can keep STB high across two
-    // accesses, which this hold would stall forever.
-    final busServed = Logic(name: 'bus_served');
-    final holdServed =
-        bus.kind == HarborFabricKind.wishbone && bus.cdcDepth == 0;
-    final busAccess =
-        (holdServed ? bus.stb & ~bus.ack & ~busServed : bus.stb & ~bus.ack)
-            .named('bus_access');
-
-    // Register index: the byte offset >> 3 in the 0x1000 window.
-    final regIndex = bus.windowAddr(0x1000).getRange(3).named('reg_index');
-
     // Simulation check: stop when a CMD write is accepted while the product
     // register differs from BLK_COUNT * BLK_SIZE.
-    final cmdAccept =
-        (busAccess &
-                bus.we &
-                regIndex.eq(Const(0x03, width: 9)) &
-                bus.selAny(0x18, 2) &
-                ~busy &
-                ~dmaInFlight)
-            .named('cmd_accept');
+    final cmdAccept = (regs.writeStrobe('CMD') & ~busy & ~dmaInFlight).named(
+      'cmd_accept',
+    );
     final blkBytesBad = cmdAccept & blkBytes.neq(blkBytesNow);
     clk.glitch.listen((args) {
       if (LogicValue.isPosedge(
@@ -1362,14 +1341,9 @@ class HarborSdioController extends BridgeModule
     // failed or short transfer cannot stall the SD clock.
     final rxPopAdma = (wFire & ~wPack).named('rx_pop_adma');
     final rxPopAdma2 = (wFire & wPack).named('rx_pop_adma2');
-    final rxPopCpu =
-        (busAccess &
-                ~bus.we &
-                cmdDataDir &
-                ~rxEmpty &
-                regIndex.eq(Const(0x09, width: 9)) &
-                bus.selAny(0x48, 4))
-            .named('rx_pop_cpu');
+    final rxPopCpu = (regs.readStrobe('DATA') & cmdDataDir & ~rxEmpty).named(
+      'rx_pop_cpu',
+    );
     final rxPopDrop =
         (dmaMode &
                 cmdDataDir &
@@ -1704,7 +1678,9 @@ class HarborSdioController extends BridgeModule
     // Command content from the value being written to CMD (index + flags) plus
     // the already-latched argument: {0, 1, index[5:0], arg[31:0]}. The send
     // logic adds the CRC7 and the end bit, MSB-first.
-    final wrIndex = bus.dataIn.getRange(0, 6);
+    final ctrlRaw = regs.writeRaw('CTRL');
+    final cmdRaw = regs.writeRaw('CMD');
+    final wrIndex = cmdRaw.getRange(0, 6);
     final cmdContent = [
       Const(0, width: 1),
       Const(1, width: 1),
@@ -1727,54 +1703,39 @@ class HarborSdioController extends BridgeModule
       output('sd_power') <= (config.cardPowerActiveLow ? powerOff : ~powerOff);
     }
 
-    // Register read data, by register index. An index past the last
-    // register reads 0.
-    var ctrlRead =
-        ctrlEnable.zeroExtend(32) |
-        (busWidthSel.zeroExtend(32) << 4) |
-        (sampleFall.zeroExtend(32) << 8);
+    // Register read data. An offset past the last register reads 0.
+    regs.live('CTRL.ENABLE') <= ctrlEnable;
+    regs.live('CTRL.BUS_WIDTH') <= busWidthSel;
+    regs.live('CTRL.SAMPLE_FALL') <= sampleFall;
     if (config.cardPowerSwitch) {
-      ctrlRead =
-          ctrlRead |
-          (powerOff.zeroExtend(32) << 10) |
-          Const(1 << 11, width: 32);
+      regs.live('CTRL.POWER_OFF') <= powerOff;
+      regs.live('CTRL.POWER_SWITCH') <= Const(1);
     }
-    final readValues = <Logic>[
-      ctrlRead,
-      cardPresent.zeroExtend(32) |
-          ((busy | dmaInFlight).zeroExtend(32) << 8) |
-          (mux(cmdDataDir, ~rxEmpty, dataValid).zeroExtend(32) << 9) |
-          // [15:12] the DAT engine state, for diagnostics. A read of the
-          // state as data also stops yosys from making the engine a new FSM.
-          (datState.zeroExtend(32) << 12),
-      clkDiv.zeroExtend(32),
-      cmdIndex.zeroExtend(32) | (cmdRespType.zeroExtend(32) << 6),
-      cmdArg,
-      ...resp,
-      // A card read pops the RX FIFO (see `rxPopCpu`). A card write reads
-      // back the holding register.
-      mux(cmdDataDir, mux(rxEmpty, Const(0, width: 32), rxHead), dataReg),
-      blkSize.zeroExtend(32),
-      blkCount.zeroExtend(32),
-      intView.zeroExtend(32),
-      intEnable.zeroExtend(32),
-      admaBase,
-      dataTimeout.zeroExtend(32),
-      admaErrState.zeroExtend(32),
-      admaErrAddr,
-      diag,
-    ];
-    final readWord = Logic(name: 'reg_read_word', width: 32);
-    Combinational([
-      Case(
-        regIndex.getRange(0, 5),
-        [
-          for (var i = 0; i < readValues.length; i++)
-            CaseItem(Const(i, width: 5), [readWord < readValues[i]]),
-        ],
-        defaultItem: [readWord < Const(0, width: 32)],
-      ),
-    ]);
+    regs.live('STATUS.CARD_PRESENT') <= cardPresent;
+    regs.live('STATUS.BUSY') <= busy | dmaInFlight;
+    regs.live('STATUS.DATA_READY') <= mux(cmdDataDir, ~rxEmpty, dataValid);
+    // A read of the state as data also stops yosys from making the engine a
+    // new FSM.
+    regs.live('STATUS.DAT_STATE') <= datState;
+    regs.live('CMD.INDEX') <= cmdIndex;
+    regs.live('CMD.RESP_TYPE') <= cmdRespType;
+    for (var i = 0; i < 4; i++) {
+      regs.live('RESP$i.RESP') <= resp[i];
+    }
+    // A card read pops the RX FIFO (see `rxPopCpu`). A card write reads
+    // back the holding register.
+    regs.live('DATA.DATA') <=
+        mux(cmdDataDir, mux(rxEmpty, Const(0, width: 32), rxHead), dataReg);
+    for (final (i, f) in regs.map.register('INT_STATUS').fields.indexed) {
+      regs.live('INT_STATUS.${f.name}') <= intView[i];
+    }
+    regs.live('ADMA_ERR.STATE') <= admaErrState;
+    regs.live('ADMA_ERR_ADDR.ADDR') <= admaErrAddr;
+    regs.live('DIAG.CMD_IN') <= cmdIn;
+    regs.live('DIAG.CMD_OE') <= cmdOeQ;
+    regs.live('DIAG.DAT_IN') <= datIn;
+    regs.live('DIAG.DAT_OE') <= datOeQ;
+    regs.checkDriven();
     // The card did not answer the command in time.
     final cmdTimeoutNow =
         (state.eq(Const(sWait, width: 3)) &
@@ -1784,14 +1745,11 @@ class HarborSdioController extends BridgeModule
             .named('cmd_timeout_now');
 
     // INT_STATUS bits a write clears in this cycle.
-    final intClear =
-        ((busAccess & bus.we & regIndex.eq(Const(0x0C, width: 9))).replicate(
-                  12,
-                ) &
-                bus.selMasked(0x60, 12))
-            .named('int_clear');
-    final readHit = (~bus.we & regIndex.getRange(5).eq(Const(0, width: 4)))
-        .named('reg_read_hit');
+    final intRaw = regs.writeRaw('INT_STATUS');
+    final intClear = [
+      for (var i = 0; i < 12; i++)
+        regs.writeLane('INT_STATUS', i ~/ 8) & intRaw[i],
+    ].rconcat().named('int_clear');
 
     // Received response after the in-flight bit is shifted in.
     final respNext = [respShift.getRange(0, 127), cmdIn].concat();
@@ -1835,9 +1793,7 @@ class HarborSdioController extends BridgeModule
           ctrlEnable < Const(0),
           sampleFall < Const(config.sampleReadOnFall ? 1 : 0),
           if (config.cardPowerSwitch) powerOff < Const(0),
-          clkDiv < Const(124, width: 16), // ~400 kHz from 50 MHz
           cmdIndex < Const(0, width: 6),
-          cmdArg < Const(0, width: 32),
           cmdRespType < Const(0, width: 2),
           cmdDataPresent < Const(0),
           cmdDataDir < Const(0),
@@ -1850,13 +1806,9 @@ class HarborSdioController extends BridgeModule
           cmdHold < Const(0, width: 8),
           cmdGap < Const(0, width: 4),
           initCnt < Const(initClocks, width: 8),
-          blkSize < Const(512, width: 12),
-          blkCount < Const(1, width: 16),
-          dataTimeout < Const(defaultDataTimeout, width: 24),
           dataTimeoutCnt < Const(0, width: 24),
           dataTimeoutHit < Const(0),
           for (final b in intBits) b < Const(0),
-          intEnable < Const(0, width: 12),
           busy < Const(0),
           divCount < Const(0, width: 16),
           divZero < Const(1),
@@ -1900,7 +1852,6 @@ class HarborSdioController extends BridgeModule
           descAddr < Const(0, width: 32),
           descBytes < Const(0, width: descBytesW),
           descEnd < Const(0),
-          admaBase < Const(0, width: 32),
           fetchHi < Const(0),
           admaErr < Const(0),
           dmaFailed < Const(0),
@@ -1932,9 +1883,7 @@ class HarborSdioController extends BridgeModule
           asmB2 < Const(0, width: 8),
           datOutReg < Const(0, width: maxW),
           datOeReg < Const(0),
-          bus.ack < Const(0),
           busServed < Const(0),
-          bus.dataOut < Const(0, width: dw),
         ],
         orElse: [
           // INT_STATUS write-1-to-clear. It comes before every event that
@@ -1949,8 +1898,6 @@ class HarborSdioController extends BridgeModule
               admaErrAddr < Const(0, width: 32),
             ],
           ),
-          bus.ack < Const(0),
-          bus.dataOut < Const(0, width: dw),
           alignPend < Const(0),
           dataTimeoutHit <
               (dataTimeoutCnt.gte(dataTimeoutLast) &
@@ -3007,289 +2954,209 @@ class HarborSdioController extends BridgeModule
 
           // Bus access.
           If(~bus.stb, then: [busServed < Const(0)]),
+          If(busAccess, then: [busServed < Const(1)]),
+          // The register block acks each access and gives the read data. The
+          // writes below act on its strobes, last in this block, so a write
+          // wins over the engine in the same clock.
+          // CTRL byte 0: [0] enable and [5:4] bus width. Byte 1: [8] the
+          // sample edge, [9] DAT reset and [10] the card power. A store that
+          // selects only one of the two bytes leaves the other alone.
           If(
-            busAccess,
+            regs.writeLane('CTRL', 0),
             then: [
-              busServed < Const(1),
-              bus.ack < Const(1),
-              If(readHit, then: [bus.dataOut < readWord.zeroExtend(dw)]),
-
-              // Each register sits in its own 8-byte slot (byte offset >> 3),
-              // matching every other Harbor peripheral on the byte-addressed
-              // fabric. The documented byte offsets 0x00,0x08,0x10,... map to
-              // indices 0,1,2. Decode every address bit of the 0x1000 window
-              // and ignore the bits above it, so absolute and relative
-              // addresses both work. An unused offset reads 0 and ignores
-              // writes. The read data comes from [readWord].
-              Case(regIndex, [
-                // 0x00: CTRL ([0] enable, [5:4] reports max bus width,
-                // [8] read-data sample edge 0:rising 1:falling).
-                CaseItem(Const(0x00, width: 9), [
+              ctrlEnable < ctrlRaw[0],
+              // Without the clock a write cannot finish, so a
+              // disable stops it and releases the pads.
+              If(
+                ~ctrlRaw[0] & datState.gte(Const(dWStart, width: 4)),
+                then: [
+                  ...goDat(dIdle),
+                  datOeReg < Const(0),
+                  datOutReg < Const(0, width: maxW),
+                  wrAbort < Const(0),
+                  wrNeedFill < Const(0),
+                  dmaTailWait < Const(0),
+                  admaState < Const(aIdle, width: 3),
+                  busy < Const(0),
+                  ...setInt(intWriteErr | intDataDone),
+                ],
+              ),
+              If(
+                ~ctrlRaw[0] &
+                    (state.eq(Const(sWait, width: 3)) |
+                        state.eq(Const(sRecv, width: 3))),
+                then: [cmdHold < Const(cmdQuietClocks, width: 8)],
+              ),
+              // A command that is on the wire stops with the
+              // clock. The card sees a short frame and may answer
+              // it, so CMD stays released for the quiet time.
+              If(
+                ~ctrlRaw[0] &
+                    (state.eq(Const(sSend, width: 3)) |
+                        state.eq(Const(sEnd, width: 3))),
+                then: [
+                  cmdOe < Const(0),
+                  cmdOut < Const(1),
+                  state < Const(sIdle, width: 3),
+                  busy < Const(0),
+                  cmdHold < Const(cmdQuietClocks, width: 8),
+                  ...setInt(intCmdTimeout),
+                ],
+              ),
+              // A command that waits for busy end needs the clock too.
+              If(
+                ~ctrlRaw[0] & state.eq(Const(sBusy, width: 3)),
+                then: [
+                  state < Const(sIdle, width: 3),
+                  busy < Const(0),
+                  ...setInt(intCmdTimeout),
+                ],
+              ),
+              // [5:4] selects the active bus width (0:1-bit,
+              // 1:4-bit, 2:8-bit), clamped to the configured
+              // maximum.
+              busWidthSel < ctrlRaw.getRange(4, 6),
+            ],
+          ),
+          // [8] picks the read-data sample edge. Firmware raises it to sample
+          // the read DAT on the falling edge for round-trip margin at speed.
+          If(
+            regs.writeLane('CTRL', 1),
+            then: [
+              // A build that fixes the sample edge keeps it.
+              sampleFall < (config.sampleReadOnFall ? Const(1) : ctrlRaw[8]),
+              if (config.cardPowerSwitch) powerOff < ctrlRaw[10],
+              // [9] DAT reset: a write of 1 stops the data engine,
+              // empties the RX FIFO and parks the ADMA walker.
+              // Memory accesses already sent still finish.
+              If(
+                ctrlRaw[9],
+                then: [
+                  ...goDat(dIdle),
+                  datOeReg < Const(0),
+                  datOutReg < Const(0, width: maxW),
+                  wrAbort < Const(0),
+                  ...rxClear(),
+                  rxRd < Const(0, width: rxPtrW),
+                  rxWr < Const(0, width: rxPtrW),
+                  dmaTailWait < Const(0),
+                  admaState < Const(aIdle, width: 3),
+                  dataValid < Const(0),
+                  wrNeedFill < Const(0),
+                  byteInWord < Const(0, width: 2),
+                  busy < Const(0),
+                  // A command that waits for its answer stops
+                  // too, so a late card answer starts nothing.
                   If(
-                    bus.we,
+                    state.eq(Const(sWait, width: 3)) |
+                        state.eq(Const(sRecv, width: 3)),
+                    then: [cmdHold < Const(cmdQuietClocks, width: 8)],
+                  ),
+                  // A frame that is cut off keeps the card busy,
+                  // so the next command waits for idle clocks.
+                  If(
+                    state.eq(Const(sSend, width: 3)) |
+                        state.eq(Const(sEnd, width: 3)),
+                    then: [cmdGap < Const(cmdGapClocks, width: 4)],
+                  ),
+                  state < Const(sIdle, width: 3),
+                  cmdOe < Const(0),
+                  cmdOut < Const(1),
+                ],
+              ),
+            ],
+          ),
+          // CMD sends a command when the controller is not busy and the ADMA
+          // has nothing in flight.
+          If(
+            regs.writeStrobe('CMD'),
+            then: [
+              If(
+                ~busy & ~dmaInFlight,
+                then: [
+                  cmdIndex < wrIndex,
+                  cmdRespType < cmdRaw.getRange(6, 8),
+                  cmdDataPresent < cmdRaw[8],
+                  cmdDataDir < cmdRaw[9],
+                  cmdNoCrc < cmdRaw[12],
+                  cmdNoIdx < cmdRaw[13],
+                  wrAbort < Const(0),
+                  dmaFailed < Const(0),
+                  dmaMode < cmdRaw[10],
+                  cmdShift < cmdContent,
+                  cmdCrc < Const(0, width: 7),
+                  cmdCnt < Const(48, width: 7),
+                  cmdOut < Const(1),
+                  cmdOe < cmdFree,
+                  busy < Const(1),
+                  state < Const(sSend, width: 3),
+                  // Start every data phase with an empty RX FIFO, so
+                  // a word left by an earlier transfer cannot shift
+                  // the new block, and with a parked walker. A DMA
+                  // command below starts the walker again.
+                  If(
+                    cmdRaw[8],
                     then: [
-                      // [0] enable and [5:4] bus width live in byte 0; [8] the
-                      // sample edge lives in byte 1. A store that selects only
-                      // one of the two bytes must leave the other alone.
-                      If(
-                        bus.selAny(0x00, 1),
-                        then: [
-                          ctrlEnable < bus.dataIn[0],
-                          // Without the clock a write cannot finish, so a
-                          // disable stops it and releases the pads.
-                          If(
-                            ~bus.dataIn[0] &
-                                datState.gte(Const(dWStart, width: 4)),
-                            then: [
-                              ...goDat(dIdle),
-                              datOeReg < Const(0),
-                              datOutReg < Const(0, width: maxW),
-                              wrAbort < Const(0),
-                              wrNeedFill < Const(0),
-                              dmaTailWait < Const(0),
-                              admaState < Const(aIdle, width: 3),
-                              busy < Const(0),
-                              ...setInt(intWriteErr | intDataDone),
-                            ],
-                          ),
-                          If(
-                            ~bus.dataIn[0] &
-                                (state.eq(Const(sWait, width: 3)) |
-                                    state.eq(Const(sRecv, width: 3))),
-                            then: [cmdHold < Const(cmdQuietClocks, width: 8)],
-                          ),
-                          // A command that is on the wire stops with the
-                          // clock. The card sees a short frame and may answer
-                          // it, so CMD stays released for the quiet time.
-                          If(
-                            ~bus.dataIn[0] &
-                                (state.eq(Const(sSend, width: 3)) |
-                                    state.eq(Const(sEnd, width: 3))),
-                            then: [
-                              cmdOe < Const(0),
-                              cmdOut < Const(1),
-                              state < Const(sIdle, width: 3),
-                              busy < Const(0),
-                              cmdHold < Const(cmdQuietClocks, width: 8),
-                              ...setInt(intCmdTimeout),
-                            ],
-                          ),
-                          // A command that waits for busy end needs the clock too.
-                          If(
-                            ~bus.dataIn[0] & state.eq(Const(sBusy, width: 3)),
-                            then: [
-                              state < Const(sIdle, width: 3),
-                              busy < Const(0),
-                              ...setInt(intCmdTimeout),
-                            ],
-                          ),
-                          // [5:4] selects the active bus width (0:1-bit,
-                          // 1:4-bit, 2:8-bit), clamped to the configured
-                          // maximum.
-                          busWidthSel < bus.dataIn.getRange(4, 6),
-                        ],
-                      ),
-                      // [8] picks the read-data sample edge. Firmware raises it
-                      // to sample the read DAT on the falling edge for
-                      // round-trip margin at speed.
-                      If(
-                        bus.selAny(0x01, 1),
-                        then: [
-                          // A build that fixes the sample edge keeps it.
-                          sampleFall <
-                              (config.sampleReadOnFall
-                                  ? Const(1)
-                                  : bus.dataIn[8]),
-                          if (config.cardPowerSwitch) powerOff < bus.dataIn[10],
-                          // [9] DAT reset: a write of 1 stops the data engine,
-                          // empties the RX FIFO and parks the ADMA walker.
-                          // Memory accesses already sent still finish.
-                          If(
-                            bus.dataIn[9],
-                            then: [
-                              ...goDat(dIdle),
-                              datOeReg < Const(0),
-                              datOutReg < Const(0, width: maxW),
-                              wrAbort < Const(0),
-                              ...rxClear(),
-                              rxRd < Const(0, width: rxPtrW),
-                              rxWr < Const(0, width: rxPtrW),
-                              dmaTailWait < Const(0),
-                              admaState < Const(aIdle, width: 3),
-                              dataValid < Const(0),
-                              wrNeedFill < Const(0),
-                              byteInWord < Const(0, width: 2),
-                              busy < Const(0),
-                              // A command that waits for its answer stops
-                              // too, so a late card answer starts nothing.
-                              If(
-                                state.eq(Const(sWait, width: 3)) |
-                                    state.eq(Const(sRecv, width: 3)),
-                                then: [
-                                  cmdHold < Const(cmdQuietClocks, width: 8),
-                                ],
-                              ),
-                              // A frame that is cut off keeps the card busy,
-                              // so the next command waits for idle clocks.
-                              If(
-                                state.eq(Const(sSend, width: 3)) |
-                                    state.eq(Const(sEnd, width: 3)),
-                                then: [cmdGap < Const(cmdGapClocks, width: 4)],
-                              ),
-                              state < Const(sIdle, width: 3),
-                              cmdOe < Const(0),
-                              cmdOut < Const(1),
-                            ],
-                          ),
-                        ],
-                      ),
+                      admaState < Const(aIdle, width: 3),
+                      ...rxClear(),
+                      rxRd < Const(0, width: rxPtrW),
+                      rxWr < Const(0, width: rxPtrW),
                     ],
                   ),
-                ]),
-                // 0x08: STATUS is read only. Busy includes ADMA accesses in
-                // flight, which also block a CMD write.
-                // 0x10: CLK_DIV.
-                CaseItem(Const(0x02, width: 9), [
-                  If(bus.we, then: [clkDiv < bus.selMerge(clkDiv, 0x10)]),
-                ]),
-                // 0x18: CMD. Writing triggers a command when not busy and the
-                // ADMA has nothing in flight. [5:0] index, [7:6] response
-                // type (0 none, 1 short, 2 long R2, 3 short+busy), [8] data
-                // present, [9] data direction (0 write, 1 read), [10] use
-                // ADMA DMA, [11] ADMA_ADDR is a descriptor table.
-                CaseItem(Const(0x03, width: 9), [
+                  // Start the ADMA at command issue, so its first
+                  // memory access overlaps the command and response.
                   If(
-                    bus.we & bus.selAny(0x18, 2),
+                    cmdRaw[10] & cmdRaw[8],
                     then: [
+                      fetchHi < Const(0),
                       If(
-                        ~busy & ~dmaInFlight,
+                        cmdRaw[11],
                         then: [
-                          cmdIndex < wrIndex,
-                          cmdRespType < bus.dataIn.getRange(6, 8),
-                          cmdDataPresent < bus.dataIn[8],
-                          cmdDataDir < bus.dataIn[9],
-                          cmdNoCrc < bus.dataIn[12],
-                          cmdNoIdx < bus.dataIn[13],
-                          wrAbort < Const(0),
-                          dmaFailed < Const(0),
-                          dmaMode < bus.dataIn[10],
-                          cmdShift < cmdContent,
-                          cmdCrc < Const(0, width: 7),
-                          cmdCnt < Const(48, width: 7),
-                          cmdOut < Const(1),
-                          cmdOe < cmdFree,
-                          busy < Const(1),
-                          state < Const(sSend, width: 3),
-                          // Start every data phase with an empty RX FIFO, so
-                          // a word left by an earlier transfer cannot shift
-                          // the new block, and with a parked walker. A DMA
-                          // command below starts the walker again.
+                          descPtr < admaBase,
+                          admaState < Const(aFetch, width: 3),
+                        ],
+                        // One buffer: ADMA_ADDR is its address and
+                        // BLK_COUNT * BLK_SIZE its length.
+                        orElse: [
+                          descAddr < admaBase,
+                          descBytes < blkBytes,
+                          descEnd < Const(1),
                           If(
-                            bus.dataIn[8],
-                            then: [
-                              admaState < Const(aIdle, width: 3),
-                              ...rxClear(),
-                              rxRd < Const(0, width: rxPtrW),
-                              rxWr < Const(0, width: rxPtrW),
-                            ],
+                            cmdRaw[9],
+                            then: [admaState < Const(aMemWrite, width: 3)],
+                            orElse: [admaState < Const(aMemRead, width: 3)],
                           ),
-                          // Start the ADMA at command issue, so its first
-                          // memory access overlaps the command and response.
-                          If(
-                            bus.dataIn[10] & bus.dataIn[8],
-                            then: [
-                              fetchHi < Const(0),
-                              If(
-                                bus.dataIn[11],
-                                then: [
-                                  descPtr < admaBase,
-                                  admaState < Const(aFetch, width: 3),
-                                ],
-                                // One buffer: ADMA_ADDR is its address and
-                                // BLK_COUNT * BLK_SIZE its length.
-                                orElse: [
-                                  descAddr < admaBase,
-                                  descBytes < blkBytes,
-                                  descEnd < Const(1),
-                                  If(
-                                    bus.dataIn[9],
-                                    then: [
-                                      admaState < Const(aMemWrite, width: 3),
-                                    ],
-                                    orElse: [
-                                      admaState < Const(aMemRead, width: 3),
-                                    ],
-                                  ),
-                                ],
-                              ),
-                              If(
-                                admaBase
-                                        .getRange(0, 2)
-                                        .neq(Const(0, width: 2)) |
-                                    (~bus.dataIn[11] &
-                                        blkBytes
-                                            .getRange(0, 2)
-                                            .neq(Const(0, width: 2))),
-                                then: [
-                                  descAddr < admaBase,
-                                  ...alignError(
-                                    mux(
-                                      bus.dataIn[11],
-                                      Const(1, width: 2),
-                                      Const(3, width: 2),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ],
+                        ],
+                      ),
+                      If(
+                        admaBase.getRange(0, 2).neq(Const(0, width: 2)) |
+                            (~cmdRaw[11] &
+                                blkBytes
+                                    .getRange(0, 2)
+                                    .neq(Const(0, width: 2))),
+                        then: [
+                          descAddr < admaBase,
+                          ...alignError(
+                            mux(
+                              cmdRaw[11],
+                              Const(1, width: 2),
+                              Const(3, width: 2),
+                            ),
                           ),
                         ],
                       ),
                     ],
                   ),
-                ]),
-                // 0x20: CMD_ARG.
-                CaseItem(Const(0x04, width: 9), [
-                  If(bus.we, then: [cmdArg < bus.selMerge(cmdArg, 0x20)]),
-                ]),
-                // 0x48: DATA. One-word PIO buffer. CPU writes fill it (for a
-                // write transfer), reads drain it (for a read transfer).
-                CaseItem(Const(0x09, width: 9), [
-                  If(
-                    bus.we & bus.selAny(0x48, 4),
-                    then: [
-                      dataReg < bus.selMerge(dataReg, 0x48),
-                      dataValid < Const(1),
-                    ],
-                  ),
-                ]),
-                // 0x50: BLK_SIZE.
-                CaseItem(Const(0x0A, width: 9), [
-                  If(bus.we, then: [blkSize < bus.selMerge(blkSize, 0x50)]),
-                ]),
-                // 0x58: BLK_COUNT.
-                CaseItem(Const(0x0B, width: 9), [
-                  If(bus.we, then: [blkCount < bus.selMerge(blkCount, 0x58)]),
-                ]),
-                // 0x60: INT_STATUS (write-1-to-clear) is cleared at the top
-                // of this block, by [intClear].
-                // 0x68: INT_ENABLE.
-                CaseItem(Const(0x0D, width: 9), [
-                  If(bus.we, then: [intEnable < bus.selMerge(intEnable, 0x68)]),
-                ]),
-                // 0x78: DATA_TIMEOUT, SD clocks a card read waits for a block
-                // start bit. 0 turns it off.
-                CaseItem(Const(0x0F, width: 9), [
-                  If(
-                    bus.we,
-                    then: [dataTimeout < bus.selMerge(dataTimeout, 0x78)],
-                  ),
-                ]),
-                // 0x70: ADMA_ADDR (descriptor table base for DMA transfers).
-                CaseItem(Const(0x0E, width: 9), [
-                  If(bus.we, then: [admaBase < bus.selMerge(admaBase, 0x70)]),
-                ]),
-              ]),
+                ],
+              ),
+            ],
+          ),
+          // DATA: one-word PIO buffer. CPU writes fill it for a card write.
+          If(
+            regs.writeStrobe('DATA'),
+            then: [
+              dataReg < regs.writeData('DATA', base: dataReg),
+              dataValid < Const(1),
             ],
           ),
         ],
@@ -3465,6 +3332,7 @@ class HarborSdioController extends BridgeModule
     description: 'SD SDIO and eMMC host controller',
     baseAddress: baseAddress,
     size: 0x1000,
+    registers: harborSdioRegisters(config: config),
   );
 
   @override

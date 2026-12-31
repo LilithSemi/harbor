@@ -408,6 +408,7 @@ export 'src/peripherals/registers/jtag_uart_registers.dart';
 export 'src/peripherals/registers/plic_registers.dart';
 export 'src/peripherals/registers/ps2_registers.dart';
 export 'src/peripherals/registers/reset_controller_registers.dart';
+export 'src/peripherals/registers/sdio_registers.dart';
 export 'src/peripherals/registers/spi_registers.dart';
 export 'src/peripherals/registers/spi_flash_port_registers.dart';
 export 'src/peripherals/registers/trng_registers.dart';

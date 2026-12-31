@@ -265,6 +265,25 @@ void main() {
       ),
     );
 
+    check(
+      'sdio',
+      HarborSdioController(
+        baseAddress: 0,
+        config: const HarborSdioConfig(
+          maxSpeed: HarborSdioSpeed.defaultSpeed,
+          sampleReadOnFall: true,
+          cardPowerSwitch: true,
+        ),
+      ),
+      harborSdioRegisters(
+        config: const HarborSdioConfig(
+          maxSpeed: HarborSdioSpeed.defaultSpeed,
+          sampleReadOnFall: true,
+          cardPowerSwitch: true,
+        ),
+      ),
+    );
+
     test('a GPIO with banks lists the FUNC registers', () {
       final banks = [
         const HarborPinmuxBank(

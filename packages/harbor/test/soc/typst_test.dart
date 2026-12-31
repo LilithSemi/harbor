@@ -292,6 +292,42 @@ void main() {
     expect(page, contains('("0x0040", "TX_HEAD", "ro", "0x00000000", '));
   });
 
+  test('the sdio page lists the sdhci registers', () async {
+    await Simulator.reset();
+    const config = HarborSdioConfig.sd();
+    final s = await buildDocSoc(
+      extra: (soc) {
+        final sdio = HarborSdioController(
+          baseAddress: 0x10003000,
+          config: config,
+          busAddressWidth: 32,
+          dmaOutstanding: 1,
+          name: 'sdio0',
+        );
+        soc.addPeripheral(sdio);
+        soc.addMaster(
+          sdio,
+          busInterfaceName: 'dma',
+          memory: true,
+          outstanding: 1,
+        );
+      },
+    );
+    final page = HarborTypstGenerator(
+      s.docFacts(),
+    ).generate()['peripherals/sdio0.typ']!;
+    final map = harborSdioRegisters(config: config);
+    for (final r in map.registers) {
+      expect(
+        page,
+        contains('#register(${harborTypstString(r.name)}'),
+        reason: r.name,
+      );
+    }
+    expect(page, contains('("0x0010", "CLK_DIV", "rw", "0x0000007c", '));
+    expect(page, contains('("0x0060", "INT_STATUS", "w1c", "0x00000000", '));
+  });
+
   test('the printed reset and access follow the map', () {
     final clint = pages['peripherals/clint.typ']!;
     expect(clint, contains('("0x0000", "MSIP", "rw", "0x00000000", '));
