@@ -230,7 +230,7 @@ class _Bench {
       irqIn,
     );
     sysClk.negedge.listen((_) {
-      final w = sram.bus.waist;
+      final w = sram.bus!.waist;
       if (w.reqValid.value.isValid && w.reqValid.value.toBool()) {
         final len = w.reqLen.value;
         if (len.isValid && len.toInt() > bench.maxBurst) {

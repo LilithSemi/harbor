@@ -6,6 +6,8 @@ import '../bus/bus.dart';
 import '../bus/port/fabric_kind.dart';
 import '../bus/port/memory_port.dart';
 import '../bus/port/memory_waist.dart';
+import '../bus/wishbone/wishbone_interface.dart';
+import '../bus/wishbone/wishbone_memory_port.dart';
 import '../soc/acpi.dart';
 import '../soc/device_tree.dart';
 import '../soc/svd.dart';
@@ -21,8 +23,15 @@ import 'sram_core.dart';
 /// changes only its bytes. The ack comes on the cycle after the strobe,
 /// with the read data.
 ///
-/// [bus] is a memory slave port of [protocol] with an outstanding depth of 1.
-/// [HarborMemoryBeats] runs each burst one beat at a time on the storage.
+/// On AXI4 and TileLink, [bus] is a memory slave port of [protocol] with an
+/// outstanding depth of 1, and [HarborMemoryBeats] runs each burst one beat
+/// at a time on the storage.
+///
+/// On Wishbone, the `bus` port drives the core directly and [bus] is null.
+/// Each beat is a classic cycle: the core access starts in the strobe cycle
+/// and ACK comes on the next cycle. A burst (CTI 010) runs as classic
+/// cycles, so each beat takes 2 cycles. ERR stays low. A write is in the
+/// memory when its ACK comes.
 class HarborSram extends BridgeModule
     with
         HarborDeviceTreeNodeProvider,
@@ -39,15 +48,18 @@ class HarborSram extends BridgeModule
   /// Request ID width of the memory port.
   final int idWidth;
 
-  /// The aligned block a Wishbone burst request covers.
+  /// The aligned block a Wishbone burst request covers. On Wishbone it only
+  /// feeds the burst range check of the address map, because the bus runs
+  /// each beat as a classic cycle.
   final int wishboneBurstBeats;
 
   /// The IDs of the AXI4 exclusive monitor, or null for no monitor. See
   /// [HarborMemorySlavePort.create].
   final HarborAxi4Exclusive? exclusive;
 
-  /// The memory slave port. It takes one request at a time.
-  late final HarborMemorySlavePort bus;
+  /// The memory slave port. It takes one request at a time. Null on
+  /// Wishbone.
+  late final HarborMemorySlavePort? bus;
 
   /// Requests the memory holds in flight.
   static const int outstanding = 1;
@@ -93,37 +105,63 @@ class HarborSram extends BridgeModule
     final addrWidth = numWords > 1 ? (numWords - 1).bitLength : 1;
     final byteOffsetBits = bytesPerWord > 1 ? (bytesPerWord - 1).bitLength : 0;
 
-    bus = HarborMemorySlavePort.create(
-      module: this,
-      name: 'bus',
-      kind: protocol,
-      config: HarborMemoryWaistConfig(
-        addressWidth: busAddressWidth ?? _addressWidth(size, dataWidth),
-        dataWidth: dataWidth,
-        idWidth: idWidth,
-        outstanding: outstanding,
-      ),
-      clk: clk,
-      reset: input('reset'),
-      wishboneBurstBeats: wishboneBurstBeats,
-      exclusive: exclusive,
-      deviceAddressWidth: (size - 1).bitLength,
+    final config = HarborMemoryWaistConfig(
+      addressWidth: busAddressWidth ?? _addressWidth(size, dataWidth),
+      dataWidth: dataWidth,
+      idWidth: idWidth,
+      outstanding: outstanding,
     );
-
     final ack = Logic(name: 'mem_ack');
     final datOut = Logic(name: 'mem_dat_out', width: dataWidth);
-    final beats = HarborMemoryBeats(
-      clk: clk,
-      reset: bus.reset,
-      waist: bus.waist,
-      ack: ack,
-      dataOut: datOut,
-    );
-    final stb = beats.stb;
-    final we = beats.we;
-    final addr = beats.addr;
-    final datIn = beats.dataIn;
-    final sel = beats.sel;
+    final Logic stb;
+    final Logic we;
+    final Logic addr;
+    final Logic datIn;
+    final Logic sel;
+    if (protocol == HarborFabricKind.wishbone) {
+      if (exclusive != null) {
+        throw ArgumentError('an exclusive monitor needs a full AXI4 port');
+      }
+      bus = null;
+      final wb = addInterface(
+        WishboneInterface(harborWishboneMemoryConfig(config)),
+        name: 'bus',
+        role: PairRole.consumer,
+      ).internalInterface!;
+      stb = wb.cyc & wb.stb & ~ack & ~input('reset');
+      we = wb.we;
+      addr = wb.adr;
+      datIn = wb.datMosi;
+      sel = wb.sel;
+      wb.ack <= ack & wb.cyc & wb.stb;
+      wb.err! <= Const(0);
+      wb.datMiso <= datOut;
+    } else {
+      final port = HarborMemorySlavePort.create(
+        module: this,
+        name: 'bus',
+        kind: protocol,
+        config: config,
+        clk: clk,
+        reset: input('reset'),
+        wishboneBurstBeats: wishboneBurstBeats,
+        exclusive: exclusive,
+        deviceAddressWidth: (size - 1).bitLength,
+      );
+      bus = port;
+      final beats = HarborMemoryBeats(
+        clk: clk,
+        reset: port.reset,
+        waist: port.waist,
+        ack: ack,
+        dataOut: datOut,
+      );
+      stb = beats.stb;
+      we = beats.we;
+      addr = beats.addr;
+      datIn = beats.dataIn;
+      sel = beats.sel;
+    }
 
     final wordAddr = byteOffsetBits > 0
         ? addr.getRange(byteOffsetBits, byteOffsetBits + addrWidth)

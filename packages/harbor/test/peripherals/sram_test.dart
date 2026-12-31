@@ -16,7 +16,7 @@ void main() {
 
     test('has bus', () {
       final sram = HarborSram(baseAddress: 0x80000000, size: 4096);
-      expect(sram.bus, isNotNull);
+      expect(sram.interface('bus').interface, isA<WishboneInterface>());
     });
 
     test('DT node compatible', () {

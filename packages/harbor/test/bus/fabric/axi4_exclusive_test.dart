@@ -654,7 +654,7 @@ void main() {
           final s = Sim(top);
           await s.start();
           Simulator.setMaxSimTime(100000000);
-          final a = _Agents(s, top.sram.bus.fabricWaist);
+          final a = _Agents(s, top.sram.bus!.fabricWaist);
           final bad = await _scenarios(a, n: 20);
           await s.stop();
           expect(bad, isEmpty);
