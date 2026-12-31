@@ -345,7 +345,17 @@ class HarborWishboneFabric extends HarborFabricModule {
       final stb = anyOf([
         for (var m = 0; m < nm; m++) o[m] & ma[m].stb,
       ]).named('${p}_strobed');
-      final [we, adr, dat, sel, cti, bte] = harborUnpack(pick(o, mReq), reqW);
+      // A slave that one master reaches takes its request fields as they
+      // are. CYC and STB gate them, so no AND per bit is needed.
+      final reachers = [
+        for (var m = 0; m < nm; m++)
+          if (masters[m].reaches(slaves[t].name)) m,
+      ];
+      final single = reachers.length == 1;
+      final [we, adr, dat, sel, cti, bte] = harborUnpack(
+        single ? mReq[reachers.single] : pick(o, mReq),
+        reqW,
+      );
       if (needSafe) {
         final beatLog2 = (dataW ~/ 8).bitLength - 1;
         final blockLog2 = wishboneBurstBeats.bitLength - 1;
@@ -359,8 +369,7 @@ class HarborWishboneFabric extends HarborFabricModule {
       s.cyc <= cyc & ~dead[t];
       s.stb <= stb & ~dead[t];
       s.we <= we;
-      final base = slaves[t].base;
-      s.adr <= (base == 0 ? adr : adr - Const(base, width: addrW));
+      s.adr <= _offset(adr, slaves[t], single);
       s.datMosi <= dat;
       s.sel <= sel;
       if (s.cti != null) {
@@ -444,6 +453,22 @@ class HarborWishboneFabric extends HarborFabricModule {
             as WishboneInterface;
     harborNarrowWishbone(w: wide, n: n);
     return wide;
+  }
+
+  // The address a slave sees. In an aligned power of two region, the offset
+  // of an address in the region is its low bits. With unmasked [adr] those
+  // bits replace the subtract, because the slave sees no strobe when [adr]
+  // is outside the region.
+  static Logic _offset(Logic adr, HarborFabricSlave s, bool unmasked) {
+    final base = s.base;
+    if (base == 0) return adr;
+    final size = s.range.size;
+    if (unmasked && size & (size - 1) == 0 && base % size == 0) {
+      final low = size.bitLength - 1;
+      if (low == 0) return Const(0, width: adr.width);
+      return adr.getRange(0, low).zeroExtend(adr.width);
+    }
+    return adr - Const(base, width: adr.width);
   }
 
   static WishboneInterface _wb(String name, PairInterface p) => switch (p) {
