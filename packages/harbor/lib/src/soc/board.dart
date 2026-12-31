@@ -75,6 +75,12 @@ class HarborBoard {
   /// need not hand-enter Pmod sites. SPI roles: `sck`, `mosi`, `miso`, `cs`.
   final Map<String, Map<String, String>> interfaces;
 
+  /// The free balls of each named header, in header order, as
+  /// `"SITE [IO_TYPE] [ATTR]"`. A gpio device with `header=<name>` or
+  /// `balls=` binds its bits to these balls. A ball that [pins] or
+  /// [interfaces] uses is not in a list.
+  final Map<String, List<String>> gpioHeaders;
+
   /// DLL-OFF DQS# override for a board whose DDR3 DQS pad is DLL-dependent
   /// (e.g. OrangeCrab). Keyed like [pins]. [ddrPinsFor] merges these in and
   /// drops the matching `sdram_dqs[*]` entries to single-ended when
@@ -187,6 +193,7 @@ class HarborBoard {
     required this.oscillatorHz,
     required this.pins,
     this.interfaces = const {},
+    this.gpioHeaders = const {},
     this.ddrDqsComplementPins = const {},
     this.progCommand,
     this.ftdiJtag = const HarborFtdiJtag(),
@@ -342,6 +349,7 @@ class HarborBoard {
         oscillatorHz: oscillatorHz,
         pins: pins,
         interfaces: interfaces,
+        gpioHeaders: gpioHeaders,
         ddrDqsComplementPins: ddrDqsComplementPins,
         progCommand: progCommand,
         ftdiJtag: ftdiJtag,
@@ -904,6 +912,25 @@ const _orangeCrab25f = HarborBoard(
       'miso': 'N15 LVCMOS33 PULLMODE=UP',
       'sck': 'R17 LVCMOS33',
     },
+  },
+  // The Feather balls that the UART, I2C and SPI above do not use, from the
+  // litex-boards `_connectors_r0_2` GPIO list, GPIO:5, 6, 9, 11, 12, 13 and
+  // 18 to 23 in that order.
+  gpioHeaders: {
+    'feather': [
+      'B10 LVCMOS33',
+      'B9 LVCMOS33',
+      'C8 LVCMOS33',
+      'A8 LVCMOS33',
+      'H2 LVCMOS33',
+      'J2 LVCMOS33',
+      'L4 LVCMOS33',
+      'N3 LVCMOS33',
+      'N4 LVCMOS33',
+      'H4 LVCMOS33',
+      'G4 LVCMOS33',
+      'T17 LVCMOS33',
+    ],
   },
   // DLL-off explicit DQS# complement: the LDQSN _n balls (A16/H17), single-
   // ended SSTL135_I. ddrPinsFor(dllOn: false) adds these and drops

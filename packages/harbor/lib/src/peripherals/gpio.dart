@@ -2,12 +2,15 @@ import 'package:rohd/rohd.dart';
 import 'package:rohd_bridge/rohd_bridge.dart';
 
 import '../arith/fpu_config.dart' show harborStableDefinitionName;
+import '../blackbox/ecp5/ecp5.dart';
+import '../blackbox/xilinx/xilinx.dart';
 import '../bus/bus.dart';
 import '../bus/bus_slave_port.dart';
 import '../clock/cdc.dart' show harborInterruptFlop;
 import '../soc/acpi.dart';
 import '../soc/device_tree.dart';
 import '../soc/svd.dart';
+import '../soc/target.dart';
 import 'pcie/device_table.dart';
 import 'pinmux.dart';
 import 'registers/gpio_registers.dart';
@@ -78,10 +81,22 @@ class HarborGpio extends BridgeModule
 
   bool get hasPinmux => banks.any((b) => b.functions.isNotEmpty);
 
+  /// Pins 0 to [padCount] - 1 get bidirectional pads on the inout port
+  /// `gpio_io`, and the other pins are tied off: their output is not used
+  /// and their input reads 0. A pad drives its pin while the DIR bit is 1,
+  /// and its input goes through a 2-flop synchronizer. With 0 the pins are
+  /// the raw ports `gpio_in`, `gpio_out` and `gpio_dir`.
+  final int padCount;
+
+  /// The FPGA vendor of the pads. ECP5 gets a BB and Xilinx an IOBUF for each
+  /// pad. Other vendors get a tristate buffer.
+  final HarborFpgaVendor? padVendor;
+
   /// Bus slave port.
   late final BusSlavePort bus;
 
-  /// GPIO pin I/O (directly exposed for board connection).
+  /// GPIO pin I/O (directly exposed for board connection). A GPIO with pads
+  /// has none of these ports.
   Logic get gpioIn => input('gpio_in');
   Logic get gpioOut => output('gpio_out');
   Logic get gpioDir => output('gpio_dir');
@@ -96,6 +111,8 @@ class HarborGpio extends BridgeModule
     this.busDataWidth = 32,
     this.dtLabel = 'gpio',
     this.banks = const [],
+    this.padCount = 0,
+    this.padVendor,
     HarborFabricKind fabricKind = HarborFabricKind.wishbone,
     bool crossFabricClock = false,
     String? name,
@@ -110,6 +127,7 @@ class HarborGpio extends BridgeModule
            'p$pinCount',
            if (banks.any((b) => b.functions.isNotEmpty))
              'mux${HarborPinmuxBank.hash(banks)}',
+           if (padCount > 0) 'io${padCount}_${padVendor?.name ?? 'tri'}',
          ]),
          name: name ?? 'gpio',
        ) {
@@ -118,6 +136,13 @@ class HarborGpio extends BridgeModule
         pinCount,
         'pinCount',
         'must not exceed busDataWidth ($busDataWidth) or 64',
+      );
+    }
+    if (padCount < 0 || padCount > pinCount) {
+      throw ArgumentError.value(
+        padCount,
+        'padCount',
+        'must be 0 to the $pinCount pins',
       );
     }
     HarborPinmuxBank.validate(banks);
@@ -136,9 +161,20 @@ class HarborGpio extends BridgeModule
     createPort('clk', PortDirection.input);
     createPort('reset', PortDirection.input);
 
-    createPort('gpio_in', PortDirection.input, width: pinCount);
-    addOutput('gpio_out', width: pinCount);
-    addOutput('gpio_dir', width: pinCount);
+    final Logic pinIn;
+    final Logic pinOut;
+    final Logic pinDir;
+    if (padCount > 0) {
+      createPort('gpio_io', PortDirection.inOut, width: padCount);
+      pinIn = Logic(name: 'pin_in', width: pinCount);
+      pinOut = Logic(name: 'pin_out', width: pinCount);
+      pinDir = Logic(name: 'pin_dir', width: pinCount);
+    } else {
+      createPort('gpio_in', PortDirection.input, width: pinCount);
+      pinIn = input('gpio_in');
+      pinOut = addOutput('gpio_out', width: pinCount);
+      pinDir = addOutput('gpio_dir', width: pinCount);
+    }
     addOutput('interrupt');
     harborPinmuxPorts(this, pinSignals);
 
@@ -174,7 +210,7 @@ class HarborGpio extends BridgeModule
       pinCount: pinCount,
       banks: banks,
     ).build(bus, clk, reset, hwSet: {'IRQ_STATUS.PINS': irqDetect});
-    regs.live('INPUT.PINS') <= gpioIn;
+    regs.live('INPUT.PINS') <= pinIn;
     final selects = harborPinmuxSelects(regs, banks, clk, reset);
     regs.checkDriven();
     final output = regs.field('OUTPUT.PINS');
@@ -185,16 +221,17 @@ class HarborGpio extends BridgeModule
     final irqFall = regs.field('IRQ_FALL.PINS');
 
     irqDetect <=
-        ((irqEdge & gpioIn & ~prevInput) |
-            (irqFall & ~gpioIn & prevInput) |
-            (~irqEdge & ~irqFall & gpioIn));
+        ((irqEdge & pinIn & ~prevInput) |
+            (irqFall & ~pinIn & prevInput) |
+            (~irqEdge & ~irqFall & pinIn));
 
     if (hasPinmux) {
-      _buildPinmux(selects, output, dir);
+      _buildPinmux(selects, output, dir, pinIn, pinOut, pinDir);
     } else {
-      gpioOut <= output;
-      gpioDir <= dir;
+      pinOut <= output;
+      pinDir <= dir;
     }
+    if (padCount > 0) _buildPads(clk, reset, pinIn, pinOut, pinDir);
 
     // Interrupt: OR of all enabled, active interrupts
     interrupt <=
@@ -209,27 +246,74 @@ class HarborGpio extends BridgeModule
       If(
         reset,
         then: [prevInput < Const(0, width: pinCount)],
-        orElse: [prevInput < gpioIn],
+        orElse: [prevInput < pinIn],
       ),
     ]);
   }
 
-  void _buildPinmux(List<List<Logic>> selects, Logic out, Logic dir) {
+  void _buildPinmux(
+    List<List<Logic>> selects,
+    Logic out,
+    Logic dir,
+    Logic pinIn,
+    Logic pinOut,
+    Logic pinDir,
+  ) {
     final index = {for (final (k, s) in pinSignals.indexed) s.name: k};
     final outBits = [for (var p = 0; p < pinCount; p++) out[p]];
     final oeBits = [for (var p = 0; p < pinCount; p++) dir[p]];
     harborPinmuxPads(
       banks,
       selects,
-      padIn: gpioIn,
+      padIn: pinIn,
       out: outBits,
       oe: oeBits,
       fnOut: (n) => input('fn_out_${index[n]}'),
       fnOe: (n) => input('fn_oe_${index[n]}'),
       fnIn: (n, v) => output('fn_in_${index[n]}') <= v,
     );
-    gpioOut <= outBits.rconcat();
-    gpioDir <= oeBits.rconcat();
+    pinOut <= outBits.rconcat();
+    pinDir <= oeBits.rconcat();
+  }
+
+  void _buildPads(
+    Logic clk,
+    Logic reset,
+    Logic pinIn,
+    Logic pinOut,
+    Logic pinDir,
+  ) {
+    final io = inOut('gpio_io');
+    final levels = <Logic>[];
+    for (var k = 0; k < padCount; k++) {
+      final pad = io[k];
+      levels.add(switch (padVendor) {
+        HarborFpgaVendor.ecp5 => Ecp5Bb(
+          i: pinOut[k],
+          t: ~pinDir[k],
+          b: pad,
+          name: 'gpio_bb_$k',
+        ).o,
+        HarborFpgaVendor.openXc7 || HarborFpgaVendor.vivado => XilinxIobuf(
+          i: pinOut[k],
+          t: ~pinDir[k],
+          io: pad,
+          name: 'gpio_iobuf_$k',
+        ).o,
+        _ => _triPad(pad, pinOut[k], pinDir[k], k),
+      });
+    }
+    final sync0 = flop(clk, levels.rconcat(), reset: reset).named('pad_sync_0');
+    final sync1 = flop(clk, sync0, reset: reset).named('pad_sync_1');
+    pinIn <=
+        (padCount == pinCount ? sync1 : sync1.zeroExtend(pinCount)).named(
+          'pad_in',
+        );
+  }
+
+  static Logic _triPad(Logic pad, Logic out, Logic drive, int k) {
+    pad <= TriStateBuffer(out, enable: drive, name: 'gpio_tri_$k').out;
+    return pad;
   }
 
   @override

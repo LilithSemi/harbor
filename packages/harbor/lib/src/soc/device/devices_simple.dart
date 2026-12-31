@@ -14,6 +14,8 @@ import '../../peripherals/trng.dart';
 import '../../peripherals/uart.dart';
 import '../../peripherals/unit_id.dart';
 import '../../peripherals/watchdog.dart';
+import '../board.dart';
+import '../target.dart';
 import 'device.dart';
 import 'device_context.dart';
 import 'pinmux_grammar.dart';
@@ -193,7 +195,168 @@ class HarborGpioDevice extends HarborDevice {
           'than one bank. A muxed output also keeps its own pad. A muxed '
           'input has no pad of its own, because the pinmux drives it.',
     ),
+    HarborDeviceParam.string(
+      'header',
+      doc:
+          'Board header whose free balls take pins 0 and up, in header '
+          'order. The other pins are tied off.',
+    ),
+    HarborDeviceParam.string(
+      'balls',
+      doc:
+          'Board header balls for pins 0 and up, joined by +, for example '
+          'B10+B9. The other pins are tied off.',
+    ),
   ];
+
+  /// The `"SITE [IO_TYPE]"` entries of the balls that [spec] binds, in bit
+  /// order, or null when it binds none. Throws [ArgumentError] when the
+  /// header or a ball is not on [board].
+  static List<String>? _balls(HarborDeviceSpec spec, HarborBoard board) {
+    final header = spec.get<String?>('header');
+    final balls = spec.get<String?>('balls');
+    if (header != null) {
+      final list = board.gpioHeaders[header];
+      if (list == null) {
+        throw ArgumentError(
+          'board ${board.name} has no header $header, known: '
+          '${board.gpioHeaders.keys.join(', ')}',
+        );
+      }
+      return list;
+    }
+    if (balls == null) return null;
+    final bySite = {
+      for (final list in board.gpioHeaders.values)
+        for (final e in list) _site(e): e,
+    };
+    return [
+      for (final b in balls.split('+'))
+        bySite[b] ??
+            (throw ArgumentError(
+              'board ${board.name} has no header ball $b, known: '
+              '${bySite.keys.join(', ')}',
+            )),
+    ];
+  }
+
+  static String _site(String pin) => pin.trim().split(RegExp(r'\s+')).first;
+
+  /// The pin map entries of the balls that [spec] binds on [board], keyed
+  /// `<name>_io[k]`. Pass them in the `extraPins` of
+  /// [HarborBoard.fpgaTarget]. Empty when [spec] binds no balls.
+  static Map<String, String> boardPins(
+    HarborDeviceSpec spec,
+    HarborBoard board,
+  ) => {
+    for (final (k, e) in (_balls(spec, board) ?? const <String>[]).indexed)
+      '${spec.name}_io[$k]': e,
+  };
+
+  List<HarborDeviceIssue> _ballIssues(
+    HarborDeviceSpec spec,
+    HarborDeviceContext ctx,
+  ) {
+    final bound =
+        spec.get<String?>('header') != null ||
+        spec.get<String?>('balls') != null;
+    if (!bound) return const [];
+    if (spec.get<String?>('header') != null &&
+        spec.get<String?>('balls') != null) {
+      return [spec.issue('give header or balls, not both', key: 'balls')];
+    }
+    final board = ctx.board;
+    if (board == null) return [spec.issue('board balls need a board')];
+    if (ctx.target is HarborAsicTarget) {
+      return [spec.issue('an asic target has no board balls')];
+    }
+    final List<String> entries;
+    try {
+      entries = _balls(spec, board)!;
+    } on ArgumentError catch (e) {
+      return [spec.issue('${e.message}')];
+    }
+    final sites = entries.map(_site).toList();
+    final issues = <HarborDeviceIssue>[];
+    final t0 = ctx.target;
+    final vendor = t0 is HarborFpgaTarget ? t0.vendor : board.vendor;
+    // No route has shown a Cyclone IV tristate pad yet.
+    if (vendor == HarborFpgaVendor.cyclone4) {
+      issues.add(spec.issue('cyclone4 has no gpio ball pads yet'));
+    }
+    final mux = spec.get<String?>('mux');
+    if (mux != null) {
+      final sizes = _bankSizes(spec);
+      for (final e in harborParseMux(mux, bankCount: sizes.length).$1) {
+        if (e.bank >= sizes.length) continue;
+        final pin = sizes.take(e.bank).fold(0, (n, s) => n + s) + e.last;
+        if (pin >= sites.length) {
+          issues.add(
+            spec.issue(
+              'mux ${e.text} is on pin $pin, which has no ball',
+              key: 'mux',
+            ),
+          );
+        }
+      }
+    }
+    final pins = spec.get<int>('pins');
+    if (sites.length > pins) {
+      issues.add(
+        spec.issue(
+          '${sites.length} balls do not fit the $pins pins',
+          key: 'balls',
+        ),
+      );
+    }
+    if (sites.toSet().length != sites.length) {
+      issues.add(spec.issue('a ball is given twice', key: 'balls'));
+    }
+    // A ball that another device or another pin of the target takes.
+    final used = <String, String>{};
+    for (final d in ctx.devices) {
+      if (d.name == spec.name) continue;
+      final iface = d.values['iface'];
+      if (iface is String) {
+        for (final e in board.interfaces[iface]?.values ?? const <String>[]) {
+          used[_site(e)] = d.name;
+        }
+      }
+      if (d.type == type) {
+        try {
+          for (final e in _balls(d, board) ?? const <String>[]) {
+            used[_site(e)] = d.name;
+          }
+        } on ArgumentError {
+          // The other gpio gives its own issue.
+        }
+      }
+    }
+    final t = ctx.target;
+    if (t is HarborFpgaTarget) {
+      for (final MapEntry(:key, :value) in t.pinMap.entries) {
+        if (key.startsWith('${spec.name}_io[')) continue;
+        used.putIfAbsent(_site(value), () => 'the pin $key');
+      }
+    }
+    for (final site in sites) {
+      if (used[site] case final owner?) {
+        issues.add(spec.issue('ball $site is also on $owner', key: 'balls'));
+      }
+    }
+    if (t is HarborFpgaTarget) {
+      final missing = t.missingPins({'${spec.name}_io': sites.length});
+      if (missing.isNotEmpty) {
+        issues.add(
+          spec.issue(
+            'the pin map has no pin for ${missing.join(', ')}. Add the '
+            'HarborGpioDevice.boardPins to the pins',
+          ),
+        );
+      }
+    }
+    return issues;
+  }
 
   static List<int> _bankSizes(HarborDeviceSpec spec) {
     final text = spec.get<String?>('banks');
@@ -226,6 +389,7 @@ class HarborGpioDevice extends HarborDevice {
             ((spec.size ?? defaultSize!) - harborGpioFuncOffset) ~/ 8,
           ),
         ),
+      ..._ballIssues(spec, ctx),
     ];
   }
 
@@ -237,6 +401,9 @@ class HarborGpioDevice extends HarborDevice {
         ? const <HarborMuxEntry>[]
         : harborParseMux(mux, bankCount: sizes.length).$1;
     final plan = harborMuxBanks(entries, sizes, ctx);
+    final board = ctx.board;
+    final balls = board == null ? null : _balls(spec, board);
+    final t = ctx.target;
     final gpio = HarborGpio(
       baseAddress: spec.address!,
       pinCount: spec.get<int>('pins'),
@@ -244,16 +411,20 @@ class HarborGpioDevice extends HarborDevice {
       busDataWidth: ctx.busDataWidth ?? 32,
       fabricKind: ctx.fabric,
       banks: plan.banks,
+      padCount: balls?.length ?? 0,
+      padVendor: t is HarborFpgaTarget ? t.vendor : board?.vendor,
       name: spec.name,
     );
     return HarborDeviceParts(
       peripheral: gpio,
       pinmux: harborPinmuxLinks(gpio, gpio.pinSignals, plan.bits),
-      pins: HarborDevicePin.all(gpio, [
-        'gpio_in',
-        'gpio_out',
-        'gpio_dir',
-      ], device: spec.name),
+      pins: balls == null
+          ? HarborDevicePin.all(gpio, [
+              'gpio_in',
+              'gpio_out',
+              'gpio_dir',
+            ], device: spec.name)
+          : [HarborDevicePin('gpio_io', '${spec.name}_io')],
     );
   }
 }

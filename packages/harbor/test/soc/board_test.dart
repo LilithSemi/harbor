@@ -250,6 +250,23 @@ void main() {
       expect(lpf, contains('IOBUF PORT "usb_pullup" IO_TYPE=LVCMOS33;'));
     });
 
+    test('the orangecrab feather balls are used once each', () {
+      // litex-boards gsd_orangecrab `_connectors_r0_2` GPIO.
+      const litex =
+          'N17 M18 C10 C9 B10 B9 C8 B8 A8 H2 J2 N15 R17 N16 L4 N3 '
+          'N4 H4 G4 T17';
+      final board = HarborBoard.get('orangecrab-25f');
+      String site(String v) => v.split(' ').first;
+      final used = [
+        for (final p in ['uart_tx', 'uart_rx', 'i2c_sda', 'i2c_scl'])
+          site(board.pins[p]!),
+        ...board.interfaces['feather']!.values.map(site),
+        ...board.gpioHeaders['feather']!.map(site),
+      ];
+      expect(used, hasLength(20));
+      expect(used.toSet(), litex.split(' ').toSet());
+    });
+
     test('the ulx3s preset exposes the GPDI pins (LVCMOS33D)', () {
       final pins = HarborBoard.get('ulx3s-85f').pins;
       expect(pins['gpdi_dp[0]'], startsWith('A16'));

@@ -61,14 +61,17 @@ extension HarborSoCBoardGpio on HarborSoC {
   /// the `gpio-line-names` of the device tree node.
   ///
   /// Add [gpio] with `addPeripheral` first. Call it once for each GPIO. It
-  /// throws when the board has no pins for a group, when a group does not fit
-  /// the GPIO, when a pin is already a top port, or when the FPGA target has
-  /// no site for a pin.
+  /// throws when [gpio] has pads (see [HarborGpio.padCount]), when the board
+  /// has no pins for a group, when a group does not fit the GPIO, when a pin
+  /// is already a top port, or when the FPGA target has no site for a pin.
   void bindBoardGpio(
     HarborGpio gpio,
     HarborBoard board, {
     List<HarborBoardGpioGroup> groups = HarborBoardGpioGroup.values,
   }) {
+    if (gpio.padCount > 0) {
+      throw StateError('${gpio.name} has pads and cannot bind board pins');
+    }
     final clk = gpio.input('clk').srcConnection;
     final reset = gpio.input('reset').srcConnection;
     if (clk == null || reset == null || clk.srcConnection == null) {
