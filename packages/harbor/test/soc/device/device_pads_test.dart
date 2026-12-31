@@ -95,6 +95,37 @@ void main() {
       isEmpty,
     );
   });
+
+  test('the orangecrab feather i2c and spi reach their balls', () async {
+    final board = HarborBoard.get('orangecrab-25f');
+    final target = board.fpgaTarget(
+      pins: const ['clk', 'uart_tx', 'uart_rx', 'i2c_scl', 'i2c_sda'],
+      extraPins: {
+        for (final MapEntry(key: role, value: site)
+            in board.interfaces['feather']!.entries)
+          'spi1_$role': site,
+      },
+    );
+    final soc = await _build(target, [
+      'i2c=i2c:0x10005000',
+      'spi1=spi:0x10002000:iface=feather',
+    ], board: board);
+    final ports = {...soc.inputs.keys, ...soc.outputs.keys, ...soc.inOuts.keys};
+    final lpf = target.generateConstraints(knownPorts: ports);
+    for (final (port, site) in [
+      ('i2c_sda', 'C10'),
+      ('i2c_scl', 'C9'),
+      ('spi1_miso', 'N15'),
+      ('spi1_sck', 'R17'),
+      ('spi1_mosi', 'N16'),
+      ('spi1_cs', 'B8'),
+    ]) {
+      expect(lpf, contains('LOCATE COMP "$port" SITE "$site";'), reason: port);
+    }
+    expect(lpf, contains('IOBUF PORT "i2c_sda" IO_TYPE=LVCMOS33 PULLMODE=UP;'));
+    expect(lpf, contains('IOBUF PORT "spi1_sck" IO_TYPE=LVCMOS33;'));
+    expect(soc.inOuts.keys, containsAll(['i2c_scl', 'i2c_sda']));
+  });
 }
 
 HarborSoC _kc705Soc(HarborFpgaTarget target) => HarborSoC(

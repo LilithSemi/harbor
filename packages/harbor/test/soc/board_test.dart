@@ -667,7 +667,7 @@ void main() {
           .where((e) => !isDdr(e.key))
           .map((e) => e.value.split(' ').first)
           .toSet();
-      expect(nonDdrSites, hasLength(20)); // the preset's pre-existing pins
+      expect(nonDdrSites, hasLength(22)); // the preset's pre-existing pins
 
       for (final mode in [true, false]) {
         final ddrSites = board

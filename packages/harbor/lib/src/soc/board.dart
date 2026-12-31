@@ -756,6 +756,8 @@ const _orangeCrab25f = HarborBoard(
   oscillatorHz: 48000000,
   pins: {
     'clk': 'A9 LVCMOS33',
+    // This order works on the board through the DirtyJTAG UART. It is the
+    // opposite of litex-boards `feather_serial`, which has tx on M18.
     'uart_tx': 'N17 LVCMOS33', // FPGA drives the DirtyJTAG CDC receive
     'uart_rx': 'M18 LVCMOS33', // FPGA reads the DirtyJTAG CDC transmit
     // Config SPI flash (W25Q128, quad). The clock has no pad: the controller
@@ -780,6 +782,11 @@ const _orangeCrab25f = HarborBoard(
     // Green channel of the RGB LED. It is active low (drive 0 to light it).
     // The blue channel is added when a bring-up needs it.
     'led_g': 'M3 LVCMOS33',
+    // Feather I2C (litex-boards `feather_i2c`, GPIO:2 and GPIO:3). The weak
+    // pad pull-up holds an empty bus high. A wing on the bus still needs its
+    // own pull-ups.
+    'i2c_sda': 'C10 LVCMOS33 PULLMODE=UP',
+    'i2c_scl': 'C9 LVCMOS33 PULLMODE=UP',
     // Red channel of the RGB LED (gsd_orangecrab.py _io_r0_2, user_led 0,
     // "K4"). Wired to the DDR3 cal-failed signal. Active low, so a lit LED
     // means calibration failed.
@@ -886,6 +893,17 @@ const _orangeCrab25f = HarborBoard(
     'ddr_vccio[5]': 'C6 SSTL135_II SLEWRATE=FAST',
     'ddr_gnd[0]': 'L15 SSTL135_II SLEWRATE=FAST',
     'ddr_gnd[1]': 'L16 SSTL135_II SLEWRATE=FAST',
+  },
+  // The Feather header as an SPI connector. MISO, SCK and MOSI follow the
+  // litex-boards `feather_spi` (GPIO:14 N15, GPIO:15 R17, GPIO:16 N16). The
+  // header has no chip select, so cs is the ball of Feather pin 10 (GPIO:10).
+  interfaces: {
+    'feather': {
+      'cs': 'B8 LVCMOS33',
+      'mosi': 'N16 LVCMOS33',
+      'miso': 'N15 LVCMOS33 PULLMODE=UP',
+      'sck': 'R17 LVCMOS33',
+    },
   },
   // DLL-off explicit DQS# complement: the LDQSN _n balls (A16/H17), single-
   // ended SSTL135_I. ddrPinsFor(dllOn: false) adds these and drops
