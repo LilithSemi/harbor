@@ -104,4 +104,25 @@ void main() {
     final without = t.generateOpenocdConfig(innerIrWidth: 5);
     expect(without, isNot(contains('adapter serial')));
   });
+
+  test(
+    'the Nexys Video config uses FTDI channel B, other boards channel A',
+    () {
+      String cfgOf(String board) => HarborBoard.get(
+        board,
+      ).fpgaTarget().generateOpenocdConfig(innerIrWidth: 5);
+      final nexys = cfgOf('nexys-video');
+      expect(nexys, contains('ftdi channel 1\n'));
+      expect(nexys, contains('ftdi layout_init 0x00e8 0x00eb\n'));
+      for (final board in ['arty-s7-50', 'kc705', 'ax7203']) {
+        final cfg = cfgOf(board);
+        expect(cfg, contains('ftdi channel 0\n'), reason: board);
+        expect(
+          cfg,
+          contains('ftdi layout_init 0x0088 0x008b\n'),
+          reason: board,
+        );
+      }
+    },
+  );
 }

@@ -246,6 +246,27 @@ enum HarborBlockRam {
   m9k,
 }
 
+/// The FTDI channel and the GPIO layout that reach the config JTAG of a board.
+///
+/// The default is channel A with the layout of the Digilent boards that put
+/// JTAG on the first channel. A board whose JTAG is on channel B sets its own.
+class HarborFtdiJtag {
+  /// FTDI channel index, 0 for A and 1 for B.
+  final int channel;
+
+  /// Initial value of the FTDI GPIO data lines.
+  final int layoutData;
+
+  /// Initial direction of the FTDI GPIO data lines.
+  final int layoutDirection;
+
+  const HarborFtdiJtag({
+    this.channel = 0,
+    this.layoutData = 0x0088,
+    this.layoutDirection = 0x008b,
+  });
+}
+
 /// Implemented by a bus master that exposes a debug module over the FPGA
 /// config-JTAG BSCAN tunnel (e.g. a RISC-V DM). When a SoC has such a master
 /// and an FPGA target, [HarborSoC.generateAll] auto-emits an `openocd.cfg` via
@@ -468,6 +489,9 @@ class HarborFpgaTarget extends HarborDeviceTarget {
   /// target is emitted.
   final String? progCommand;
 
+  /// FTDI channel and layout that [generateOpenocdConfig] writes for Xilinx.
+  final HarborFtdiJtag ftdiJtag;
+
   /// The Xilinx 7-series family, or null for a non-Xilinx vendor.
   ///
   /// Set by the constructor, not derived from [vendor] or [name], so a new
@@ -568,6 +592,7 @@ class HarborFpgaTarget extends HarborDeviceTarget {
     bool? useHimbaechel,
     HarborPlacer? placer,
     this.bitstreamPatches = const [],
+    this.ftdiJtag = const HarborFtdiJtag(),
   }) : _placer = placer,
        useHimbaechel = useHimbaechel ?? vendor == HarborFpgaVendor.openXc7,
        speedGrade =
@@ -592,6 +617,7 @@ class HarborFpgaTarget extends HarborDeviceTarget {
     this.progCommand,
   }) : bitstreamPatches = const [],
        name = 'ice40-$device',
+       ftdiJtag = const HarborFtdiJtag(),
        vendor = HarborFpgaVendor.ice40,
        _xilinxFamily = null,
        clockNPortName = null,
@@ -616,6 +642,7 @@ class HarborFpgaTarget extends HarborDeviceTarget {
     this.noFsm = false,
   }) : bitstreamPatches = const [],
        name = 'ecp5-$device',
+       ftdiJtag = const HarborFtdiJtag(),
        vendor = HarborFpgaVendor.ecp5,
        clockNPortName = null,
        useHimbaechel = false,
@@ -651,6 +678,7 @@ class HarborFpgaTarget extends HarborDeviceTarget {
            ? HarborFpgaVendor.openXc7
            : HarborFpgaVendor.vivado,
        _xilinxFamily = _XilinxFamily.spartan7,
+       ftdiJtag = const HarborFtdiJtag(),
        ecp5Autoname = false,
        assert(xilinxLut6Cost == null || xilinxLut6Cost > 0);
 
@@ -681,6 +709,7 @@ class HarborFpgaTarget extends HarborDeviceTarget {
            ? HarborFpgaVendor.openXc7
            : HarborFpgaVendor.vivado,
        _xilinxFamily = _XilinxFamily.artix7,
+       ftdiJtag = const HarborFtdiJtag(),
        ecp5Autoname = false,
        xilinxLut6Cost = null;
 
@@ -711,6 +740,7 @@ class HarborFpgaTarget extends HarborDeviceTarget {
            ? HarborFpgaVendor.openXc7
            : HarborFpgaVendor.vivado,
        _xilinxFamily = _XilinxFamily.kintex7,
+       ftdiJtag = const HarborFtdiJtag(),
        ecp5Autoname = false,
        xilinxLut6Cost = null;
 
@@ -731,6 +761,7 @@ class HarborFpgaTarget extends HarborDeviceTarget {
   }) : _placer = placer,
        bitstreamPatches = const [],
        name = 'cyclone4-$device',
+       ftdiJtag = const HarborFtdiJtag(),
        vendor = HarborFpgaVendor.cyclone4,
        clockNPortName = null,
        useHimbaechel = false,
@@ -1089,8 +1120,11 @@ class HarborFpgaTarget extends HarborDeviceTarget {
       case HarborFpgaVendor.openXc7:
         buf.writeln('adapter driver ftdi');
         buf.writeln('ftdi vid_pid 0x0403 0x6010');
-        buf.writeln('ftdi channel 0');
-        buf.writeln('ftdi layout_init 0x0088 0x008b');
+        buf.writeln('ftdi channel ${ftdiJtag.channel}');
+        buf.writeln(
+          'ftdi layout_init ${hex(ftdiJtag.layoutData, 4)} '
+          '${hex(ftdiJtag.layoutDirection, 4)}',
+        );
       case HarborFpgaVendor.ecp5:
         buf.writeln('adapter driver dirtyjtag');
       case HarborFpgaVendor.ice40:

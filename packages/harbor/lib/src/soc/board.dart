@@ -85,6 +85,9 @@ class HarborBoard {
   /// Bitstream programming command for the generated `prog` Makefile target.
   final String? progCommand;
 
+  /// FTDI channel and layout of the config JTAG used by the OpenOCD config.
+  final HarborFtdiJtag ftdiJtag;
+
   /// Name of the board's clock signal in [pins] and the SoC top port (default
   /// `'clk'`). For a differential clock this is the P side.
   final String clockPortName;
@@ -177,6 +180,7 @@ class HarborBoard {
     this.interfaces = const {},
     this.ddrDqsComplementPins = const {},
     this.progCommand,
+    this.ftdiJtag = const HarborFtdiJtag(),
     this.clockPortName = 'clk',
     this.clockNPortName,
     String? speedGrade,
@@ -329,6 +333,7 @@ class HarborBoard {
         interfaces: interfaces,
         ddrDqsComplementPins: ddrDqsComplementPins,
         progCommand: progCommand,
+        ftdiJtag: ftdiJtag,
         clockPortName: clockPortName,
         clockNPortName: clockNPortName,
         speedGrade: grade,
@@ -537,6 +542,7 @@ class HarborBoard {
       clockNPortName: clockNPortName,
       speedGrade: speedGrade,
       progCommand: progCommand,
+      ftdiJtag: ftdiJtag,
       useHimbaechel: useHimbaechel,
       placer: placer,
       extraConstraints: extraConstraints,
@@ -2087,6 +2093,11 @@ const _nexysVideo = HarborBoard(
   speedGrade: '1',
   oscillatorHz: 100000000,
   progCommand: 'openFPGALoader -b nexysVideo \$(TOP).bit',
+  ftdiJtag: HarborFtdiJtag(
+    channel: 1,
+    layoutData: 0x00e8,
+    layoutDirection: 0x00eb,
+  ),
   pins: {
     // Bank 34 MRCC pin.
     'clk': 'R4 LVCMOS33',
