@@ -418,6 +418,7 @@ void main() {
         HarborScanoutDisplay.clockConfig(
           pixelClockHz: 25000000,
           sourceClockHz: 25000000,
+          target: target,
         ),
       ],
     );
@@ -450,6 +451,7 @@ void main() {
       expect(display.timing.pixelClock, 25000000);
       expect(soc.clockDomain('pixel')!.config.frequency, 25000000);
       expect(soc.clockDomain('shift')!.config.frequency, 125000000);
+      expect((25000000 - 25175000) * 1e6 ~/ 25175000, -6951);
       soc.buildFabric();
     });
 
@@ -468,6 +470,60 @@ void main() {
         ),
       );
     });
+
+    final nexys = HarborBoard.get(
+      'nexys-video:toolchain=vivado',
+    ).fpgaTarget(pins: ['clk']);
+
+    test('a clockConfig in the clocks list snaps the pixel clock', () {
+      final soc = HarborSoC(
+        name: 'NexysDvi',
+        compatible: 'test,nexys-dvi',
+        target: nexys,
+        clocks: [
+          HarborClockConfig.fixed(
+            name: 'sys',
+            frequency: 50000000,
+            sourceFrequency: 100000000,
+          ),
+          HarborScanoutDisplay.clockConfig(
+            pixelClockHz: 25175000,
+            sourceClockHz: 100000000,
+            target: nexys,
+          ),
+        ],
+      );
+      expect(soc.clockDomain('pixel')!.config.frequency, 25200000);
+      expect(soc.clockDomain('shift')!.config.frequency, 126000000);
+    });
+
+    // Each mode on a 100 MHz 7-series board: the pixel clock, the shift
+    // clock and the error in ppm. 1080p needs a 742.5 MHz shift clock, above
+    // the 464 MHz BUFG of a -1 part (DS181 Table 32), so it is not here.
+    // the 464 MHz BUFG of a -1 part (DS181 Table 32), so it is not here.
+    for (final (timing, pixel, ppm) in [
+      (const HarborDisplayTiming.vga640x480(), 25200000, 993),
+      (const HarborDisplayTiming.svga800x600(), 40000000, 0),
+      (const HarborDisplayTiming.xga1024x768(), 65000000, 0),
+      (const HarborDisplayTiming.hd720(), 73750000, -6734),
+    ]) {
+      test('${timing.resolution} on a 100 MHz 7-series board', () {
+        final config = HarborScanoutDisplay.clockConfig(
+          pixelClockHz: timing.pixelClock,
+          sourceClockHz: 100000000,
+          target: nexys,
+        );
+        expect(config.coClkosSecondary!.frequency, pixel);
+        expect(config.frequency, 5 * pixel);
+        final err = (pixel - timing.pixelClock) * 1e6 / timing.pixelClock;
+        expect(err.round(), ppm);
+        final sol = HarborClockGenerator.xilinxPllGroupSolve(100000000, [
+          5 * pixel,
+          pixel,
+        ]);
+        expect(sol.divides[0] * 5, sol.divides[1]);
+      });
+    }
   });
 
   group('bandwidth', () {

@@ -159,25 +159,110 @@ class HarborScanoutDisplay extends BridgeModule
     HarborPixelFormat.argb8888,
   ];
 
+  /// Default of the pixel clock tolerance, 1%. It takes the 25.0 MHz of an
+  /// ECP5 with a 25 MHz source for the 25.175 MHz of 640x480, 0.7% low.
+  static const pixelClockTolerancePpm = 10000;
+
   /// The PLL clock config for the shift and pixel clocks of a display. One
   /// PLL makes both: the shift clock, 5 times the pixel clock, on CLKOP and
   /// the pixel clock on CLKOS. Give it to [HarborSoC.new] in `clocks`, or let
-  /// [HarborSocScanoutDisplay.addScanoutDisplay] add it.
+  /// [HarborSocScanoutDisplay.addScanoutDisplay] add it. On [target] the
+  /// pixel clock is the one of [reachablePixelClock], so the PLL can make
+  /// both rates exactly.
   static HarborClockConfig clockConfig({
     required int pixelClockHz,
     required int sourceClockHz,
+    required HarborDeviceTarget? target,
+    int tolerancePpm = pixelClockTolerancePpm,
     String shiftName = 'shift',
     String pixelName = 'pixel',
-  }) => HarborClockConfig(
-    name: shiftName,
-    rate: HarborFixedClockRate(pixelClockHz * 5),
-    sourceFrequency: sourceClockHz,
-    coClkosSecondary: (
-      name: pixelName,
-      frequency: pixelClockHz,
-      tolerancePpm: 0,
-    ),
-  );
+  }) {
+    final pixel = target == null
+        ? pixelClockHz
+        : reachablePixelClock(
+            target,
+            sourceClockHz,
+            pixelClockHz,
+            tolerancePpm,
+          );
+    return HarborClockConfig(
+      name: shiftName,
+      rate: HarborFixedClockRate(pixel * 5),
+      sourceFrequency: sourceClockHz,
+      coClkosSecondary: (name: pixelName, frequency: pixel, tolerancePpm: 0),
+    );
+  }
+
+  /// The pixel clock of an ECP5 PLL or a Xilinx 7-series PLLE2 that is nearest
+  /// to [wantHz] and that has a shift clock of exactly 5 times its rate from
+  /// [sourceHz] on the same PLL. Other targets keep [wantHz]. Throws when the
+  /// nearest clock is more than [tolerancePpm] away.
+  static int reachablePixelClock(
+    HarborDeviceTarget target,
+    int sourceHz,
+    int wantHz,
+    int tolerancePpm,
+  ) {
+    if (target is! HarborFpgaTarget) return wantHz;
+    final String vendor;
+    final candidates = <int>{};
+    final void Function(int pixel) solve;
+    switch (target.vendor) {
+      case HarborFpgaVendor.ecp5:
+        vendor = 'ECP5';
+        for (var div = 1; div <= 128; div++) {
+          for (var mult = 1; mult <= 80; mult++) {
+            final shift = sourceHz * mult;
+            if (shift % (div * 5) == 0) candidates.add(shift ~/ (div * 5));
+          }
+        }
+        solve = (pixel) => HarborClockGenerator.ecp5CoSecondaryDividers(
+          sourceHz,
+          5 * pixel,
+          pixel,
+        );
+      case HarborFpgaVendor.vivado || HarborFpgaVendor.openXc7:
+        vendor = 'Xilinx';
+        // A VCO of sourceHz * mult / div, the shift clock on CLKOUT0 at VCO / o
+        // and the pixel clock on CLKOUT1 at VCO / 5o.
+        for (var div = 1; div <= 56; div++) {
+          for (var mult = 2; mult <= 64; mult++) {
+            if (sourceHz * mult % div != 0) continue;
+            final vco = sourceHz * mult ~/ div;
+            for (var o = 1; 5 * o <= 128; o++) {
+              if (vco % (5 * o) == 0) candidates.add(vco ~/ (5 * o));
+            }
+          }
+        }
+        solve = (pixel) => HarborClockGenerator.xilinxPllGroupSolve(sourceHz, [
+          5 * pixel,
+          pixel,
+        ]);
+      default:
+        return wantHz;
+    }
+    final ordered = candidates.toList()
+      ..sort((a, b) => (a - wantHz).abs().compareTo((b - wantHz).abs()));
+    for (final pixel in ordered) {
+      try {
+        solve(pixel);
+      } on ArgumentError {
+        continue;
+      }
+      final ppm = (pixel - wantHz).abs() * 1000000 / wantHz;
+      if (ppm > tolerancePpm) {
+        throw ArgumentError(
+          'no $vendor PLL setting makes a pixel clock of $wantHz Hz from '
+          '$sourceHz Hz within $tolerancePpm ppm, the nearest is $pixel Hz '
+          '(${ppm.toStringAsFixed(0)} ppm)',
+        );
+      }
+      return pixel;
+    }
+    throw ArgumentError(
+      'no $vendor PLL setting makes a pixel clock of $wantHz Hz from $sourceHz Hz',
+    );
+  }
 
   /// Base address of the register window.
   final int baseAddress;
