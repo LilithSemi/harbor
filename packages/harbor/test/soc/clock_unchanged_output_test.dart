@@ -167,7 +167,7 @@ const _golden = <String, Map<String, (int, int)>>{
     'rtl/HarborRegFifoRam_8x16_z.sv': (751694156358841185, 391),
     'rtl/HarborUart_wishbone_a12_d8.sv': (3960096817597578157, 22992),
     'rtl/SameSoc.sv': (-7736667373484460453, 1630),
-    'synth.tcl': (8123021073663040747, 288),
+    'synth.tcl': (5560668025114449611, 275),
   },
   'sim': {
     'Makefile': (223147974696988217, 527),

@@ -84,12 +84,13 @@ sealed class HarborDeviceTarget {
   const HarborDeviceTarget();
 
   static const _forms =
-      'ecp5:device:package[:speed=6|7|8|:nofsm], ice40:device:package, '
+      'ecp5:device:package[:speed=6|7|8|:nofsm], ice40:device:package[:nofsm], '
       'spartan7|artix7|kintex7:device:package[:speed=1|2|3|:lut6cost=N (Spartan-7 parts only)|:nofsm], '
       'verilator[:trace][:threads=N]';
 
   /// Parses a target string. The forms are `ecp5:device:package` with an
-  /// optional `speed=6|7|8` or `nofsm`, `ice40:device:package`, and
+  /// optional `speed=6|7|8` or `nofsm`, `ice40:device:package` with an
+  /// optional `nofsm`, and
   /// `spartan7|artix7|kintex7:device:package` with an optional `speed=1|2|3`
   /// `lut6cost=N` (Spartan-7 only) or `nofsm`, each at most once. The `spartan7` keyword takes any
   /// 7-series part and the family comes from the part prefix. Also
@@ -137,7 +138,6 @@ sealed class HarborDeviceTarget {
     int? lut6Cost;
     var noFsm = false;
     for (final option in parts.skip(3)) {
-      if (keyword == 'ice40') throw bad('ice40 takes no option');
       if (option.startsWith('speed=') && speed == null) {
         speed = option.substring('speed='.length);
         final grades = keyword == 'ecp5'
@@ -173,6 +173,7 @@ sealed class HarborDeviceTarget {
           device: device,
           package: package,
           frequency: frequency ?? 0,
+          noFsm: noFsm,
         );
     }
     final prefix = device.toLowerCase();
@@ -517,8 +518,8 @@ class HarborFpgaTarget extends HarborDeviceTarget {
   final int? xilinxLut6Cost;
 
   /// Sets `fsm_encoding` to `none` on every wire before the `synth_xilinx` or
-  /// `synth_ecp5` call that runs FSM extraction, so Yosys keeps the state
-  /// registers as they are. Vivado, iCE40 and Cyclone IV ignore it.
+  /// `synth_ecp5` or `synth_ice40` call that runs FSM extraction, so Yosys keeps the state
+  /// registers as they are. Vivado and Cyclone IV ignore it.
   final bool noFsm;
 
   /// Whether this FPGA supports eFuse OTP storage.
@@ -615,6 +616,7 @@ class HarborFpgaTarget extends HarborDeviceTarget {
     this.extraConstraints = const {},
     this.clockPortName = 'clk',
     this.progCommand,
+    this.noFsm = false,
   }) : bitstreamPatches = const [],
        name = 'ice40-$device',
        ftdiJtag = const HarborFtdiJtag(),
@@ -625,8 +627,7 @@ class HarborFpgaTarget extends HarborDeviceTarget {
        useHimbaechel = false,
        _placer = null,
        ecp5Autoname = false,
-       xilinxLut6Cost = null,
-       noFsm = false;
+       xilinxLut6Cost = null;
 
   /// Lattice ECP5 target using Yosys + nextpnr-ecp5.
   const HarborFpgaTarget.ecp5({
@@ -917,11 +918,10 @@ class HarborFpgaTarget extends HarborDeviceTarget {
 
     switch (vendor) {
       case HarborFpgaVendor.ice40:
-        // -abc2 -relut: extra ABC pass plus LUT re-mapping. Measured on the
-        // stream_v1/up5k bring-up: 4160 -> 3822 LUT4s (~8%) for synth time.
-        buf.writeln(
-          'synth_ice40 -abc2 -relut -top $topCell -json $topCell.json',
-        );
+        // Yosys 0.72 has no -abc2 or -relut. Its default abc9 mapping is the
+        // closest flow, so no extra mapping option is given.
+        if (noFsm) buf.writeln('setattr -set fsm_encoding "none" w:*');
+        buf.writeln('synth_ice40 -top $topCell -json $topCell.json');
       case HarborFpgaVendor.ecp5:
         if (noFsm) buf.writeln('setattr -set fsm_encoding "none" w:*');
         if (ecp5Autoname) {

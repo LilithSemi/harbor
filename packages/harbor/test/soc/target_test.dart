@@ -330,10 +330,30 @@ void main() {
       expect(result, isNot(contains('-nofsm')));
     });
 
-    test('noFsm has no effect on the Vivado, iCE40 and Cyclone IV scripts', () {
+    test('iCE40 script has no -abc2 and noFsm sets fsm_encoding first', () {
+      const plain = HarborFpgaTarget.ice40(device: 'up5k', package: 'sg48');
+      const on = HarborFpgaTarget.ice40(
+        device: 'up5k',
+        package: 'sg48',
+        noFsm: true,
+      );
+      final off = plain.generateYosysTcl('TopCell');
+      final result = on.generateYosysTcl('TopCell');
+      expect(off, isNot(contains('-abc2')));
+      expect(off, isNot(contains('-relut')));
+      expect(off, isNot(contains('fsm_encoding')));
+      expect(
+        result.indexOf('setattr -set fsm_encoding "none" w:*'),
+        lessThan(result.indexOf('synth_ice40')),
+      );
+      expect(result, isNot(contains('-abc2')));
+      final parsed = HarborDeviceTarget.parse('ice40:up5k:sg48:nofsm');
+      expect((parsed as HarborFpgaTarget).noFsm, isTrue);
+    });
+
+    test('noFsm has no effect on the Vivado and Cyclone IV scripts', () {
       for (final vendor in [
         HarborFpgaVendor.vivado,
-        HarborFpgaVendor.ice40,
         HarborFpgaVendor.cyclone4,
       ]) {
         final off = HarborFpgaTarget(
