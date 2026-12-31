@@ -221,9 +221,15 @@ class HarborEthernetConfig with HarborPrettyString {
   factory HarborEthernetConfig.full({
     required HarborEthPhy phy,
     bool txClockShift = true,
+    int rgmiiRxDelayTaps = 0,
+    double? rgmiiRxSetupNs,
+    double? rgmiiRxHoldNs,
   }) => HarborEthernetConfig(
     phy: phy,
     txClockShift: txClockShift,
+    rgmiiRxDelayTaps: rgmiiRxDelayTaps,
+    rgmiiRxSetupNs: rgmiiRxSetupNs,
+    rgmiiRxHoldNs: rgmiiRxHoldNs,
     maxSpeed: phy.gigabit ? HarborEthSpeed.mbps1000 : HarborEthSpeed.mbps100,
     multicastHash: true,
     promiscuous: true,

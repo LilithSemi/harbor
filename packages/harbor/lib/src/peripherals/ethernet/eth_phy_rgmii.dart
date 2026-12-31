@@ -60,7 +60,9 @@ import 'eth_phy_rx_stage.dart';
 /// front end builds one on [clk200]. With [idelayCtrl] false it gives the
 /// RST that it needs on [HarborIdelayCtrlUser.rstPort] for an IDELAYCTRL
 /// with a 200 MHz reference, and its delay lines are in the group
-/// [HarborIdelayCtrlUser.group].
+/// [HarborIdelayCtrlUser.group]. The capture does not wait for the RDY of the
+/// IDELAYCTRL. RDY comes 3.67 us after its reset (DS181 TDLYCCO_RDY), long
+/// before a link comes up, so no frame gets uncalibrated taps.
 ///
 /// [speed] is 2 for 1000 Mbps, 1 for 100 Mbps and 0 for 10 Mbps. Change it
 /// only while the transmitter and the receiver are stopped. Each clock

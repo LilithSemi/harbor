@@ -518,6 +518,8 @@ void main() {
       bool phyRxDelay = true,
       bool shift = true,
       bool idelayCtrl = true,
+      double? setupNs,
+      double? holdNs,
     }) => HarborEthPhyRgmii(
       HarborEthByteStream(),
       config: HarborEthernetConfig(
@@ -526,6 +528,8 @@ void main() {
         rgmiiRxDelayTaps: taps,
         rgmiiPhyRxDelay: phyRxDelay,
         txClockShift: shift,
+        rgmiiRxSetupNs: setupNs,
+        rgmiiRxHoldNs: holdNs,
       ),
       idelayCtrl: idelayCtrl,
       target: target,
@@ -649,6 +653,54 @@ void main() {
       expect(sv, isNot(contains('IDELAYCTRL')));
       expect(sv, contains('IODELAY_GROUP = "harbor_iodelay"'));
       expect(phy.outputs, contains(HarborIdelayCtrlUser.rstPort));
+    });
+
+    test('the rgmii-id capture of the nexys-video delays the data', () async {
+      final phy = make(
+        _artix,
+        taps: 12,
+        idelayCtrl: false,
+        shift: false,
+        setupNs: 1.2,
+        holdNs: 1.2,
+      );
+      final xdc = phy
+          .constraints(topPort: (n) => 'eth0_$n', instance: 'eth0')
+          .expand((c) => c.toXdc())
+          .toList();
+      const ports = '[get_ports {eth0_rgmii_rxd[*] eth0_rgmii_rx_ctl}]';
+      for (final fall in ['', '-clock_fall -add_delay ']) {
+        expect(
+          xdc,
+          contains(
+            'set_input_delay -clock eth0_rgmii_rxc -max 2.800 $fall$ports',
+          ),
+        );
+        expect(
+          xdc,
+          contains(
+            'set_input_delay -clock eth0_rgmii_rxc -min 1.200 $fall$ports',
+          ),
+        );
+      }
+      expect(xdc, isNot(contains(contains('-min 0.600'))));
+      await phy.build();
+      final sv = phy.dumpSystemVerilog();
+      final idelays = RegExp(r'IDELAYE2\s#\([^;]*;').allMatches(sv).toList();
+      expect(idelays, hasLength(5));
+      for (final m in idelays) {
+        expect(m.group(0), contains('.IDELAY_VALUE(12)'));
+        expect(m.group(0), contains(RegExp(r'\.IDATAIN\(\(?rgmii_r')));
+      }
+      expect(sv, isNot(contains(RegExp(r'^\s*IDELAYCTRL\b', multiLine: true))));
+      expect(sv, contains('IODELAY_GROUP = "harbor_iodelay"'));
+      // Each IDDR takes the delayed pin on the BUFIO clock.
+      final iddrs = RegExp(r'IDDR\s[^;]*;').allMatches(sv).toList();
+      expect(iddrs, hasLength(5));
+      for (final m in iddrs) {
+        expect(m.group(0), contains('.C(rx_io_clk)'));
+        expect(m.group(0), isNot(contains(RegExp(r'\.D\(\(?rgmii_r'))));
+      }
     });
 
     test('taps on Xilinx need clk200', () {

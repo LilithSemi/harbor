@@ -645,8 +645,10 @@ void main() {
     });
 
     test('nexys-video builds an rgmii MAC with the phy delays', () {
+      final board = HarborBoard.get('nexys-video');
       final ctx = _ctx(
-        board: HarborBoard.get('nexys-video'),
+        board: board,
+        target: board.fpgaTarget(),
         clocks: {'tx': 125000000},
       );
       final soc = socWith(['tx']);
@@ -654,10 +656,56 @@ void main() {
       expect(_driver(mac, 'clk125'), soc.clockDomain('tx')!.clk);
       expect(mac.inputs.containsKey('clk125_90'), isFalse);
       expect(mac.inputs.containsKey('clk200'), isFalse);
-      expect(mac.inputs, isNot(contains(HarborIdelayCtrlUser.rdyPort)));
-      expect(mac.outputs, isNot(contains(HarborIdelayCtrlUser.rstPort)));
       expect(mac.dtNode.properties['phy-mode'], 'rgmii-id');
       expect(mac.dtNode.properties.containsKey('phy-handle'), isFalse);
+      // The RTL8211E window needs RX delay taps on the shared IDELAYCTRL.
+      expect(mac.config.rgmiiRxDelayTaps, 12);
+      expect(mac.config.rgmiiRxSetupNs, 1.2);
+      expect(mac.config.rgmiiRxHoldNs, 1.2);
+      expect(mac.idelayRefMhz, 200);
+      expect(mac.ownIdelayCtrl, isFalse);
+      expect(mac.outputs, contains(HarborIdelayCtrlUser.rstPort));
+      expect(mac.inputs, isNot(contains(HarborIdelayCtrlUser.rdyPort)));
+    });
+
+    test('nexys-video keeps its rx window in mac mode, a sim has no taps', () {
+      final board = HarborBoard.get('nexys-video');
+      final fpga = _ctx(
+        board: board,
+        target: board.fpgaTarget(),
+        clocks: {'tx': 125000000, 'tx90': 125000000},
+      );
+      final mac = applyEth(
+        socWith(['tx', 'tx90']),
+        'ethernet:0x1000:rgmii-delay=mac,tx-clock=tx,tx90-clock=tx90',
+        fpga,
+      );
+      expect(mac.config.txClockShift, isTrue);
+      expect(mac.config.rgmiiRxDelayTaps, 12);
+      expect(mac.config.rgmiiRxSetupNs, 1.2);
+      final sim = applyEth(
+        socWith(['tx']),
+        'ethernet:0x1000:tx-clock=tx',
+        _ctx(board: board, clocks: {'tx': 125000000}),
+      );
+      expect(sim.config.rgmiiRxDelayTaps, 0);
+      expect(sim.outputs, isNot(contains(HarborIdelayCtrlUser.rstPort)));
+    });
+
+    test('other rgmii boards keep no taps and the default window', () {
+      final ctx = _ctx(
+        board: HarborBoard.get('ax7203'),
+        target: HarborBoard.get('ax7203').fpgaTarget(),
+        clocks: {'tx': 125000000, 'tx90': 125000000},
+      );
+      final mac = applyEth(
+        socWith(['tx', 'tx90']),
+        'ethernet:0x1000:tx-clock=tx,tx90-clock=tx90',
+        ctx,
+      );
+      expect(mac.config.rgmiiRxDelayTaps, 0);
+      expect(mac.config.rgmiiRxSetupNs, isNull);
+      expect(mac.outputs, isNot(contains(HarborIdelayCtrlUser.rstPort)));
     });
 
     test('rgmii-delay=mac on nexys-video needs tx90-clock', () {

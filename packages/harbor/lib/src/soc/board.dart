@@ -1,7 +1,7 @@
 import 'board_gpio.dart';
 import 'board_led.dart';
 import '../peripherals/ethernet/eth_config.dart'
-    show HarborEthPhy, HarborEthRgmiiDelay;
+    show HarborEthPhy, HarborEthRgmiiDelay, HarborEthernetConfig;
 import 'target.dart';
 
 /// How the SD card slot detect pin of a board reads.
@@ -170,6 +170,15 @@ class HarborBoard {
   /// Which side adds the RGMII clock delays on the board Ethernet port.
   final HarborEthRgmiiDelay rgmiiDelay;
 
+  /// Delay taps on the RGMII RX data and control of the board Ethernet port.
+  /// See [HarborEthernetConfig.rgmiiRxDelayTaps].
+  final int rgmiiRxDelayTaps;
+
+  /// Time in ns that the PHY holds the RGMII RX data valid before and after
+  /// each RX clock edge at the pins, or null for the default of the MAC.
+  /// See [HarborEthernetConfig.rgmiiRxSetupNs].
+  final ({double setupNs, double holdNs})? rgmiiRxWindow;
+
   const HarborBoard({
     required this.name,
     required this.vendor,
@@ -198,6 +207,8 @@ class HarborBoard {
     this.sdramPart,
     this.ethernetPhy,
     this.rgmiiDelay = HarborEthRgmiiDelay.mac,
+    this.rgmiiRxDelayTaps = 0,
+    this.rgmiiRxWindow,
   }) : speedGrade =
            speedGrade ??
            (vendor == HarborFpgaVendor.ecp5
@@ -351,6 +362,8 @@ class HarborBoard {
         sdramPart: sdramPart,
         ethernetPhy: ethernetPhy,
         rgmiiDelay: rgmiiDelay,
+        rgmiiRxDelayTaps: rgmiiRxDelayTaps,
+        rgmiiRxWindow: rgmiiRxWindow,
       );
 
   String get _vendorPrefix => switch (vendor) {
@@ -2081,11 +2094,20 @@ const _kc705 = HarborBoard(
 /// `sd_reset` is the power switch of the microSD slot. The top must drive it
 /// low to power the card, so it has no pull-up. `reset_n` is the active-low CPU
 /// reset button.
+///
+/// The RTL8211E adds the RX clock delay, so the RX data is valid from 1.2 ns
+/// before to 1.2 ns after each RXC edge (RTL8211E datasheet Rev. 1.6, Table
+/// 65, TsetupT and TholdT). The BUFIO clock gets to the IDDRs 0.4 ns (fast
+/// corner) to 2.3 ns (slow corner) after the data on an XC7A200T-1. 12 IDELAY
+/// taps move the data window onto the IDDR clock with about 0.1 ns of setup
+/// and hold margin in each corner.
 const _nexysVideo = HarborBoard(
   name: 'nexys-video',
   vivadoPins: true,
   ethernetPhy: HarborEthPhy.rgmii,
   rgmiiDelay: HarborEthRgmiiDelay.phy,
+  rgmiiRxDelayTaps: 12,
+  rgmiiRxWindow: (setupNs: 1.2, holdNs: 1.2),
   sdPowerSwitch: HarborSdPowerSwitch(pin: 'sd_reset', activeLow: true),
   vendor: HarborFpgaVendor.openXc7,
   device: 'xc7a200t',

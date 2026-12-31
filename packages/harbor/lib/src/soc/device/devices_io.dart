@@ -458,9 +458,24 @@ class HarborEthernetDevice extends HarborDevice {
 
   HarborEthernetConfig _config(HarborDeviceSpec spec, HarborDeviceContext ctx) {
     final phy = _phy(spec)!;
-    return phy == HarborEthPhy.gmii && _isKc705Gmii(ctx)
-        ? HarborEthernetConfig.kc705()
-        : HarborEthernetConfig.full(phy: phy, txClockShift: !_phyDelay(spec));
+    if (phy == HarborEthPhy.gmii && _isKc705Gmii(ctx)) {
+      return HarborEthernetConfig.kc705();
+    }
+    // The RX window and taps are facts of the board PHY in both delay modes,
+    // because the PHY adds the RX delay in both. A simulation has no taps.
+    final board = ctx.board;
+    final rx = phy == HarborEthPhy.rgmii && board?.ethernetPhy == phy
+        ? board
+        : null;
+    return HarborEthernetConfig.full(
+      phy: phy,
+      txClockShift: !_phyDelay(spec),
+      rgmiiRxDelayTaps: ctx.target is HarborFpgaTarget
+          ? rx?.rgmiiRxDelayTaps ?? 0
+          : 0,
+      rgmiiRxSetupNs: rx?.rgmiiRxWindow?.setupNs,
+      rgmiiRxHoldNs: rx?.rgmiiRxWindow?.holdNs,
+    );
   }
 
   @override
