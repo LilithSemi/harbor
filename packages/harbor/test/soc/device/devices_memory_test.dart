@@ -117,6 +117,15 @@ void main() {
       expect(flash.check(none, ctx).map((i) => i.key), ['size']);
     });
 
+    test('the nexys-video flash part is the s25fl256', () {
+      final ctx = _boardCtx('nexys-video');
+      final s = _spec(set, 'flash:0x20000000:32M', ctx);
+      expect(s.get<String>('part'), 's25fl256');
+      expect(_device(set, 'flash').check(s, ctx), isEmpty);
+      final own = _spec(set, 'flash:0x20000000:16M:part=w25q128', ctx);
+      expect(own.get<String>('part'), 'w25q128');
+    });
+
     test('an explicit part beats the board', () {
       final ctx = _boardCtx('arty-s7-50');
       final s = _spec(set, 'flash:0x20000000:16M:part=w25q128', ctx);

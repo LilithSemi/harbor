@@ -2093,6 +2093,7 @@ const _nexysVideo = HarborBoard(
   speedGrade: '1',
   oscillatorHz: 100000000,
   progCommand: 'openFPGALoader -b nexysVideo \$(TOP).bit',
+  spiFlashPart: 's25fl256',
   ftdiJtag: HarborFtdiJtag(
     channel: 1,
     layoutData: 0x00e8,

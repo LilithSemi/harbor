@@ -24,7 +24,7 @@ void main() {
             HarborSdCardDetect.low,
             true,
           ),
-          'nexys-video': (null, null, HarborEthPhy.rgmii, null, null),
+          'nexys-video': ('s25fl256', null, HarborEthPhy.rgmii, null, null),
           'bladerf-x40': (null, null, null, null, null),
         };
 
