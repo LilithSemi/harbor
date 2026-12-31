@@ -351,6 +351,39 @@ void main() {
       expect((parsed as HarborFpgaTarget).noFsm, isTrue);
     });
 
+    test('iCE40 dff adds -dff to synth_ice40 and only parses on iCE40', () {
+      const plain = HarborFpgaTarget.ice40(device: 'up5k', package: 'sg48');
+      expect(plain.ice40Dff, isFalse);
+      expect(plain.generateYosysTcl('TopCell'), isNot(contains('-dff')));
+      final parsed =
+          HarborDeviceTarget.parse('ice40:up5k:sg48:nofsm:dff')
+              as HarborFpgaTarget;
+      expect(parsed.ice40Dff, isTrue);
+      expect(parsed.noFsm, isTrue);
+      expect(
+        parsed.generateYosysTcl('TopCell'),
+        contains('synth_ice40 -top TopCell -dff -json TopCell.json'),
+      );
+      expect(
+        () => HarborDeviceTarget.parse('ecp5:85f:CABGA381:dff'),
+        throwsArgumentError,
+      );
+      expect(
+        () => HarborDeviceTarget.parse('ice40:up5k:sg48:dff:dff'),
+        throwsArgumentError,
+      );
+      expect(
+        () => HarborFpgaTarget(
+          name: 't',
+          vendor: HarborFpgaVendor.ecp5,
+          device: '85f',
+          package: 'CABGA381',
+          ice40Dff: true,
+        ),
+        throwsA(isA<AssertionError>()),
+      );
+    });
+
     test('noFsm has no effect on the Vivado and Cyclone IV scripts', () {
       for (final vendor in [
         HarborFpgaVendor.vivado,

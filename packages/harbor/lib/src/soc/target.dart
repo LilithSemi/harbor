@@ -84,13 +84,13 @@ sealed class HarborDeviceTarget {
   const HarborDeviceTarget();
 
   static const _forms =
-      'ecp5:device:package[:speed=6|7|8|:nofsm], ice40:device:package[:nofsm], '
+      'ecp5:device:package[:speed=6|7|8|:nofsm], ice40:device:package[:nofsm|:dff], '
       'spartan7|artix7|kintex7:device:package[:speed=1|2|3|:lut6cost=N (Spartan-7 parts only)|:nofsm], '
       'verilator[:trace][:threads=N]';
 
   /// Parses a target string. The forms are `ecp5:device:package` with an
   /// optional `speed=6|7|8` or `nofsm`, `ice40:device:package` with an
-  /// optional `nofsm`, and
+  /// optional `nofsm` or `dff` (see [HarborFpgaTarget.ice40Dff]), and
   /// `spartan7|artix7|kintex7:device:package` with an optional `speed=1|2|3`
   /// `lut6cost=N` (Spartan-7 only) or `nofsm`, each at most once. The `spartan7` keyword takes any
   /// 7-series part and the family comes from the part prefix. Also
@@ -137,6 +137,7 @@ sealed class HarborDeviceTarget {
     String? speed;
     int? lut6Cost;
     var noFsm = false;
+    var dff = false;
     for (final option in parts.skip(3)) {
       if (option.startsWith('speed=') && speed == null) {
         speed = option.substring('speed='.length);
@@ -155,6 +156,8 @@ sealed class HarborDeviceTarget {
         }
       } else if (option == 'nofsm' && !noFsm) {
         noFsm = true;
+      } else if (option == 'dff' && keyword == 'ice40' && !dff) {
+        dff = true;
       } else {
         throw bad('unknown FPGA option "$option"');
       }
@@ -174,6 +177,7 @@ sealed class HarborDeviceTarget {
           package: package,
           frequency: frequency ?? 0,
           noFsm: noFsm,
+          ice40Dff: dff,
         );
     }
     final prefix = device.toLowerCase();
@@ -522,6 +526,10 @@ class HarborFpgaTarget extends HarborDeviceTarget {
   /// registers as they are. Vivado and Cyclone IV ignore it.
   final bool noFsm;
 
+  /// Runs `synth_ice40 -dff`, so ABC9 maps the flops together with their
+  /// logic. ABC9 can then merge or remove flops. Only an iCE40 target takes it.
+  final bool ice40Dff;
+
   /// Whether this FPGA supports eFuse OTP storage.
   ///
   /// ECP5 and Xilinx 7-series have eFuse support for user data and
@@ -590,6 +598,7 @@ class HarborFpgaTarget extends HarborDeviceTarget {
     this.ecp5Autoname = false,
     this.xilinxLut6Cost,
     this.noFsm = false,
+    this.ice40Dff = false,
     bool? useHimbaechel,
     HarborPlacer? placer,
     this.bitstreamPatches = const [],
@@ -605,6 +614,7 @@ class HarborFpgaTarget extends HarborDeviceTarget {
                : '1'),
        assert(xilinxLut6Cost == null || xilinxLut6Cost > 0),
        assert(!(useHimbaechel ?? false) || vendor == HarborFpgaVendor.openXc7),
+       assert(!ice40Dff || vendor == HarborFpgaVendor.ice40),
        _xilinxFamily = null;
 
   /// iCE40 UP5K target using Yosys + nextpnr-ice40.
@@ -617,6 +627,7 @@ class HarborFpgaTarget extends HarborDeviceTarget {
     this.clockPortName = 'clk',
     this.progCommand,
     this.noFsm = false,
+    this.ice40Dff = false,
   }) : bitstreamPatches = const [],
        name = 'ice40-$device',
        ftdiJtag = const HarborFtdiJtag(),
@@ -649,6 +660,7 @@ class HarborFpgaTarget extends HarborDeviceTarget {
        useHimbaechel = false,
        _placer = null,
        _xilinxFamily = null,
+       ice40Dff = false,
        xilinxLut6Cost = null;
 
   /// Xilinx Spartan-7 target using Vivado or openXC7.
@@ -681,6 +693,7 @@ class HarborFpgaTarget extends HarborDeviceTarget {
        _xilinxFamily = _XilinxFamily.spartan7,
        ftdiJtag = const HarborFtdiJtag(),
        ecp5Autoname = false,
+       ice40Dff = false,
        assert(xilinxLut6Cost == null || xilinxLut6Cost > 0);
 
   /// Xilinx Artix-7 target using Vivado or openXC7.
@@ -712,6 +725,7 @@ class HarborFpgaTarget extends HarborDeviceTarget {
        _xilinxFamily = _XilinxFamily.artix7,
        ftdiJtag = const HarborFtdiJtag(),
        ecp5Autoname = false,
+       ice40Dff = false,
        xilinxLut6Cost = null;
 
   /// Xilinx Kintex-7 target using Vivado or openXC7.
@@ -743,6 +757,7 @@ class HarborFpgaTarget extends HarborDeviceTarget {
        _xilinxFamily = _XilinxFamily.kintex7,
        ftdiJtag = const HarborFtdiJtag(),
        ecp5Autoname = false,
+       ice40Dff = false,
        xilinxLut6Cost = null;
 
   /// Intel Cyclone IV E target using Yosys, nextpnr-himbaechel and strata.
@@ -768,6 +783,7 @@ class HarborFpgaTarget extends HarborDeviceTarget {
        useHimbaechel = false,
        _xilinxFamily = null,
        ecp5Autoname = false,
+       ice40Dff = false,
        xilinxLut6Cost = null,
        noFsm = false;
 
@@ -921,7 +937,8 @@ class HarborFpgaTarget extends HarborDeviceTarget {
         // Yosys 0.72 has no -abc2 or -relut. Its default abc9 mapping is the
         // closest flow, so no extra mapping option is given.
         if (noFsm) buf.writeln('setattr -set fsm_encoding "none" w:*');
-        buf.writeln('synth_ice40 -top $topCell -json $topCell.json');
+        final dff = ice40Dff ? ' -dff' : '';
+        buf.writeln('synth_ice40 -top $topCell$dff -json $topCell.json');
       case HarborFpgaVendor.ecp5:
         if (noFsm) buf.writeln('setattr -set fsm_encoding "none" w:*');
         if (ecp5Autoname) {
